@@ -11,8 +11,9 @@
 //     Cada envio tem chave única (nunca repete); automação ausente ou pausada não envia nada. A saída passa pelo enviador de
 //     sempre (mova.controle, marco de envio, destinos permitidos).
 import { reais, dataBr } from "./respostas.js";
-import { relatorioSemanalNoGrupo, avisoDeDemonstrativo, avisoDeLiberacao, avisoDeNotaNoGrupo, mensagemNotaConferida, conferirNotaDoEntregador, escolherObrigacaoDaNota, EXTENSAO_DA_NOTA, MIMES_DA_NOTA, mensagemCobrancaNota, mensagemSemanal, pendenciaDeNota, perguntaDeEmpresaDaNota, precisaCobrarNota, relatorioDeQuarta, respostaDaConferencia } from "../dominio/entregadores.js";
+import { relatorioSemanalNoGrupo, avisoDeDemonstrativo, avisoDeLiberacao, avisoDeNotaNoGrupo, mensagemNotaConferida, conferirNotaDoEntregador, escolherSemanaDaNota, perguntaDePeriodoDaNota, interpretarEscolhaDePeriodo, repeticaoDaPerguntaDePeriodo, EXTENSAO_DA_NOTA, MIMES_DA_NOTA, mensagemCobrancaNota, mensagemSemanal, pendenciaDeNota, perguntaDeEmpresaDaNota, precisaCobrarNota, relatorioDeQuarta, respostaDaConferencia } from "../dominio/entregadores.js";
 import { ErroTransitorio } from "../gateway/fila.js";
+import { referenciaDoConteudo } from "../gateway/evidencias.js";
 import { criarAuxiliaresDeUnidade } from "./unidadesDoMova.js";
 import { enfileiramentoDoTipo } from "../dominio/politicaEnvio.js";
 import { validarSaidaDaIa } from "../ia/contratos.js";
@@ -42,6 +43,8 @@ export const RESPOSTA_ENTREGADOR = Object.freeze({
     NOTA_XML_INVALIDA: "Não consegui aceitar esse XML (ele não é uma NFS-e íntegra e segura). Envie o PDF da nota ou o XML original da prefeitura.",
     PAGAMENTO_JA_LIBERADO: "O pagamento dessa semana já foi liberado; não é preciso enviar nota de novo.",
     SEMANA_COM_DUPLICIDADE: "Essa semana está em revisão pelo financeiro. Aguarde o retorno antes de enviar a nota.",
+    SEMANA_JA_TEM_NOTA: "Essa semana já tem nota fiscal recebida e não está aguardando outra. Se for de outra semana, envie de novo dizendo o período (ex.: \"semana 16/11\").",
+    SEMANA_NAO_ENCONTRADA: "Não encontrei essa semana entre os seus fechamentos. O financeiro confere e te retorna por aqui.",
   })[motivo] ?? "Não achei uma semana sua aguardando nota. O financeiro confere e te retorna por aqui.",
 });
 
@@ -73,7 +76,48 @@ export function criarEntregadoresMova({ cfg, porta, armazenamento: a, operaciona
       if (e instanceof ErroTransitorio) throw e; // a fila tenta de novo
       return { decisao: "CONSULTA", motivo: "FECHAMENTO_INDISPONIVEL", resposta: RESPOSTA_ENTREGADOR.indisponivel(), escopo: escopoDe(vinculos[0].unidadeId) };
     }
-    if (!evento.midia) return consultar(evento, grupo, vinculos, porVinculo);
+    if (!evento.midia) return (await retomarEscolhaDePeriodo(evento, grupo, porVinculo)) ?? consultar(evento, grupo, vinculos, porVinculo);
+    return notaRecebida(evento, grupo, vinculos, porVinculo);
+  }
+
+  // 28/11 (PR #254): pendência "a qual semana é esta nota?" fica na memória da conversa, numa linha PRÓPRIA (não se mistura com a
+  // continuidade das consultas): só o hash e o tipo do arquivo + as opções (prefixo da unidade|semana). Nada de valor ou texto.
+  const conversaDaEscolha = (grupo) => ({ grupoId: grupo.grupoId, participanteId: "NOTA_PERIODO" });
+  const VALIDADE_DA_ESCOLHA_MS = 72 * 3600 * 1000; // segunda 10h → quarta (recuperação)
+  async function guardarEscolha(grupo, evento, opcoes) {
+    if (typeof a.conversas?.registrar !== "function") return;
+    const u = [...new Set(opcoes.map((o) => o.ent.unidadeId))]; // ≤ 512 bytes (0017): unidades distintas + "índice|semana" por opção
+    await a.conversas.registrar({ ...conversaDaEscolha(grupo), unidadeId: opcoes[0].ent.unidadeId, consulta: "NOTA_PERIODO",
+      contexto: { n: evento.midia.sha256, m: evento.midia.mime, u, o: opcoes.map((o) => `${u.indexOf(o.ent.unidadeId)}|${o.fechamento.semanaInicio}`) }, validadeMs: VALIDADE_DA_ESCOLHA_MS }).catch(() => {});
+  }
+  /**
+   * Resposta de TEXTO a uma pergunta de período pendente: identificada a opção, a nota é processada DE NOVO do zero (fechamentos
+   * relidos agora, duplicidade, identidade fiscal, conferência, anexo). Não é resposta (outra pergunta) ⇒ segue a consulta normal.
+   */
+  async function retomarEscolhaDePeriodo(evento, grupo, porVinculo) {
+    const ctx = typeof a.conversas?.obter === "function" ? await a.conversas.obter(conversaDaEscolha(grupo)).catch(() => null) : null;
+    if (ctx?.consulta !== "NOTA_PERIODO" || !/^[0-9a-f]{64}$/.test(ctx.contexto?.n ?? "") || !MIMES_DA_NOTA.includes(ctx.contexto?.m)) return null;
+    const opcoes = (Array.isArray(ctx.contexto.o) ? ctx.contexto.o : []).map((s) => {
+      const [i, semana] = String(s).split("|");
+      const unidadeId = Array.isArray(ctx.contexto.u) ? ctx.contexto.u[Number(i)] : undefined;
+      const vs = porVinculo.filter((x) => x.ent.unidadeId === unidadeId); // só empresa do PRÓPRIO entregador, relida agora
+      if (vs.length !== 1 || !/^\d{4}-\d{2}-\d{2}$/.test(semana ?? "")) return null;
+      return { ent: vs[0].ent, unidade: { ...unidadeDe(vs[0].ent.unidadeId) }, fechamento: vs[0].fechamentos.find((x) => x.semanaInicio === semana) ?? { semanaInicio: semana, valorCentavos: null } };
+    });
+    if (!opcoes.length || opcoes.some((o) => !o)) return null;
+    const e = interpretarEscolhaDePeriodo(evento.texto ?? "", opcoes);
+    if (e.naoE) return null;
+    const escopo = escopoDe(opcoes[0].ent.unidadeId);
+    if (e.ambigua) return { decisao: "PEDIR_INFORMACAO", motivo: "NOTA_PERIODO_RESPOSTA_AMBIGUA", resposta: repeticaoDaPerguntaDePeriodo(opcoes), escopo };
+    const o = opcoes[e.indice];
+    await a.conversas.registrar({ ...conversaDaEscolha(grupo), consulta: "NOTA_PERIODO_RESOLVIDA", contexto: null, validadeMs: 60_000 }).catch(() => {});
+    await a.auditoria.registrar({ acao: "NOTA_ENTREGADOR_PERIODO_INFORMADO", atorTipo: "SISTEMA", alvo: o.ent.chave, dados: { unidade: o.ent.unidadeId, semana: o.fechamento.semanaInicio } }).catch(() => {});
+    const midia = { sha256: ctx.contexto.n, mime: ctx.contexto.m, referencia: referenciaDoConteudo(ctx.contexto.n) };
+    return notaRecebida({ ...evento, tipo: "DOCUMENTO", midia }, grupo, porVinculo.map((x) => x.ent), porVinculo, { unidadeId: o.ent.unidadeId, semanaInicio: o.fechamento.semanaInicio });
+  }
+
+  /** Nota (PDF, XML ou imagem) recebida no privado. `forcar` = { unidadeId, semanaInicio } informado pelo entregador na pergunta de período. */
+  async function notaRecebida(evento, grupo, vinculos, porVinculo, forcar = null) {
     // ARQUIVO NÃO CONFIÁVEL: o XML é validado (sem DTD/entidade/instrução, tamanho) ANTES de qualquer leitura, gravação ou escolha de empresa
     const escopoBase = escopoDe(vinculos[0].unidadeId);
     if (evento.midia.mime === "application/xml") {
@@ -91,14 +135,14 @@ export function criarEntregadoresMova({ cfg, porta, armazenamento: a, operaciona
         return { decisao: "DUPLICADO", motivo: "NOTA_FISCAL_JA_RECEBIDA", resposta: RESPOSTA_ENTREGADOR.notaJaRecebida(), escopo: escopoDe(v.unidadeId) };
       }
     }
-    // Nota: em cada empresa, a semana mais antiga que ainda aguarda nota (sem duplicidade).
-    const aguardando = porVinculo.map(({ ent, fechamentos }) => ({ ent, fechamento: [...fechamentos].reverse().find((f) => AGUARDANDO.includes(f.situacaoDocumental) && !f.duplicidade) ?? null })).filter((x) => x.fechamento);
-    let ent = porVinculo[0].ent, alvo = porVinculo[0].fechamentos[0] ?? null, leituraPronta = null, retomada = null;
+    let ent = porVinculo[0].ent, alvo = null, leituraPronta = null, retomada = null;
+    const notasDe = new Map();
+    for (const { ent: v } of porVinculo) notasDe.set(v.unidadeId, (await a.notasEntregador.listar(escopoDe(v.unidadeId))).filter((n) => n.entregador === v.chave));
     // O MESMO arquivo já recebido (em qualquer semana e em qualquer empresa do entregador) ⇒ repetido, nada novo. Se tinha ficado
     // pendente de anexo, retoma exatamente a mesma semana/empresa (nunca escorrega para a semana seguinte).
     if (/^[0-9a-f]{64}$/.test(evento.midia.sha256 ?? "")) {
       for (const { ent: v, fechamentos } of porVinculo) {
-        const ja = (await a.notasEntregador.listar(escopoDe(v.unidadeId))).find((n) => n.entregador === v.chave && n.sha256 === evento.midia.sha256);
+        const ja = notasDe.get(v.unidadeId).find((n) => n.sha256 === evento.midia.sha256);
         if (!ja) continue;
         if (ja.estado !== "PENDENTE_ANEXO") return { decisao: "DUPLICADO", motivo: "NOTA_JA_RECEBIDA", resposta: RESPOSTA_ENTREGADOR.notaJaRecebida(), escopo: escopoDe(v.unidadeId) };
         const f = fechamentos.find((x) => x.semanaInicio === ja.semanaInicio);
@@ -106,21 +150,53 @@ export function criarEntregadoresMova({ cfg, porta, armazenamento: a, operaciona
       }
     }
     if (retomada) { ent = retomada.ent; alvo = retomada.fechamento; }
-    else if (vinculos.length > 1) {
-      const candidatos = aguardando.map((x) => ({ ...x, unidade: { ...unidadeDe(x.ent.unidadeId) }, cnpj: cnpjDe(x.ent.unidadeId) }));
-      let escolha = escolherObrigacaoDaNota({ candidatos, legenda: evento.texto ?? "" });
-      if (escolha.ambigua && (extrator || leitorDeNota || evento.midia.mime === "application/xml")) {
-        leituraPronta = await lerNota(evento, candidatos.map((c) => c.unidade.nome));
-        escolha = escolherObrigacaoDaNota({ candidatos, legenda: evento.texto ?? "", leitura: leituraPronta?.leitura ?? null });
+    else {
+      // 28/11 (PR #254): TODAS as semanas que aguardam nota, em todas as empresas do entregador (nunca presumida a mais antiga), menos as
+      // que já têm outra nota recebida pelo MOVA. A semana é a que a nota comprova; ambígua ⇒ pergunta numerada (memória da conversa).
+      const temOutraNota = (unidadeId, semana) => notasDe.get(unidadeId).some((n) => n.semanaInicio === semana && n.sha256 !== evento.midia.sha256 && ["PENDENTE_ANEXO", "ANEXADA"].includes(n.estado));
+      const candidatos = porVinculo.flatMap(({ ent: v, fechamentos }) => fechamentos
+        .filter((f) => AGUARDANDO.includes(f.situacaoDocumental) && !f.duplicidade && !temOutraNota(v.unidadeId, f.semanaInicio))
+        .map((f) => ({ ent: v, fechamento: f, unidade: { ...unidadeDe(v.unidadeId) }, cnpj: cnpjDe(v.unidadeId) })));
+      if (forcar) {
+        const c = candidatos.find((x) => x.ent.unidadeId === forcar.unidadeId && x.fechamento.semanaInicio === forcar.semanaInicio);
+        if (c) { ent = c.ent; alvo = c.fechamento; }
+        else {
+          // a semana informada deixou de aguardar nota entre a pergunta e a resposta: explica, nada é anexado
+          const v = porVinculo.find((x) => x.ent.unidadeId === forcar.unidadeId);
+          const f = v?.fechamentos.find((x) => x.semanaInicio === forcar.semanaInicio) ?? null;
+          if (v) ent = v.ent;
+          const motivo = f?.situacaoDocumental === "LIBERADO_PAGAMENTO" ? "PAGAMENTO_JA_LIBERADO" : f?.duplicidade ? "SEMANA_COM_DUPLICIDADE" : f ? "SEMANA_JA_TEM_NOTA" : "SEMANA_NAO_ENCONTRADA";
+          return { decisao: "BLOQUEADO", motivo, resposta: RESPOSTA_ENTREGADOR.notaRecusada(motivo), escopo: escopoDe(ent.unidadeId) };
+        }
+      } else {
+        const outras = porVinculo.flatMap(({ fechamentos }) => fechamentos.filter((f) => !AGUARDANDO.includes(f.situacaoDocumental)));
+        let escolha = escolherSemanaDaNota({ candidatos, legenda: evento.texto ?? "", outras });
+        if (escolha.precisaLeitura && (extrator || leitorDeNota || evento.midia.mime === "application/xml")) {
+          leituraPronta = await lerNota(evento, [...new Set(candidatos.map((c) => c.unidade.nome))]);
+          escolha = escolherSemanaDaNota({ candidatos, legenda: evento.texto ?? "", leitura: leituraPronta?.leitura ?? null, outras });
+        }
+        if (escolha.foraDasPendentes) {
+          const f = escolha.foraDasPendentes;
+          const motivo = f.situacaoDocumental === "LIBERADO_PAGAMENTO" ? "PAGAMENTO_JA_LIBERADO" : "SEMANA_JA_TEM_NOTA";
+          await a.auditoria.registrar({ acao: "NOTA_ENTREGADOR_SEMANA_SEM_PENDENCIA", atorTipo: "SISTEMA", alvo: evento.eventoId ?? null, dados: { semana: f.semanaInicio, situacao: f.situacaoDocumental } }).catch(() => {});
+          return { decisao: "BLOQUEADO", motivo, resposta: RESPOSTA_ENTREGADOR.notaRecusada(motivo), escopo: escopoDe(ent.unidadeId) };
+        }
+        if (escolha.ambigua) {
+          const opcoes = escolha.opcoes.slice(0, 6);
+          await guardarEscolha(grupo, evento, opcoes);
+          const soEmpresa = vinculos.length > 1 && new Set(opcoes.map((o) => o.ent.unidadeId)).size === opcoes.length;
+          if (soEmpresa) {
+            // dúvida só de EMPRESA (uma semana em cada): pergunta da empresa, como antes (a resposta por texto também é aceita)
+            await a.auditoria.registrar({ acao: "NOTA_ENTREGADOR_SEM_EMPRESA", atorTipo: "SISTEMA", alvo: evento.eventoId ?? null, dados: { unidades: opcoes.map((c) => c.ent.unidadeId), semanas: opcoes.map((c) => c.fechamento.semanaInicio) } });
+            return { decisao: "BLOQUEADO", motivo: "NOTA_SEM_EMPRESA_IDENTIFICADA", resposta: perguntaDeEmpresaDaNota(opcoes), escopo: null };
+          }
+          await a.auditoria.registrar({ acao: "NOTA_ENTREGADOR_PERIODO_AMBIGUO", atorTipo: "SISTEMA", alvo: evento.eventoId ?? null, dados: { opcoes: opcoes.map((c) => `${c.ent.unidadeId}|${c.fechamento.semanaInicio}`) } }).catch(() => {});
+          return { decisao: "PEDIR_INFORMACAO", motivo: "NOTA_PERIODO_A_CONFIRMAR", resposta: perguntaDePeriodoDaNota(opcoes, leituraPronta?.leitura ?? null), escopo: escopoDe(opcoes[0].ent.unidadeId) };
+        }
+        if (escolha.escolhida) { ent = escolha.escolhida.ent; alvo = escolha.escolhida.fechamento; }
+        // nenhuma semana aguarda nota: com uma empresa, a mais recente explica a recusa (liberada, duplicidade…); com várias, a recusa padrão
+        else alvo = vinculos.length > 1 ? null : porVinculo[0].fechamentos[0] ?? null;
       }
-      if (escolha.ambigua) {
-        await a.auditoria.registrar({ acao: "NOTA_ENTREGADOR_SEM_EMPRESA", atorTipo: "SISTEMA", alvo: evento.eventoId ?? null, dados: { unidades: candidatos.map((c) => c.ent.unidadeId), semanas: candidatos.map((c) => c.fechamento.semanaInicio) } });
-        return { decisao: "BLOQUEADO", motivo: "NOTA_SEM_EMPRESA_IDENTIFICADA", resposta: perguntaDeEmpresaDaNota(candidatos), escopo: null };
-      }
-      if (escolha.escolhida) { ent = escolha.escolhida.ent; alvo = escolha.escolhida.fechamento; }
-      else alvo = null; // nenhuma empresa citada/possível aguarda nota: a recusa abaixo explica
-    } else {
-      alvo = aguardando[0]?.fechamento ?? porVinculo[0].fechamentos[0] ?? null;
     }
     const escopo = escopoDe(ent.unidadeId);
     const pend = pendenciaDeNota({ entregador: { chave: ent.chave, unidadeId: ent.unidadeId }, fechamento: alvo, midia: evento.midia, recebidoEm: relogio().toISOString() });

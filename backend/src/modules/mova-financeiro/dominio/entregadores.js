@@ -317,6 +317,138 @@ export function perguntaDeEmpresaDaNota(candidatos) {
   return `Recebi o arquivo, mas você tem demonstrativos aguardando nota em mais de uma empresa: ${nomes.join(" e ")}. Envie a nota de novo escrevendo na mensagem de qual empresa ela é (por exemplo: "${exemplo?.apelidos?.[0] ?? exemplo?.nome ?? ""}").`;
 }
 
+// ── 28/11/2026 (PR #254): a nota vai para a SEMANA que ela comprova — não obrigatoriamente a mais antiga ──────────────────────
+
+const fimDaSemana = (f) => f.semanaFim ?? new Date(Date.parse(`${f.semanaInicio}T12:00:00Z`) + 6 * 86400000).toISOString().slice(0, 10);
+/** Datas citadas num texto ("09/11", "16-11-2026", "dia 9") no ano de referência. Sem dia/mês válidos ⇒ ignorada. */
+export function datasCitadas(texto, anoPadrao) {
+  const s = String(texto ?? "");
+  const out = [];
+  for (const m of s.matchAll(/(?<!\d)(\d{1,2})\s*[/.-]\s*(\d{1,2})(?:\s*[/.-]\s*(\d{2,4}))?(?!\d)/g)) {
+    const d = Number(m[1]), me = Number(m[2]); let a = m[3] ? Number(m[3]) : anoPadrao; if (a < 100) a += 2000;
+    if (d >= 1 && d <= 31 && me >= 1 && me <= 12) out.push(`${a}-${String(me).padStart(2, "0")}-${String(d).padStart(2, "0")}`);
+  }
+  return out;
+}
+/** Semanas (dos candidatos) que contêm TODAS as datas citadas. Sem data citada ⇒ null (nada a filtrar). */
+function porDatasCitadas(texto, candidatos) {
+  if (!candidatos.length) return null;
+  const ano = Number(String(candidatos[0].fechamento.semanaInicio).slice(0, 4));
+  const datas = datasCitadas(texto, ano);
+  if (!datas.length) return null;
+  return candidatos.filter((c) => datas.every((d) => d >= c.fechamento.semanaInicio && d <= fimDaSemana(c.fechamento)));
+}
+const estreitar = (lista, filtro) => { const r = lista.filter(filtro); return r.length ? r : lista; };
+
+/**
+ * Qual obrigação (empresa + semana) recebe a nota do entregador, entre TODAS as semanas dele que aguardam nota.
+ * `candidatos`: [{ ent, unidade:{unidadeId,nome,empresa,apelidos}, cnpj, fechamento }] — só semanas aguardando nota, sem duplicidade e
+ * sem outra nota já recebida. A semana mais antiga NUNCA é presumida. Evidências, nesta ordem, cada uma só ESTREITA (nunca força):
+ *   empresa citada na legenda → período citado na legenda → CNPJ/nome do tomador lido → período de prestação lido →
+ *   competência lida → emissão a partir do início da semana → valor lido igual ao do fechamento.
+ * Uma só correspondência ⇒ { escolhida, por }. Mais de uma ⇒ { ambigua, opcoes } (perguntar). Sem leitura e ainda ambígua ⇒
+ * { ambigua, precisaLeitura: true }. `outras`: semanas do entregador que NÃO aguardam nota — se o período lido apontar só para uma
+ * delas, devolve { foraDasPendentes } (a resposta explica, nada é anexado).
+ */
+export function escolherSemanaDaNota({ candidatos, legenda = "", leitura = null, outras = [] }) {
+  if (!candidatos.length) return Object.freeze({ nenhuma: true });
+  let c = candidatos;
+  const unidades = [...new Map(c.map((x) => [x.unidade.unidadeId, x.unidade])).values()];
+  const citadas = unidadesCitadas(legenda, unidades);
+  if (citadas.length === 1) { c = c.filter((x) => x.unidade.unidadeId === citadas[0].unidadeId); if (!c.length) return Object.freeze({ nenhuma: true }); }
+  const peloTexto = porDatasCitadas(legenda, c);
+  if (peloTexto?.length) c = peloTexto;
+  if (c.length === 1) return Object.freeze({ escolhida: c[0], por: citadas.length === 1 || peloTexto?.length ? "LEGENDA" : "UNICA_AGUARDANDO_NOTA" });
+  if (!leitura) return Object.freeze({ ambigua: true, precisaLeitura: true, opcoes: ordenar(c) });
+  const por = [];
+  const doc = soDigitos(leitura.documentoDestinatario);
+  if (doc.length === 14) { const n = c.length; c = estreitar(c, (x) => x.cnpj && soDigitos(x.cnpj) === doc); if (c.length < n) por.push("CNPJ_DO_TOMADOR"); }
+  else if (leitura.pagador) {
+    const pelaMarca = unidadesCitadas(leitura.pagador, unidades).map((u) => u.unidadeId);
+    const n = c.length; c = estreitar(c, (x) => pelaMarca.includes(x.unidade.unidadeId) || nomesConferem(leitura.pagador, x.unidade.empresa) || nomesConferem(leitura.pagador, x.unidade.nome));
+    if (c.length < n) por.push("NOME_DO_TOMADOR");
+  }
+  const p = leitura.periodo;
+  if (p?.inicio) {
+    const exato = (f) => f.semanaInicio === p.inicio && (!p.fim || fimDaSemana(f) === p.fim);
+    const n = c.length; c = estreitar(c, (x) => exato(x.fechamento)); if (c.length < n) por.push("PERIODO_LIDO");
+    else if (!c.some((x) => exato(x.fechamento))) {
+      const fora = outras.filter((f) => exato(f));
+      if (fora.length === 1) return Object.freeze({ foraDasPendentes: fora[0] });
+    }
+  }
+  if (/^\d{4}-\d{2}/.test(leitura.competencia ?? "")) {
+    const mes = leitura.competencia.slice(0, 7);
+    const n = c.length; c = estreitar(c, (x) => [String(x.fechamento.semanaInicio).slice(0, 7), fimDaSemana(x.fechamento).slice(0, 7)].includes(mes)); if (c.length < n) por.push("COMPETENCIA");
+  }
+  if (/^\d{4}-\d{2}-\d{2}$/.test(leitura.dataEmissao ?? "")) { const n = c.length; c = estreitar(c, (x) => x.fechamento.semanaInicio <= leitura.dataEmissao); if (c.length < n) por.push("EMISSAO"); }
+  if (Number.isSafeInteger(leitura.valorCentavos)) { const n = c.length; c = estreitar(c, (x) => x.fechamento.valorCentavos === leitura.valorCentavos); if (c.length < n) por.push("VALOR"); }
+  if (c.length === 1) return Object.freeze({ escolhida: c[0], por: por.join("+") || "LEITURA" });
+  return Object.freeze({ ambigua: true, opcoes: ordenar(c) });
+}
+/** Opções da pergunta em ordem de semana (e de empresa na mesma semana). */
+const ordenar = (c) => Object.freeze([...c].sort((a, b) => String(a.fechamento.semanaInicio).localeCompare(String(b.fechamento.semanaInicio)) || String(a.unidade.nome).localeCompare(String(b.unidade.nome))));
+
+/** Rótulo de uma opção da pergunta: "09/11 a 15/11" (com a empresa quando há mais de uma). */
+function rotuloDaOpcao(o, comEmpresa) {
+  const periodo = `${dataBr(o.fechamento.semanaInicio).slice(0, 5)} a ${dataBr(fimDaSemana(o.fechamento)).slice(0, 5)}`;
+  return comEmpresa ? `${o.unidade.empresa ?? o.unidade.nome} — ${periodo} (${reais(o.fechamento.valorCentavos)})` : periodo;
+}
+/** Pergunta ao entregador a qual período (e empresa, se houver mais de uma) a nota se refere. Nada é anexado até ele responder. */
+export function perguntaDePeriodoDaNota(opcoes, leitura = null) {
+  const comEmpresa = new Set(opcoes.map((o) => o.unidade.unidadeId)).size > 1;
+  const valor = Number.isSafeInteger(leitura?.valorCentavos) ? leitura.valorCentavos : null;
+  const mesmoValor = valor !== null && opcoes.every((o) => o.fechamento.valorCentavos === valor);
+  return [
+    `Recebi sua nota fiscal${valor !== null ? ` de ${reais(valor)}` : ""}. ${mesmoValor ? "Encontrei mais de um período compatível com esse valor." : "Encontrei mais de um período aguardando nota que pode corresponder a ela."}`,
+    `Você poderia me informar a qual ${comEmpresa ? "empresa e semana" : "semana"} essa nota se refere?`,
+    "",
+    ...opcoes.map((o, i) => `${i + 1}. ${rotuloDaOpcao(o, comEmpresa)}`),
+  ].join("\n");
+}
+
+/** Resposta que não identificou uma única opção: repete as opções, pedindo só o número. */
+export function repeticaoDaPerguntaDePeriodo(opcoes) {
+  const comEmpresa = new Set(opcoes.map((o) => o.unidade.unidadeId)).size > 1;
+  return ["Não consegui identificar a semana pela sua resposta. Responda só com o número da opção:", "", ...opcoes.map((o, i) => `${i + 1}. ${rotuloDaOpcao(o, comEmpresa)}`)].join("\n");
+}
+
+const ORDINAIS = [["primeir"], ["segund"], ["terceir"], ["quart"], ["quint"], ["sext"]];
+/**
+ * Resposta do entregador à pergunta do período (memória da conversa). Aceita o número da opção ("2", "opção 2", "a segunda"),
+ * a data/período ("16/11", "16/11 a 22/11", "dia 16") e a empresa, quando as opções são de empresas diferentes.
+ * Devolve { indice } (uma única opção), { ambigua: true } (tentou responder, mas cabe em mais de uma / em nenhuma) ou { naoE: true }.
+ */
+export function interpretarEscolhaDePeriodo(texto, opcoes) {
+  const t = ` ${termos(texto).join(" ")} `;
+  if (!t.trim() || !opcoes.length) return Object.freeze({ naoE: true });
+  let possiveis = opcoes.map((_, i) => i), tentou = false;
+  const so = String(texto ?? "").trim().match(/^(?:op(?:c|ç)(?:a|ã)o\s*|n(?:u|ú)mero\s*|a\s+|o\s+)?(\d{1,2})[ºª.)]?$/i);
+  if (so) { const i = Number(so[1]) - 1; if (i >= 0 && i < opcoes.length) return Object.freeze({ indice: i }); }
+  const ord = ORDINAIS.findIndex((raizes) => raizes.some((r) => new RegExp(` (?:a |o )?${r}[ao]?(?: opcao| semana| periodo)? `).test(t) && !/ (?:feira|dia) /.test(t)));
+  if (/ (?:ultim[ao]|mais recente|atual) /.test(t)) { possiveis = [opcoes.length - 1]; tentou = true; }
+  else if (/ mais antig[ao] /.test(t)) { possiveis = [0]; tentou = true; }
+  else if (ord >= 0) { possiveis = ord < opcoes.length ? [ord] : []; tentou = true; }
+  const ano = Number(String(opcoes[0].fechamento.semanaInicio).slice(0, 4));
+  // número solto fora da lista de opções ("16") = dia do mês
+  const datas = [...datasCitadas(texto, ano), ...[...String(texto ?? "").matchAll(/\bdia\s+(\d{1,2})\b/gi)].map((m) => Number(m[1])), ...(so ? [Number(so[1])] : [])].filter((d) => typeof d !== "number" || (d >= 1 && d <= 31));
+  if (datas.length) {
+    tentou = true;
+    possiveis = possiveis.filter((i) => datas.every((d) => {
+      const f = opcoes[i].fechamento, fim = fimDaSemana(f);
+      if (typeof d === "number") { const ini = Number(f.semanaInicio.slice(8, 10)), f2 = Number(fim.slice(8, 10)); return ini <= f2 ? d >= ini && d <= f2 : d >= ini || d <= f2; }
+      return d >= f.semanaInicio && d <= fim;
+    }));
+  }
+  const unidades = [...new Map(opcoes.map((o) => [o.unidade.unidadeId, o.unidade])).values()];
+  if (unidades.length > 1) {
+    const citadas = unidadesCitadas(texto, unidades).map((u) => u.unidadeId);
+    if (citadas.length) { tentou = true; possiveis = possiveis.filter((i) => citadas.includes(opcoes[i].unidade.unidadeId)); }
+  }
+  if (!tentou) return Object.freeze({ naoE: true });
+  return possiveis.length === 1 ? Object.freeze({ indice: possiveis[0] }) : Object.freeze({ ambigua: true });
+}
+
 /**
  * Avisos no GRUPO da gerência da unidade (sem valores e sem dados fiscais: só quem, a semana e a situação).
  * "Envio aceito" = a mensagem entrou na saída do MOVA rumo ao Gateway; a confirmação de entrega no aparelho não é medida.
