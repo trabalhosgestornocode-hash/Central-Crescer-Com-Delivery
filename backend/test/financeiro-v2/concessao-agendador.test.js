@@ -68,5 +68,36 @@ test("CA-3 recusa quem não é o papel postgres, unidade fora dos escopos e não
   await assert.rejects(() => o2.tentar(sqlDe(ORG_A, "eeeeeeee-0000-4000-8000-0000000000e5")), /fora dos escopos/);
   assert.equal((await o2.concessoes()).length, 0);
   assert.ok(!/financeiro_v2\.(administrar|conceder|aprovar|pagar|fechar)/.test(MODELO), "nenhuma ação ampla no modelo");
-  assert.match(MODELO, /v_acoes jsonb := '\["financeiro_v2\.registrar","financeiro_v2\.ver"\]'/);
+  assert.match(MODELO, /v_acoes (constant )?jsonb := '\["financeiro_v2\.registrar","financeiro_v2\.ver"\]'/);
+});
+
+test("CA-5 (28/11) concessão já existente é CONFERIDA: ações diferentes ou outra situação ⇒ erro de divergência e nada gravado; igual ⇒ não faz nada", { skip: pular }, async () => {
+  const { adm, comoPostgres, concessoes, tentar } = await ambienteIsolado();
+  const outraAcao = sqlDe(ORG_A, UNI_A).replace(`'["financeiro_v2.registrar","financeiro_v2.ver"]'::jsonb`, `'["financeiro_v2.ver"]'::jsonb`);
+  await comoPostgres(outraAcao); // existente divergente (só ver), criada pelo mesmo caminho
+  const antes = JSON.stringify(await concessoes());
+  await assert.rejects(() => tentar(sqlDe(ORG_A, UNI_A)), /ações diferentes .* divergência, nada foi feito/);
+  assert.equal(JSON.stringify(await concessoes()), antes, "nada alterado");
+  const o2 = await ambienteIsolado();
+  await o2.comoPostgres(sqlDe(ORG_B, UNI_B));
+  const aud = (await o2.adm.query("select count(*)::int c from financeiro_v2.fv2_auditoria_concessao")).rows[0].c;
+  await o2.comoPostgres(sqlDe(ORG_B, UNI_B));
+  assert.equal((await o2.adm.query("select count(*)::int c from financeiro_v2.fv2_auditoria_concessao")).rows[0].c, aud, "conferida e igual: nenhuma escrita");
+  assert.match(MODELO, /não está ATIVA/);
+  assert.match(MODELO, /OUTRA organização/);
+});
+
+test("CA-6 (28/11) o SQL FINAL de produção (IDs reais da Subway Saci) concede na Subway e preserva a concessão do Açaí", { skip: pular }, async () => {
+  const S = { org: "00000000-0000-0000-0000-000000000001", uni: "00000000-0000-0000-0000-0000000000a1", acaiOrg: "e7216085-1ece-45dc-bc41-d74f11a88e40", acaiUni: "4d3b75bd-79b5-4335-ae5b-a183580c3555" };
+  const b = await criarBancoDeTeste([{ organizacaoId: S.org, unidadeId: S.uni }, { organizacaoId: S.acaiOrg, unidadeId: S.acaiUni }]);
+  const adm = await abrirPool(b.urlAdmin, { max: 1 });
+  const real = (org, uni) => MODELO.replaceAll("@ORG@", org).replaceAll("@UNI@", uni).replaceAll("@USR@", "00000000-0000-4000-8000-00000000e7e9").replaceAll("@EXEC@", "00000000-0000-4000-8000-0000000b0075");
+  const como = async (sql) => { const c = await adm.connect(); try { await c.query("set session authorization postgres"); return await c.query(sql); } finally { await c.query("reset session authorization").catch(() => {}); c.release(); } };
+  await como(real(S.acaiOrg, S.acaiUni)); // estado de produção: Açaí já concedida
+  const acai = JSON.stringify((await adm.query("select * from financeiro_v2.fv2_concessao where unidade_id = $1", [S.acaiUni])).rows);
+  await como(real(S.org, S.uni));
+  await como(real(S.org, S.uni)); // segunda execução: confere e não faz nada
+  const rows = (await adm.query("select unidade_id, acoes, situacao from financeiro_v2.fv2_concessao where usuario_id = '00000000-0000-4000-8000-00000000e7e9' order by unidade_id")).rows;
+  assert.deepEqual(rows.map((r) => [r.unidade_id, r.situacao, r.acoes]), [[S.uni, "ATIVA", ["financeiro_v2.registrar", "financeiro_v2.ver"]], [S.acaiUni, "ATIVA", ["financeiro_v2.registrar", "financeiro_v2.ver"]]]);
+  assert.equal(JSON.stringify((await adm.query("select * from financeiro_v2.fv2_concessao where unidade_id = $1", [S.acaiUni])).rows), acai, "Açaí intocada");
 });
