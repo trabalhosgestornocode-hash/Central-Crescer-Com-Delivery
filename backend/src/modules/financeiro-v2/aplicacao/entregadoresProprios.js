@@ -621,6 +621,10 @@ export function operacoesDeEntregadoresProprios(b, { fonte = null, inicioDaOpera
         const movimentacoes = new Map((await lerPorLotes(TIPO.MOVIMENTACAO, "id", movIds)).map((m) => [m.id, m]));
         const obrigacoes = new Map();
         for (const id of new Set(liquidacoes.map((q) => q.alvoId))) obrigacoes.set(id, await tx.obter(cx, TIPO.OBRIGACAO, id));
+        // 28/11 (MOVA): estorno COMPROVADO = registrado com documento (ex.: devolução do banco). Sem documento é reversão administrativa da
+        // baixa — o aviso ao entregador nunca afirma que algum valor saiu da conta dele sem essa comprovação.
+        const estornadas = liquidacoes.filter((q) => (q.estornadoCentavos ?? 0) > 0).map((q) => q.id);
+        const comDocumento = new Set((estornadas.length ? await lerPorLotes(TIPO.ESTORNO, "alvoId", estornadas) : []).filter((x) => x.alvoTipo === "LIQUIDACAO" && x.documentoId).map((x) => x.alvoId));
         const itens = liquidacoes.map((q) => {
           const f = porObrigacao.get(q.alvoId);
           const m = q.movimentacaoId ? movimentacoes.get(q.movimentacaoId) : null;
@@ -628,7 +632,7 @@ export function operacoesDeEntregadoresProprios(b, { fonte = null, inicioDaOpera
           return {
             liquidacaoId: q.id, movimentacaoId: q.movimentacaoId ?? null, obrigacaoId: q.alvoId, fechamentoId: f.id,
             entregador: { chave: f.entregadorChave, nome: f.entregadorNome }, semanaInicio: f.semanaInicio, semanaFim: f.semanaFim, entregas: f.entregas,
-            valorFechamentoCentavos: f.valorCentavos, valorCentavos: q.valorCentavos, estornadoCentavos: q.estornadoCentavos ?? 0, situacao: q.situacao,
+            valorFechamentoCentavos: f.valorCentavos, valorCentavos: q.valorCentavos, estornadoCentavos: q.estornadoCentavos ?? 0, estornoComprovado: comDocumento.has(q.id), situacao: q.situacao,
             dataEfetiva: q.dataEfetiva, criadoEm: q.criadoEm ?? null, atualizadoEm: q.atualizadoEm ?? null,
             // origem DERIVADA do que está gravado (nunca do que alguém escreveu): vínculo pelo extrato/comprovante, senão baixa pela tela.
             origem: q.origemDoVinculo === "EXTRATO" || q.conciliacaoId ? "EXTRATO" : q.origemDoVinculo === "COMPROVANTE" || !m ? "COMPROVANTE" : String(m.fonte?.idExterno ?? "").startsWith("PAGAR:") ? "SISTEMA" : (m.fonte?.sistema ?? "SISTEMA"), conciliada: Boolean(m),

@@ -279,6 +279,8 @@ export function criarArmazenamentoMemoria({ gerarId = randomUUID, relogio = () =
         return structuredClone(n);
       },
       async filhos(paiId) { return [...notificacoes.values()].filter((n) => n.eventoPaiId === paiId).map((n) => structuredClone(n)); },
+      /** 28/11: notificações de pagamento que comunicaram a BAIXA desta liquidação (para o estorno saber o que o entregador recebeu). */
+      async daLiquidacao(unidadeId, liquidacaoId) { const id = itensNotificacao.get(`${liquidacaoId}|BAIXA`); const n = id ? notificacoes.get(id) : null; return n && n.unidadeId === unidadeId ? [structuredClone(n)] : []; },
     }),
     metricas: Object.freeze({
       async registrar({ dia, unidadeId, via, intencao, chamadasIa = 0, tokensEntrada = 0, tokensSaida = 0 }) {
@@ -339,6 +341,8 @@ export function criarArmazenamentoMemoria({ gerarId = randomUUID, relogio = () =
       async enfileirar(resposta) { const id = `resposta-${saida.length + 1}`; saida.push({ id, estado: "PENDENTE", criadaEm: relogio().toISOString(), ...resposta }); return id; },
       async marcarEnviada(id, providerMessageId) { const r = saida.find((x) => x.id === id); if (r) Object.assign(r, { estado: "ENVIADA", providerMessageId }); },
       async marcarFalhaDeEnvio(id, codigo, { final }) { const r = saida.find((x) => x.id === id); if (r) Object.assign(r, { estado: final ? "FALHOU" : "PENDENTE", ultimoErro: codigo }); },
+      /** 28/11: cancela UMA resposta ainda PENDENTE (estorno antes do envio). Já reservada/enviada ⇒ false (segue o fluxo normal). */
+      async cancelarPendente(id, motivo) { const r = saida.find((x) => x.id === id && x.estado === "PENDENTE"); if (!r) return false; Object.assign(r, { estado: "SUPRIMIDA", ultimoErro: `SUPRIMIDA:${motivo}` }); return true; },
       async situacoes(ids) { return new Map(saida.filter((r) => ids.includes(r.id)).map((r) => [r.id, { estado: r.estado, erro: r.ultimoErro ?? null }])); },
       async paraDestinoEntre(grupoId, de, ate) { return saida.filter((r) => r.grupoId === grupoId && r.criadaEm >= de && r.criadaEm <= ate).map((r) => r.id); },
       async listar() { return [...saida]; },

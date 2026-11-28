@@ -610,6 +610,11 @@ export function criarArmazenamentoPostgres({ pool, gerarId = randomUUID }) {
         return linhaNotificacao(r.rows[0] ?? null);
       },
       async filhos(paiId) { return (await q("select * from mova.notificacao_pagamento where evento_pai_id = $1 order by criado_em", [paiId])).rows.map(linhaNotificacao); },
+      /** 28/11: notificações de pagamento que comunicaram a BAIXA desta liquidação (para o estorno saber o que o entregador recebeu). */
+      async daLiquidacao(unidadeId, liquidacaoId) {
+        return (await q(`select n.* from mova.notificacao_pagamento n join mova.notificacao_pagamento_item i on i.evento_id = n.id
+                         where i.unidade_id = $1 and i.liquidacao_id = $2::uuid and i.fato = 'BAIXA' order by n.criado_em`, [unidadeId, liquidacaoId])).rows.map(linhaNotificacao);
+      },
     }),
     /** 27/11 - metricas de atendimento (contagens; sem texto de conversa nem dado financeiro). */
     metricas: Object.freeze({
@@ -819,6 +824,11 @@ export function criarArmazenamentoPostgres({ pool, gerarId = randomUUID }) {
             [String(ator).slice(0, 80), JSON.stringify({ motivo, criadasAte, quantidade: r.length, ids: r })]);
           return { suprimidas: r.length, ids: r };
         });
+      },
+      /** 28/11: cancela UMA resposta ainda PENDENTE (estorno antes do envio), sem DELETE. Já reservada/enviada ⇒ false (segue o fluxo normal). */
+      async cancelarPendente(id, motivo) {
+        if (!/^[A-Z0-9_]{3,40}$/.test(motivo ?? "")) throw new TypeError("cancelarPendente exige motivo (CÓDIGO)");
+        return (await q("update mova.resposta set estado = 'SUPRIMIDA', ultimo_erro = $2, lease_ate = null where id = $1 and estado = 'PENDENTE' returning id", [id, `SUPRIMIDA:${motivo}`])).rowCount > 0;
       },
       async marcarFalhaDeEnvio(id, codigo, { final, liberarEm = null }) {
         await q("update mova.resposta set estado = $2, ultimo_erro = $3, lease_ate = null, liberar_em = case when $2 = 'PENDENTE' then $4::timestamptz else liberar_em end where id = $1", [id, final ? "FALHOU" : "PENDENTE", codigo, liberarEm]);

@@ -123,7 +123,7 @@ t("PG5 baixa AGRUPADA pelo extrato: várias semanas do mesmo entregador numa só
   assert.match((await s.saida(GRUPO_ALFA)).map((x) => x.texto).join("\n"), /conciliação bancária/);
 });
 
-t("PG6 estorno: aviso só à gerência (uma vez); o entregador não recebe mensagem de estorno; estorno parcial seguido de outro é outro aviso", async () => {
+t("PG6 estorno (28/11, autorizado): gerência avisada uma vez; o entregador, que JÁ recebeu a confirmação, recebe UMA correção (reversão administrativa, sem afirmar retirada da conta); várias passadas não repetem", async () => {
   const s = await cenario();
   await ativar(s);
   const o = await s.liberar(ALFA, SEG, "mauricio", "Mauricio Sintetico", 1500);
@@ -140,7 +140,15 @@ t("PG6 estorno: aviso só à gerência (uma vez); o entregador não recebe mensa
   const grupo = (await s.saida(GRUPO_ALFA)).map((x) => x.texto);
   assert.equal(grupo.filter((x) => /Estorno PARCIAL/.test(x)).length, 1, "um aviso de estorno, mesmo com várias passadas");
   assert.match(grupo.find((x) => /Estorno/.test(x)), /Valor estornado: R\$ 5,00/);
-  assert.equal((await s.saida(MAURICIO)).length, 1, "o entregador não recebe aviso de estorno");
+  const priv = (await s.saida(MAURICIO)).map((x) => x.texto);
+  assert.equal(priv.length, 2, "confirmação + UMA correção, mesmo com várias passadas");
+  assert.match(priv[1], /Corrigimos o registro do pagamento informado: R\$ 5,00 dele foi desfeito/);
+  assert.match(priv[1], /Continua pago: R\$ 10,00/);
+  assert.match(priv[1], /Situação atual: pagamento pendente — saldo a pagar R\$ 5,00/);
+  assert.doesNotMatch(priv[1], /estornad[oa] pelo banco/, "sem documento não há afirmação de estorno bancário");
+  assert.match(priv[1], /não indica, por si só, que algum valor tenha sido retirado da sua conta/);
+  assert.match(grupo.find((x) => /Estorno/.test(x)), /reversão administrativa da baixa \(sem confirmação bancária\)/);
+  assert.match(grupo.find((x) => /Estorno/.test(x)), /é avisado desta correção no privado/);
 });
 
 t("PG7 falha temporária do Gateway: evento FALHOU, o grupo é avisado da falha; reenvio manual controlado entrega e o grupo recebe a confirmação; limite de reenvios", async () => {

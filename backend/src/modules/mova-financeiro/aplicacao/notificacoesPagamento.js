@@ -11,8 +11,8 @@
 // Sem a automação ENTREGADORES_PAGAMENTO ativa na unidade (e não pausada) nada é criado nem enviado; 1ª passada só fixa o marco.
 import { ErroTransitorio } from "../gateway/fila.js";
 import {
-  ESTADO_NOTIFICACAO as E, LIMITE_DE_REENVIOS, TIPO_NOTIFICACAO as T, agruparBaixas, avisoDeEstornoNoGrupo, avisoDePagamentoNoGrupo, avisoDeReenvioNoGrupo, chaveDoAvisoDoGrupo,
-  chaveDoEvento, fatosDeBaixa, gruposDeEstorno, mensagemDePagamento,
+  AVISO_DO_ESTORNO, ESTADO_NOTIFICACAO as E, LIMITE_DE_REENVIOS, TIPO_NOTIFICACAO as T, agruparBaixas, avisoDeEstornoNoGrupo, avisoDePagamentoNoGrupo, avisoDeReenvioNoGrupo, chaveDoAvisoDoGrupo,
+  chaveDoEstornoAoEntregador, chaveDoEvento, fatosDeBaixa, gruposDeEstorno, mensagemDeEstorno, mensagemDePagamento,
 } from "../dominio/notificacaoPagamento.js";
 import { criarAuxiliaresDeUnidade } from "./unidadesDoMova.js";
 import { enfileiramentoDoTipo } from "../dominio/politicaEnvio.js";
@@ -40,18 +40,74 @@ export function criarNotificacoesPagamento({ cfg, porta, armazenamento: a, relog
     });
   }
 
-  async function criarEvento(u, g, resumo) {
+  async function criarEvento(u, g, resumo, itensAtuais = []) {
     const ent = entregadorDe(u.unidadeId, g.entregador.chave);
     const chave = chaveDoEvento({ unidadeId: u.unidadeId, entregadorChave: g.entregador.chave, tipo: g.tipo, itens: g.itens });
     const base = { chave, organizacaoId: u.organizacaoId, unidadeId: u.unidadeId, entregador: g.entregador.chave, tipo: g.tipo, dados: g.dados, itens: g.itens };
     if (g.tipo === T.ESTORNO) {
-      const r = await a.pagamentos.registrar({ ...base, destino: "GRUPO", estado: E.PENDENTE });
-      if (r.novo) { resumo.criadas += 1; await auditar("NOTIFICACAO_PAGAMENTO_CRIADA", r.evento.id, { tipo: g.tipo, liquidacoes: g.itens.length }); }
+      // 28/11: o estorno CORRIGE o que já foi (ou ia ser) comunicado. Ordem idempotente (refazível após queda):
+      //   1) cancela o aviso de pagamento desta liquidação que ainda não saiu (fila incluída) e os avisos da gerência ligados a ele;
+      //   2) o entregador é avisado SÓ se já tinha recebido a confirmação (ou se ela já saiu e não pôde ser cancelada);
+      //   3) a gerência recebe UM aviso, com o tipo do estorno, a situação atual e o que aconteceu com o entregador.
+      const liq = g.itens[0].liquidacaoId;
+      const correcao = await corrigirAvisosDaBaixa(u, g.fato, itensAtuais);
+      const aviso = !correcao.recebeu ? (correcao.cancelou ? AVISO_DO_ESTORNO.CONFIRMACAO_CANCELADA : AVISO_DO_ESTORNO.SEM_CONFIRMACAO_ANTERIOR) : ent ? AVISO_DO_ESTORNO.AVISADO : AVISO_DO_ESTORNO.SEM_TELEFONE;
+      const dados = { ...g.dados, avisoAoEntregador: aviso };
+      if (aviso === AVISO_DO_ESTORNO.AVISADO) {
+        const re = await a.pagamentos.registrar({ ...base, chave: chaveDoEstornoAoEntregador(chave), dados, itens: [], destino: "ENTREGADOR", estado: E.PENDENTE });
+        if (re.novo) { resumo.criadas += 1; await auditar("NOTIFICACAO_ESTORNO_AO_ENTREGADOR", re.evento.id, { liquidacao: liq, natureza: dados.natureza }); }
+      }
+      const r = await a.pagamentos.registrar({ ...base, dados, destino: "GRUPO", estado: E.PENDENTE });
+      if (r.novo) { resumo.criadas += 1; await auditar("NOTIFICACAO_PAGAMENTO_CRIADA", r.evento.id, { tipo: g.tipo, liquidacoes: g.itens.length, natureza: dados.natureza, avisoAoEntregador: aviso }); }
       return;
     }
     const r = await a.pagamentos.registrar({ ...base, destino: "ENTREGADOR", estado: ent ? E.PENDENTE : E.SEM_TELEFONE });
     if (r.novo) { resumo.criadas += 1; await auditar("NOTIFICACAO_PAGAMENTO_CRIADA", r.evento.id, { tipo: g.tipo, liquidacoes: g.itens.length, semTelefone: !ent }); }
     if (r.evento) await garantirAviso(u, r.evento);
+  }
+
+  /**
+   * 28/11: avisos de pagamento de uma liquidação estornada. Ainda não enviados (pendente, aguardando, falha, sem telefone, fila PENDENTE)
+   * ⇒ CANCELADO (com os avisos da gerência ligados a eles). Já enviados ⇒ o entregador "recebeu". Na fila mas já reservado pelo envio
+   * (não dá para cancelar) ⇒ conta como recebido: a correção vai depois. Nada é apagado (estado + auditoria).
+   */
+  async function corrigirAvisosDaBaixa(u, q, itensAtuais) {
+    const liquidacaoId = q.liquidacaoId;
+    const validoAgora = (q.valorCentavos ?? 0) - (q.estornadoCentavos ?? 0);
+    let recebeu = false, cancelou = false;
+    /** Aviso cancelado que cobria OUTRAS semanas ainda válidas: elas são avisadas de novo, com o retrato ATUAL (sem a estornada). */
+    const substituir = async (ev) => {
+      const resto = new Set((ev.dados?.periodos ?? []).map((p) => p.liquidacaoId).filter((id) => id !== liquidacaoId));
+      if (!resto.size) return;
+      const fatos = fatosDeBaixa(itensAtuais.filter((x) => resto.has(x.liquidacaoId)), { marcoEm: "1970-01-01T00:00:00.000Z", hoje: hoje() }).baixas;
+      for (const g of agruparBaixas(fatos)) {
+        const r = await a.pagamentos.registrar({ chave: `${ev.chave}|SEM|${liquidacaoId}`.slice(0, 300), organizacaoId: u.organizacaoId, unidadeId: u.unidadeId, entregador: g.entregador.chave, destino: "ENTREGADOR", tipo: g.tipo, estado: entregadorDe(u.unidadeId, g.entregador.chave) ? E.PENDENTE : E.SEM_TELEFONE, dados: g.dados, itens: [] });
+        if (r.novo) await auditar("NOTIFICACAO_PAGAMENTO_SUBSTITUIDA", r.evento.id, { anterior: ev.id, semanasMantidas: g.itens.length });
+        if (r.evento) await garantirAviso(u, r.evento);
+      }
+    };
+    const cancelar = async (ev) => {
+      const ok = await a.pagamentos.atualizar(ev.id, { de: [ev.estado], estado: E.CANCELADO, ultimoErro: "ESTORNO_DA_BAIXA" });
+      if (!ok) return false;
+      for (const f of (typeof a.pagamentos.filhos === "function" ? await a.pagamentos.filhos(ev.id) : []).filter((x) => [E.PENDENTE, E.AGUARDANDO_ENTREGADOR, E.SEM_GRUPO, E.FALHOU].includes(x.estado)))
+        await a.pagamentos.atualizar(f.id, { de: [f.estado], estado: E.CANCELADO, ultimoErro: "ESTORNO_DA_BAIXA" });
+      await auditar("NOTIFICACAO_PAGAMENTO_CANCELADA", ev.id, { motivo: "ESTORNO_DA_BAIXA", liquidacao: liquidacaoId, estadoAnterior: ev.estado });
+      await substituir(ev);
+      return true;
+    };
+    for (const ev of (typeof a.pagamentos.daLiquidacao === "function" ? await a.pagamentos.daLiquidacao(u.unidadeId, liquidacaoId) : []).filter((x) => x.destino === "ENTREGADOR")) {
+      // aviso criado DEPOIS deste estorno já leva o valor líquido: está certo, nada a corrigir
+      if ((ev.dados?.periodos ?? []).find((p) => p.liquidacaoId === liquidacaoId)?.valorCentavos === validoAgora) continue;
+      if (ev.estado === E.ENVIADO) { recebeu = true; continue; }
+      if (ev.estado === E.CANCELADO) { cancelou = true; continue; }
+      if (ev.estado === E.ENFILEIRADO && ev.respostaId) {
+        const tirou = typeof a.saida.cancelarPendente === "function" ? await a.saida.cancelarPendente(ev.respostaId, "ESTORNO_DA_BAIXA") : false;
+        if (!tirou) { recebeu = true; continue; } // já está saindo: o entregador vai ver a confirmação, então vê também a correção
+      }
+      if (await cancelar(ev)) cancelou = true;
+      else recebeu = recebeu || (await a.pagamentos.obter(ev.id, escopoDe(u.unidadeId)))?.estado === E.ENVIADO;
+    }
+    return { recebeu, cancelou };
   }
 
   async function detectar(u, resumo) {
@@ -65,7 +121,7 @@ export function criarNotificacoesPagamento({ cfg, porta, armazenamento: a, relog
     const novasBaixas = baixas.filter((q) => !registrados.has(`${q.liquidacaoId}|BAIXA`));
     const novosEstornos = estornos.filter((q) => !registrados.has(`${q.liquidacaoId}|ESTORNO:${q.estornadoCentavos}`));
     for (const g of agruparBaixas(novasBaixas)) await criarEvento(u, g, resumo);
-    for (const g of gruposDeEstorno(novosEstornos)) await criarEvento(u, g, resumo);
+    for (const q of novosEstornos) await criarEvento(u, { ...gruposDeEstorno([q])[0], fato: q }, resumo, lida.itens ?? []);
   }
 
   // 28/11: pagamento/estorno ao entregador = TRANSACIONAL crítica; aviso consolidado ao grupo = administrativa alta; reenvio = categoria REENVIO.
@@ -93,7 +149,7 @@ export function criarNotificacoesPagamento({ cfg, porta, armazenamento: a, relog
       const novo = await a.pagamentos.atualizar(e.id, { de: [E.ENFILEIRADO], estado: E.ENVIADO, enviadoEm: relogio().toISOString() });
       if (novo) {
         resumo.enviadas += 1;
-        if (novo.destino === "ENTREGADOR" && novo.reenvios > 0) await garantirAviso(u, novo, { reenvio: novo.reenvios });
+        if (novo.destino === "ENTREGADOR" && novo.reenvios > 0 && novo.tipo !== T.ESTORNO) await garantirAviso(u, novo, { reenvio: novo.reenvios });
       }
     } else if (sit?.estado === "FALHOU" || sit?.estado === "SUPRIMIDA") {
       const novo = await a.pagamentos.atualizar(e.id, { de: [E.ENFILEIRADO], estado: E.FALHOU, ultimoErro: String(sit.erro ?? sit.estado).slice(0, 120), tentativasEnvio: (e.tentativasEnvio ?? 0) + 1 });
@@ -109,7 +165,8 @@ export function criarNotificacoesPagamento({ cfg, porta, armazenamento: a, relog
   }
 
   async function despachar(u, resumo) {
-    for (const e of (await a.pagamentos.emAndamento(u.unidadeId)).filter((x) => x.destino === "ENTREGADOR")) await garantirAviso(u, e); // recuperação após queda
+    // recuperação após queda (o estorno ao entregador não tem aviso-filho: a gerência já recebe o próprio aviso do estorno)
+    for (const e of (await a.pagamentos.emAndamento(u.unidadeId)).filter((x) => x.destino === "ENTREGADOR" && x.tipo !== T.ESTORNO)) await garantirAviso(u, e);
     const escopo = { organizacaoId: u.organizacaoId, unidadeId: u.unidadeId };
     // 1) mensagens aos entregadores
     for (const e of (await a.pagamentos.emAndamento(u.unidadeId)).filter((x) => x.destino === "ENTREGADOR")) {
@@ -117,7 +174,8 @@ export function criarNotificacoesPagamento({ cfg, porta, armazenamento: a, relog
       if (e.estado !== E.PENDENTE) continue;
       const ent = entregadorDe(u.unidadeId, e.entregador);
       if (!ent) { await a.pagamentos.atualizar(e.id, { de: [E.PENDENTE], estado: E.SEM_TELEFONE }); resumo.semTelefone += 1; await auditar("NOTIFICACAO_PAGAMENTO_SEM_TELEFONE", e.id, {}); continue; }
-      if (await reservarEEnviar(e, { de: [E.PENDENTE], destino: ent.privado, texto: mensagemDePagamento(e.dados, { empresa: empresaDe(u.unidadeId), nome: ent.nome ?? e.dados.entregador?.nome }) })) resumo.enfileiradas += 1;
+      const textoAoEntregador = (e.tipo === T.ESTORNO ? mensagemDeEstorno : mensagemDePagamento)(e.dados, { empresa: empresaDe(u.unidadeId), nome: ent.nome ?? e.dados.entregador?.nome });
+      if (await reservarEEnviar(e, { de: [E.PENDENTE], destino: ent.privado, texto: textoAoEntregador })) resumo.enfileiradas += 1;
     }
     // 2) avisos à gerência (depois do desfecho da mensagem do entregador; estorno não espera ninguém)
     for (const e of (await a.pagamentos.emAndamento(u.unidadeId)).filter((x) => x.destino === "GRUPO")) {
@@ -175,6 +233,17 @@ export function criarNotificacoesPagamento({ cfg, porta, armazenamento: a, relog
       let atuais;
       try { atuais = await porta.ler("consultarBaixasDeEntregadores", escopoDe(unidadeId), {}); } catch { return { ok: false, motivo: "FINANCEIRO_INDISPONIVEL" }; }
       const ids = new Set((e.dados?.periodos ?? []).map((p) => p.liquidacaoId));
+      if (e.tipo === T.ESTORNO) {
+        // 28/11: reenvio do aviso de ESTORNO relê o estorno atual da liquidação; se mudou (novo estorno), o evento novo é que vale
+        const q = (atuais.itens ?? []).find((x) => ids.has(x.liquidacaoId));
+        const atual = q ? gruposDeEstorno([q])[0] : null;
+        if (!atual || atual.dados.totalCentavos !== e.dados.totalCentavos) {
+          await a.auditoria.registrar({ acao: "NOTIFICACAO_PAGAMENTO_REENVIO_BARRADO", atorTipo: "USUARIO", atorRef: por ?? null, alvo: e.id, dados: { motivo: "ESTADO_FINANCEIRO_MUDOU" } }).catch(() => {});
+          return { ok: false, motivo: "ESTADO_FINANCEIRO_MUDOU" };
+        }
+        dadosAtuais = { ...atual.dados, avisoAoEntregador: e.dados.avisoAoEntregador };
+        destino = ent.privado; texto = mensagemDeEstorno(dadosAtuais, { empresa: empresaDe(unidadeId), nome: ent.nome ?? e.dados.entregador?.nome });
+      } else {
       const grupos = agruparBaixas(fatosDeBaixa((atuais.itens ?? []).filter((q) => ids.has(q.liquidacaoId)), { marcoEm: "1970-01-01T00:00:00.000Z", hoje: hoje() }).baixas);
       const atual = ids.size > 0 && grupos.length === 1 && grupos[0].itens.length === ids.size ? grupos[0] : null;
       if (!atual) {
@@ -183,6 +252,7 @@ export function criarNotificacoesPagamento({ cfg, porta, armazenamento: a, relog
       }
       dadosAtuais = atual.dados;
       destino = ent.privado; texto = mensagemDePagamento(dadosAtuais, { empresa: empresaDe(unidadeId), nome: ent.nome ?? e.dados.entregador?.nome });
+      }
     } else {
       const grupo = grupoDaUnidade(unidadeId);
       if (!grupo) return { ok: false, motivo: "SEM_GRUPO" };

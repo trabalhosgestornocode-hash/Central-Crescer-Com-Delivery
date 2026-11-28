@@ -99,7 +99,11 @@ export function agruparBaixas(baixas) {
   });
 }
 
-/** Um aviso de estorno (só à gerência) por liquidação e valor estornado acumulado. */
+/**
+ * Um evento de estorno por liquidação e valor estornado acumulado. 28/11: o retrato diz também se o estorno é BANCÁRIO COMPROVADO
+ * (registrado com documento no Financeiro) ou REVERSÃO ADMINISTRATIVA da baixa, quanto do pagamento continua válido e o saldo atual.
+ */
+export const NATUREZA_ESTORNO = Object.freeze({ BANCARIO: "ESTORNO_BANCARIO_CONFIRMADO", ADMINISTRATIVO: "REVERSAO_ADMINISTRATIVA" });
 export function gruposDeEstorno(estornos) {
   return estornos.map((q) => ({
     entregador: { chave: q.entregador.chave, nome: q.entregador.nome }, tipo: TIPO_NOTIFICACAO.ESTORNO,
@@ -107,10 +111,15 @@ export function gruposDeEstorno(estornos) {
       entregador: { chave: q.entregador.chave, nome: q.entregador.nome }, origem: q.origem, dataEfetiva: q.dataEfetiva,
       periodos: [{ liquidacaoId: q.liquidacaoId, semanaInicio: q.semanaInicio, semanaFim: q.semanaFim, entregas: q.entregas, valorCentavos: q.estornadoCentavos, saldoCentavos: 0 }],
       totalCentavos: q.estornadoCentavos, entregas: q.entregas, saldoRestanteCentavos: 0, totalEstorno: q.estornadoCentavos >= q.valorCentavos,
+      natureza: q.estornoComprovado ? NATUREZA_ESTORNO.BANCARIO : NATUREZA_ESTORNO.ADMINISTRATIVO,
+      pagoOriginalCentavos: q.valorCentavos, continuaPagoCentavos: Math.max(0, efetivo(q)),
+      saldoAtualCentavos: Number.isSafeInteger(q.saldoCentavos) ? q.saldoCentavos : null, situacaoAtual: q.situacaoPagamento ?? null,
     },
     itens: [{ liquidacaoId: q.liquidacaoId, fato: `ESTORNO:${q.estornadoCentavos}` }],
   }));
 }
+/** Chave do aviso de estorno ao ENTREGADOR (sem item: o item do fato fica com o evento da gerência). */
+export const chaveDoEstornoAoEntregador = (chaveDoEstorno) => `ENT|${chaveDoEstorno}`.slice(0, 300);
 
 /** Chave única do evento do ENTREGADOR (fato + destinatário + tipo). Sempre ≤ 300 caracteres. */
 export function chaveDoEvento({ unidadeId, entregadorChave, tipo, itens }) {
@@ -155,8 +164,43 @@ export function avisoDePagamentoNoGrupo(dados, { empresa, desfecho, parcial }) {
 
 export const avisoDeReenvioNoGrupo = (dados, { empresa }) => `📲 Reenvio concluído — ${empresa}\nEntregador: ${dados.entregador?.nome ?? "-"}\nO aviso de pagamento de ${reais(dados.totalCentavos)} foi aceito pelo WhatsApp.`;
 
+const bancario = (dados) => dados.natureza === NATUREZA_ESTORNO.BANCARIO;
+const linhaDaSituacaoAtual = (dados) => (Number.isSafeInteger(dados.saldoAtualCentavos)
+  ? (dados.saldoAtualCentavos > 0 ? `Situação atual: pagamento pendente — saldo a pagar ${reais(dados.saldoAtualCentavos)}` : "Situação atual: sem saldo a pagar nesta semana")
+  : "Situação atual: o financeiro confere o saldo desta semana");
+
+/** O que aconteceu com o entregador no estorno (decidido pelo que ele JÁ recebeu; nunca presumido). */
+export const AVISO_DO_ESTORNO = Object.freeze({
+  AVISADO: "AVISADO_NO_PRIVADO", SEM_CONFIRMACAO_ANTERIOR: "SEM_CONFIRMACAO_ANTERIOR", CONFIRMACAO_CANCELADA: "CONFIRMACAO_CANCELADA_ANTES_DO_ENVIO", SEM_TELEFONE: "SEM_TELEFONE",
+});
+const LINHA_DO_AVISO = Object.freeze({
+  AVISADO_NO_PRIVADO: "📲 O entregador tinha recebido a confirmação do pagamento e é avisado desta correção no privado.",
+  SEM_CONFIRMACAO_ANTERIOR: "O entregador não tinha recebido confirmação deste pagamento: nenhuma mensagem foi enviada a ele.",
+  CONFIRMACAO_CANCELADA_ANTES_DO_ENVIO: "A confirmação de pagamento que ainda não tinha saído foi cancelada: o entregador não recebeu informação errada.",
+  SEM_TELEFONE: "⚠️ O entregador recebeu a confirmação, mas está sem telefone cadastrado agora: avise-o por outro canal.",
+});
+
 export function avisoDeEstornoNoGrupo(dados, { empresa }) {
   return [`↩️ ${dados.totalEstorno ? "Estorno" : "Estorno PARCIAL"} de pagamento — ${empresa}`, `Entregador: ${dados.entregador?.nome ?? "-"}`,
     ...linhaDePeriodos(dados).map((l) => l.replace(/^📅 /, "")), `Valor estornado: ${reais(dados.totalCentavos)}`, `Data do pagamento original: ${dataBr(dados.dataEfetiva)}`,
-    "O entregador não foi avisado automaticamente do estorno."].join("\n");
+    ...(dados.natureza ? [bancario(dados) ? "Tipo: estorno bancário confirmado (documento registrado no Financeiro)" : "Tipo: reversão administrativa da baixa (sem confirmação bancária)",
+      ...(!dados.totalEstorno && Number.isSafeInteger(dados.continuaPagoCentavos) ? [`Continua pago: ${reais(dados.continuaPagoCentavos)}`] : []), linhaDaSituacaoAtual(dados)] : []),
+    LINHA_DO_AVISO[dados.avisoAoEntregador] ?? "O entregador não foi avisado automaticamente do estorno."].join("\n");
+}
+
+/**
+ * 28/11: aviso ao ENTREGADOR quando uma baixa que ele JÁ viu confirmada é estornada/revertida. Reversão administrativa nunca diz que
+ * algum valor saiu da conta dele; estorno bancário só é afirmado quando registrado com documento no Financeiro.
+ */
+export function mensagemDeEstorno(dados, { empresa, nome = null }) {
+  const n = primeiroNome(nome ?? dados.entregador?.nome);
+  const parcial = !dados.totalEstorno;
+  const o_que = bancario(dados)
+    ? (parcial ? `↩️ Parte do pagamento informado foi estornada pelo banco (${reais(dados.totalCentavos)}).` : "↩️ O pagamento informado foi estornado pelo banco.")
+    : (parcial ? `↩️ Corrigimos o registro do pagamento informado: ${reais(dados.totalCentavos)} dele foi desfeito no nosso sistema.` : "↩️ Corrigimos o registro do pagamento informado: a baixa foi desfeita no nosso sistema.");
+  return [`Olá${n ? `, ${n}` : ""}! 👋`, o_que, `🏢 Empresa: ${empresa}`, ...linhaDePeriodos(dados),
+    `💰 Valor ${bancario(dados) ? "estornado" : "corrigido"}: ${reais(dados.totalCentavos)}`, ...(parcial && Number.isSafeInteger(dados.continuaPagoCentavos) ? [`✅ Continua pago: ${reais(dados.continuaPagoCentavos)}`] : []),
+    `🧾 ${linhaDaSituacaoAtual(dados)}`,
+    ...(bancario(dados) ? [] : ["Esta é uma correção de registro: ela não indica, por si só, que algum valor tenha sido retirado da sua conta."]),
+    "Quando um novo pagamento for registrado, você recebe a confirmação por aqui. Dúvidas: responda esta mensagem.", ASSINATURA].join("\n");
 }
