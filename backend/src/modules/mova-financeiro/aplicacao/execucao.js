@@ -20,6 +20,7 @@ import { NIVEL, OPERACAO, conferirComExtrato, decidirAutonomia, validarPolitica 
 import { avaliarComprovante } from "../dominio/comprovante.js";
 import { ErroDeExecucao } from "./portaOperacional.js";
 import { revalidarUnidadeDaProposta } from "../dominio/unidade.js";
+import { RESULTADO_PAGADOR, unidadePeloPagador } from "../dominio/pagador.js";
 
 /** Janela (dias) em que pagamentos ao mesmo favorecido somam para o limite da baixa documental (anti-fracionamento). */
 export const JANELA_FRACIONAMENTO_DIAS = 3;
@@ -42,6 +43,19 @@ export function criarExecucao({ armazenamento: a, porta, identidadeLeitura, oper
    * 27/11: a unidade da proposta é REVALIDADA com a configuração ATUAL (cadastro de lojas, regras de marca) antes de qualquer
    * execução — automática, retomada ou confirmada pelo participante. Sem confirmação: nada é gravado; fica como proposta.
    */
+  /**
+   * 28/11 (caso real: R$ 590,00 pago pela empresa de uma loja de FORA do MOVA, lançado no Subway Saci): comprovante cujo pagador
+   * LIDO (nome ou CNPJ) não é pagador cadastrado de NENHUMA loja nunca é registrado automaticamente — vira proposta para a Central.
+   * Só vale quando há cadastro de pagadores (sem cadastro, nada muda) e quando o pagador foi lido.
+   */
+  function pagadorForaDoCadastro(proposta) {
+    if (!cfg?.unidades?.length) return false;
+    const l = proposta.leitura ?? {};
+    if (!l.pagador && !l.documentoPagador) return false;
+    if (!cfg.unidades.some((u) => (u.pagadores?.nomes?.length ?? 0) + (u.pagadores?.documentos?.length ?? 0) > 0)) return false;
+    return unidadePeloPagador({ unidades: cfg.unidades, pagador: l.pagador ?? null, documentoPagador: l.documentoPagador ?? null }).resultado === RESULTADO_PAGADOR.SEM_EVIDENCIA;
+  }
+
   async function unidadeConfirmada(proposta) {
     if (!cfg) return { ok: true, motivo: null };
     const evento = proposta.eventoId ? await a.eventos.obter(proposta.eventoId) : null;
@@ -323,6 +337,8 @@ export function criarExecucao({ armazenamento: a, porta, identidadeLeitura, oper
     await a.propostas.anotar(escopo, proposta.id, { autonomiaDocumental: decisao, comprovante });
     const doc = { ...base, nivelDocumental: decisao.nivel, motivosDocumentais: decisao.motivos, comprovante: comprovante?.situacao ?? null };
     if (decisao.nivel !== NIVEL.APLICAR_AUTOMATICO) return doc;
+    // 28/11: pagador que não é de nenhuma loja cadastrada ⇒ nunca baixa automática (revisão na Central)
+    if (pagadorForaDoCadastro(proposta)) return { ...doc, nivelDocumental: NIVEL.SOMENTE_PROPOR, motivosDocumentais: [...decisao.motivos, "PAGADOR_NAO_CADASTRADO"] };
     if (!operacional) return { ...doc, motivosDocumentais: [...decisao.motivos, "SEM_IDENTIDADE_OPERACIONAL"] };
     if (!(await operacional.pode("registrarPagamentoPorComprovante", escopo))) return { ...doc, motivosDocumentais: [...decisao.motivos, "SEM_CONCESSAO_OPERACIONAL"] };
     const r = await pagarPorComprovante({ proposta, escopo, nivel: NIVEL.APLICAR_AUTOMATICO, politicaId: decisao.politicaId, executor: operacional });
@@ -347,6 +363,10 @@ export function criarExecucao({ armazenamento: a, porta, identidadeLeitura, oper
     if (emprestimo && !proposta.comando?.composicaoEmprestimo) return { ...base, motivos: ["EMPRESTIMO_COMPOSICAO_DESCONHECIDA"] };
     const u = await unidadeConfirmada(proposta);
     if (!u.ok) return { ...base, motivos: [u.motivo] };
+    if (pagadorForaDoCadastro(proposta)) {
+      await a.auditoria.registrar({ acao: "EXECUCAO_RECUSADA_PAGADOR", atorTipo: "SISTEMA", atorRef: "mova", alvo: proposta.id, dados: { motivo: "PAGADOR_NAO_CADASTRADO" } });
+      return { ...base, motivos: ["PAGADOR_NAO_CADASTRADO"] };
+    }
     if (!despesasLigadas) return { ...base, motivos: ["CRIACAO_DE_DESPESAS_DESLIGADA"] };
     if (proposta.tipo !== "DESPESA_PAGA" || !proposta.evidencia) return { ...base, motivos: ["SEM_COMPROVANTE"] };
     if (proposta.competenciaPendente || !proposta.comando?.entrada?.competencia) return { ...base, motivos: ["COMPETENCIA_PENDENTE"] };
@@ -566,6 +586,19 @@ export function criarExecucao({ armazenamento: a, porta, identidadeLeitura, oper
     return { ...base, motivos: [r.motivo], motivo: r.motivo, detalhes: r.detalhes ?? null };
   }
 
+  /** 28/11 — confere o arquivo da proposta (boleto/nota) pelo hash, SEM guardá-lo no Financeiro. Nada é escrito aqui. */
+  async function conferirDocumentoDaProposta(proposta) {
+    const ev = proposta.evidencia;
+    if (!ev?.referencia || !ev?.sha256) return { ok: false, motivo: "SEM_DOCUMENTO" };
+    let bytes = null;
+    try { bytes = await obterEvidencia(ev.referencia); } catch { bytes = null; }
+    if (!bytes) return { ok: false, motivo: "SEM_EVIDENCIA_DO_DOCUMENTO" };
+    const hash = createHash("sha256").update(bytes).digest("hex");
+    if (hash !== ev.sha256) return { ok: false, motivo: "DOCUMENTO_NAO_CONFERE" };
+    const tipo = proposta.leitura?.tipoDocumento === "NOTA_FISCAL" ? "NOTA_FISCAL" : "BOLETO";
+    return { ok: true, ficha: { tipo, sha256: hash, tipoMime: ev.mime ?? null, tamanhoBytes: bytes.length, identificador: proposta.leitura?.identificadorDocumento ?? null, guardadoNoFinanceiro: false } };
+  }
+
   /** Anexa o documento da proposta (boleto/nota) ao cofre do Financeiro, ligado à conta a pagar (idempotente pelo conteúdo). */
   async function anexarDocumento({ proposta, escopo, obrigacaoId, executor = operacional }) {
     const bytes = proposta.evidencia?.referencia ? await obterEvidencia(proposta.evidencia.referencia) : null;
@@ -586,7 +619,9 @@ export function criarExecucao({ armazenamento: a, porta, identidadeLeitura, oper
    * EM ABERTO (aparece no Contas a Pagar e no calendário oficial); nenhuma baixa sem comprovante de pagamento.
    * Fica como PROPOSTA (encaminhada à Central) quando falta fornecedor, categoria definida, competência, vencimento ou documento.
    */
-  async function aposContaNova(proposta, escopo) {
+  // 28/11: política CONTA_A_PAGAR "com confirmação" ⇒ sem `confirmadoPor` devolve AGUARDANDO_CONFIRMACAO (o motor pergunta no WhatsApp);
+  // com o "sim" de quem é FINANCEIRO na unidade (conferido pelo motor), registra no nível APLICAR_COM_CONFIRMACAO, com quem confirmou.
+  async function aposContaNova(proposta, escopo, { confirmadoPor = null } = {}) {
     const base = { situacao: "PROPOSTA", nivel: NIVEL.SOMENTE_PROPOR, motivos: [] };
     const u = await unidadeConfirmada(proposta);
     if (!u.ok) return { ...base, motivos: [u.motivo] };
@@ -604,15 +639,23 @@ export function criarExecucao({ armazenamento: a, porta, identidadeLeitura, oper
       unidadeId: escopo.unidadeId, valorCentavos: proposta.valorCentavos, hoje: hoje() });
     await a.propostas.anotar(escopo, proposta.id, { autonomia: decisao });
     const r0 = { ...base, nivel: decisao.nivel, motivos: decisao.motivos };
-    if (decisao.nivel !== NIVEL.APLICAR_AUTOMATICO) return r0;
+    const comConfirmacao = decisao.nivel === NIVEL.APLICAR_COM_CONFIRMACAO;
+    if (decisao.nivel !== NIVEL.APLICAR_AUTOMATICO && !comConfirmacao) return r0;
     if (!operacional) return { ...r0, motivos: [...decisao.motivos, "SEM_IDENTIDADE_OPERACIONAL"] };
     for (const op of ["registrarObrigacaoDocumental", "enviarEvidencia"]) if (!(await operacional.pode(op, escopo))) return { ...r0, motivos: [...decisao.motivos, "SEM_CONCESSAO_OPERACIONAL"] };
-    const r = await executarComReserva({ operacao: OPERACAO.CONTA_A_PAGAR, proposta, escopo, politicaId: decisao.politicaId, passos: async () => {
+    if (comConfirmacao && !confirmadoPor) return { ...r0, situacao: "AGUARDANDO_CONFIRMACAO" };
+    // 28/11 (produção): o núcleo operacional do MOVA não tem cofre de arquivos — anexar a nota DEPOIS de criar a conta falhava
+    // (FV2_COFRE_INDISPONIVEL) e deixava a conta criada com a operação "falhou". Agora segue o padrão da despesa paga: o arquivo é
+    // CONFERIDO pelo hash ANTES de qualquer escrita e a conta nasce num passo só, com o número do documento; o arquivo fica no MOVA
+    // (impressão digital na proposta e no resultado), não é guardado no Financeiro.
+    const documento = await conferirDocumentoDaProposta(proposta);
+    if (!documento.ok) return { ...r0, motivos: [...decisao.motivos, documento.motivo] };
+    const nivel = comConfirmacao ? NIVEL.APLICAR_COM_CONFIRMACAO : NIVEL.APLICAR_AUTOMATICO;
+    const r = await executarComReserva({ operacao: OPERACAO.CONTA_A_PAGAR, proposta, escopo, politicaId: decisao.politicaId, nivel, passos: async () => {
       const ob = await operacional.chamar("registrarObrigacaoDocumental", escopo, { ...e, fonte: { sistema: "MANUAL", idExterno: `MOVA:${proposta.id}` } });
       const obrigacao = ob.obrigacoes[0];
-      const doc = await anexarDocumento({ proposta, escopo, obrigacaoId: obrigacao.id });
-      return { obrigacaoId: obrigacao.id, documentoId: doc.documento.id, contaCriada: !ob.repetido, lancamentoId: ob.lancamento?.id ?? null, categoria: e.categoria ?? null,
-        vencimento: e.vencimento, competencia: e.competencia, favorecido: proposta.leitura?.favorecido ?? null, situacaoConta: "ABERTA" };
+      return { obrigacaoId: obrigacao.id, documentoId: null, documento: documento.ficha, contaCriada: !ob.repetido, lancamentoId: ob.lancamento?.id ?? null, categoria: e.categoria ?? null,
+        vencimento: e.vencimento, competencia: e.competencia, favorecido: proposta.leitura?.favorecido ?? null, situacaoConta: "ABERTA", ...(comConfirmacao ? { confirmadoPor } : {}) };
     } });
     return r.ok ? { ...r0, situacao: "CONTA_REGISTRADA", resultado: r.resultado } : { ...r0, motivos: [...decisao.motivos, r.motivo], motivo: r.motivo };
   }

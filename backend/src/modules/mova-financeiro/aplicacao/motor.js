@@ -31,7 +31,8 @@ import { interpretarComando, interpretarSeguimento, saidaDeContinuacao } from ".
 import { MIMES_SEM_LEITURA, MODO_SEM_LEITURA, RESPOSTA_DOCUMENTO, conferirArquivo, legendaDoDocumento, protocoloDoDocumento } from "./recebimentoDocumental.js";
 import { MIDIA_RECUSADA } from "../contratos/evento.js";
 import { categoriaPatrimonialDoRelato, observacaoDoTexto, classificarContaRelatada, competenciaDoRelato, complementoDaResposta, ehPatrimonialForaDaDre, interpretarContaRelatada, interpretarRespostaDaCategoria, interpretarRespostaDoValor } from "../dominio/contaRelatada.js";
-import { contaCompativelComPeriodo, idTransacaoConfiavel, periodoDaLegenda } from "../dominio/periodo.js";
+import { contaCompativelComPeriodo, idTransacaoConfiavel, idTransacaoDaLeitura, periodoDaLegenda } from "../dominio/periodo.js";
+import { RESULTADO_PAGADOR, unidadePeloPagador } from "../dominio/pagador.js";
 import { DESFECHO, TIPO_DIVERGENCIA, MAX_CANDIDATAS_NA_PERGUNTA, buscarSemelhantes, classificarCasamento, competenciaDaResposta, composicaoComprovada, composicaoSoPrincipal, pedidoDeRetomar, confirmacaoDeProposta, interpretarCategoria, respostaSimNao, favorecidosCompativeis, DOCUMENTOS_COMPLEMENTARES, descreverPendencia, descricaoDireta, desfechoPorFinalidade, diferencaPlausivelComoJuros, escolherCategoria, extracaoDaRespostaIA, interpretarResposta, legendaIndicaParcial, parecerRespostaDeDivergencia } from "../dominio/divergencia.js";
 
 const NIVEL_APLICAR_COM_CONFIRMACAO = "APLICAR_COM_CONFIRMACAO";
@@ -187,7 +188,7 @@ export function criarMotor({ cfg, porta, extrator, armazenamento: a, relogio = (
         // (sem unidade) para a resposta poder ser conferida depois, quando a mensagem desta fila já tiver terminado.
         if (midiaLocal) await midiaLocal.guardar();
         await a.mensagens.lembrar(evento.mensagemId, { grupoId: evento.grupoId, pendente: { evento, saida: { ...SAIDA_VAZIA, legivel: true, tipoDocumento: "DESCONHECIDO", intencao: "DESCONHECIDA", confianca: "BAIXA" } } });
-        return concluir(evento, { decisao: DECISAO.PEDIR_INFORMACAO, motivo: u.resultado, resposta: RESPOSTA.unidadeNaoIdentificada(nomes), injecao, extra: { evidenciaUnidade: u.evidencia, semLeitura: true } });
+        return concluir(evento, { decisao: DECISAO.PEDIR_INFORMACAO, motivo: u.resultado, resposta: RESPOSTA.unidadeNaoIdentificada(nomes, contextoDaPergunta(evento, null, u)), injecao, extra: { evidenciaUnidade: u.evidencia, semLeitura: true } });
       }
       const resposta = u.resultado === RESULTADO_UNIDADE.NAO_HABILITADA ? RESPOSTA.unidadeNaoHabilitada(u.unidadeDoDocumento, { documento: Boolean(evento.midia) })
         : u.evidencia === "PAGADOR_FORA_DA_CONVERSA" && u.unidadeDoDocumento ? RESPOSTA.pagadorDeOutraUnidade(u.unidadeDoDocumento)
@@ -268,6 +269,8 @@ export function criarMotor({ cfg, porta, extrator, armazenamento: a, relogio = (
     let unidadeContexto = null; // 27/11: unidade da mensagem do MOVA que a pessoa citou (nunca a padrão do CORE)
     // 28/11 (Operador Financeiro, fase 1): resposta a uma pergunta da CORREÇÃO de conta (escolha, valor novo, confirmação)
     if (esclarecimento && ehPendenciaDeCorrecao(esclarecimento.divergencia)) return correcoes.continuar({ evento, grupo, esclarecimento });
+    // 28/11: resposta à confirmação de CONTA A PAGAR de nota/boleto (política "com confirmação"): a proposta já existe; nada é relido.
+    if (esclarecimento?.divergencia?.tipo === "CONTA_NOVA_CONFIRMACAO") return responderConfirmacaoDeContaNova({ evento, grupo, esclarecimento });
 
     if (!esclarecimento) {
       // 3. Evento repetido (reconexão do Baileys, reenvio do Gateway) — segunda barreira depois da fila.
@@ -347,6 +350,18 @@ export function criarMotor({ cfg, porta, extrator, armazenamento: a, relogio = (
         // proposta DESPESA_PAGA: é desta proposta, na unidade DELA (nunca a padrão nem a última consultada). Se só o Centro Financeiro
         // pode aprovar, diz isso; nada é executado por canal não autorizado.
         if (origemCitada?.eventoId && (pedidoDeRetomar(evento.texto) || confirmacaoDeProposta(evento.texto))) {
+          // 28/11: CONTA A PAGAR de nota/boleto em revisão (ex.: criada antes da política "com confirmação"): a confirmação citando a resposta
+          // do MOVA registra pela política VIGENTE, se quem confirma é FINANCEIRO da unidade. Uma só proposta do evento; senão segue o fluxo.
+          if (confirmacaoDeProposta(evento.texto)) {
+            const contas = (await a.propostas.porEvento(origemCitada.eventoId)).filter((p) => p.tipo === "NOVA_OBRIGACAO" && p.estado === "AGUARDANDO_REVISAO" && p.evidencia);
+            if (contas.length === 1) {
+              const pc = contas[0];
+              const ev = await a.eventos.obter(origemCitada.eventoId);
+              const origem = { participanteId: ev?.participanteId ?? ev?.participante_jid ?? pc.participanteId ?? null, telefoneE164: ev?.telefoneE164 ?? ev?.telefone_e164 ?? null, grupoId: ev?.grupoId ?? ev?.grupo_jid ?? evento.grupoId };
+              if (!podeConfirmar(origem, { divergencia: { tipo: "CONTA_NOVA_CONFIRMACAO", unidadeId: pc.unidadeId }, saida: null })) return recusarOutro();
+              return registrarContaNovaConfirmada({ evento, grupo, proposta: pc, confirmante: { participanteId: evento.participanteId, telefoneE164: evento.telefoneE164 ?? null }, eventoOrigemId: origemCitada.eventoId });
+            }
+          }
           const propostas = (await a.propostas.porEvento(origemCitada.eventoId)).filter((p) => p.tipo === "DESPESA_PAGA" && p.estado === "AGUARDANDO_REVISAO");
           if (propostas.length) {
             const r = await responderConfirmacaoDeProposta(evento, propostas, { grupo, participante, daPessoa, podeConfirmar, recusarOutro });
@@ -596,7 +611,16 @@ export function criarMotor({ cfg, porta, extrator, armazenamento: a, relogio = (
       if (evento.midia && PAGAMENTOS.includes(saida.tipoDocumento) && saida.intencao !== "TRANSFERENCIA_INTERNA") {
         return tratarEntreEmpresas({ evento, saida, injecao, esclarecimento, grupo, participante, interpretacao, devedora: u.unidade, credora: u.pagadora });
       }
-      u = { resultado: RESULTADO_UNIDADE.CONFLITANTE, unidade: null, evidencia: u.evidencia };
+      // 28/11 (caso real: nota da distribuidora em nome da MP ALIMENTOS, "lançar no açaí"): NOTA/BOLETO em nome da empresa de uma
+      // loja da conversa, com o texto citando OUTRA loja da conversa. Antes virava conflito e a pergunta genérica "Açaí ou Subway?"
+      // se repetia a cada resposta (a nota continuava apontando a outra empresa) — beco sem saída. Agora o MOVA EXPLICA o conflito e
+      // aceita a confirmação explícita de quem é FINANCEIRO nas DUAS unidades. Nada é presumido: sem confirmação, nada é gravado.
+      if (evento.midia && CONTAS.includes(saida.tipoDocumento)) {
+        const r = await confirmarUnidadeDoTomador({ evento, saida, injecao, esclarecimento, grupo, participante, citada: u.unidade, tomadora: u.pagadora });
+        if (r.concluido) return r.concluido;
+        u = r.u;
+        esclarecimento = r.esclarecimento;
+      } else u = { resultado: RESULTADO_UNIDADE.CONFLITANTE, unidade: null, evidencia: u.evidencia };
     }
     // 27/11 (caso real do empréstimo BNB): a resposta "Subway Saci" foi aceita, o MOVA perguntou o mês e, na resposta do mês, a unidade
     // era recalculada SÓ do texto original ("Empréstimo BNB…", pago pela MP, empresa de várias lojas) ⇒ "indicações de unidades
@@ -613,7 +637,7 @@ export function criarMotor({ cfg, porta, extrator, armazenamento: a, relogio = (
       // beco sem saída; a resposta caía na conversa comum/CORE). A nova pendência é a operação original, do zero (nada é presumido).
       if (u.resultado === RESULTADO_UNIDADE.NAO_IDENTIFICADA || u.resultado === RESULTADO_UNIDADE.CONFLITANTE) {
         await a.mensagens.lembrar(evento.mensagemId, { grupoId: evento.grupoId, pendente: { evento, saida: esclarecimento?.saida ?? saida, ...(esclarecimento?.observacoes?.length ? { observacoes: esclarecimento.observacoes } : {}) } });
-        return concluir(evento, { decisao: DECISAO.PEDIR_INFORMACAO, motivo: u.resultado, resposta: RESPOSTA.unidadeNaoIdentificada(nomes), injecao, extra: { evidenciaUnidade: u.evidencia } });
+        return concluir(evento, { decisao: DECISAO.PEDIR_INFORMACAO, motivo: u.resultado, resposta: RESPOSTA.unidadeNaoIdentificada(nomes, contextoDaPergunta(esclarecimento?.evento ?? evento, esclarecimento?.saida ?? saida, u)), injecao, extra: { evidenciaUnidade: u.evidencia } });
       }
       const resposta = u.resultado === RESULTADO_UNIDADE.NAO_HABILITADA ? RESPOSTA.unidadeNaoHabilitada(u.unidadeDoDocumento, { documento: Boolean(evento.midia) })
         : u.evidencia === "PAGADOR_FORA_DA_CONVERSA" && u.unidadeDoDocumento ? RESPOSTA.pagadorDeOutraUnidade(u.unidadeDoDocumento)
@@ -1080,11 +1104,59 @@ O identificador da transação está cortado na imagem: envie o comprovante comp
     return concluir(evento, { decisao: DECISAO.PROPOSTA, motivo: "EMPRESTIMO_NAO_EXECUTADO", escopo, propostaId: p.id, resposta: RESPOSTA.emprestimoNaoExecutado(p, [...new Set([...(r.motivosDocumentais ?? []), ...(r.motivos ?? []), ...(r.motivo ? [r.motivo] : [])])]), injecao });
   }
 
+  /**
+   * 28/11 — resposta à pergunta "Confirma o registro?" da conta a pagar de nota/boleto (política CONTA_A_PAGAR "com confirmação").
+   * "sim" ⇒ registra (unidade da PROPOSTA; quem confirma tem de ser FINANCEIRO nela); "não" ⇒ a proposta fica para o Centro Financeiro;
+   * outra coisa ⇒ repete a pergunta (pendência preservada).
+   */
+  async function responderConfirmacaoDeContaNova({ evento, grupo, esclarecimento }) {
+    const div = esclarecimento.divergencia;
+    const unidade = cfg.unidades.find((x) => x.unidadeId === div.unidadeId) ?? null;
+    if (!unidade) return concluir(evento, { decisao: DECISAO.ORIENTACAO, motivo: "CONTA_NOVA_UNIDADE_FORA_DO_MOVA", resposta: RESPOSTA.propostaNaoRetomavel() });
+    const escopo = escopoDe(unidade);
+    const p = await a.propostas.obter(escopo, div.propostaId);
+    if (!p || p.estado !== "AGUARDANDO_REVISAO" || p.tipo !== "NOVA_OBRIGACAO") return concluir(evento, { decisao: DECISAO.ORIENTACAO, motivo: "CONTA_NOVA_PROPOSTA_JA_DECIDIDA", escopo, resposta: RESPOSTA.propostaNaoRetomavel() });
+    const sim = respostaSimNao(esclarecimento.texto) ?? (confirmacaoDeProposta(esclarecimento.texto) ? true : null);
+    if (sim === false) return concluir(evento, { decisao: DECISAO.ORIENTACAO, motivo: "CONTA_NOVA_NAO_CONFIRMADA", escopo, propostaId: p.id, resposta: RESPOSTA.contaNovaNaoConfirmada(p), extra: { confirmadoPor: esclarecimento.participanteId ?? null } });
+    if (sim === null) {
+      await a.mensagens.lembrar(evento.mensagemId, { grupoId: evento.grupoId, pendente: { evento, saida: esclarecimento.saida ?? null, divergencia: div } });
+      return concluir(evento, { decisao: DECISAO.PEDIR_INFORMACAO, motivo: "CONTA_NOVA_RESPOSTA_NAO_ENTENDIDA", escopo, propostaId: p.id, resposta: `Não entendi. ${RESPOSTA.confirmarContaNova(p, unidade.nome)}` });
+    }
+    return registrarContaNovaConfirmada({ evento, grupo, proposta: p, confirmante: { participanteId: esclarecimento.participanteId ?? evento.participanteId, telefoneE164: esclarecimento.telefoneE164 ?? null }, pendente: { esclarecimento, div } });
+  }
+
+  /** 28/11 — registra a conta a pagar de uma proposta NOVA_OBRIGACAO com a confirmação de quem é FINANCEIRO na unidade dela (auditado). */
+  async function registrarContaNovaConfirmada({ evento, grupo, proposta: p, confirmante, pendente = null, eventoOrigemId = null }) {
+    const unidade = cfg.unidades.find((x) => x.unidadeId === p.unidadeId) ?? null;
+    if (!unidade) return concluir(evento, { decisao: DECISAO.ORIENTACAO, motivo: "CONTA_NOVA_UNIDADE_FORA_DO_MOVA", resposta: RESPOSTA.propostaNaoRetomavel() });
+    const escopo = escopoDe(unidade);
+    const quem = identificarParticipante(grupo, confirmante);
+    if (quem.conflito) {
+      await a.auditoria.registrar({ acao: "IDENTIDADE_CONFLITANTE", atorTipo: "PARTICIPANTE", atorRef: confirmante.participanteId, alvo: p.id, dados: { fluxo: "CONTA_NOVA_CONFIRMACAO" } });
+      return concluir(evento, { decisao: DECISAO.BLOQUEADO, motivo: "IDENTIDADE_CONFLITANTE", escopo, propostaId: p.id, resposta: RESPOSTA.complementoSemPermissao() });
+    }
+    if (!quem.participante || quem.participante.aberto || perfilNa(quem.participante, unidade.unidadeId) !== "FINANCEIRO") {
+      // a pergunta continua aberta para quem pode (a pendência é devolvida)
+      if (pendente) await a.mensagens.lembrar(evento.mensagemId, { grupoId: evento.grupoId, pendente: { evento, saida: pendente.esclarecimento.saida ?? null, divergencia: pendente.div } });
+      return concluir(evento, { decisao: DECISAO.BLOQUEADO, motivo: "CONTA_NOVA_CONFIRMACAO_SEM_PERFIL_FINANCEIRO", escopo, propostaId: p.id, resposta: RESPOSTA.complementoSemPermissao() });
+    }
+    if (eventoOrigemId) await a.historico.registrar({ eventoId: evento.eventoId, decisao: "RELACIONADA", motivo: "CONTA_NOVA_CONFIRMADA_POR_CITACAO", participanteId: evento.participanteId, organizacaoId: escopo.organizacaoId, unidadeId: escopo.unidadeId, retomou: eventoOrigemId });
+    if (!execucao?.criarContas || typeof execucao.aposContaNova !== "function") return concluir(evento, { decisao: DECISAO.PROPOSTA, motivo: "CONTA_NOVA_NAO_EXECUTADA", escopo, propostaId: p.id, resposta: RESPOSTA.semExecucaoAutomatica(["CRIACAO_DE_CONTAS_DESLIGADA"]) });
+    const r = await execucao.aposContaNova(p, escopo, { confirmadoPor: confirmante.participanteId });
+    await a.auditoria.registrar({ acao: "CONTA_NOVA_CONFIRMADA", atorTipo: "PARTICIPANTE", atorRef: confirmante.participanteId, alvo: p.id, dados: { situacao: r.situacao, nivel: r.nivel ?? null, motivos: r.motivos ?? [] } });
+    if (r.situacao === "CONTA_REGISTRADA") return concluir(evento, { decisao: DECISAO.EXECUTADO, motivo: "CONTA_NOVA_CONFIRMADA_REGISTRADA", escopo, propostaId: p.id, resposta: RESPOSTA.contaRegistrada(p, r.resultado), extra: { confirmadoPor: confirmante.participanteId } });
+    const motivos = [...new Set([...(r.motivos ?? []), ...(r.motivo ? [r.motivo] : [])])];
+    return concluir(evento, { decisao: DECISAO.PROPOSTA, motivo: "CONTA_NOVA_NAO_EXECUTADA", escopo, propostaId: p.id, resposta: RESPOSTA.semExecucaoAutomatica(motivos), extra: { motivosExecucao: motivos } });
+  }
+
   async function tratarPagamento(ctx0) {
     // 25/11: identificador de transação RECORTADO na imagem (E2E incompleto) não serve de chave de duplicidade: é descartado e a
     // conferência segue pelas demais evidências (arquivo, conta, pergunta objetiva) — nunca afirma "mesma transação" por ele.
-    const recortado = Boolean(ctx0.saida?.idTransacao) && !idTransacaoConfiavel(ctx0.saida.idTransacao);
-    const ctx = recortado ? { ...ctx0, idRecortado: true, saida: { ...ctx0.saida, idTransacao: null } } : ctx0;
+    // 28/11: o E2E completo impresso no comprovante (identificador do documento) recupera o campo da transação lido incompleto.
+    const recuperado = ctx0.saida?.idTransacao || ctx0.saida?.identificadorDocumento ? idTransacaoDaLeitura(ctx0.saida) : null;
+    const recortado = Boolean(ctx0.saida?.idTransacao) && !recuperado;
+    const ctx = recortado ? { ...ctx0, idRecortado: true, saida: { ...ctx0.saida, idTransacao: null } }
+      : recuperado && recuperado !== ctx0.saida?.idTransacao ? { ...ctx0, saida: { ...ctx0.saida, idTransacao: recuperado } } : ctx0;
     const { evento, escopo, saida, injecao, esclarecimento } = ctx;
     if (esclarecimento?.divergencia?.tipo === "EMPRESTIMO_PAGO_CONFIRMACAO") return confirmarEmprestimoPago(ctx);
     // 25/11 — resposta NATURAL a uma pergunta do MOVA: as regras curtas (determinísticas, custo zero) vêm primeiro; só se NÃO entenderem a
@@ -1349,7 +1421,10 @@ O identificador da transação está cortado na imagem: envie o comprovante comp
         }
         : execucao?.criarDespesas && evento.midia && !patrimonialDoPagamento ? async (p) => {
         const r = await execucao.aposDespesaNova(p, escopo);
-        return r.situacao === "PAGO_POR_COMPROVANTE" ? { ...r, texto: RESPOSTA.despesaPagaPorComprovante(p, r.resultado, resumo) } : r;
+        if (r.situacao === "PAGO_POR_COMPROVANTE") return { ...r, texto: RESPOSTA.despesaPagaPorComprovante(p, r.resultado, resumo) };
+        // 28/11: pago por empresa que não é de nenhuma loja cadastrada ⇒ nunca lançado direto; diz por quê.
+        if ((r.motivos ?? []).includes("PAGADOR_NAO_CADASTRADO")) return { ...r, texto: `${RESPOSTA.propostaDespesaPaga(p, resumo)}\n${RESPOSTA.pagadorNaoCadastrado(p.leitura?.pagador ?? null, cfg.unidades.find((x) => x.unidadeId === escopo.unidadeId)?.nome ?? "unidade")}` };
+        return r;
       } : null,
     });
   }
@@ -1501,6 +1576,46 @@ O identificador da transação está cortado na imagem: envie o comprovante comp
   }
 
   /**
+   * 28/11 — NOTA/BOLETO em nome da empresa da `tomadora` (loja da conversa) com o texto citando a `citada` (outra loja da conversa).
+   * Primeira vez: EXPLICA o conflito e pergunta se a conta é da citada (pendência com as DUAS unidades exigidas). Na resposta:
+   *   "sim" ou o nome da citada ⇒ citada; o nome da tomadora ⇒ tomadora; "não" ⇒ pergunta qual das duas (nunca beco sem saída);
+   *   outra coisa ⇒ repete a pergunta explicada. Só vale a confirmação de quem é FINANCEIRO nas DUAS unidades (a mesma pessoa que
+   *   enviou também precisa ter). Confirmada, a operação segue normalmente na unidade escolhida (resumo, competência, política…),
+   *   com quem confirmou registrado (esclarecidoPor) e auditado. Nada é gravado antes disso.
+   * @returns {{concluido?:object, u?:object, esclarecimento?:object}}
+   */
+  async function confirmarUnidadeDoTomador({ evento, saida, injecao, esclarecimento, grupo, participante, citada, tomadora }) {
+    const ctx = { evento, escopo: escopoDe(citada), saida, injecao, unidade: citada, grupo, participante, esclarecimento };
+    const divergencia = { tipo: "UNIDADE_DO_TOMADOR", unidadesExigidas: [citada.unidadeId, tomadora.unidadeId], citada: citada.unidadeId, tomadora: tomadora.unidadeId };
+    const tomador = String(saida.pagador || saida.documentoPagador || "outra empresa").slice(0, 80);
+    const pergunta = RESPOSTA.tomadorDeOutraUnidade({ tomador, unidadeDoTomador: tomadora.nome, citada: citada.nome, tipoDocumento: saida.tipoDocumento });
+    const div = esclarecimento?.divergencia ?? null;
+    if (div?.tipo !== "UNIDADE_DO_TOMADOR" || div.citada !== citada.unidadeId || div.tomadora !== tomadora.unidadeId) {
+      return { concluido: await perguntar(ctx, divergencia, pergunta, "UNIDADE_DO_TOMADOR_AGUARDANDO_CONFIRMACAO") };
+    }
+    const texto = esclarecimento.texto ?? "";
+    const sim = respostaSimNao(texto);
+    const nomeadas = unidadesCitadas(texto, [citada, tomadora]);
+    const escolhida = nomeadas.length === 1 ? nomeadas[0] : sim === true && nomeadas.length === 0 ? citada : null;
+    if (!escolhida) {
+      if (sim === false) return { concluido: await perguntar(ctx, divergencia, RESPOSTA.tomadorQualUnidade(citada.nome, tomadora.nome), "UNIDADE_DO_TOMADOR_NEGADA") };
+      return { concluido: await perguntar(ctx, divergencia, `Não entendi. ${pergunta}`, "UNIDADE_DO_TOMADOR_RESPOSTA_NAO_ENTENDIDA") };
+    }
+    // quem respondeu (outra pessoa da lista já passou pela conferência da pendência; a MESMA pessoa também precisa das duas)
+    const respondeu = esclarecimento.participanteId ?? evento.participanteId;
+    const quem = respondeu === evento.participanteId ? participante
+      : participanteAutorizado(grupo, { participanteId: respondeu, telefoneE164: esclarecimento.telefoneE164 ?? null });
+    const financeiroNasDuas = Boolean(quem) && !quem.aberto && [citada, tomadora].every((x) => (quem.unidades ?? grupo?.unidades ?? []).includes(x.unidadeId) && perfilNa(quem, x.unidadeId) === "FINANCEIRO");
+    if (!financeiroNasDuas) {
+      return { concluido: await perguntar(ctx, divergencia, RESPOSTA.tomadorSemPermissao(citada.nome, tomadora.nome), "UNIDADE_DO_TOMADOR_SEM_PERMISSAO_NAS_DUAS") };
+    }
+    await a.auditoria.registrar({ acao: "UNIDADE_DO_TOMADOR_CONFIRMADA", atorTipo: "PARTICIPANTE", atorRef: respondeu, alvo: evento.eventoId,
+      dados: { unidadeId: escolhida.unidadeId, citada: citada.unidadeId, tomadora: tomadora.unidadeId, tipoDocumento: saida.tipoDocumento } });
+    const evidencia = escolhida === citada ? "TEXTO_CONFIRMADO_CONTRA_TOMADOR" : "TOMADOR_CONFIRMADO_CONTRA_TEXTO";
+    return { u: { resultado: RESULTADO_UNIDADE.IDENTIFICADA, unidade: escolhida, evidencia }, esclarecimento: { ...esclarecimento, divergencia: null } };
+  }
+
+  /**
    * 26/11 — OPERAÇÃO ENTRE EMPRESAS: o comprovante saiu da conta da `credora` (pagadora) e a mensagem cita a `devedora`.
    * Pergunta UMA vez; com o "sim" de quem é FINANCEIRO nas DUAS unidades, cria a proposta INTERCOMPANY na devedora (a conta do
    * fornecedor é a existente quando há UMA compatível; senão uma nova). Nada é lançado aqui: a execução é atômica no Financeiro
@@ -1607,11 +1722,36 @@ O identificador da transação está cortado na imagem: envie o comprovante comp
       comando: { operacao: "registrarObrigacao", entrada: comando.valor },
     }, comAvisoDeCompetencia(RESPOSTA.propostaObrigacao, competencia), {
       // 24/11: com a chave MOVA_OPERACAO_CRIAR_CONTAS e a política CONTA_A_PAGAR automática, registra a conta (em aberto) e anexa o documento.
+      // 28/11: política "com confirmação" ⇒ o MOVA mostra o resumo e pergunta; o "sim" de um FINANCEIRO da unidade registra.
       posCriacao: execucao?.criarContas && evento.midia ? async (p) => {
         const r = await execucao.aposContaNova(p, escopo);
+        if (r.situacao === "AGUARDANDO_CONFIRMACAO") {
+          // a resposta (com valores) pode ir para o privado: a pendência fica na conversa em que a pergunta saiu (como em `perguntar`)
+          const rota = await roteamento(ctx.grupo ?? null, ctx.participante ?? null, evento, "DOCUMENTO_COM_VALOR", [escopo.unidadeId]);
+          const destino = rota && !rota.noGrupo && rota.destino ? rota.destino : evento.grupoId;
+          await a.mensagens.lembrar(evento.mensagemId, { grupoId: destino, pendente: { evento, saida, divergencia: { tipo: "CONTA_NOVA_CONFIRMACAO", propostaId: p.id, unidadeId: escopo.unidadeId } } });
+          return { ...r, texto: RESPOSTA.confirmarContaNova(p, ctx.unidade?.nome ?? "unidade") };
+        }
         return r.situacao === "CONTA_REGISTRADA" ? { ...r, texto: RESPOSTA.contaRegistrada(p, r.resultado) } : r;
       } : null,
     });
+  }
+
+  /**
+   * 28/11 (caso real: dois comprovantes seguidos, a pergunta "pertence à A ou B?" foi respondida pensando no outro): a pergunta de
+   * unidade diz DE QUAL documento se trata — valor, favorecido, pagador (e se ele não é de nenhuma loja do cadastro), o texto da
+   * mensagem e quando o texto cita uma loja que não é desta conversa.
+   */
+  function contextoDaPergunta(evento, saida, u) {
+    const pagador = saida?.pagador ?? null;
+    const pagadorDeFora = Boolean((pagador || saida?.documentoPagador) && cfg.unidades.some((x) => (x.pagadores?.nomes?.length ?? 0) + (x.pagadores?.documentos?.length ?? 0) > 0)
+      && unidadePeloPagador({ unidades: cfg.unidades, pagador, documentoPagador: saida?.documentoPagador ?? null }).resultado === RESULTADO_PAGADOR.SEM_EVIDENCIA);
+    return {
+      valorCentavos: Number.isSafeInteger(saida?.valorCentavos) && saida.valorCentavos > 0 ? saida.valorCentavos : null,
+      favorecido: saida?.favorecido ?? null, pagador, pagadorDeFora,
+      texto: evento?.texto ? mascararDadosSensiveis(String(evento.texto)) : null,
+      lojaDesconhecida: u?.evidencia === "LOJA_DESCONHECIDA",
+    };
   }
 
   /** Texto da resposta conforme o que a execução fez com a baixa (nada é dito como lançado sem ter sido). */

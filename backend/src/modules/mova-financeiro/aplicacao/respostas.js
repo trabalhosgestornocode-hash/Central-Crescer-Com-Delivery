@@ -44,7 +44,18 @@ const linhasDaCompra = (p, x = {}) => {
 
 export const RESPOSTA = Object.freeze({
   /** Pergunta padrão definida pelo proprietário (Execução 02). Responder a esta mensagem retoma o documento. */
-  unidadeNaoIdentificada: (nomes) => `Esse lançamento pertence à ${nomes.length > 1 ? `${nomes.slice(0, -1).join(", ")} ou ${nomes.at(-1)}` : nomes[0]}?`,
+  unidadeNaoIdentificada: (nomes, c = {}) => {
+    const lista = nomes.length > 1 ? `${nomes.slice(0, -1).join(", ")} ou ${nomes.at(-1)}` : nomes[0];
+    // 28/11: com o documento lido, a pergunta diz DE QUAL documento se trata (dois comprovantes seguidos não se confundem).
+    const doc = [c.valorCentavos ? reais(c.valorCentavos) : null, c.favorecido ? `para ${String(c.favorecido).slice(0, 60)}` : null,
+      c.pagador ? `pago por ${String(c.pagador).slice(0, 60)}${c.pagadorDeFora ? " (empresa que não é de nenhuma loja cadastrada)" : ""}` : null].filter(Boolean).join(", ");
+    const texto = c.texto ? `"${String(c.texto).replace(/\s+/g, " ").trim().slice(0, 80)}"` : null;
+    if (!doc && !texto) return `Esse lançamento pertence à ${lista}?`;
+    const sobre = doc ? `Sobre o documento de ${doc}${texto ? `, enviado com ${texto}` : ""}` : `Sobre a mensagem ${texto}`;
+    const loja = c.lojaDesconhecida ? " A mensagem cita uma loja que não é desta conversa." : "";
+    return `${sobre}:${loja} esse lançamento pertence à ${lista}? Responda citando esta mensagem. Se não for de nenhuma delas, nada será lançado.`;
+  },
+  pagadorNaoCadastrado: (pagador, unidade) => `Não lancei direto: o comprovante foi pago por ${pagador ? String(pagador).slice(0, 60) : "uma empresa"}, que não é pagadora cadastrada de nenhuma loja desta conversa. Se a despesa é mesmo do ${unidade}, um responsável confirma no Centro Financeiro; se for de outra loja, nada precisa ser feito aqui.`,
   /** Execução 13B: conversa sem pedido financeiro (saudação etc.) — não pergunta unidade nem cria nada. */
   // 16A — piloto de consultas: o MOVA só lê; lançamentos e documentos continuam no Centro Financeiro.
   conversaPiloto: () => "Olá! Sou o MOVA, assistente financeiro. Neste piloto eu respondo consultas: faturamento (total e por canal), despesas e custos da competência, contas a pagar e a receber, vencimentos, fluxo de caixa e pendências de conferência. Os números vêm do Financeiro, com a fonte e a situação de cada um. Nada é registrado por aqui.",
@@ -149,7 +160,7 @@ export const RESPOSTA = Object.freeze({
   propostaDespesaPaga: (p, x = {}) => x.patrimonial ? `Proposta ${curto(p.id)} criada para aprovação no Centro Financeiro: pagamento já feito de ${reais(p.valorCentavos)}${x.comDesconto ? ` (${x.comDesconto.replace(/^ — /, "")})` : ""}, em ${dataBr(p.datas.caixa)}, competência ${p.datas.competencia ?? "a confirmar"}.${x.observacao ? `\nObservações: ${x.observacao}` : ""}\nCategoria patrimonial (principal de empréstimo/financiamento, fora da DRE): ao aprovar, a conta e o pagamento entram juntos, já QUITADOS — nada fica em aberto e nada vira despesa. Nada foi lançado ainda.`
     : `Proposta ${curto(p.id)} criada para revisão: compra nova já paga de ${reais(p.valorCentavos)} (competência ${p.datas.competencia ?? "a confirmar"}, caixa em ${dataBr(p.datas.caixa)}).${p.comando?.entrada ? `\n${linhasDaCompra(p, x)}\n` : " "}${x.observacao ? `Observações: ${x.observacao}\n` : ""}Ao confirmar no Centro Financeiro, a conta e o pagamento entram juntos (uma despesa, uma baixa). Nada foi lançado ainda.`,
   // 24/11: boleto/nota → Contas a Pagar e nota vinculada à conta existente.
-  contaRegistrada: (p, r) => `Conta a pagar registrada: ${reais(p.valorCentavos)}${r?.favorecido ? ` para ${r.favorecido}` : ""}, vencimento ${dataBr(r?.vencimento ?? p.datas?.vencimento)} (competência ${r?.competencia ?? p.datas?.competencia}). Documento anexado; a conta está em aberto no Contas a Pagar e no calendário.${r?.contaCriada === false ? " (Já existia: reaproveitada.)" : ""}`,
+  contaRegistrada: (p, r) => `Conta a pagar registrada: ${reais(p.valorCentavos)}${r?.favorecido ? ` para ${r.favorecido}` : ""}, vencimento ${dataBr(r?.vencimento ?? p.datas?.vencimento)} (competência ${r?.competencia ?? p.datas?.competencia}). ${r?.documento?.guardadoNoFinanceiro === false ? `${r.documento.tipo === "NOTA_FISCAL" ? "Nota" : "Boleto"}${r.documento.identificador ? ` ${r.documento.identificador}` : ""} ${r.documento.tipo === "NOTA_FISCAL" ? "conferida" : "conferido"} (registrei o número e a verificação do arquivo; o arquivo em si não é guardado no Financeiro)` : "Documento anexado"}; a conta está em aberto no Contas a Pagar e no calendário.${r?.contaCriada === false ? " (Já existia: reaproveitada.)" : ""}`,
   notaParaVincular: (p, t) => `Esta nota é da conta a pagar já registrada (${reais(t.valorOriginalCentavos)}, vencimento ${dataBr(t.vencimento)}). Proposta ${curto(p.id)}: anexar a nota a essa conta, sem lançar nada novo.`,
   notaVinculada: (t) => `Nota anexada à conta a pagar já registrada (${reais(t.valorOriginalCentavos)}, vencimento ${dataBr(t.vencimento)}). Nenhuma despesa nova.`,
   notaComVariasContas: (p) => `Esta nota combina com mais de uma conta a pagar. Encaminhei para conferência (proposta ${curto(p.id)}); nada foi lançado.`,
@@ -210,10 +221,17 @@ export const RESPOSTA = Object.freeze({
       : varias ? `\nHá mais de uma conta em aberto com esse valor no ${devedora}: a escolha fica para a revisão no Centro Financeiro.`
         : `\nNão encontrei conta em aberto com esse valor no ${devedora}: será proposta uma conta nova, já paga pela ${credora}.`)
     + "\nResponda sim ou não. Nada foi registrado ainda.",
+  // 28/11: nota/boleto em nome da empresa de uma loja da conversa e mensagem citando outra loja da conversa — explica o conflito.
+  tomadorDeOutraUnidade: ({ tomador, unidadeDoTomador, citada, tipoDocumento }) => `${tipoDocumento === "BOLETO" ? "O boleto está" : "A nota está"} em nome da ${tomador} (${unidadeDoTomador}), mas a mensagem diz ${citada}. Confirma que a conta é da ${citada}? Responda *sim* (ou o nome da unidade certa) citando esta mensagem. Só quem é FINANCEIRO nas duas unidades pode confirmar. Nada foi registrado.`,
+  tomadorQualUnidade: (citada, unidadeDoTomador) => `Entendido. Então a conta é da ${unidadeDoTomador} ou de outra unidade? Responda com o nome da unidade (${citada} ou ${unidadeDoTomador}) citando esta mensagem. Nada foi registrado.`,
+  tomadorSemPermissao: (citada, unidadeDoTomador) => `Para confirmar a unidade desta conta é preciso ser FINANCEIRO nas duas unidades (${citada} e ${unidadeDoTomador}). A pergunta continua aberta para quem tem essa permissão. Nada foi registrado.`,
   entreEmpresasRecusada: () => "Entendido: não registrei nada como operação entre empresas.",
   entreEmpresasSemPermissao: (devedora, credora) => `Para registrar um pagamento entre empresas é preciso permissão financeira nas duas: ${devedora} e ${credora}. Nada foi registrado.`,
   entreEmpresasRegistrada: ({ devedora, credora, valorCentavos }) => `Registrado: a conta do ${devedora} (${reais(valorCentavos)}) ficou paga pela ${credora}, e o ${devedora} passa a dever esse valor à ${credora} (Contas entre Empresas). Nenhuma saída nova foi lançada; o reembolso é registrado quando acontecer.`,
   entreEmpresasProposta: (p, { devedora, credora }) => `Proposta ${curto(p.id)} criada para aprovação no Centro Financeiro: despesa de ${reais(p.valorCentavos)} no ${devedora}, paga pela ${credora}, e o mesmo valor como dívida do ${devedora} com a ${credora}. Nada foi lançado ainda (a aplicação exige permissão nas duas empresas).`,
+  // 28/11: conta a pagar de nota/boleto com política "com confirmação": resumo + pergunta (o "sim" de um FINANCEIRO da unidade registra).
+  confirmarContaNova: (p, unidade) => `Conta a pagar pronta para registrar no ${unidade}: ${reais(p.valorCentavos)}${p.leitura?.favorecido ? ` para ${p.leitura.favorecido}` : ""}, vencimento ${dataBr(p.datas?.vencimento)}, competência ${p.datas?.competencia}${p.comando?.entrada?.categoria ? `, categoria ${p.comando.entrada.categoria}` : ""}${p.leitura?.identificadorDocumento ? ` (documento ${p.leitura.identificadorDocumento})` : ""}. Confirma o registro? Responda *sim* citando esta mensagem (só quem é FINANCEIRO da unidade). Nada foi lançado ainda.`,
+  contaNovaNaoConfirmada: (p) => `Entendido: a conta de ${reais(p.valorCentavos)} não foi registrada. A proposta ${curto(p.id)} continua para revisão no Centro Financeiro.`,
   propostaObrigacao: (p) => `Proposta ${curto(p.id)} criada para revisão: conta a pagar de ${reais(p.valorCentavos)} com vencimento ${dataBr(p.datas.vencimento)} (competência ${p.datas.competencia}). Nada foi lançado ainda.`,
   financeiroIndisponivel: () => "O Financeiro não respondeu agora. Tente novamente mais tarde; nada foi registrado.",
   bancoIndisponivel: () => "Estou com instabilidade para registrar agora. Reenvie a mensagem em alguns minutos; nada foi registrado.",

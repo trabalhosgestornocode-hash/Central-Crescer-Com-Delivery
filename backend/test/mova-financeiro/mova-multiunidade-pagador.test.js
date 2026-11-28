@@ -242,9 +242,168 @@ t("EC-3 'não' encerra sem registrar nada; boleto (não é pagamento) com o mesm
   await s.enviar(s.privado({ texto: "não", respostaA: doc.mensagemId }));
   assert.equal((await s.ultima()).motivo, "ENTRE_EMPRESAS_RECUSADA");
   assert.deepEqual([(await s.propostas(ORG, ALFA)).length, (await s.propostas(ORG_X, XIS)).length, s.escritas().length], [0, 0, 0]);
+  // 28/11: boleto (não é pagamento) com o mesmo conflito não vira entre empresas: o MOVA EXPLICA o conflito (NT-1..4 abaixo)
   const b = await multi({ responder: () => BOLETO({ pagador: "MP" }) });
   await b.enviar(b.privado({ texto: "MOVA boleto da alfa", doc: pdf("ic-3b") }));
-  assert.equal((await b.ultima()).motivo, "UNIDADE_CONFLITANTE");
+  assert.equal((await b.ultima()).motivo, "UNIDADE_DO_TOMADOR_AGUARDANDO_CONFIRMACAO");
+});
+
+// ------------------------------------------------------------------ 28/11: NOTA/BOLETO em nome da empresa da OUTRA loja da conversa
+// Caso real: nota da distribuidora em nome da MP (empresa da Xis/Subway), "lançar na alfa" (Açaí). Antes: "Alfa ou Xis?" repetida a
+// cada resposta, sem saída. Agora: o conflito é explicado e a confirmação de quem é FINANCEIRO nas duas lojas decide.
+const NOTA_MP = (x = {}) => BOLETO({ pagador: "MP", valorCentavos: 765920, vencimento: "2026-10-28", favorecido: "Distribuidora Sintética", ...x });
+const PERGUNTA_TOMADOR = /^O boleto está em nome da MP \(Loja Xis\), mas a mensagem diz Loja Alfa\. Confirma que a conta é da Loja Alfa\?.*Só quem é FINANCEIRO nas duas unidades pode confirmar\. Nada foi registrado\.$/s;
+
+t("NT-1 caso real: explica o conflito (sem repetir a pergunta genérica); a resposta 'alfa' confirma e a conta nasce SÓ na Alfa, com quem confirmou", async () => {
+  const s = await multi({ responder: () => NOTA_MP() });
+  const doc = s.privado({ texto: "Lançar essa despesa na alfa. Distribuidora sintética", doc: pdf("nt-1") });
+  await s.enviar(doc);
+  assert.deepEqual([(await s.ultima()).decisao, (await s.ultima()).motivo], ["PEDIR_INFORMACAO", "UNIDADE_DO_TOMADOR_AGUARDANDO_CONFIRMACAO"]);
+  assert.match(await s.resposta(), PERGUNTA_TOMADOR);
+  assert.deepEqual([s.escritas().length, (await s.propostas(ORG, ALFA)).length, (await s.propostas(ORG_X, XIS)).length], [0, 0, 0], "nada antes da confirmação");
+  await s.enviar(s.privado({ texto: "alfa", respostaA: doc.mensagemId }));
+  const h = await s.ultima();
+  assert.deepEqual([h.decisao, h.motivo, h.unidadeId], ["EXECUTADO", "NOVA_OBRIGACAO", ALFA]);
+  assert.match(await s.resposta(), /^Conta a pagar registrada: R\$ 7\.659,20 para Distribuidora Sintética/);
+  const [conta] = await s.contas(ORG, ALFA);
+  assert.deepEqual([(await s.contas(ORG, ALFA)).length, conta.saldoCentavos, (await s.contas(ORG_X, XIS)).length, (await s.propostas(ORG_X, XIS)).length], [1, 765920, 0, 0], "só na Alfa, em aberto");
+  const [p] = await s.propostas(ORG, ALFA);
+  assert.deepEqual([p.esclarecidoPor, p.leitura.evidenciaUnidade], [FIN, "TEXTO_CONFIRMADO_CONTRA_TOMADOR"]);
+  assert.ok((await s.mova.armazenamento.auditoria.listar()).some((a) => a.acao === "UNIDADE_DO_TOMADOR_CONFIRMADA" && a.atorRef === FIN && a.dados?.unidadeId === ALFA));
+});
+
+t("NT-2 respostas: 'talvez' repete a pergunta EXPLICADA; 'não' pergunta qual das duas; 'xis' (sem citar) leva a conta para a Xis — nunca a pergunta genérica em laço", async () => {
+  const s = await multi({ responder: () => NOTA_MP() });
+  const doc = s.privado({ texto: "Lançar essa despesa na alfa", doc: pdf("nt-2") });
+  await s.enviar(doc);
+  await s.enviar(s.privado({ texto: "talvez", respostaA: doc.mensagemId }));
+  assert.equal((await s.ultima()).motivo, "UNIDADE_DO_TOMADOR_RESPOSTA_NAO_ENTENDIDA");
+  assert.match(await s.resposta(), /^Não entendi\. O boleto está em nome da MP \(Loja Xis\), mas a mensagem diz Loja Alfa\./);
+  await s.enviar(s.privado({ texto: "não", respostaA: doc.mensagemId }));
+  assert.equal((await s.ultima()).motivo, "UNIDADE_DO_TOMADOR_NEGADA");
+  assert.match(await s.resposta(), /^Entendido\. Então a conta é da Loja Xis ou de outra unidade\? Responda com o nome da unidade \(Loja Alfa ou Loja Xis\)/);
+  assert.deepEqual([s.escritas().length, (await s.propostas(ORG, ALFA)).length, (await s.propostas(ORG_X, XIS)).length], [0, 0, 0]);
+  await s.enviar(s.privado({ texto: "xis" })); // resposta curta, sem citação (memória curta da mesma pessoa)
+  const h = await s.ultima();
+  assert.deepEqual([h.decisao, h.unidadeId], ["EXECUTADO", XIS]);
+  assert.deepEqual([(await s.contas(ORG_X, XIS)).length, (await s.contas(ORG, ALFA)).length, (await s.propostas(ORG, ALFA)).length], [1, 0, 0]);
+  assert.equal((await s.propostas(ORG_X, XIS))[0].leitura.evidenciaUnidade, "TOMADOR_CONFIRMADO_CONTRA_TEXTO");
+});
+
+t("NT-3 quem não é FINANCEIRO nas duas lojas não confirma: a pergunta continua aberta e nada é gravado", async () => {
+  const s = await multi({ responder: () => NOTA_MP(), config: CONFIG({ participantesXis: [{ ids: [FIN], perfil: "CONSULTA", nome: "Financeiro" }] }) });
+  const doc = s.privado({ texto: "Lançar essa despesa na alfa", doc: pdf("nt-3") });
+  await s.enviar(doc);
+  assert.equal((await s.ultima()).motivo, "UNIDADE_DO_TOMADOR_AGUARDANDO_CONFIRMACAO");
+  await s.enviar(s.privado({ texto: "sim", respostaA: doc.mensagemId }));
+  assert.equal((await s.ultima()).motivo, "UNIDADE_DO_TOMADOR_SEM_PERMISSAO_NAS_DUAS");
+  assert.match(await s.resposta(), /é preciso ser FINANCEIRO nas duas unidades \(Loja Alfa e Loja Xis\)\. A pergunta continua aberta/);
+  assert.deepEqual([s.escritas().length, (await s.propostas(ORG, ALFA)).length, (await s.propostas(ORG_X, XIS)).length], [0, 0, 0]);
+});
+
+// ------------------------------------------------------------------ 28/11: CONTA A PAGAR de nota/boleto confirmada pelo WhatsApp
+// Política CONTA_A_PAGAR "com confirmação" (decisão do proprietário: limite R$ 20.000, Açaí e Subway): o MOVA mostra o resumo e pergunta;
+// o "sim" de um FINANCEIRO da unidade registra. Sem confirmação, nada é lançado; acima do limite, só proposta para o Centro.
+const POL_CONFIRMA = (org, u, limiteCentavos = 2_000_000) => POL("CONTA_A_PAGAR", org, u, { nivel: "APLICAR_COM_CONFIRMACAO", limiteCentavos });
+async function comConfirmacao({ responder, config, limiteCentavos } = {}) {
+  const s = await multi({ responder, config, politicas: false });
+  for (const [org, u] of [[ORG, ALFA], [ORG_X, XIS]]) await s.mova.armazenamento.politicas.criar(POL_CONFIRMA(org, u, limiteCentavos), { criadaPor: HUMANO });
+  return s;
+}
+const entregar = (s, providerMessageId, destino = FIN) => s.banco.pool.query("update mova.resposta set estado = 'ENVIADA', provider_message_id = $1 where seq = (select max(seq) from mova.resposta where grupo_jid = $2)", [providerMessageId, destino]);
+const PERGUNTA_CONTA = /^Conta a pagar pronta para registrar no Loja Alfa: R\$ 450,00 para Distribuidora Sintética, vencimento 28\/10\/2026, competência 2026-10, categoria INSUMOS \(documento BOL-\d+\)\. Confirma o registro\? Responda \*sim\* citando esta mensagem/;
+
+t("CN-1 boleto com política 'com confirmação': resumo e pergunta; nada lançado antes; o 'sim' citando registra a conta (em aberto) com quem confirmou", async () => {
+  const s = await comConfirmacao({ responder: () => BOLETO({ pagador: "ALFA PRODUTOS" }) });
+  const doc = s.privado({ texto: "MOVA boleto da distribuidora", doc: pdf("cn-1") });
+  await s.enviar(doc);
+  assert.match(await s.resposta(), PERGUNTA_CONTA);
+  assert.deepEqual([s.escritas().length, (await s.contas(ORG, ALFA)).length], [0, 0], "nada lançado antes do sim");
+  const [p0] = await s.propostas(ORG, ALFA);
+  assert.deepEqual([p0.estado, p0.autonomia?.nivel], ["AGUARDANDO_REVISAO", "APLICAR_COM_CONFIRMACAO"]);
+  await entregar(s, "3EB0CONFIRMACONTA0001");
+  await s.enviar(s.privado({ texto: "sim", respostaA: "3EB0CONFIRMACONTA0001" }));
+  const h = await s.ultima();
+  assert.deepEqual([h.decisao, h.motivo], ["EXECUTADO", "CONTA_NOVA_CONFIRMADA_REGISTRADA"]);
+  assert.match(await s.resposta(), /^Conta a pagar registrada: R\$ 450,00 para Distribuidora Sintética, vencimento 28\/10\/2026/);
+  const contas = await s.contas(ORG, ALFA);
+  assert.deepEqual([contas.length, contas[0].saldoCentavos, (await s.liquidacoes(ORG, ALFA)).length], [1, 45000, 0], "em aberto, sem baixa");
+  assert.equal((await s.propostas(ORG, ALFA))[0].estado, "APLICADA");
+  assert.ok((await s.mova.armazenamento.auditoria.listar()).some((a) => a.acao === "CONTA_NOVA_CONFIRMADA" && a.atorRef === FIN && a.dados?.situacao === "CONTA_REGISTRADA"));
+  // segunda confirmação não duplica
+  await s.enviar(s.privado({ texto: "sim", respostaA: "3EB0CONFIRMACONTA0001" }));
+  assert.equal((await s.contas(ORG, ALFA)).length, 1);
+});
+
+t("CN-2 'talvez' repete a pergunta; 'não' deixa a proposta para o Centro Financeiro, nada lançado", async () => {
+  const s = await comConfirmacao({ responder: () => BOLETO({ pagador: "ALFA PRODUTOS" }) });
+  const doc = s.privado({ texto: "MOVA boleto da distribuidora", doc: pdf("cn-2") });
+  await s.enviar(doc);
+  await s.enviar(s.privado({ texto: "talvez", respostaA: doc.mensagemId }));
+  assert.equal((await s.ultima()).motivo, "CONTA_NOVA_RESPOSTA_NAO_ENTENDIDA");
+  assert.match(await s.resposta(), /^Não entendi\. Conta a pagar pronta para registrar no Loja Alfa/);
+  await s.enviar(s.privado({ texto: "não", respostaA: doc.mensagemId }));
+  assert.equal((await s.ultima()).motivo, "CONTA_NOVA_NAO_CONFIRMADA");
+  assert.match(await s.resposta(), /não foi registrada\. A proposta [0-9a-f]{8} continua para revisão no Centro Financeiro/);
+  assert.deepEqual([s.escritas().length, (await s.contas(ORG, ALFA)).length, (await s.propostas(ORG, ALFA))[0].estado], [0, 0, "AGUARDANDO_REVISAO"]);
+});
+
+t("CN-3 acima do limite: só proposta (sem pergunta); proposta antiga sem política fica; criada a política, o 'sim' citando a resposta registra", async () => {
+  const s = await comConfirmacao({ responder: () => BOLETO({ pagador: "ALFA PRODUTOS" }), limiteCentavos: 40000 });
+  await s.enviar(s.privado({ texto: "MOVA boleto da distribuidora", doc: pdf("cn-3") }));
+  assert.match(await s.resposta(), /^Proposta [0-9a-f]{8} criada para revisão: conta a pagar de R\$ 450,00/);
+  assert.equal((await s.propostas(ORG, ALFA))[0].autonomia?.nivel, "SOMENTE_PROPOR");
+  await entregar(s, "3EB0PROPOSTACONTA0003");
+  // a política muda (o proprietário aumenta o limite): a confirmação citando a resposta da proposta registra pela política VIGENTE
+  const [atual] = (await s.mova.armazenamento.politicas.listar(ORG)).filter((x) => x.operacao === "CONTA_A_PAGAR" && x.unidadeId === ALFA && !x.revogadaEm);
+  assert.equal(await s.mova.armazenamento.politicas.revogar({ id: atual.id, organizacaoId: ORG, por: HUMANO }), true);
+  await s.mova.armazenamento.politicas.criar(POL_CONFIRMA(ORG, ALFA, 2_000_000), { criadaPor: HUMANO });
+  await s.enviar(s.privado({ texto: "pode registrar", respostaA: "3EB0PROPOSTACONTA0003" }));
+  const h = await s.ultima();
+  assert.deepEqual([h.decisao, h.motivo], ["EXECUTADO", "CONTA_NOVA_CONFIRMADA_REGISTRADA"]);
+  assert.equal((await s.contas(ORG, ALFA)).length, 1);
+});
+
+t("CN-4 quem não é FINANCEIRO na unidade não confirma: nada lançado, a pergunta continua aberta e o FINANCEIRO confirma depois", async () => {
+  const OUTRO = "5500000000099@s.whatsapp.net";
+  const cfgBase = CONFIG();
+  const config = { ...cfgBase, gruposAutorizados: [{ ...cfgBase.gruposAutorizados[0], participantes: [...cfgBase.gruposAutorizados[0].participantes, { ids: [OUTRO], perfil: "CONSULTA", nome: "Consulta" }] }] };
+  const s = await comConfirmacao({ responder: () => BOLETO({ pagador: "ALFA PRODUTOS" }), config });
+  const doc = gw({ texto: "MOVA boleto da distribuidora", doc: pdf("cn-4") });
+  await s.enviar(doc);
+  // o grupo tem quem não é FINANCEIRO: o resumo com valores vai para o privado de quem enviou; a pendência fica lá
+  assert.match(await s.resposta(), PERGUNTA_CONTA);
+  await s.enviar(gw({ de: OUTRO, texto: "sim", respostaA: doc.mensagemId }));
+  assert.notEqual((await s.ultima()).decisao, "EXECUTADO");
+  assert.deepEqual([(await s.contas(ORG, ALFA)).length, s.escritas().length], [0, 0], "nada lançado");
+  await entregar(s, "3EB0CONFIRMAPRIVADO04");
+  await s.enviar(s.privado({ texto: "sim", respostaA: "3EB0CONFIRMAPRIVADO04" }));
+  assert.deepEqual([(await s.ultima()).motivo, (await s.contas(ORG, ALFA)).length], ["CONTA_NOVA_CONFIRMADA_REGISTRADA", 1]);
+});
+
+t("CN-5 caso real ponta a ponta: nota em nome da outra empresa → confirma a unidade → resumo → 'sim' registra só na Alfa", async () => {
+  const s = await comConfirmacao({ responder: () => NOTA_MP() });
+  const doc = s.privado({ texto: "Lançar essa despesa na alfa", doc: pdf("cn-5") });
+  await s.enviar(doc);
+  assert.equal((await s.ultima()).motivo, "UNIDADE_DO_TOMADOR_AGUARDANDO_CONFIRMACAO");
+  await s.enviar(s.privado({ texto: "sim", respostaA: doc.mensagemId }));
+  assert.match(await s.resposta(), /^Conta a pagar pronta para registrar no Loja Alfa: R\$ 7\.659,20/);
+  assert.equal((await s.contas(ORG, ALFA)).length, 0);
+  await s.enviar(s.privado({ texto: "sim", respostaA: doc.mensagemId }));
+  assert.deepEqual([(await s.ultima()).decisao, (await s.ultima()).motivo], ["EXECUTADO", "CONTA_NOVA_CONFIRMADA_REGISTRADA"]);
+  assert.deepEqual([(await s.contas(ORG, ALFA)).length, (await s.contas(ORG_X, XIS)).length], [1, 0]);
+});
+
+t("NT-4 revalidação antes de executar: a unidade CONFIRMADA vale só para uma das duas lojas do conflito e só com quem confirmou registrado", async () => {
+  const { revalidarUnidadeDaProposta } = await import("../../src/modules/mova-financeiro/dominio/unidade.js");
+  const cfg = validarConfiguracao(CONFIG());
+  const evento = { texto: "Lançar essa despesa na alfa", grupoId: FIN };
+  const leitura = (ev) => ({ pagador: "MP", unidadeSugerida: null, documentoDestinatario: null, documentoPagador: null, evidenciaUnidade: ev });
+  const r = (unidadeId, ev, esclarecidoPor = FIN) => revalidarUnidadeDaProposta({ cfg, evento, proposta: { unidadeId, esclarecidoPor, leitura: leitura(ev) } });
+  assert.equal(r(ALFA, "TEXTO_CONFIRMADO_CONTRA_TOMADOR").ok, true);
+  assert.equal(r(XIS, "TOMADOR_CONFIRMADO_CONTRA_TEXTO").ok, true);
+  assert.deepEqual([r(XIS, "TEXTO_CONFIRMADO_CONTRA_TOMADOR").ok, r(XIS, "TEXTO_CONFIRMADO_CONTRA_TOMADOR").contradiz], [false, true], "confirmada a Alfa, a Xis contradiz");
+  assert.equal(r(XIS, "TOMADOR_CONFIRMADO_CONTRA_TEXTO", null).ok, false, "sem quem confirmou não vale");
 });
 
 t("EC-4 várias contas compatíveis na Alfa: o MOVA não escolhe — a revisão escolhe UMA (sem ela, a aplicação é recusada)", async () => {
@@ -346,7 +505,7 @@ t("MU-15/18 duplicidade: o mesmo comprovante reenviado (e a MESMA mensagem repet
   assert.equal((await s.ultima()).decisao, "DUPLICADO");
 });
 
-t("MU-16 boleto da Xis → conta a pagar EM ABERTO no Contas a Pagar e no calendário oficial, com o boleto anexado; nenhuma baixa", async () => {
+t("MU-16 boleto da Xis → conta a pagar EM ABERTO no Contas a Pagar e no calendário oficial, com o boleto CONFERIDO (não guardado no Financeiro); nenhuma baixa", async () => {
   const s = await multi({ responder: () => BOLETO() });
   await s.enviar(s.privado({ texto: "MOVA boleto da distribuidora", doc: pdf("16") }));
   const h = await s.ultima();
@@ -357,9 +516,12 @@ t("MU-16 boleto da Xis → conta a pagar EM ABERTO no Contas a Pagar e no calend
   const dia = (await s.m.nucleo.consultarCalendarioFinanceiro(s.c(ORG_X, XIS), { mes: "2026-10" })).dias.find((d) => d.data === "2026-10-28");
   assert.deepEqual([dia.aVencer.quantidade, dia.aVencer.saldoCentavos], [1, 45000], "aparece a vencer no calendário oficial");
   assert.equal(dia.titulos[0].fornecedor, "Distribuidora Sintética");
-  const docs = await s.m.nucleo.consultarRegistros(s.c(ORG_X, XIS), { tipo: "DOCUMENTO" });
-  assert.deepEqual(docs.map((d) => d.tipo), ["BOLETO"]);
-  assert.match(await s.resposta(), /Conta a pagar registrada: R\$ 450,00 para Distribuidora Sintética, vencimento 28\/10\/2026/);
+  // 28/11: o arquivo é conferido pelo hash e NÃO é guardado no Financeiro (o núcleo operacional de produção não tem cofre)
+  assert.deepEqual(await s.m.nucleo.consultarRegistros(s.c(ORG_X, XIS), { tipo: "DOCUMENTO" }), []);
+  assert.deepEqual(s.escritas().map((x) => x.nome), ["registrarObrigacaoDocumental"], "nenhum envio de arquivo");
+  assert.match(await s.resposta(), /Conta a pagar registrada: R\$ 450,00 para Distribuidora Sintética, vencimento 28\/10\/2026 \(competência 2026-10\)\. Boleto BOL-\d+ conferido \(registrei o número e a verificação do arquivo; o arquivo em si não é guardado no Financeiro\)/);
+  const [p] = await s.propostas(ORG_X, XIS);
+  assert.equal(p.estado, "APLICADA");
   assert.deepEqual((await s.propostas(ORG, ALFA)).length, 0);
 });
 
@@ -384,16 +546,30 @@ t("MU-17 nota fiscal de conta JÁ registrada na Alfa: anexada à conta existente
   assert.deepEqual(s.escritas().map((x) => x.nome), ["enviarEvidencia"]);
 });
 
-t("MU-19 falha intermediária (cofre fora no anexo): proposta volta para revisão; nova tentativa reaproveita a MESMA conta (sem duplicar)", async () => {
-  const s = await multi({ responder: () => BOLETO(), falharEnvioUmaVez: true });
+t("MU-19 caso de produção (28/11): conta JÁ criada por uma tentativa anterior que falhou no anexo; a nova tentativa reaproveita a MESMA conta, sem duplicar, e aplica a proposta", async () => {
+  const s = await multi({ responder: () => BOLETO(), politicas: false });
   await s.enviar(s.privado({ texto: "MOVA boleto", doc: pdf("19") }));
   const [p] = await s.propostas(ORG_X, XIS);
-  assert.equal(p.estado, "AGUARDANDO_REVISAO", "a falha devolve a proposta");
-  assert.equal((await s.contas(ORG_X, XIS)).length, 1, "a conta registrada antes da falha fica (fonte MOVA:<proposta>)");
+  assert.equal(p.estado, "AGUARDANDO_REVISAO");
+  // a escrita parcial de antes da correção: a conta nasceu pela fonte MOVA:<proposta> e o anexo falhou (operação "falhou")
+  await s.m.nucleo.registrarObrigacaoDocumental(s.c(ORG_X, XIS), { ...p.comando.entrada, fonte: { sistema: "MANUAL", idExterno: `MOVA:${p.id}` } });
+  assert.equal((await s.contas(ORG_X, XIS)).length, 1);
+  await s.mova.armazenamento.politicas.criar(POL("CONTA_A_PAGAR", ORG_X, XIS), { criadaPor: HUMANO });
   const r = await s.mova.execucao.aposContaNova(p, { organizacaoId: ORG_X, unidadeId: XIS });
-  assert.deepEqual([r.situacao, r.resultado.contaCriada], ["CONTA_REGISTRADA", false]);
+  assert.deepEqual([r.situacao, r.resultado.contaCriada, r.resultado.documento?.guardadoNoFinanceiro], ["CONTA_REGISTRADA", false, false]);
   assert.equal((await s.contas(ORG_X, XIS)).length, 1, "nenhuma segunda conta");
-  assert.equal((await s.m.nucleo.consultarRegistros(s.c(ORG_X, XIS), { tipo: "DOCUMENTO" })).length, 1);
+  assert.equal((await s.propostas(ORG_X, XIS))[0].estado, "APLICADA");
+});
+
+t("MU-19b arquivo da proposta ausente ou adulterado: nada é escrito (a conferência vem ANTES da conta)", async () => {
+  const s = await multi({ responder: () => BOLETO(), politicas: false });
+  await s.enviar(s.privado({ texto: "MOVA boleto", doc: pdf("19b") }));
+  const [p] = await s.propostas(ORG_X, XIS);
+  await s.mova.armazenamento.politicas.criar(POL("CONTA_A_PAGAR", ORG_X, XIS), { criadaPor: HUMANO });
+  const r = await s.mova.execucao.aposContaNova({ ...p, evidencia: { ...p.evidencia, sha256: "0".repeat(64) } }, { organizacaoId: ORG_X, unidadeId: XIS });
+  assert.equal(r.situacao, "PROPOSTA");
+  assert.ok(r.motivos.includes("DOCUMENTO_NAO_CONFERE"));
+  assert.deepEqual([(await s.contas(ORG_X, XIS)).length, s.escritas().length], [0, 0]);
 });
 
 t("MU-20 nenhuma transferência ou pagamento bancário real: o MOVA só usa as ações estreitas (conta, comprovante, documento)", async () => {
@@ -415,7 +591,8 @@ t("H-3 boleto do ALFA (empresa ORG): conta em aberto na Alfa, no Contas a Pagar 
   assert.deepEqual([(await s.ultima()).decisao, (await s.ultima()).unidadeId], ["EXECUTADO", ALFA]);
   const cap = await s.m.nucleo.consultarContasAPagar(s.c(ORG, ALFA), {});
   const item = cap.itens.find((x) => x.fornecedor?.nome === "Laticínios Sintéticos");
-  assert.deepEqual([item.valorOriginalCentavos, item.saldoCentavos, item.vencimento, item.situacao !== "PAGO", item.pendencias.includes("SEM_DOCUMENTO")], [78900, 78900, "2026-10-28", true, false]);
+  // 28/11: o boleto é conferido e não guardado no Financeiro ⇒ a conta mostra a pendência "sem documento" (o arquivo fica no MOVA)
+  assert.deepEqual([item.valorOriginalCentavos, item.saldoCentavos, item.vencimento, item.situacao !== "PAGO", item.pendencias.includes("SEM_DOCUMENTO")], [78900, 78900, "2026-10-28", true, true]);
   assert.equal((await s.contas(ORG_X, XIS)).length, 0);
 });
 
@@ -653,4 +830,60 @@ t("EC-R3 favorecido que BATE com o fornecedor continua sendo o critério forte (
   const texto = await s.resposta();
   assert.match(texto, /Conta encontrada no Loja Alfa: Fornecedor Sintético/);
   assert.doesNotMatch(texto, /ÚNICA em aberto/);
+});
+
+// ------------------------------------------------------------------ 28/11 (caso real): comprovante pago pela empresa de uma loja de FORA
+// Dois comprovantes seguidos; a pergunta "pertence à A ou B?" foi respondida pensando no outro e o de fora entrou como pago.
+t("FZ-1 pagador que não é de nenhuma loja cadastrada: mesmo com a loja no texto, NADA é lançado — proposta explicada", async () => {
+  const s = await multi({ responder: () => PIX({ pagador: "EMPRESA DE FORA SINTETICA LTDA", documentoPagador: "11.111.111/0001-11", favorecido: "Fornecedora Sintética" }) });
+  await s.enviar(s.privado({ texto: "MOVA compra de potes para a alfa", doc: pdf("fz1") }));
+  const [p] = await s.propostas(ORG, ALFA);
+  assert.equal(p.estado, "AGUARDANDO_REVISAO");
+  assert.deepEqual([(await s.contas(ORG, ALFA)).length, (await s.liquidacoes(ORG, ALFA)).length, s.escritas().length], [0, 0, 0], "nada escrito");
+  assert.match(await s.resposta(), /Não lancei direto: o comprovante foi pago por EMPRESA DE FORA SINTETICA LTDA, que não é pagadora cadastrada de nenhuma loja desta conversa/);
+});
+
+t("FZ-2 pergunta de unidade diz DE QUAL documento se trata (valor, favorecido, pagador de fora, texto); a resposta não libera lançamento direto", async () => {
+  const s = await multi({ responder: () => PIX({ pagador: "EMPRESA DE FORA SINTETICA LTDA", documentoPagador: null, valorCentavos: 59000, favorecido: "Fornecedora Sintética" }) });
+  const doc = s.privado({ texto: "Compras de potes para a loja do centro", doc: pdf("fz2") });
+  await s.enviar(doc);
+  assert.match(await s.resposta(), /^Sobre o documento de R\$ 590,00, para Fornecedora Sintética, pago por EMPRESA DE FORA SINTETICA LTDA \(empresa que não é de nenhuma loja cadastrada\), enviado com "Compras de potes para a loja do centro": esse lançamento pertence à Loja Alfa ou Loja Xis\? Responda citando esta mensagem\./);
+  await s.enviar(s.privado({ texto: "alfa", respostaA: doc.mensagemId }));
+  assert.deepEqual([(await s.contas(ORG, ALFA)).length, s.escritas().length], [0, 0], "a resposta não vira lançamento direto");
+  assert.match(await s.resposta(), /Não lancei direto/);
+});
+
+t("FZ-3 identificador da transação lido incompleto, com o E2E completo impresso no documento: vale o impresso (sem 'cortado'); E2E de outro banco não vale", async () => {
+  const { idTransacaoDaLeitura } = await import("../../src/modules/mova-financeiro/dominio/periodo.js");
+  const completo = "E36900256202611281544WW7UEL9SF04";
+  assert.equal(idTransacaoDaLeitura({ idTransacao: "E36900256202611281544WW7", identificadorDocumento: completo }), completo);
+  assert.equal(idTransacaoDaLeitura({ idTransacao: null, identificadorDocumento: "E07237373202611281542200 7L7VQX6K" }), "E072373732026112815422007L7VQX6K", "quebra de linha");
+  assert.equal(idTransacaoDaLeitura({ idTransacao: "E11111111202611", identificadorDocumento: completo }), null, "outro participante: continua recortado");
+  assert.equal(idTransacaoDaLeitura({ idTransacao: "E3690025620261128", identificadorDocumento: "NF-123" }), null);
+  const s = await multi({ responder: () => PIX({ pagador: "ALFA PRODUTOS LTDA", idTransacao: "E0000000020261010PARCIAL", identificadorDocumento: "E0000000020261010PARCIAL00000099" }) });
+  await s.enviar(s.privado({ texto: "MOVA brownies", doc: pdf("fz3") }));
+  const [p] = await s.propostas(ORG, ALFA);
+  assert.equal(p.leitura.idTransacao, "E0000000020261010PARCIAL00000099");
+  assert.equal(p.estado, "APLICADA");
+  assert.doesNotMatch(await s.resposta(), /cortado/);
+});
+
+t("FZ-4 resposta sem entrega a nenhum aparelho (aviso do Gateway): UMA cópia volta à fila, com o mesmo evento e a mesma citação; nunca duas, nunca de uma cópia", async () => {
+  const s = await multi({ responder: () => PIX({ pagador: "EMPRESA DE FORA SINTETICA LTDA", favorecido: "Fornecedora Sintética" }) });
+  await s.enviar(s.privado({ texto: "MOVA compra de potes para a alfa", doc: pdf("fz4") }));
+  const [orig] = (await s.banco.pool.query("select id, evento_id, resposta_a, texto from mova.resposta order by seq desc limit 1")).rows;
+  await s.mova.armazenamento.saida.marcarEnviada(orig.id, "3EB0SINTETICO0001");
+  assert.deepEqual(await s.mova.receptor.reenviarSemEntrega({ providerMessageId: "3EB0SINTETICO0001" }), { status: "ENFILEIRADO", motivo: "REENVIO" });
+  const [copia] = (await s.banco.pool.query("select id, evento_id, resposta_a, texto, estado from mova.resposta order by seq desc limit 1")).rows;
+  assert.deepEqual([copia.evento_id, copia.resposta_a, copia.estado], [orig.evento_id, orig.resposta_a, "PENDENTE"]);
+  assert.equal(copia.texto, `Reenvio — a mensagem anterior não chegou aos celulares:\n${orig.texto}`);
+  assert.deepEqual(await s.mova.receptor.reenviarSemEntrega({ providerMessageId: "3EB0SINTETICO0001" }), { status: "IGNORADO", motivo: "JA_REENVIADA" });
+  await s.mova.armazenamento.saida.marcarEnviada(copia.id, "3EB0SINTETICO0002");
+  assert.deepEqual(await s.mova.receptor.reenviarSemEntrega({ providerMessageId: "3EB0SINTETICO0002" }), { status: "IGNORADO", motivo: "JA_E_REENVIO" });
+  assert.deepEqual(await s.mova.receptor.reenviarSemEntrega({ providerMessageId: "3EB0DESCONHECIDO" }), { status: "IGNORADO", motivo: "MENSAGEM_NAO_ENCONTRADA" });
+  assert.deepEqual(await s.mova.receptor.reenviarSemEntrega({ providerMessageId: "x'; drop" }), { status: "RECUSADO", motivo: "ID_INVALIDO" });
+  // a resposta citando a CÓPIA continua a mesma conversa (o evento de origem é achado pelo id da cópia)
+  assert.deepEqual(await s.mova.armazenamento.saida.origemDaResposta({ providerMessageId: "3EB0SINTETICO0002", grupoId: FIN }), { eventoId: orig.evento_id, respostaA: orig.resposta_a });
+  const aud = (await s.banco.pool.query("select dados from mova.auditoria where acao = 'RESPOSTA_REENVIADA'")).rows;
+  assert.equal(aud.length, 1);
 });

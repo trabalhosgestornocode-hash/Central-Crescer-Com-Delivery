@@ -201,6 +201,8 @@ export function lerConfiguracaoMova(env) {
     avisosDiarios: Object.freeze({
       grupos: String(env.MOVA_AVISO_CONTAS_GRUPOS ?? "").split(",").map((x) => x.trim().toLowerCase()).filter((g) => /^[0-9]{10,30}@g\.us$/.test(g)),
       janelas: String(env.MOVA_AVISO_CONTAS_JANELAS ?? "").split(",").map((x) => x.trim()).filter(Boolean),
+      // 28/11: MOVA_AVISO_CONTAS_DESDE = "AAAA-MM" — contas de competência anterior não entram no aviso (vazio/inválido = todas).
+      competenciaInicial: /^\d{4}-(0[1-9]|1[0-2])$/.test(String(env.MOVA_AVISO_CONTAS_DESDE ?? "").trim()) ? String(env.MOVA_AVISO_CONTAS_DESDE).trim() : null,
     }),
   };
 }
@@ -547,7 +549,10 @@ export function criarRouterMovaIsolado(env, { obterMova = () => movaDaPlataforma
   if (!cfg.habilitado || !cfg.recebimento) return null;
   const r = Router();
   r.use(express.raw({ type: "*/*", limit: LIMITE_CORPO_MOVA_BYTES }), exigirHmac(env.MOVA_GATEWAY_SECRET));
-  const receptor = { async receber(payload, o) { const m = await obterMova(); return m ? m.mova.receptor.receber(payload, o) : { status: "INDISPONIVEL", motivo: "MOVA_NAO_MONTADO" }; } };
+  const receptor = {
+    async receber(payload, o) { const m = await obterMova(); return m ? m.mova.receptor.receber(payload, o) : { status: "INDISPONIVEL", motivo: "MOVA_NAO_MONTADO" }; },
+    async reenviarSemEntrega(payload) { const m = await obterMova(); return m?.mova?.receptor?.reenviarSemEntrega ? m.mova.receptor.reenviarSemEntrega(payload) : { status: "INDISPONIVEL", motivo: "MOVA_NAO_MONTADO" }; },
+  };
   r.use(criarRotaEventosMova({ receptor }));
   return r;
 }
