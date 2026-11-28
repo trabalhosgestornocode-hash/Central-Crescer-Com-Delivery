@@ -689,3 +689,9 @@ export const cmv2CriarFicha = (corpo) => dd(postJson(`${PC}/fichas`, corpo));
 export const cmv2Recuperacao = (id) => dd(getJson(`${PC}/fichas/${encodeURIComponent(id)}/recuperacao`));
 export const cmv2Simular = (id, corpo) => dd(postJson(`${PC}/fichas/${encodeURIComponent(id)}/simular`, corpo));
 export const cmv2DefinirPreco = (id, corpo) => dd(putJson(`${PC}/fichas/${encodeURIComponent(id)}/preco`, corpo));
+// Ficha operacional (2.1)
+export const cmv2Operacional = (id) => dd(getJson(`${PC}/fichas/${encodeURIComponent(id)}/operacional`));
+export const cmv2SalvarOperacional = (id, corpo) => dd(putJson(`${PC}/fichas/${encodeURIComponent(id)}/operacional`, corpo));
+export const cmv2EnviarFoto = (id, corpo) => dd(postJson(`${PC}/fichas/${encodeURIComponent(id)}/fotos`, corpo));
+export const cmv2Producao = (id) => dd(getJson(`${PC}/fichas/${encodeURIComponent(id)}/producao`));
+export const cmv2Escalar = (id, alvo) => dd(postJson(`${PC}/fichas/${encodeURIComponent(id)}/escalar`, alvo));

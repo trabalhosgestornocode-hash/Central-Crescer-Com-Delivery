@@ -35,6 +35,12 @@ produtosRouter.get("/cmv/homologacao/previa", cmv.previaHomologacao);
 produtosRouter.post("/cmv/homologacao/lote", homologarFicha, cmv.homologarSelecionadas);
 produtosRouter.post("/cmv/fichas", editarProdutos, cmv.criarFicha);
 produtosRouter.get("/cmv/fichas/:id/recuperacao", cmv.recuperarFicha);
+// Ficha operacional (2.1): leitura com o módulo; escrita com produtos.editar. Foto em base64 (limite de corpo em app.js).
+produtosRouter.get("/cmv/fichas/:id/operacional", cmv.obterOperacional);
+produtosRouter.put("/cmv/fichas/:id/operacional", editarProdutos, cmv.salvarOperacional);
+produtosRouter.post("/cmv/fichas/:id/fotos", editarProdutos, cmv.enviarFoto);
+produtosRouter.get("/cmv/fichas/:id/producao", cmv.producao);
+produtosRouter.post("/cmv/fichas/:id/escalar", cmv.escalar);
 produtosRouter.post("/cmv/fichas/:id/simular", cmv.simular);
 produtosRouter.put("/cmv/fichas/:id/preco", editarProdutos, cmv.definirPreco);
 produtosRouter.get("/:id", controller.obter);

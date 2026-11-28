@@ -5,6 +5,7 @@
 
 import { el, escapeHtml, toast, fmtDataHora } from "./utils.js";
 import { pode } from "./sessao.js";
+import * as op from "./fichaOperacionalTela.js";
 import {
   cmv2Saude, cmv2Pendencias, cmv2PreviaRendimentos, cmv2AplicarRendimentos, cmv2PreviaCustoZero, cmv2DefinirCustoZero,
   cmv2Rascunhos, cmv2SalvarRascunho, cmv2Rascunho, cmv2PreviaHomologacao, cmv2HomologarLote, cmv2CriarFicha,
@@ -246,53 +247,69 @@ async function simular(form) {
 }
 
 // ================================================================== PÁGINA DA FICHA
-async function abrirFicha(id) {
+async function abrirFicha(id, aba = "composicao") {
   const c = el("#c2-conteudo"); c.innerHTML = esqueleto(8);
   try {
-    const [rec, hist] = await Promise.all([cmv2Recuperacao(id), obterHistoricoProduto(id).catch(() => [])]);
+    const [rec, hist] = await Promise.all([cmv2Recuperacao(id), obterHistoricoProduto(id).catch(() => []),
+      // Troca de aba com alterações não salvas mantém o rascunho (não recarrega do servidor).
+      op.fichaAberta()?.produtoId === id && op.temAlteracoes() ? null : op.carregarOperacional(id)]);
     st.ficha = rec;
     const item = st.pend.produtos.find((p) => p.id === id);
     const prog = progressoEtapas(rec.etapas);
     const d = rec.dados; const prep = rec.natureza === "preparacao";
+    const verCustos = pode("cmv.ver");
     const lote = d.ingredientes.reduce((s, x) => s + (x.ativo !== false && x.custo_aplicado != null ? x.custo_aplicado : 0), 0);
     const semCusto = d.ingredientes.some((x) => x.custo_aplicado == null || (!x.custo_zero_declarado && x.tipo === "insumo" && !(x.custo_unitario_base > 0)));
     const usadoPor = st.pend.produtos.filter((p) => p.pendencias.some((x) => x.codigo === "preparacao_comprometida" && x.detalhe === id));
     const h0 = hist?.data ?? hist;
-    const histLista = (Array.isArray(h0) ? h0 : h0?.grupos ?? h0?.itens ?? []).slice(0, 12);
+    const histLista = (Array.isArray(h0) ? h0 : h0?.grupos ?? h0?.itens ?? []).slice(0, 20);
     const pendencias = rec.etapas.flatMap((e) => e.pendencias);
     const homolog = item?.homologacao;
+    const rendTxt = prep ? `O lote rende ${numero(d.porcionamento.rendimento, 3)} ${E(unidadeRend(d.porcionamento.unidade_rendimento, d.porcionamento.rendimento))}.` : `O lote rende ${numero(d.porcionamento.rendimento, 3)} porção(ões).`;
+    const abas = [["composicao", "Composição"], ["preparo", "Modo de preparo"], ["producao", "Rendimento e produção"], ...(verCustos ? [["custos", "Custos e margem"]] : []), ["apresentacao", "Apresentação"], ["historico", "Histórico"]];
+
+    const painel = {
+      composicao: () => `
+        ${pendencias.length ? `<section class="c2-secao"><h2 class="c2-h2">O que falta no custo</h2><ul class="c2-faltas">${pendencias.map((p) => `<li><div class="c2-causa-cab">${crit(p.criticidade)}<strong>${E(p.problema)}</strong></div><p class="c2-causa-p"><strong>Como corrigir:</strong> ${E(p.correcao)}</p>${p.detalhe?.sugestao ? `<p class="c2-dado-sec">Valor provável: ${numero(p.detalhe.sugestao, 0)} ${E(p.detalhe.unidade)}. Confirme pesando o lote antes de corrigir.</p>` : ""}</li>`).join("")}</ul></section>` : ""}
+        <section class="c2-secao"><h2 class="c2-h2">Composição do lote</h2>
+          <div class="c2-tabela-envolve"><table class="c2-tabela"><thead><tr><th scope="col">Componente</th><th scope="col">Quantidade</th>${verCustos ? `<th scope="col">Custo por unidade</th><th scope="col">No lote</th>` : ""}</tr></thead>
+          <tbody>${d.ingredientes.map((x) => `<tr class="${x.ativo === false ? "c2-inativa" : ""}"><td>${E(x.nome)}${x.tipo === "submontagem" ? ' <span class="c2-tag c2-tag-prep">preparação</span>' : ""}${verCustos && x.custo_zero_declarado ? ' <span class="c2-tag c2-tag-zero">zero declarado</span>' : ""}${x.peso_bruto ? `<br><small>bruto ${numero(x.peso_bruto)} · líquido ${numero(x.peso_liquido)}</small>` : ""}</td>
+            <td data-rotulo="Quantidade">${numero(x.quantidade, 3)} ${E(x.unidade)}</td>${verCustos ? `<td data-rotulo="Custo por unidade">${x.custo_unitario_base == null || (!x.custo_zero_declarado && !(x.custo_unitario_base > 0)) ? '<span class="c2-tag c2-tag-bad">desconhecido</span>' : moeda(x.custo_unitario_base, { unidade: x.unidade_base })}</td><td data-rotulo="No lote">${moeda(x.custo_aplicado)}</td>` : ""}</tr>`).join("")}</tbody></table></div>
+        </section>
+        <section class="c2-secao"><h2 class="c2-h2">Dependências</h2>${usadoPor.length ? `<p class="c2-dado-sec">Afeta ${usadoPor.length} produto(s) enquanto tiver pendência:</p><ul class="c2-mini">${usadoPor.slice(0, 15).map((p) => `<li><button class="c2-link" data-acao="abrir-ficha" data-id="${E(p.id)}">${E(p.nome)}</button></li>`).join("")}</ul>` : `<p class="c2-dado-sec">${prep ? "Nenhum produto comprometido por esta preparação." : "Usa as preparações listadas na composição."}</p>`}</section>`,
+      preparo: () => op.secaoPreparo(),
+      producao: () => op.secaoProducao(rendTxt),
+      custos: () => `
+        <section class="c2-regua" aria-label="Formação do custo unitário">
+          <div class="c2-regua-termo"><span class="c2-regua-n">${moeda(lote)}</span><span class="c2-regua-r">custo do lote${semCusto ? " (incompleto)" : ""}</span></div>
+          <span class="c2-regua-op" aria-hidden="true">÷</span>
+          <div class="c2-regua-termo ${pendencias.some((x) => x.codigo?.startsWith("rendimento")) ? "c2-regua-alerta" : ""}"><span class="c2-regua-n">${numero(d.porcionamento.rendimento, 3)}</span><span class="c2-regua-r">${prep ? `rendimento em ${E(unidadeRend(d.porcionamento.unidade_rendimento, d.porcionamento.rendimento))}` : "porções do lote"}</span></div>
+          <span class="c2-regua-op" aria-hidden="true">=</span>
+          <div class="c2-regua-termo c2-regua-res"><span class="c2-regua-n">${moeda(rec.custo_unitario)}</span><span class="c2-regua-r">por ${prep ? E(unidadeRend(d.porcionamento.unidade_rendimento, 1)) : "unidade"}${homolog === "homologada" ? " · homologado" : semCusto ? " · estimado, incompleto" : " · calculado, não homologado"}</span></div>
+        </section>
+        ${!prep ? `<section class="c2-secao"><h2 class="c2-h2">Preços por canal</h2>${d.precos.length ? `<ul class="c2-precos">${d.precos.map((p) => `<li><span>${E(p.canal)}${p.tabela ? ` · tabela ${E(p.tabela)}` : ""}</span><strong>${moeda(p.preco)}</strong><small>${E(p.origem ?? "origem não registrada")}</small></li>`).join("")}</ul>` : `<p class="c2-aviso">Sem preço de venda: a ficha pode ser concluída, mas CMV % e margens ficam indisponíveis.</p>`}
+          ${podeEditar() ? `<form class="c2-preco-form" data-form="preco" data-id="${E(id)}"><label class="c2-campo"><span>Canal</span><select name="canal">${["balcao", "ifood", "app", "uber", "outro"].map((k) => `<option>${k}</option>`).join("")}</select></label><label class="c2-campo"><span>Preço praticado (R$)</span><input name="preco" inputmode="decimal" required placeholder="24,90" /></label><label class="c2-campo"><span>Origem</span><input name="origem" value="cardápio vigente" /></label><button class="c2-btn c2-btn-sec">Salvar preço</button></form>` : ""}
+          <p class="c2-dado-sec">Para simular margem por canal, use <button class="c2-link" data-area-ir="precificacao">Precificação</button>.</p></section>` : ""}`,
+      apresentacao: () => op.secaoApresentacao(),
+      historico: () => `<section class="c2-secao"><h2 class="c2-h2">Histórico de alterações</h2>${histLista.length ? `<ul class="c2-hist">${histLista.map((h) => `<li><time>${E(fmtDataHora(h.created_at ?? h.quando ?? ""))}</time> ${E(h.usuario_nome ?? h.quem ?? "sistema")}: ${E((h.mudancas ?? [h]).map((m) => `${m.rotulo ?? m.campo} ${m.valor_anterior ?? ""} → ${m.valor_novo ?? ""}`).join("; "))}</li>`).join("")}</ul>` : `<p class="c2-dado-sec">Sem alterações registradas.</p>`}</section>`,
+    };
+    if (!painel[aba]) aba = "composicao";
+
     c.innerHTML = `
     <nav class="c2-migalha"><button class="c2-link" data-area-ir="${prep ? "preparacoes" : "produtos"}">${prep ? "Preparações" : "Produtos"}</button><span aria-hidden="true">/</span><span>${E(rec.nome)}</span></nav>
     <header class="c2-ficha-cab">
       <div><p class="c2-ficha-nat">${E(NATUREZA[rec.natureza]?.rotulo ?? "")}</p><h1 class="c2-h1">${E(rec.nome)}</h1>
-      <div class="c2-ficha-status">${chip(item?.situacao)}<span class="c2-dado-sec">${prog.ok} de ${prog.total} etapas válidas</span></div>
-      <div class="c2-progresso" role="progressbar" aria-valuenow="${Math.round(prog.pct)}" aria-valuemin="0" aria-valuemax="100" aria-label="Preenchimento da ficha"><span style="width:${prog.pct}%"></span></div></div>
-      <div class="c2-ficha-acoes">${podeEditar() && st.saude.perfil.recursos.assistente_receitas ? `<button class="c2-btn" data-acao="recuperar" data-id="${E(id)}">${pendencias.length ? "Corrigir com o assistente" : "Editar com o assistente"}</button>` : ""}</div>
+      <div class="c2-ficha-status">${chip(item?.situacao)}<span class="c2-dado-sec">${prog.ok} de ${prog.total} etapas do cadastro válidas</span></div></div>
+      <div class="c2-ficha-acoes">
+        <button class="c2-btn c2-btn-sec" data-op="producao">Visão de produção</button>
+        ${podeEditar() && st.saude.perfil.recursos.assistente_receitas ? `<button class="c2-btn c2-btn-sec" data-acao="recuperar" data-id="${E(id)}">${pendencias.length ? "Corrigir com o assistente" : "Editar com o assistente"}</button>` : ""}
+      </div>
     </header>
-
-    <section class="c2-regua" aria-label="Formação do custo unitário">
-      <div class="c2-regua-termo"><span class="c2-regua-n">${moeda(lote)}</span><span class="c2-regua-r">custo do lote${semCusto ? " (incompleto)" : ""}</span></div>
-      <span class="c2-regua-op" aria-hidden="true">÷</span>
-      <div class="c2-regua-termo ${pendencias.some((x) => x.codigo?.startsWith("rendimento")) ? "c2-regua-alerta" : ""}"><span class="c2-regua-n">${numero(d.porcionamento.rendimento, 3)}</span><span class="c2-regua-r">${prep ? `rendimento em ${E(unidadeRend(d.porcionamento.unidade_rendimento, d.porcionamento.rendimento))}` : "porções do lote"}</span></div>
-      <span class="c2-regua-op" aria-hidden="true">=</span>
-      <div class="c2-regua-termo c2-regua-res"><span class="c2-regua-n">${moeda(rec.custo_unitario)}</span><span class="c2-regua-r">por ${prep ? E(unidadeRend(d.porcionamento.unidade_rendimento, 1)) : "unidade"}${homolog === "homologada" ? " · homologado" : semCusto ? " · estimado, incompleto" : " · calculado, não homologado"}</span></div>
-    </section>
-
-    ${pendencias.length ? `<section class="c2-secao"><h2 class="c2-h2">O que falta</h2><ul class="c2-faltas">${pendencias.map((p) => `<li><div class="c2-causa-cab">${crit(p.criticidade)}<strong>${E(p.problema)}</strong></div><p class="c2-causa-p"><strong>Como corrigir:</strong> ${E(p.correcao)}</p>${p.detalhe?.sugestao ? `<p class="c2-dado-sec">Valor provável: ${numero(p.detalhe.sugestao, 0)} ${E(p.detalhe.unidade)}. Confirme pesando o lote antes de corrigir.</p>` : ""}</li>`).join("")}</ul></section>` : ""}
-
-    <section class="c2-secao"><h2 class="c2-h2">Composição do lote</h2>
-      <div class="c2-tabela-envolve"><table class="c2-tabela"><thead><tr><th scope="col">Componente</th><th scope="col">Quantidade</th><th scope="col">Custo por unidade</th><th scope="col">No lote</th></tr></thead>
-      <tbody>${d.ingredientes.map((x) => `<tr class="${x.ativo === false ? "c2-inativa" : ""}"><td>${E(x.nome)}${x.tipo === "submontagem" ? ' <span class="c2-tag c2-tag-prep">preparação</span>' : ""}${x.custo_zero_declarado ? ' <span class="c2-tag c2-tag-zero">zero declarado</span>' : ""}${x.peso_bruto ? `<br><small>bruto ${numero(x.peso_bruto)} · líquido ${numero(x.peso_liquido)}</small>` : ""}</td>
-        <td data-rotulo="Quantidade">${numero(x.quantidade, 3)} ${E(x.unidade)}</td><td data-rotulo="Custo por unidade">${x.custo_unitario_base == null || (!x.custo_zero_declarado && !(x.custo_unitario_base > 0)) ? '<span class="c2-tag c2-tag-bad">desconhecido</span>' : moeda(x.custo_unitario_base, { unidade: x.unidade_base })}</td><td data-rotulo="No lote">${moeda(x.custo_aplicado)}</td></tr>`).join("")}</tbody></table></div>
-    </section>
-
-    ${!prep ? `<section class="c2-secao"><h2 class="c2-h2">Preços por canal</h2>${d.precos.length ? `<ul class="c2-precos">${d.precos.map((p) => `<li><span>${E(p.canal)}${p.tabela ? ` · tabela ${E(p.tabela)}` : ""}</span><strong>${moeda(p.preco)}</strong><small>${E(p.origem ?? "origem não registrada")}</small></li>`).join("")}</ul>` : `<p class="c2-aviso">Sem preço de venda: a ficha pode ser concluída, mas CMV % e margens ficam indisponíveis.</p>`}
-      ${podeEditar() ? `<form class="c2-preco-form" data-form="preco" data-id="${E(id)}"><label class="c2-campo"><span>Canal</span><select name="canal">${["balcao", "ifood", "app", "uber", "outro"].map((k) => `<option>${k}</option>`).join("")}</select></label><label class="c2-campo"><span>Preço praticado (R$)</span><input name="preco" inputmode="decimal" required placeholder="24,90" /></label><label class="c2-campo"><span>Origem</span><input name="origem" value="cardápio vigente" /></label><button class="c2-btn c2-btn-sec">Salvar preço</button></form>` : ""}</section>` : ""}
-
-    <section class="c2-secao c2-duas">
-      <div><h2 class="c2-h2">Dependências</h2>${usadoPor.length ? `<p class="c2-dado-sec">Afeta ${usadoPor.length} produto(s) enquanto tiver pendência:</p><ul class="c2-mini">${usadoPor.slice(0, 15).map((p) => `<li><button class="c2-link" data-acao="abrir-ficha" data-id="${E(p.id)}">${E(p.nome)}</button></li>`).join("")}</ul>` : `<p class="c2-dado-sec">${prep ? "Nenhum produto comprometido por esta preparação." : "Usa as preparações listadas na composição."}</p>`}</div>
-      <div><h2 class="c2-h2">Histórico</h2>${histLista.length ? `<ul class="c2-hist">${histLista.map((h) => `<li><time>${E(fmtDataHora(h.created_at ?? h.quando ?? ""))}</time> ${E(h.usuario_nome ?? h.quem ?? "sistema")}: ${E((h.mudancas ?? [h]).map((m) => `${m.rotulo ?? m.campo} ${m.valor_anterior ?? ""} → ${m.valor_novo ?? ""}`).join("; "))}</li>`).join("")}</ul>` : `<p class="c2-dado-sec">Sem alterações registradas.</p>`}</div>
-    </section>`;
+    ${op.faixaCompletudes()}
+    <nav class="c2-abas" role="tablist" aria-label="Seções da ficha">${abas.map(([k, r]) => `<button role="tab" class="c2-aba" data-aba="${k}" aria-selected="${k === aba}" ${k === aba ? "" : 'tabindex="-1"'}>${r}</button>`).join("")}</nav>
+    <div class="c2-aba-painel" role="tabpanel" id="c2-painel">${painel[aba]()}</div>
+    ${["preparo", "producao", "apresentacao"].includes(aba) ? op.barraSalvar() : ""}`;
+    st.fichaAtual = { id, aba };
   } catch (e) { c.innerHTML = erroHtml(e); }
 }
 
@@ -518,6 +535,18 @@ async function abrirHomologacao() {
 async function aoClicar(ev) {
   const ir = ev.target.closest("[data-area-ir]"); if (ir) { irArea(ir.dataset.areaIr); return; }
   const et = ev.target.closest("[data-etapa]"); if (et && st.assist) { coletarCampos(); st.assist.etapa = et.dataset.etapa; pintarAssistente(); posEtapa(); return; }
+  // Ficha (2.1): abas e ações da parte operacional
+  const aba = ev.target.closest("[data-aba]"); if (aba && st.fichaAtual) { abrirFicha(st.fichaAtual.id, aba.dataset.aba); return; }
+  const o = ev.target.closest("[data-op]");
+  if (o && st.fichaAtual) {
+    const { id: fid, aba: faba } = st.fichaAtual;
+    const acaoOp = o.dataset.op;
+    if (acaoOp === "producao") { const c = el("#c2-conteudo"); c.innerHTML = esqueleto(6); try { c.innerHTML = await op.htmlProducao(fid); } catch (e) { c.innerHTML = erroHtml(e); } return; }
+    if (acaoOp === "imprimir") { window.print(); return; }
+    if (acaoOp === "fechar-producao") { abrirFicha(fid, faba); return; }
+    if (acaoOp === "salvar") { o.disabled = true; if (await op.salvar()) abrirFicha(fid, faba); else o.disabled = false; return; }
+    if (op.acao(acaoOp, Number(o.dataset.i))) { abrirFicha(fid, faba); return; }
+  }
   const b = ev.target.closest("[data-acao]"); if (!b) return;
   const id = b.dataset.id;
   switch (b.dataset.acao) {
@@ -541,18 +570,24 @@ async function aoClicar(ev) {
 
 document.addEventListener("input", (ev) => {
   if (!el("#c2")) return;
-  if (ev.target.id === "c2-busca") { st.filtros.busca = ev.target.value; const pos = ev.target.selectionStart; pintar(); const n = el("#c2-busca"); n?.focus(); n?.setSelectionRange(pos, pos); }
+  if (ev.target.id === "c2-busca") { st.filtros.busca = ev.target.value; const pos = ev.target.selectionStart; pintar(); const n = el("#c2-busca"); n?.focus(); n?.setSelectionRange(pos, pos); return; }
+  op.aoMudar(ev.target); // campos da ficha operacional (rascunho local até "Salvar ficha")
 });
-document.addEventListener("change", (ev) => {
+document.addEventListener("change", async (ev) => {
   if (!el("#c2")) return;
   const m = { "c2-sit": "situacao", "c2-crit": "criticidade", "c2-cod": "codigo" }[ev.target.id];
   if (m) { st.filtros[m] = ev.target.value; pintar(); }
   if (ev.target.id === "c2-hom-todas") for (const c of document.querySelectorAll('[name="hom"]')) c.checked = ev.target.checked;
+  if (ev.target.dataset.confirmar || ev.target.tagName === "SELECT") op.aoMudar(ev.target);
+  if ((ev.target.dataset.fotoEtapa || ev.target.dataset.fotoOficial !== undefined) && ev.target.type === "file" && st.fichaAtual) {
+    if (await op.enviarFoto(ev.target)) abrirFicha(st.fichaAtual.id, st.fichaAtual.aba);
+  }
 });
 document.addEventListener("submit", async (ev) => {
   if (!el("#c2")) return;
   const f = ev.target;
   if (f.id === "c2-sim") { ev.preventDefault(); simular(f); return; }
+  if (f.id === "op-escalar") { ev.preventDefault(); op.escalar(f); return; }
   if (f.id === "c2-rend-form") { ev.preventDefault(); aplicarRendimentos(); return; }
   if (f.id === "c2-hom-form") {
     ev.preventDefault(); const ids = [...f.querySelectorAll('[name="hom"]:checked')].map((x) => x.value);

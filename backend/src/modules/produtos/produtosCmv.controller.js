@@ -1,6 +1,8 @@
 import { asyncHandler } from "../../shared/asyncHandler.js";
 import { identidadeOperacional } from "../../shared/identidade.js";
 import * as s from "./produtosCmv.service.js";
+import * as op from "./fichaOperacional.service.js";
+import { PERMISSOES } from "../../shared/permissoes.js";
 
 // A organização vem SEMPRE do contexto autenticado (req.tenant), nunca do corpo ou da query.
 const org = (req) => req.tenant.organizacaoId;
@@ -22,5 +24,12 @@ export const previaHomologacao = h((req) => s.previaHomologacao({ organizacaoId:
 export const homologarSelecionadas = h((req) => s.homologarSelecionadas({ organizacaoId: org(req), ids: req.body?.ids, usuario: identidadeOperacional(req) }));
 export const recuperarFicha = h((req) => s.recuperarFicha({ organizacaoId: org(req), produtoId: req.params.id }));
 export const simular = h((req) => s.simular({ organizacaoId: org(req), produtoId: req.params.id, canal: req.body?.canal, preco: req.body?.preco, metaCmv: req.body?.meta_cmv, margemContribuicaoAlvo: req.body?.margem_contribuicao_alvo }));
+// Ficha OPERACIONAL (2.1). Custos só para quem tem cmv.ver; a visão de produção nunca tem custo.
+const verCustos = (req) => (req.acesso?.permissoes ?? []).includes(PERMISSOES.CMV_VER);
+export const obterOperacional = h((req) => op.obterOperacional({ organizacaoId: org(req), produtoId: req.params.id, verCustos: verCustos(req) }));
+export const salvarOperacional = h((req) => op.salvarOperacional({ organizacaoId: org(req), produtoId: req.params.id, body: req.body, usuario: identidadeOperacional(req) }));
+export const enviarFoto = h((req) => op.enviarFoto({ organizacaoId: org(req), produtoId: req.params.id, body: req.body, usuario: identidadeOperacional(req) }));
+export const producao = h((req) => op.producao({ organizacaoId: org(req), produtoId: req.params.id }));
+export const escalar = h((req) => op.escalar({ organizacaoId: org(req), produtoId: req.params.id, alvo: req.body }));
 export const criarFicha = h((req) => s.criarFicha({ organizacaoId: org(req), body: req.body, usuario: identidadeOperacional(req) }));
 export const definirPreco = h((req) => s.definirPrecoOficial({ organizacaoId: org(req), produtoId: req.params.id, body: req.body, usuario: identidadeOperacional(req) }));

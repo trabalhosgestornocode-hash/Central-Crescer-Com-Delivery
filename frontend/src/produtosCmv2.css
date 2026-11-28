@@ -209,3 +209,63 @@ button.c2-linha:hover { background: var(--c2-fundo); }
   .c2-tabela td:first-child { font-weight: 600; }
   .c2-sim .c2-btn, .c2-preco-form .c2-btn, .c2-linha-form .c2-btn { width: 100%; }
 }
+
+/* ================================================================== 2.1 — ficha operacional */
+.c2-compl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 0 0 18px; }
+.c2-compl-item { display: grid; gap: 2px; padding: 12px 16px; border-radius: 12px; border: 1px solid var(--c2-linha); }
+.c2-compl-item.ok { border-color: #bfe3cf; background: var(--c2-ok-bg); } .c2-compl-item.pend { background: var(--c2-fundo); }
+.c2-compl-r { font-size: .8rem; color: var(--c2-sec); font-weight: 600; }
+.c2-compl-barra { height: 5px; background: #fff; border-radius: 3px; overflow: hidden; margin-top: 4px; } .c2-compl-barra span { display: block; height: 100%; background: #2fa36b; }
+.c2-abas { display: flex; gap: 2px; border-bottom: 1px solid var(--c2-linha); margin-bottom: 22px; overflow-x: auto; }
+.c2-aba { all: unset; cursor: pointer; padding: 10px 14px; white-space: nowrap; color: var(--c2-sec); font-weight: 600; border-bottom: 3px solid transparent; }
+.c2-aba[aria-selected="true"] { color: var(--c2-tinta); border-bottom-color: var(--verde, #D81324); }
+.c2-aba:hover { color: var(--c2-tinta); }
+.c2-op { margin-bottom: 24px; } .c2-op .c2-h3 { margin-top: 22px; }
+.c2-etapas-op { list-style: none; padding: 0; margin: 14px 0; display: grid; gap: 10px; }
+.c2-etapa-op { display: grid; grid-template-columns: 36px minmax(0, 1fr) auto; gap: 12px; padding: 12px; border: 1px solid var(--c2-linha); border-radius: 12px; background: #fff; }
+.c2-etapa-op-n { width: 32px; height: 32px; border-radius: 50%; background: var(--c2-tinta); color: #fff; display: grid; place-items: center; font-weight: 800; }
+.c2-etapa-op-corpo p { margin: 4px 0; }
+.c2-etapa-op-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 8px; }
+.c2-etapa-op-acoes { display: flex; flex-direction: column; gap: 4px; }
+.c2-icone { all: unset; cursor: pointer; width: 30px; height: 30px; display: grid; place-items: center; border-radius: 8px; border: 1px solid var(--c2-linha); font-weight: 700; }
+.c2-icone:hover { background: var(--c2-fundo); } .c2-icone:disabled { opacity: .35; cursor: default; } .c2-icone-bad { color: var(--c2-bad); }
+.c2-adicionar { all: unset; cursor: pointer; display: block; text-align: center; padding: 12px; border: 1.5px dashed #cfd3da; border-radius: 12px; color: var(--c2-sec); font-weight: 600; width: 100%; box-sizing: border-box; }
+.c2-adicionar:hover { border-color: var(--c2-tinta); color: var(--c2-tinta); }
+.c2-op-texto, .c2-op-input { width: 100%; box-sizing: border-box; font: inherit; padding: 9px 12px; border: 1px solid #cfd3da; border-radius: 9px; resize: vertical; }
+.c2-op-mini { display: inline-flex; align-items: center; gap: 6px; font-size: .84rem; color: var(--c2-sec); }
+.c2-op-mini input { width: 70px; font: inherit; padding: 5px 8px; border: 1px solid #cfd3da; border-radius: 7px; }
+.c2-op-grade { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.c2-op-grade .c2-campo small { font-weight: 400; color: var(--c2-sec); }
+.c2-params { list-style: none; padding: 0; margin: 8px 0; display: grid; gap: 6px; }
+.c2-params li { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) 80px 30px; gap: 6px; align-items: center; }
+.c2-params input { font: inherit; padding: 7px 10px; border: 1px solid #cfd3da; border-radius: 8px; min-width: 0; }
+.c2-verif { display: inline-block; font-size: .82rem; font-weight: 600; margin: 6px 0; } .c2-verif.ok { color: var(--c2-ok); } .c2-verif.pend { color: var(--c2-warn); }
+.c2-foto-oficial { width: 100%; max-width: 360px; aspect-ratio: 4 / 3; object-fit: cover; border-radius: 12px; display: block; margin-bottom: 8px; }
+.c2-etapa-foto { width: 120px; height: 90px; object-fit: cover; border-radius: 8px; }
+.c2-foto-btn { cursor: pointer; }
+.c2-salvar { position: sticky; bottom: 12px; z-index: 4; display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-top: 18px; padding: 12px 16px; background: #fff; border: 1px solid var(--c2-linha); border-radius: 14px; box-shadow: 0 8px 24px rgba(20,10,12,.08); }
+.c2-salvar-estado { font-weight: 700; font-size: .9rem; } .c2-salvar-estado.ok { color: var(--c2-ok); } .c2-salvar-estado.sujo { color: var(--c2-warn); }
+/* visão de produção: leitura em tablet/bancada e impressão */
+.c2-prod { font-size: 17px; } .c2-prod section { margin-bottom: 22px; }
+.c2-prod-cab { display: grid; grid-template-columns: auto 1fr auto; gap: 18px; align-items: start; margin-bottom: 22px; }
+.c2-prod-foto { width: 140px; height: 105px; object-fit: cover; border-radius: 12px; }
+.c2-prod-acoes { display: flex; gap: 8px; flex-wrap: wrap; }
+.c2-prod-tab td:last-child { text-align: right; font-weight: 700; font-variant-numeric: tabular-nums; }
+.c2-prod-etapas { padding-left: 24px; display: grid; gap: 14px; } .c2-prod-etapas li > div { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+.c2-prod-etapas p { margin: 0; line-height: 1.55; } .c2-prod-etapas img { width: 220px; max-width: 100%; border-radius: 10px; margin-top: 8px; }
+@media (max-width: 860px) {
+  .c2-compl { grid-template-columns: 1fr; } .c2-op-grade { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .c2-etapa-op { grid-template-columns: 32px minmax(0, 1fr); } .c2-etapa-op-acoes { grid-column: 2; flex-direction: row; }
+  .c2-params li { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } .c2-params li input:nth-child(3) { grid-column: 1; }
+  .c2-prod-cab { grid-template-columns: 1fr; } .c2-prod-foto { width: 100%; height: auto; aspect-ratio: 4 / 3; }
+}
+@media print {
+  body * { visibility: hidden; } .c2-prod, .c2-prod * { visibility: visible; }
+  .c2-prod { position: absolute; inset: 0; padding: 12mm; font-size: 12pt; } .c2-prod-acoes { display: none; }
+  .c2-prod section { break-inside: avoid; } .c2-prod-etapas img { width: 160px; }
+}
+
+/* respiro para a barra fixa de salvamento não cobrir o último item */
+.c2-aba-painel:has(+ .c2-salvar) { padding-bottom: 8px; }
+.c2-salvar .c2-btn:disabled { background: var(--c2-fundo); color: var(--c2-sec); box-shadow: inset 0 0 0 1px var(--c2-linha); }
+
