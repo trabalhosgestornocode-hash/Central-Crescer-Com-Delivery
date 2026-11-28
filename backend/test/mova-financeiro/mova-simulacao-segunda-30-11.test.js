@@ -1,16 +1,17 @@
 // MOVA — SIMULAÇÃO INTEGRADA de segunda-feira 30/11/2026 (semana 23/11 a 29/11), fim a fim, com dados sintéticos e Gateway simulado:
 // fechamento das duas empresas às 06:00, contas a pagar, demonstrativos às 10:00, pedidos de nota, atendimento privado, nota em PDF/XML/imagem,
 // identidade fiscal histórica e de entregador novo, conferência e anexo, avisos individual e no grupo, baixa, notificação de pagamento,
-// parcial, multi-semana, estorno, falhas de comunicação, recuperação após reinício e duplicidades. Financeiro v2 real em memória,
+// parcial, multi-semana (entregador com DUAS semanas aguardando nota: cada nota vai para a semana que ela comprova), estorno com correção
+// comunicada ao entregador, novo pagamento depois do estorno, falhas de comunicação, recuperação após reinício e duplicidades. Financeiro v2 real em memória,
 // banco do MOVA isolado, NENHUMA mensagem real e NENHUMA chamada de IA (o dublê falha se chamado).
 import assert from "node:assert/strict";
 import { AUTOMACAO } from "../../src/modules/mova-financeiro/index.js";
 import { ALFA, BETA, ORG, gw, t } from "./helpers/operacao.js";
-import { ADM, GRUPO_ALFA, GRUPO_BETA, MAURICIO, RAFAEL, SEG, ativar, cenario } from "./helpers/cenarioEntregadores.js";
+import { ADM, GRUPO_ALFA, GRUPO_BETA, MAURICIO, RAFAEL, S2, SEG, ativar, cenario } from "./helpers/cenarioEntregadores.js";
 import { DOCS, PREST_MAURICIO, PREST_RAFAEL, TOM_ALFA, TOM_BETA, arquivoPdf, historico, leitorDeNota, TUDO, xmlNota } from "./helpers/notasSinteticas.js";
 
 const SEMANA = "2026-11-23";
-const FECHA = [SEG, SEMANA]; // semanas antigas já resolvidas: a nota nova vai para a semana mais antiga que AGUARDA nota (ver achado no relatório)
+const FECHA = [SEG, S2, SEMANA]; // 02/11 resolvida pelo histórico; 09/11 e 23/11 AGUARDAM nota ao mesmo tempo (multi-semana)
 const SEG_0600 = "2026-11-30T09:00:00.000Z", SEG_1000 = "2026-11-30T13:00:00.000Z";
 const mais = (s, ms) => { s.estado.agora = new Date(Date.parse(s.estado.agora) + ms).toISOString(); };
 const MIN = 60_000;
@@ -19,7 +20,7 @@ const perguntar = async (s, texto, de = MAURICIO) => { const antes = (await s.sa
 const textos = async (s, destino) => (await s.saida(destino)).map((x) => x.texto);
 const PER = "23/11/2026 a 29/11/2026", HP = "02/11/2026 a 08/11/2026"; // HP: período do histórico (semana de 02/11)
 
-t("SIM-30/11 segunda-feira completa: fechamento 06:00 → demonstrativos 10:00 → notas → atendimento → conferência/anexo → avisos → baixas → notificações → parcial → estorno → falhas → reinício", async () => {
+t("SIM-30/11 segunda-feira completa: fechamento 06:00 → demonstrativos 10:00 → notas → atendimento → conferência/anexo → avisos → baixas → notificações → parcial → multi-semana (semana certa) → estorno com correção ao entregador → novo pagamento → falha e recuperação → reinício sem duplicar", async () => {
   const s = await cenario({ semanas: FECHA, agora: SEG_0600, leitorDeNota, documentos: DOCS, operacional: true });
   // histórico aprovado no Financeiro (semana de 02/11, já resolvida). A identidade do Rafael NÃO é aprendida antes: o MOVA a reconhece sozinho na primeira nota (sem "Reaprender")
   await historico(s, ALFA, SEG, "mauricio", { prestador: PREST_MAURICIO, tomador: TOM_ALFA, valor: 1500, periodo: HP });
@@ -67,6 +68,16 @@ t("SIM-30/11 segunda-feira completa: fechamento 06:00 → demonstrativos 10:00 �
   await enviar(s, MAURICIO, arquivoPdf(n1));
   assert.match((await textos(s, MAURICIO)).at(-1), /já tinha sido recebida/);
   assert.equal((await s.banco.pool.query("select count(*)::int c from mova.nota_entregador where entregador = 'mauricio' and unidade_id = $1 and semana_inicio = $2", [ALFA, SEMANA])).rows[0].c, 1, "uma só nota registrada para a semana");
+  // multi-semana: a nota de 23/11 foi para 23/11 (a semana que ela comprova), não para 09/11 (a mais antiga que também aguarda nota)
+  const semanaDa = async (numero) => (await s.banco.pool.query("select semana_inicio::text s from mova.nota_entregador where unidade_id = $1 and entregador = 'mauricio' and leitura->>'identificadorDocumento' = $2", [ALFA, numero])).rows.map((r) => r.s.slice(0, 10));
+  assert.deepEqual(await semanaDa("701"), [SEMANA]);
+  assert.equal((await s.real.detalharFechamentoDoEntregador(s.adm(ALFA), { inicio: S2, entregador: "mauricio" })).situacaoDocumental, "AGUARDANDO_NF", "09/11 continua aguardando a própria nota");
+  // a nota de 09/11 (XML, R$ 6,00) chega depois e vai para 09/11, conferida e anexada; valores e competências nunca são alterados para encaixar
+  await enviar(s, MAURICIO, xmlNota({ prestador: PREST_MAURICIO, tomador: TOM_ALFA, valor: 600, numero: "704", chave: "74".repeat(25), competencia: "2026-11-15" }), { mime: "text/xml", nomeArquivo: "nota-0911.xml" });
+  assert.match((await textos(s, MAURICIO)).at(-1), /Conferida e anexada/);
+  assert.match((await textos(s, MAURICIO)).at(-1), /09\/11\/2026 a 15\/11\/2026/);
+  assert.deepEqual(await semanaDa("704"), [S2]);
+  assert.equal((await s.real.detalharFechamentoDoEntregador(s.adm(ALFA), { inicio: S2, entregador: "mauricio" })).valorCentavos, 600, "valor do fechamento intocado");
   const xmlSubway = Buffer.from(xmlNota({ prestador: PREST_MAURICIO, tomador: TOM_BETA, valor: 1200, numero: "702", chave: "72".repeat(25), competencia: "2026-11-29" }).toString().replace("09/11/2026 a 15/11/2026", PER));
   await enviar(s, MAURICIO, xmlSubway, { mime: "application/xml", nomeArquivo: "subway.xml" });
   assert.match((await textos(s, MAURICIO)).at(-1), /Conferida e anexada/);
@@ -117,18 +128,37 @@ t("SIM-30/11 segunda-feira completa: fechamento 06:00 → demonstrativos 10:00 �
   await s.passada(); s.reiniciar(); await s.passada();
   assert.equal((await s.saida()).length, totalPag, "nenhuma notificação duplicada (nem após reinício)");
 
-  // ── estorno do pagamento parcial do Rafael: a correção é comunicada ──
+  // ── estorno do pagamento parcial do Rafael (que JÁ recebeu a confirmação): correção individual + aviso no grupo; reversão administrativa ──
+  await s.marcar(RAFAEL, "ENVIADA"); await s.marcar(MAURICIO, "ENVIADA"); await s.passada();
   const baixas = await s.real.consultarBaixasDeEntregadores(s.adm(ALFA), {});
-  const doRafael = baixas.itens.find((b) => b.entregador?.chave === "rafael" || b.entregadorChave === "rafael") ?? baixas.itens.at(-1);
+  const doRafael = baixas.itens.find((b) => b.entregador?.chave === "rafael");
+  assert.ok(doRafael, "baixa do Rafael localizada pelo entregador (nunca 'a última')");
+  mais(s, 5 * MIN);
   await s.real.estornarLiquidacao(s.adm(ALFA), { liquidacaoId: doRafael.liquidacaoId, valorCentavos: 400, justificativa: "Estorno de teste." });
-  const antesEst = (await s.saida()).length;
+  const antesRaf = (await textos(s, RAFAEL)).length, antesGA = (await textos(s, GRUPO_ALFA)).length;
+  await s.passada(); await s.marcar(RAFAEL, "ENVIADA"); await s.passada(); await s.passada();
+  const corr = (await textos(s, RAFAEL)).slice(antesRaf);
+  assert.equal(corr.length, 1, "UMA correção ao entregador, mesmo com várias passadas");
+  assert.match(corr[0], /Corrigimos o registro do pagamento informado: a baixa foi desfeita no nosso sistema/);
+  assert.match(corr[0], /Acai Alfa Sintetico/); assert.match(corr[0], new RegExp(PER)); assert.match(corr[0], /Valor corrigido: R\$ 4,00/);
+  assert.match(corr[0], /saldo a pagar R\$ 10,00/);
+  assert.match(corr[0], /não indica, por si só, que algum valor tenha sido retirado da sua conta/);
+  assert.ok(!/estornad[oa] pelo banco|disponível/i.test(corr[0]), "sem comprovação bancária nada é afirmado sobre a conta");
+  const gEst = (await textos(s, GRUPO_ALFA)).slice(antesGA).filter((x) => /Estorno/.test(x));
+  assert.equal(gEst.length, 1);
+  assert.match(gEst[0], /reversão administrativa da baixa/); assert.match(gEst[0], /é avisado desta correção no privado/);
+  assert.ok(!(await textos(s, GRUPO_BETA)).some((x) => /Estorno|Rafael/.test(x)), "a Subway não vê o estorno do Açaí");
+
+  // ── novo pagamento depois do estorno: comunicado normalmente, uma vez ──
+  mais(s, 5 * MIN);
+  await s.pagar(ALFA, await ob(ALFA, "rafael", SEMANA), 1000, "2026-11-30");
   await s.passada(); await s.passada();
-  const depoisEst = (await s.saida()).slice(antesEst).map((x) => x.texto).join("\n");
-  assert.match(depoisEst, /estorn|correção|corrigid/i, "o estorno é comunicado");
-  assert.ok(!/disponível/i.test(depoisEst));
+  const novo = (await textos(s, RAFAEL)).slice(antesRaf + 1);
+  assert.equal(novo.length, 1);
+  assert.match(novo[0], /Seu pagamento foi realizado com sucesso!/); assert.match(novo[0], /Valor pago: R\$ 10,00/);
 
   // ── falha de comunicação: o Gateway recusa; a notificação crítica não expira; após reinício e dias depois o reenvio entrega ──
-  await s.marcar(MAURICIO, "FALHOU");
+  await s.marcar(RAFAEL, "FALHOU"); // a confirmação do novo pagamento falha no Gateway
   await s.passada();
   mais(s, 5 * 86_400_000);
   s.reiniciar();
@@ -136,7 +166,7 @@ t("SIM-30/11 segunda-feira completa: fechamento 06:00 → demonstrativos 10:00 �
   const pend = await s.mova.pagamentos.pendentesDeResolucao({ organizacaoId: ORG, unidadeId: ALFA });
   assert.ok(pend.length >= 1 && pend.every((p) => p.situacao === "FALHA_PENDENTE_DE_RESOLUCAO_ADMINISTRATIVA"));
   for (const p of pend) assert.equal((await s.mova.pagamentos.reenviar({ organizacaoId: ORG, unidadeId: ALFA, eventoId: p.eventoId ?? p.id, por: ADM })).ok, true);
-  await s.marcar(MAURICIO, "ENVIADA");
+  await s.marcar(RAFAEL, "ENVIADA");
   await s.passada();
   assert.equal((await s.mova.pagamentos.pendentesDeResolucao({ organizacaoId: ORG, unidadeId: ALFA })).length, 0, "resolvido");
 
