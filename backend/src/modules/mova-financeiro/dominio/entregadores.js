@@ -15,8 +15,8 @@ const PRIVADO = /^[1-9]\d{7,14}@s\.whatsapp\.net$/;
 const AGUARDANDO = ["AGUARDANDO_NF", "NF_REJEITADA"];
 const LID = /^[0-9]{5,30}@lid$/;
 /** 23/11: a nota pode chegar em PDF ou em imagem (foto/print legível); o anexo oficial do Financeiro aceita os três. */
-export const MIMES_DA_NOTA = Object.freeze(["application/pdf", "image/jpeg", "image/png"]);
-export const EXTENSAO_DA_NOTA = Object.freeze({ "application/pdf": "pdf", "image/jpeg": "jpg", "image/png": "png" });
+export const MIMES_DA_NOTA = Object.freeze(["application/pdf", "image/jpeg", "image/png", "application/xml"]);
+export const EXTENSAO_DA_NOTA = Object.freeze({ "application/pdf": "pdf", "image/jpeg": "jpg", "image/png": "png", "application/xml": "xml" });
 export const PERFIL_ENTREGADOR = "ENTREGADOR";
 
 /** Lista fechada: { unidadeId, chave (do fechamento), telefoneE164, privado (jid), nome? }. Telefone único POR UNIDADE. */
@@ -166,7 +166,7 @@ const soDigitos = (s) => String(s ?? "").replace(/\D/g, "");
  *   emitente: nome do entregador; tomador: CNPJ da unidade (quando cadastrado) ou nome da empresa/unidade.
  * A situação fiscal NÃO é consultada (sem fonte oficial integrada): o resultado diz isso, e a validação final é humana.
  */
-export function conferirNotaDoEntregador({ leitura, fechamento, unidade = null, empresa = null, cnpjTomador = null }) {
+export function conferirNotaDoEntregador({ leitura, fechamento, unidade = null, empresa = null, cnpjTomador = null, identidade = null, tomadorAprendido = null, chaveDuplicada = false }) {
   const motivos = [];
   const incertos = [];
   if (!leitura || leitura.legivel === false || leitura.tipoDocumento !== "NOTA_FISCAL") return Object.freeze({ resultado: "INCONCLUSIVA", motivos: Object.freeze(["NAO_E_NOTA_FISCAL_LEGIVEL"]), situacaoFiscal: "NAO_CONSULTADA" });
@@ -177,11 +177,19 @@ export function conferirNotaDoEntregador({ leitura, fechamento, unidade = null, 
   if (leitura.competencia) { if (![mesDaSemana, mesDoFim].includes(leitura.competencia)) motivos.push("PERIODO_DIFERENTE"); }
   else if (leitura.dataEmissao) { if (leitura.dataEmissao < fechamento.semanaInicio) motivos.push("EMITIDA_ANTES_DA_SEMANA"); }
   else incertos.push("PERIODO_NAO_LIDO");
-  const emitente = leitura.favorecido ?? null;
-  if (!emitente) incertos.push("EMITENTE_NAO_LIDO");
-  else if (!nomesConferem(emitente, fechamento.entregador?.nome)) motivos.push("EMITENTE_NAO_E_O_ENTREGADOR");
+  // 28/11: com identidade fiscal, o CPF/CNPJ do prestador é a evidência principal; razão social/fantasia diferentes do nome operacional NÃO divergem.
+  const emitente = leitura.favorecido ?? null, docPrestador = soDigitos(leitura.prestadorDocumento);
+  const nomeConfere = (x) => nomesConferem(emitente, x);
+  if (identidade?.situacao === "CONSOLIDADA" && docPrestador) { if (docPrestador !== soDigitos(identidade.documento)) motivos.push("PRESTADOR_DIFERENTE_DO_HISTORICO"); }
+  else if (identidade?.situacao === "EM_REVISAO") incertos.push("IDENTIDADE_FISCAL_EM_REVISAO");
+  else if (identidade?.situacao === "CONSOLIDADA") { if (!emitente) incertos.push("EMITENTE_NAO_LIDO"); else if (![fechamento.entregador?.nome, identidade.nome, identidade.nomeFantasia].some(nomeConfere)) incertos.push("EMITENTE_NAO_CONFIRMADO"); }
+  else if (!emitente) incertos.push("EMITENTE_NAO_LIDO");
+  else if (!nomeConfere(fechamento.entregador?.nome)) { if (docPrestador) incertos.push("EMITENTE_PENDENTE_DE_VALIDACAO"); else motivos.push("EMITENTE_NAO_E_O_ENTREGADOR"); }
+  if (leitura.periodo?.inicio && fechamento.semanaFim && (leitura.periodo.inicio !== fechamento.semanaInicio || leitura.periodo.fim !== fechamento.semanaFim)) motivos.push("PERIODO_DIFERENTE");
+  if (chaveDuplicada) motivos.push("NOTA_FISCAL_JA_RECEBIDA");
   const tomador = leitura.pagador ?? null, docTomador = soDigitos(leitura.documentoDestinatario);
-  if (cnpjTomador && docTomador.length === 14) { if (docTomador !== soDigitos(cnpjTomador)) motivos.push("TOMADOR_DIFERENTE"); }
+  const cnpjDoTomador = cnpjTomador ?? tomadorAprendido;
+  if (cnpjDoTomador && docTomador.length === 14) { if (docTomador !== soDigitos(cnpjDoTomador)) motivos.push("TOMADOR_DIFERENTE"); }
   else if (!tomador) incertos.push("TOMADOR_NAO_LIDO");
   else if (!nomesConferem(tomador, empresa) && !nomesConferem(tomador, unidade)) incertos.push("TOMADOR_NAO_CONFIRMADO");
   const resultado = motivos.length ? "DIVERGENTE" : incertos.length ? "INCONCLUSIVA" : "CONFERE";
@@ -190,7 +198,7 @@ export function conferirNotaDoEntregador({ leitura, fechamento, unidade = null, 
 
 const MOTIVO_NOTA = Object.freeze({
   VALOR_DIFERENTE_DO_FECHAMENTO: "valor diferente do fechamento", PERIODO_DIFERENTE: "período diferente da semana", EMITIDA_ANTES_DA_SEMANA: "emitida antes da semana",
-  EMITENTE_NAO_E_O_ENTREGADOR: "o emitente não é você", TOMADOR_DIFERENTE: "o tomador não é a empresa", NAO_E_NOTA_FISCAL_LEGIVEL: "não deu para ler como nota fiscal",
+  EMITENTE_NAO_E_O_ENTREGADOR: "o emitente não é você", PRESTADOR_DIFERENTE_DO_HISTORICO: "o CPF/CNPJ do emitente é diferente do que consta no seu histórico de notas", NOTA_FISCAL_JA_RECEBIDA: "essa nota fiscal já foi recebida antes", TOMADOR_DIFERENTE: "o tomador não é a empresa", NAO_E_NOTA_FISCAL_LEGIVEL: "não deu para ler como nota fiscal",
 });
 /** Resposta ao entregador depois da leitura da nota (a liberação continua sendo do financeiro). */
 export function respostaDaConferencia(f, conferencia) {
@@ -201,6 +209,21 @@ export function respostaDaConferencia(f, conferencia) {
   }
   if (conferencia?.resultado === "CONFERE") return `Recebi sua ${base}: os dados conferem com o fechamento. Ela segue para a validação do financeiro; aviso quando o pagamento for liberado.`;
   return `Recebi sua ${base}. Ela ficou em análise pelo financeiro; aviso quando o pagamento for liberado. ${FRASE_NOTA_FISCAL}`;
+}
+
+/**
+ * 28/11: confirmação ao entregador quando a nota foi RECEBIDA, CONFERIDA (dados compatíveis) e ANEXADA ao Financeiro. Modelo do proprietário.
+ * Não afirma validação fiscal oficial: só que os dados conferem com o fechamento (a situação fiscal não é consultada).
+ */
+export function mensagemNotaConferida(f, { empresa, nome = null } = {}) {
+  const n = primeiroNome(nome ?? f.entregador?.nome);
+  // 29/11: se o pagamento desta semana JÁ está registrado, nunca manda "aguardar o pagamento"
+  if (f.situacaoPagamento === "PAGO") return [`Olá${n ? `, ${n}` : ""}! 👋`, "✅ Sua nota fiscal foi recebida e conferida com sucesso!", `🏢 Empresa: ${empresa}`, `📅 Período: ${dataBr(f.semanaInicio)} a ${dataBr(f.semanaFim)}`,
+    `🛵 Quantidade de entregas: ${f.entregas}`, `💰 Valor: ${reais(f.valorCentavos)}`, "📄 Nota fiscal: Conferida e anexada", "O pagamento desta semana já está registrado; nada mais a fazer por aqui.", "MOVA | Crescer com Delivery"].join(String.fromCharCode(10));
+  return [`Olá${n ? `, ${n}` : ""}! 👋`, "✅ Sua nota fiscal foi recebida e conferida com sucesso!", `🏢 Empresa: ${empresa}`,
+    `📅 Período: ${dataBr(f.semanaInicio)} a ${dataBr(f.semanaFim)}`, `🛵 Quantidade de entregas: ${f.entregas}`, `💰 Valor: ${reais(f.valorCentavos)}`,
+    "📄 Nota fiscal: Conferida e anexada", ...(f.vencimento ? [`🗓️ Previsão de pagamento: ${dataBr(f.vencimento)}`] : []),
+    "As informações estão de acordo com o fechamento. Agora, basta aguardar o pagamento.", "Assim que ele for registrado, você receberá uma notificação por aqui.", "MOVA | Crescer com Delivery"].join(String.fromCharCode(10));
 }
 
 /** Aviso no GRUPO financeiro da unidade quando a obrigação é LIBERADA (liberação documental não é pagamento bancário). */
@@ -294,6 +317,138 @@ export function perguntaDeEmpresaDaNota(candidatos) {
   return `Recebi o arquivo, mas você tem demonstrativos aguardando nota em mais de uma empresa: ${nomes.join(" e ")}. Envie a nota de novo escrevendo na mensagem de qual empresa ela é (por exemplo: "${exemplo?.apelidos?.[0] ?? exemplo?.nome ?? ""}").`;
 }
 
+// ── 28/11/2026 (PR #254): a nota vai para a SEMANA que ela comprova — não obrigatoriamente a mais antiga ──────────────────────
+
+const fimDaSemana = (f) => f.semanaFim ?? new Date(Date.parse(`${f.semanaInicio}T12:00:00Z`) + 6 * 86400000).toISOString().slice(0, 10);
+/** Datas citadas num texto ("09/11", "16-11-2026", "dia 9") no ano de referência. Sem dia/mês válidos ⇒ ignorada. */
+export function datasCitadas(texto, anoPadrao) {
+  const s = String(texto ?? "");
+  const out = [];
+  for (const m of s.matchAll(/(?<!\d)(\d{1,2})\s*[/.-]\s*(\d{1,2})(?:\s*[/.-]\s*(\d{2,4}))?(?!\d)/g)) {
+    const d = Number(m[1]), me = Number(m[2]); let a = m[3] ? Number(m[3]) : anoPadrao; if (a < 100) a += 2000;
+    if (d >= 1 && d <= 31 && me >= 1 && me <= 12) out.push(`${a}-${String(me).padStart(2, "0")}-${String(d).padStart(2, "0")}`);
+  }
+  return out;
+}
+/** Semanas (dos candidatos) que contêm TODAS as datas citadas. Sem data citada ⇒ null (nada a filtrar). */
+function porDatasCitadas(texto, candidatos) {
+  if (!candidatos.length) return null;
+  const ano = Number(String(candidatos[0].fechamento.semanaInicio).slice(0, 4));
+  const datas = datasCitadas(texto, ano);
+  if (!datas.length) return null;
+  return candidatos.filter((c) => datas.every((d) => d >= c.fechamento.semanaInicio && d <= fimDaSemana(c.fechamento)));
+}
+const estreitar = (lista, filtro) => { const r = lista.filter(filtro); return r.length ? r : lista; };
+
+/**
+ * Qual obrigação (empresa + semana) recebe a nota do entregador, entre TODAS as semanas dele que aguardam nota.
+ * `candidatos`: [{ ent, unidade:{unidadeId,nome,empresa,apelidos}, cnpj, fechamento }] — só semanas aguardando nota, sem duplicidade e
+ * sem outra nota já recebida. A semana mais antiga NUNCA é presumida. Evidências, nesta ordem, cada uma só ESTREITA (nunca força):
+ *   empresa citada na legenda → período citado na legenda → CNPJ/nome do tomador lido → período de prestação lido →
+ *   competência lida → emissão a partir do início da semana → valor lido igual ao do fechamento.
+ * Uma só correspondência ⇒ { escolhida, por }. Mais de uma ⇒ { ambigua, opcoes } (perguntar). Sem leitura e ainda ambígua ⇒
+ * { ambigua, precisaLeitura: true }. `outras`: semanas do entregador que NÃO aguardam nota — se o período lido apontar só para uma
+ * delas, devolve { foraDasPendentes } (a resposta explica, nada é anexado).
+ */
+export function escolherSemanaDaNota({ candidatos, legenda = "", leitura = null, outras = [] }) {
+  if (!candidatos.length) return Object.freeze({ nenhuma: true });
+  let c = candidatos;
+  const unidades = [...new Map(c.map((x) => [x.unidade.unidadeId, x.unidade])).values()];
+  const citadas = unidadesCitadas(legenda, unidades);
+  if (citadas.length === 1) { c = c.filter((x) => x.unidade.unidadeId === citadas[0].unidadeId); if (!c.length) return Object.freeze({ nenhuma: true }); }
+  const peloTexto = porDatasCitadas(legenda, c);
+  if (peloTexto?.length) c = peloTexto;
+  if (c.length === 1) return Object.freeze({ escolhida: c[0], por: citadas.length === 1 || peloTexto?.length ? "LEGENDA" : "UNICA_AGUARDANDO_NOTA" });
+  if (!leitura) return Object.freeze({ ambigua: true, precisaLeitura: true, opcoes: ordenar(c) });
+  const por = [];
+  const doc = soDigitos(leitura.documentoDestinatario);
+  if (doc.length === 14) { const n = c.length; c = estreitar(c, (x) => x.cnpj && soDigitos(x.cnpj) === doc); if (c.length < n) por.push("CNPJ_DO_TOMADOR"); }
+  else if (leitura.pagador) {
+    const pelaMarca = unidadesCitadas(leitura.pagador, unidades).map((u) => u.unidadeId);
+    const n = c.length; c = estreitar(c, (x) => pelaMarca.includes(x.unidade.unidadeId) || nomesConferem(leitura.pagador, x.unidade.empresa) || nomesConferem(leitura.pagador, x.unidade.nome));
+    if (c.length < n) por.push("NOME_DO_TOMADOR");
+  }
+  const p = leitura.periodo;
+  if (p?.inicio) {
+    const exato = (f) => f.semanaInicio === p.inicio && (!p.fim || fimDaSemana(f) === p.fim);
+    const n = c.length; c = estreitar(c, (x) => exato(x.fechamento)); if (c.length < n) por.push("PERIODO_LIDO");
+    else if (!c.some((x) => exato(x.fechamento))) {
+      const fora = outras.filter((f) => exato(f));
+      if (fora.length === 1) return Object.freeze({ foraDasPendentes: fora[0] });
+    }
+  }
+  if (/^\d{4}-\d{2}/.test(leitura.competencia ?? "")) {
+    const mes = leitura.competencia.slice(0, 7);
+    const n = c.length; c = estreitar(c, (x) => [String(x.fechamento.semanaInicio).slice(0, 7), fimDaSemana(x.fechamento).slice(0, 7)].includes(mes)); if (c.length < n) por.push("COMPETENCIA");
+  }
+  if (/^\d{4}-\d{2}-\d{2}$/.test(leitura.dataEmissao ?? "")) { const n = c.length; c = estreitar(c, (x) => x.fechamento.semanaInicio <= leitura.dataEmissao); if (c.length < n) por.push("EMISSAO"); }
+  if (Number.isSafeInteger(leitura.valorCentavos)) { const n = c.length; c = estreitar(c, (x) => x.fechamento.valorCentavos === leitura.valorCentavos); if (c.length < n) por.push("VALOR"); }
+  if (c.length === 1) return Object.freeze({ escolhida: c[0], por: por.join("+") || "LEITURA" });
+  return Object.freeze({ ambigua: true, opcoes: ordenar(c) });
+}
+/** Opções da pergunta em ordem de semana (e de empresa na mesma semana). */
+const ordenar = (c) => Object.freeze([...c].sort((a, b) => String(a.fechamento.semanaInicio).localeCompare(String(b.fechamento.semanaInicio)) || String(a.unidade.nome).localeCompare(String(b.unidade.nome))));
+
+/** Rótulo de uma opção da pergunta: "09/11 a 15/11" (com a empresa quando há mais de uma). */
+function rotuloDaOpcao(o, comEmpresa) {
+  const periodo = `${dataBr(o.fechamento.semanaInicio).slice(0, 5)} a ${dataBr(fimDaSemana(o.fechamento)).slice(0, 5)}`;
+  return comEmpresa ? `${o.unidade.empresa ?? o.unidade.nome} — ${periodo} (${reais(o.fechamento.valorCentavos)})` : periodo;
+}
+/** Pergunta ao entregador a qual período (e empresa, se houver mais de uma) a nota se refere. Nada é anexado até ele responder. */
+export function perguntaDePeriodoDaNota(opcoes, leitura = null) {
+  const comEmpresa = new Set(opcoes.map((o) => o.unidade.unidadeId)).size > 1;
+  const valor = Number.isSafeInteger(leitura?.valorCentavos) ? leitura.valorCentavos : null;
+  const mesmoValor = valor !== null && opcoes.every((o) => o.fechamento.valorCentavos === valor);
+  return [
+    `Recebi sua nota fiscal${valor !== null ? ` de ${reais(valor)}` : ""}. ${mesmoValor ? "Encontrei mais de um período compatível com esse valor." : "Encontrei mais de um período aguardando nota que pode corresponder a ela."}`,
+    `Você poderia me informar a qual ${comEmpresa ? "empresa e semana" : "semana"} essa nota se refere?`,
+    "",
+    ...opcoes.map((o, i) => `${i + 1}. ${rotuloDaOpcao(o, comEmpresa)}`),
+  ].join("\n");
+}
+
+/** Resposta que não identificou uma única opção: repete as opções, pedindo só o número. */
+export function repeticaoDaPerguntaDePeriodo(opcoes) {
+  const comEmpresa = new Set(opcoes.map((o) => o.unidade.unidadeId)).size > 1;
+  return ["Não consegui identificar a semana pela sua resposta. Responda só com o número da opção:", "", ...opcoes.map((o, i) => `${i + 1}. ${rotuloDaOpcao(o, comEmpresa)}`)].join("\n");
+}
+
+const ORDINAIS = [["primeir"], ["segund"], ["terceir"], ["quart"], ["quint"], ["sext"]];
+/**
+ * Resposta do entregador à pergunta do período (memória da conversa). Aceita o número da opção ("2", "opção 2", "a segunda"),
+ * a data/período ("16/11", "16/11 a 22/11", "dia 16") e a empresa, quando as opções são de empresas diferentes.
+ * Devolve { indice } (uma única opção), { ambigua: true } (tentou responder, mas cabe em mais de uma / em nenhuma) ou { naoE: true }.
+ */
+export function interpretarEscolhaDePeriodo(texto, opcoes) {
+  const t = ` ${termos(texto).join(" ")} `;
+  if (!t.trim() || !opcoes.length) return Object.freeze({ naoE: true });
+  let possiveis = opcoes.map((_, i) => i), tentou = false;
+  const so = String(texto ?? "").trim().match(/^(?:op(?:c|ç)(?:a|ã)o\s*|n(?:u|ú)mero\s*|a\s+|o\s+)?(\d{1,2})[ºª.)]?$/i);
+  if (so) { const i = Number(so[1]) - 1; if (i >= 0 && i < opcoes.length) return Object.freeze({ indice: i }); }
+  const ord = ORDINAIS.findIndex((raizes) => raizes.some((r) => new RegExp(` (?:a |o )?${r}[ao]?(?: opcao| semana| periodo)? `).test(t) && !/ (?:feira|dia) /.test(t)));
+  if (/ (?:ultim[ao]|mais recente|atual) /.test(t)) { possiveis = [opcoes.length - 1]; tentou = true; }
+  else if (/ mais antig[ao] /.test(t)) { possiveis = [0]; tentou = true; }
+  else if (ord >= 0) { possiveis = ord < opcoes.length ? [ord] : []; tentou = true; }
+  const ano = Number(String(opcoes[0].fechamento.semanaInicio).slice(0, 4));
+  // número solto fora da lista de opções ("16") = dia do mês
+  const datas = [...datasCitadas(texto, ano), ...[...String(texto ?? "").matchAll(/\bdia\s+(\d{1,2})\b/gi)].map((m) => Number(m[1])), ...(so ? [Number(so[1])] : [])].filter((d) => typeof d !== "number" || (d >= 1 && d <= 31));
+  if (datas.length) {
+    tentou = true;
+    possiveis = possiveis.filter((i) => datas.every((d) => {
+      const f = opcoes[i].fechamento, fim = fimDaSemana(f);
+      if (typeof d === "number") { const ini = Number(f.semanaInicio.slice(8, 10)), f2 = Number(fim.slice(8, 10)); return ini <= f2 ? d >= ini && d <= f2 : d >= ini || d <= f2; }
+      return d >= f.semanaInicio && d <= fim;
+    }));
+  }
+  const unidades = [...new Map(opcoes.map((o) => [o.unidade.unidadeId, o.unidade])).values()];
+  if (unidades.length > 1) {
+    const citadas = unidadesCitadas(texto, unidades).map((u) => u.unidadeId);
+    if (citadas.length) { tentou = true; possiveis = possiveis.filter((i) => citadas.includes(opcoes[i].unidade.unidadeId)); }
+  }
+  if (!tentou) return Object.freeze({ naoE: true });
+  return possiveis.length === 1 ? Object.freeze({ indice: possiveis[0] }) : Object.freeze({ ambigua: true });
+}
+
 /**
  * Avisos no GRUPO da gerência da unidade (sem valores e sem dados fiscais: só quem, a semana e a situação).
  * "Envio aceito" = a mensagem entrou na saída do MOVA rumo ao Gateway; a confirmação de entrega no aparelho não é medida.
@@ -311,6 +466,22 @@ const RESULTADO_NO_GRUPO = Object.freeze({
   DIVERGENTE: "Conferência com divergência: pendente de revisão do financeiro.",
   INCONCLUSIVA: "Conferência inconclusiva: pendente de revisão do financeiro.",
 });
+/** 29/11: situação FINAL da nota no aviso ao grupo (só depois do desfecho real — "anexada" nunca é dito antes de o anexo existir). */
+const SITUACAO_DA_NOTA = Object.freeze({
+  CONFERIDA_ANEXADA: "Conferida e anexada ao Financeiro.",
+  CONFERIDA_AGUARDANDO_ANEXO: "Conferida; aguardando o anexo ao Financeiro.",
+  DIVERGENTE: "Divergência encontrada; pendente de revisão do financeiro.",
+  DIVERGENTE_ANEXADA: "Anexada ao Financeiro com divergência; pendente de revisão do financeiro.",
+  AGUARDANDO_REVISAO: "Recebida; aguardando revisão do financeiro.",
+  AGUARDANDO_REVISAO_ANEXADA: "Anexada ao Financeiro; aguardando revisão do financeiro.",
+  FALHA: "Falha ao processar ou anexar; o financeiro vai conferir.",
+  DUPLICADA: "Nota já recebida antes (duplicada); nada novo foi registrado.",
+});
+export const SITUACOES_DA_NOTA = Object.freeze(Object.keys(SITUACAO_DA_NOTA));
+export function avisoDeNotaNoGrupo(f, situacao, { empresa = null, unidade = null } = {}) {
+  return [`📄 ${empresa ?? unidade ?? "Unidade"} — Nota fiscal recebida de ${primeiroNome(f.entregador?.nome) || "entregador"}, semana ${dataBr(f.semanaInicio)} a ${dataBr(f.semanaFim)}.`,
+    `🛵 Entregas: ${f.entregas ?? 0} · 💰 Valor: ${reais(f.valorCentavos)}`, `Situação da nota: ${SITUACAO_DA_NOTA[situacao] ?? SITUACAO_DA_NOTA.AGUARDANDO_REVISAO}`].join(String.fromCharCode(10));
+}
 export function avisoDeNotaRecebida(f, resultado, { empresa = null, unidade = null } = {}) {
   return `📄 ${empresa ?? unidade ?? "Unidade"} — Nota fiscal recebida de ${primeiroNome(f.entregador?.nome) || "entregador"}, semana ${dataBr(f.semanaInicio)} a ${dataBr(f.semanaFim)}. ${RESULTADO_NO_GRUPO[resultado] ?? "Aguardando conferência do financeiro."}`;
 }

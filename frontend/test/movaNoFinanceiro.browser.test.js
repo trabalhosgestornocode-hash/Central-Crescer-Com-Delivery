@@ -88,6 +88,17 @@ const API = {
   "/api/fv2/mova/linha-do-tempo": { etapas: [{ etapa: "RECEBIMENTO", situacao: "FEITO", detalhe: "Comprovante recebido no grupo." }, { etapa: "EXTRACAO", situacao: "FEITO", detalhe: "Valor, data e favorecido lidos." },
     { etapa: "IDENTIFICACAO", situacao: "FEITO", detalhe: "Loja confirmada na conversa." }, { etapa: "PAGAMENTO", situacao: "FEITO", detalhe: "Pago por comprovante." }, { etapa: "CONCILIACAO", situacao: "PENDENTE", detalhe: "Aguardando o extrato." }] },
   "/api/fv2/mova/proposta": { versao: 3 },
+  // 28/11 (PR #254) — Envio e limites (fila priorizada, 0028) e identidade fiscal aprendida das notas (0029); documento já mascarado pelo servidor.
+  "/api/fv2/mova/envio-painel": { disponivel: true, filaPrioritariaLigada: true, podeConfigurar: true,
+    limites: { proativasDia: 2000, proativasPorPrivadoDia: 100, proativasPorGrupoDia: 500, reservaCriticaPct: 10, reservaAltaPct: 10, porMinutoTotal: 20, porMinutoPorConversa: 6, respostasPorConversaPorHora: 120 },
+    uso: { unidade: 340, pctDaUnidade: 17, total: 900, pctTotal: 45, porCategoria: { TRANSACIONAL: 40, PROATIVA: 300 } },
+    fila: { estados: { PENDENTE: 3, ENVIADA: 340 }, represamento: { porPrioridade: [{ prioridade: 2, quantidade: 3 }], motivos: [{ motivo: "LIMITE_DIARIO", quantidade: 3 }] } },
+    alertas: [{ tipo: "LIMITE_DIARIO", faixa: 70, criadoEm: iso(30) }], historicoDeLimites: [{ em: iso(90), escopo: "UNIDADE", campo: "proativasPorGrupoDia", valorAntes: null, valorDepois: 500, justificativa: "Padrão da implantação" }],
+    ia: { respostas: 10, deterministicas: 9, chamadasIa: 1, tokensEntrada: 300, tokensSaida: 40 } },
+  "/api/fv2/mova/identidade-fiscal": { disponivel: true, podeAprender: true,
+    contagens: { disponivel: true, consolidadas: 9, emRevisao: 1, evidenciasFortes: 25, evidenciasFracas: 3, leituras: { arquivosLidos: 7, chamadasIa: 0, tokensEntrada: 0, tokensSaida: 0 } },
+    itens: [{ entregador: "Entregador Dois", situacao: "EM_REVISAO", motivo: "DOCUMENTO_USADO_POR_OUTRO_ENTREGADOR", origem: "PRIMEIRA_NOTA", documento: "**.***.222/****-01" },
+      { entregador: "Entregador Teste", situacao: "CONSOLIDADA", motivo: "EVIDENCIA_INEQUIVOCA", origem: "HISTORICO", documento: "**.***.111/****-01" }] },
 };
 
 const posts = [];
@@ -197,7 +208,7 @@ test("MV-4 todas as seções abrem sem erro; configurações por sub-aba; celula
   for (const s of ["operacoes", "conferencia", "documentos", "configuracoes"]) {
     const { pagina, erros } = await abrir(`#/mova/${s}`);
     assert.equal(await pagina.locator(`#navegacao [data-rota="mova/${s}"]`).getAttribute("aria-current"), "page");
-    if (s === "configuracoes") for (const sub of ["autonomia", "automacoes", "grupos", "entregadores", "privacidade"]) { await pagina.locator(`[data-sub=${sub}]`).click(); await pagina.waitForSelector(".mova-sub-corpo"); }
+    if (s === "configuracoes") for (const sub of ["autonomia", "automacoes", "grupos", "entregadores", "envio", "privacidade"]) { await pagina.locator(`[data-sub=${sub}]`).click(); await pagina.waitForSelector(".mova-sub-corpo"); }
     await capturar(pagina, `mova-${s}`);
     assert.deepEqual(erros, [], s);
     await pagina.close();
@@ -227,5 +238,44 @@ test("MV-6 endereço antigo (centro-financeiro.html) leva ao MOVA dentro do Fina
   await pagina.route("**/cdn.jsdelivr.net/**", (r) => r.abort());
   await pagina.goto(base.replace("index.html", "centro-financeiro.html"));
   await pagina.waitForURL(/index\.html\?modo=plataforma#\/mova$/);
+  await pagina.close();
+});
+
+test("MV-7 Envio e limites e Identidade fiscal (PR #254): números da API, documento mascarado, sem cadastro fiscal manual; ajustar limite exige justificativa", { skip: PULAR }, async () => {
+  posts.length = 0;
+  const { pagina, erros } = await abrir("#/mova/configuracoes?aba=entregadores");
+  const t = await pagina.locator(".mova-sub-corpo").innerText();
+  assert.match(t, /Identidade fiscal dos entregadores/);
+  assert.match(t, /Reconhecidos automaticamente\s+9/);
+  assert.match(t, /0 chamada\(s\) de IA/);
+  assert.match(t, /CPF\/CNPJ já usado por outro entregador/);
+  assert.ok(t.includes("**.***.222/****-01"), "caso em revisão com documento mascarado");
+  assert.ok(!t.includes("**.***.111/****-01"), "só os casos excepcionais aparecem na lista");
+  assert.equal(await pagina.locator(".mova-sub-corpo input[name*=cpf i], .mova-sub-corpo input[name*=cnpj i], .mova-sub-corpo input[name*=razao i]").count(), 0, "nenhum campo de cadastro fiscal manual");
+  await pagina.locator("[data-mova=identidade-aprender]").click();
+  await pagina.waitForSelector(".mova-toast--ok");
+  assert.deepEqual(posts.at(-1), { caminho: "/api/fv2/acoes/mova/identidade-fiscal-aprender", corpo: {} });
+  await pagina.locator("[data-sub=envio]").click();
+  await pagina.waitForSelector("[data-mova=limite-envio]");
+  const e = await pagina.locator(".mova-sub-corpo").innerText();
+  assert.match(e, /Limites em vigor/);
+  assert.match(e, /Proativas por dia \(todas as conversas\)\s+2000/);
+  assert.match(e, /Proativas por conversa privada\/dia\s+100/);
+  assert.match(e, /Proativas por grupo financeiro\/dia\s+500/);
+  assert.match(e, /1 × 9/, "IA × determinístico");
+  assert.match(e, /prioridade 2 = 3/);
+  await pagina.locator("[data-mova=limite-envio]").click();
+  await pagina.waitForSelector("dialog.mova-dialogo[open]");
+  await pagina.locator("dialog select[name=campo]").selectOption("proativasPorPrivadoDia");
+  await pagina.locator("dialog input[name=valor]").fill("80");
+  await pagina.locator("dialog textarea[name=justificativa]").fill("curta");
+  await pagina.locator("dialog [type=submit]").click();
+  assert.equal(await pagina.locator("dialog.mova-dialogo[open]").count(), 1, "justificativa curta: o diálogo não fecha");
+  await pagina.locator("dialog textarea[name=justificativa]").fill("Ajuste de teste do limite por conversa");
+  await pagina.locator("dialog [type=submit]").click();
+  await pagina.waitForSelector(".mova-toast--ok");
+  assert.deepEqual(posts.at(-1), { caminho: "/api/fv2/acoes/mova/limite-envio", corpo: { escopo: "UNIDADE", chave: "u-1", campo: "proativasPorPrivadoDia", valor: 80, justificativa: "Ajuste de teste do limite por conversa" } });
+  await capturar(pagina, "mova-envio-limites");
+  assert.deepEqual(erros, []);
   await pagina.close();
 });

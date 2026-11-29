@@ -27,6 +27,7 @@ const SUBSECOES_CONFIG = Object.freeze([
   { id: "automacoes", rotulo: "Automações" },
   { id: "grupos", rotulo: "Grupos e participantes" },
   { id: "entregadores", rotulo: "Entregadores" },
+  { id: "envio", rotulo: "Envio e limites" },
   { id: "privacidade", rotulo: "Privacidade e histórico" },
 ]);
 export const secaoValida = (s) => (SECOES.some((x) => x.id === s) ? s : "visao");
@@ -79,6 +80,12 @@ const FILTROS_ENTRADA = [
   { id: "concluidas", rotulo: "Concluídas" },
   { id: "todas", rotulo: "Todas" },
 ];
+const SITUACAO_FISCAL = { CONSOLIDADA: ["Reconhecida", "ok"], EM_REVISAO: ["Em revisão", "alerta"] };
+const MOTIVO_FISCAL = { EVIDENCIA_INEQUIVOCA: "notas históricas conferem", EVIDENCIA_INEQUIVOCA_DA_PRIMEIRA_NOTA: "primeira nota confere", DOCUMENTO_USADO_POR_OUTRO_ENTREGADOR: "CPF/CNPJ já usado por outro entregador",
+  DOCUMENTOS_DIFERENTES_ENTRE_NOTAS_FORTES: "notas com CPF/CNPJ diferentes", DOCUMENTO_DIFERENTE_DA_IDENTIDADE: "nota com CPF/CNPJ diferente do histórico", TOMADOR_NAO_CONFIRMADO: "empresa tomadora ainda não confirmada", EVIDENCIA_INSUFICIENTE: "evidência insuficiente" };
+const CATEGORIA_ENVIO = { TRANSACIONAL: "Transacionais (pagamento, nota, estorno)", PROATIVA: "Proativas (demonstrativo, pedido de nota)", ADMINISTRATIVA: "Avisos administrativos", ACOMPANHAMENTO: "Acompanhamento e lembretes", REENVIO: "Reenvios" };
+const CAMPO_ENVIO = { proativasDia: "Proativas por dia (todas as conversas)", proativasPorPrivadoDia: "Proativas por conversa privada/dia", proativasPorGrupoDia: "Proativas por grupo financeiro/dia", reservaCriticaPct: "Reserva para prioridade crítica (%)",
+  reservaAltaPct: "Reserva para prioridade alta (%)", porMinutoTotal: "Ritmo geral (mensagens/minuto)", porMinutoPorConversa: "Ritmo por conversa (mensagens/minuto)", respostasPorConversaPorHora: "Respostas por conversa/hora (anti-abuso)" };
 const NIVEL2 = ["financeiro_v2.aprovar", "financeiro_v2.aplicar", "financeiro_v2.registrar"];
 const LIMITE_LINHAS = 80;
 
@@ -171,7 +178,7 @@ export function montarMova(alvo, { secao, ler, enviar, sessao, aoContador = () =
   const ROTA = { estado: "/api/fv2/mova/estado", caixa: "/api/fv2/mova/caixa", contas: `/api/fv2/caixa-e-bancos?inicio=${hojeSp.slice(0, 8)}01&fim=${hojeSp}`,
     erros: "/api/fv2/mova/erros", "falhas-gerais": "/api/fv2/mova/falhas-gerais" };
   const urlDe = (k) => ROTA[k] ?? `/api/fv2/mova/${k}`;
-  const OPCIONAIS = new Set(["entregadores-oficiais", "contas", "erros", "falhas-gerais", "pagamentos-a-conciliar"]);
+  const OPCIONAIS = new Set(["entregadores-oficiais", "contas", "erros", "falhas-gerais", "pagamentos-a-conciliar", "identidade-fiscal", "envio-painel"]);
   function obter(k) {
     const c = cache.get(k);
     if (c && !c.carregando) return Promise.resolve(c);
@@ -191,7 +198,7 @@ export function montarMova(alvo, { secao, ler, enviar, sessao, aoContador = () =
     conferencia: ["conferencia"],
     documentos: ["documentos-recebidos"],
     configuracoes: { funcionamento: ["estado", "erros", ...(perm.includes("financeiro_v2.configurar") ? ["falhas-gerais"] : [])], autonomia: ["politicas"], automacoes: ["automacoes"],
-      grupos: ["grupos"], entregadores: ["entregadores", "entregadores-oficiais"], privacidade: ["caixa"] },
+      grupos: ["grupos"], entregadores: ["entregadores", "entregadores-oficiais", "identidade-fiscal"], envio: ["envio-painel"], privacidade: ["caixa"] },
   };
   const chavesDaTela = () => (st.secao === "configuracoes" ? CHAVES.configuracoes[st.sub] : CHAVES[st.secao]);
   function recarregar(...chaves) { for (const k of chaves.length ? chaves : [...cache.keys()]) cache.delete(k); }
@@ -571,7 +578,7 @@ export function montarMova(alvo, { secao, ler, enviar, sessao, aoContador = () =
   const subAbas = () => el("div", { classe: "mova-segmentos mova-segmentos--sub", role: "tablist", "aria-label": "Configurações do MOVA" },
     SUBSECOES_CONFIG.map((s) => el("button", { type: "button", role: "tab", classe: "mova-segmento", "aria-selected": String(st.sub === s.id), "data-mova": "sub", "data-sub": s.id, texto: s.rotulo })));
   function telaConfiguracoes() {
-    const corpoSub = { funcionamento: cfgFuncionamento, autonomia: cfgAutonomia, automacoes: cfgAutomacoes, grupos: cfgGrupos, entregadores: cfgEntregadores, privacidade: cfgPrivacidade }[st.sub]();
+    const corpoSub = { funcionamento: cfgFuncionamento, autonomia: cfgAutonomia, automacoes: cfgAutomacoes, grupos: cfgGrupos, entregadores: cfgEntregadores, envio: cfgEnvio, privacidade: cfgPrivacidade }[st.sub]();
     return [subAbas(), el("div", { classe: "mova-sub-corpo" }, corpoSub)];
   }
   function interruptor(rotulo, descricao, chave, ativo, { perigo = false, desabilitado = false } = {}) {
@@ -661,7 +668,43 @@ export function montarMova(alvo, { secao, ler, enviar, sessao, aoContador = () =
         cartao("Notas recebidas", {}, e.notas.length ? tabela(["Recebida", "Entregador", "Semana", "Situação"], e.notas.map((n) => ({ id: n.id, celulas: [relativo(n.criadaEm), texto(n.entregador), dataBr(n.semanaInicio),
           el("span", { classe: "mova-selos" }, n.conferencia ? seloDe(CONFERENCIA_NOTA, n.conferencia) : null, selo(n.estado === "ANEXADA" ? ["Anexada", "ok"] : n.estado === "RECUSADA" ? ["Recusada", "erro"] : ["Pendente de anexo", "alerta"]))] })), "Notas") : vazio("Nenhuma nota recebida.")),
         cartao("Mensagens da rotina", {}, e.envios.length ? tabela(["Quando", "Entregador", "Tipo"], e.envios.map((x) => ({ id: `${x.chave}|${x.criadoEm}`, celulas: [relativo(x.criadoEm), texto(x.entregador), x.tipo === "SEMANAL" ? "Fechamento da semana" : x.tipo === "COBRANCA_NOTA" ? "Cobrança da nota" : texto(x.tipo)] })), "Envios") : vazio("Nenhuma mensagem enviada."))),
-    ];
+      identidadeFiscal(dado("identidade-fiscal")),
+    ].filter(Boolean);
+  }
+  /** 28/11 — Identidade fiscal aprendida das notas do Financeiro (sem cadastro manual): só os casos excepcionais pedem atenção. Documento sempre mascarado pelo servidor. */
+  function identidadeFiscal(v) {
+    if (!v?.disponivel) return null;
+    const c = v.contagens ?? {}; const l = c.leituras ?? { arquivosLidos: 0, chamadasIa: 0, tokensEntrada: 0, tokensSaida: 0 };
+    const excecoes = (v.itens ?? []).filter((x) => x.situacao === "EM_REVISAO");
+    return cartao("Identidade fiscal dos entregadores", { sub: "O MOVA aprende o CPF/CNPJ do prestador de cada entregador pelas notas que o Financeiro já guarda e por cada nova nota válida. Razão social ou nome fantasia diferentes do nome do entregador não causam divergência. Nada é cadastrado à mão.",
+      acoes: v.podeAprender && pode.configurar ? botao("Reaprender das notas do Financeiro", { "data-mova": "identidade-aprender" }) : null },
+      el("div", { classe: "mova-kpis" }, kpi("Reconhecidos automaticamente", c.consolidadas ?? 0, "pelo CPF/CNPJ das notas já anexadas"), kpi("Em revisão", c.emRevisao ?? 0, "só os casos conflitantes"),
+        kpi("Leitura de notas", `${l.arquivosLidos} arquivo(s)`, `${l.chamadasIa} chamada(s) de IA · ${l.tokensEntrada + l.tokensSaida} tokens`)),
+      excecoes.length ? tabela(["Entregador", "Situação", "Motivo", "CPF/CNPJ"], excecoes.map((x) => ({ id: x.entregador, celulas: [texto(x.entregador), seloDe(SITUACAO_FISCAL, x.situacao), MOTIVO_FISCAL[x.motivo] ?? texto(x.motivo), el("code", { classe: "mova-codigo", texto: x.documento })] })), "Identidade fiscal em revisão")
+        : vazio("Nenhum caso em revisão."));
+  }
+  /** 28/11 — Envio e limites: uso do dia, fila, limites efetivos (configuráveis sem deploy), alertas e IA × determinístico. Só números do servidor. */
+  function cfgEnvio() {
+    const v = dado("envio-painel");
+    if (!v?.disponivel) return [cartao("Envio e limites", {}, vazio("Disponível depois da migração 0028 do MOVA (fila com prioridade e limites configuráveis)."))];
+    const L = v.limites, u = v.uso, fila = v.fila ?? {};
+    const adiadas = fila.represamento?.porPrioridade ?? [];
+    return [
+      el("div", { classe: "mova-kpis" },
+        kpi("Enviadas hoje (esta unidade)", u.unidade, `${u.pctDaUnidade}% do limite diário de proativas (${L.proativasDia})`),
+        u.total !== undefined ? kpi("Enviadas hoje (todas as empresas)", u.total, `${u.pctTotal}% do limite diário`) : null,
+        kpi("IA × determinístico", `${v.ia.chamadasIa} × ${v.ia.deterministicas}`, `${v.ia.tokensEntrada + v.ia.tokensSaida} tokens hoje`)),
+      cartao("Limites em vigor (esta unidade)", { sub: "Respostas pedidas por pessoas e mensagens de erro não consomem o limite de proativas. Ao atingir um limite, as mensagens ficam na fila por prioridade (nunca são descartadas) e o grupo é avisado.",
+        acoes: pode.configurar ? botao("Ajustar um limite", { "data-mova": "limite-envio" }, "primario") : null },
+        ficha(Object.entries(CAMPO_ENVIO).map(([k, r]) => [r, String(L[k])]))),
+      el("div", { classe: "mova-duas" },
+        cartao("Uso por categoria hoje", {}, tabela(["Categoria", "=Enviadas"], Object.entries(u.porCategoria ?? {}).map(([k, n]) => ({ id: k, celulas: [CATEGORIA_ENVIO[k] ?? k, String(n)] })), "Uso por categoria")),
+        fila.estados ? cartao("Fila de saída", {}, ficha(Object.entries(fila.estados).map(([k, n]) => [k, String(n)])),
+          nota(adiadas.length ? `Adiadas: ${adiadas.map((x) => `prioridade ${x.prioridade} = ${x.quantidade}`).join(" · ")} (motivo mais comum: ${fila.represamento.motivos?.[0]?.motivo ?? "—"}).` : "Nada represado agora.")) : null),
+      v.alertas?.length ? cartao("Alertas de hoje", {}, tabela(["Tipo", "Faixa", "Quando"], v.alertas.map((a, i) => ({ id: String(i), celulas: [a.tipo, a.faixa ? `${a.faixa}%` : "—", horaBr(a.criadoEm)] })), "Alertas")) : null,
+      v.historicoDeLimites?.length ? cartao("Últimas alterações de limite", { sub: "Quem altera, o valor anterior e a justificativa ficam no histórico auditável." },
+        tabela(["Quando", "Limite", "Antes", "Depois", "Por quê"], v.historicoDeLimites.map((h, i) => ({ id: String(i), celulas: [horaBr(h.em), `${h.escopo}: ${CAMPO_ENVIO[h.campo] ?? h.campo}`, h.valorAntes ?? "padrão", String(h.valorDepois), texto(h.justificativa)] })), "Histórico de limites")) : null,
+    ].filter(Boolean);
   }
   function cfgPrivacidade() {
     const itens = todosDaCaixa();
@@ -867,6 +910,18 @@ export function montarMova(alvo, { secao, ler, enviar, sessao, aoContador = () =
           campos: [{ nome: "entregador", rotulo: "Entregador", tipo: "select", obrigatorio: true, opcoes: livres.map((x) => [x.chave, x.nome]) }, { nome: "telefone", rotulo: "WhatsApp", tipo: "tel", obrigatorio: true, dica: "(85) 9XXXX-XXXX" }], confirmar: "Cadastrar" });
         if (!v) return;
         return acaoNoServidor(b, () => enviar("/api/fv2/acoes/mova/entregador", { entregador: v.entregador, telefone: v.telefone }), { sucesso: "Entregador cadastrado.", recarregar: ["entregadores"] });
+      }
+      case "identidade-aprender":
+        return acaoNoServidor(b, () => enviar("/api/fv2/acoes/mova/identidade-fiscal-aprender", {}), { sucesso: "Identidade fiscal reaprendida das notas do Financeiro.", recarregar: ["identidade-fiscal"] });
+      case "limite-envio": {
+        const v = await perguntar({ titulo: "Ajustar um limite de envio", texto: "Vale para esta unidade, sem novo deploy. Fica no histórico com a justificativa.",
+          campos: [{ nome: "campo", rotulo: "Limite", tipo: "select", obrigatorio: true, opcoes: Object.entries(CAMPO_ENVIO) }, { nome: "valor", rotulo: "Novo valor", obrigatorio: true, inputmode: "numeric" },
+            { nome: "justificativa", rotulo: "Justificativa", tipo: "textarea", obrigatorio: true, min: 10 }], confirmar: "Salvar limite" });
+        if (!v) return;
+        const valor = Number(String(v.valor).trim());
+        if (!Number.isInteger(valor) || valor < 0) return avisar("Informe um número inteiro.", false);
+        if (!sessao.unidadeId) return avisar("Unidade da sessão indisponível.", false);
+        return acaoNoServidor(b, () => enviar("/api/fv2/acoes/mova/limite-envio", { escopo: "UNIDADE", chave: sessao.unidadeId, campo: v.campo, valor, justificativa: v.justificativa.trim() }), { sucesso: "Limite atualizado.", recarregar: ["envio-painel"] });
       }
       case "entregador-revogar": {
         const v = await perguntar({ titulo: `Revogar ${b.dataset.nome}?`, texto: "O entregador deixa de receber mensagens do MOVA. O histórico fica.", confirmar: "Revogar", perigo: true });
