@@ -44,3 +44,14 @@ Quando a competência lida da NFS-e é de um mês diferente dos meses da semana 
 2. Abrir PR / merge / deploy do backend (nada foi feito: sem push, sem PR).
 3. Rodar a suíte com banco de teste local antes do merge.
 4. O aviso ao entregador do caso atual continua manual; esta regra só vale para as próximas notas.
+
+## Nota substitutiva (30/11, continuação)
+Causa do caso de 30/11: as notas de outubro chegaram antes da regra, foram anexadas e **aprovadas à mão** no Financeiro. Com a semana "aprovada", o MOVA só aceita nota
+para semanas "aguardando nota", então o reenvio correto recebeu a resposta genérica (`ENTREGADOR_OU_SEMANA_DESCONHECIDOS`) e nada foi registrado.
+
+Correção: uma semana volta a ser candidata a **nota substitutiva** quando (`substituivelPorCompetencia`) está `NF_RECEBIDA`/`NF_EM_CONFERENCIA`/`NF_APROVADA`,
+sem duplicidade, **não liberada nem paga**, e a última nota anexada pelo MOVA foi lida com divergência de competência/período. A nota nova só é anexada se **CONFERE**
+(senão fica `RECUSADA: SUBSTITUTIVA_NAO_CONFERE`, nada muda); o anexo oficial devolve a semana para "nota recebida" e o Financeiro volta a conferir/aprovar
+(a liberação continua humana). Auditoria `NOTA_ENTREGADOR_SUBSTITUTIVA` / `..._RECUSADA`. Semana liberada/paga, ou cuja nota anterior conferia, **nunca** é substituída.
+Mudança de comportamento: semana que não aguarda nota e não é substituível agora responde `SEMANA_JA_TEM_NOTA`/`PAGAMENTO_JA_LIBERADO` em vez de anexar sobre ela.
+Testes C6–C9.
