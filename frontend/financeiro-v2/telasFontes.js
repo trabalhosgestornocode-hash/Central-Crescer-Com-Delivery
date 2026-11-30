@@ -161,3 +161,39 @@ export function gaveta({ titulo, subtitulo = "", linhas = [], notas = [] }) {
   return `<div class="painel-cabeca"><h2 id="painel-titulo">${esc(titulo)}</h2><button type="button" class="botao-fechar" data-fechar-painel aria-label="Fechar detalhe">×</button></div>
 ${subtitulo ? `<p class="nota">${esc(subtitulo)}</p>` : ""}<dl class="ficha gaveta-ficha">${linhas.map(([r, v, cls]) => `<dt>${esc(r)}</dt><dd${cls ? ` class="${cls}"` : ""}>${v}</dd>`).join("")}</dl>${notas.map((n) => `<p class="nota">${esc(n)}</p>`).join("")}`;
 }
+
+// ------------------------------------------------------------------------------------------------- comparação entre períodos
+const ROTULO_CAMPO = Object.freeze({
+  brutoCentavos: "Faturamento bruto", liquidoCentavos: "Líquido informado", pedidos: "Pedidos", comissoesCentavos: "Comissões", taxasCentavos: "Taxas", promocoesLojaCentavos: "Promoções da loja",
+  resultadoPreliminarCentavos: "Resultado apurado", repasseInformadoCentavos: "Repasse informado", vendas: "Vendas", descontosCentavos: "Descontos",
+  faturamentoTodosCanaisCentavos: "Faturamento (todos os canais)", produtosCentavos: "Produtos", entregasCentavos: "Entregas",
+});
+// campo em que SUBIR é ruim (deduções): a seta fica "ruim" quando aumenta
+const SUBIR_E_RUIM = new Set(["comissoesCentavos", "taxasCentavos", "promocoesLojaCentavos", "descontosCentavos"]);
+const VALOR_CAMPO = (campo, v) => (typeof v !== "number" ? '<span class="valor--desconhecido">—</span>' : campo.endsWith("Centavos") ? valor(v) : esc(String(v)));
+function celulaVariacao(campo, x) {
+  if (!x || typeof x.diferencaCentavos !== "number") return '<span class="nota">—</span>';
+  const dif = x.diferencaCentavos;
+  const bom = SUBIR_E_RUIM.has(campo) ? dif < 0 : dif > 0;
+  const seta = dif === 0 ? "=" : dif > 0 ? "▲" : "▼";
+  const pcto = typeof x.variacaoCentesimos === "number" ? ` ${esc(percentual(Math.abs(x.variacaoCentesimos)))}` : "";
+  return `<span class="kpi-delta kpi-delta--${dif === 0 ? "neutro" : bom ? "bom" : "ruim"}" title="${esc(campo.endsWith("Centavos") ? moeda(dif) : String(dif))}">${seta}${pcto}</span>`;
+}
+/**
+ * Comparação com outros períodos (período imediatamente anterior, mesmo período do mês anterior e do ano anterior). TUDO calculado no
+ * servidor por dias pareados: dia sem dado nunca vira zero e, quando não dá para comparar, o MOTIVO aparece. `dados` = resposta
+ * de `/comparacao-fonte`; `erro` isola a falha ao próprio cartão (o resto da Visão Geral continua).
+ */
+export function comparacaoFonte({ dados, erro: msg = null }) {
+  if (msg) return `<section class="card card--comparacao" aria-label="Comparação com outros períodos"><h2>Comparação com outros períodos</h2>${erro(msg)}</section>`;
+  if (!dados) return "";
+  const blocos = (dados.comparacoes ?? []).map((c) => {
+    if (!c.comparavel) return `<section class="comp-periodo comp-periodo--nao"><h3>${esc(c.rotulo)}</h3><p class="nota">Não comparável: ${esc(c.motivo)}</p></section>`;
+    const linhas = dados.campos.map((campo) => ({ campo, ...c.variacoes[campo] }));
+    return `<section class="comp-periodo"><h3>${esc(c.rotulo)}</h3>${c.motivo ? `<p class="nota">${esc(c.motivo)}</p>` : `<p class="nota">${c.diasPareados} dia(s) comparados.</p>`}${tabela({
+      legenda: `Comparação — ${c.rotulo}`, linhas,
+      colunas: [{ t: "Indicador", f: (l) => esc(ROTULO_CAMPO[l.campo] ?? l.campo) }, { t: "Período", num: true, f: (l) => VALOR_CAMPO(l.campo, l.atualCentavos) }, { t: "Referência", num: true, f: (l) => VALOR_CAMPO(l.campo, l.referenciaCentavos) }, { t: "Variação", num: true, f: (l) => celulaVariacao(l.campo, l) }],
+    })}</section>`;
+  }).join("");
+  return `<section class="card card--comparacao" aria-label="Comparação com outros períodos"><h2>Comparação com outros períodos</h2><p class="nota">${esc(dados.observacao ?? "Só entram os dias que têm dado nos dois períodos; dia sem dado não é zero.")}</p><div class="grade-comparacao">${blocos}</div></section>`;
+}

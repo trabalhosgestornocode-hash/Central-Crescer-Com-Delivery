@@ -4,7 +4,7 @@ import { dataBR, esc, moeda } from "./formatar.js";
 import { calendarioCanal } from "./telasCalendarioCanais.js";
 import { importacoesDoCanal } from "./telasImportacoesCanais.js";
 import {
-  abasFonte, alertas, ausenciaDeCobertura, cabecalhoFonte, cascata, composicao, faixaKpis, filtroDePeriodo, gaveta, graficoEvolucao, kpi, pc, recortar, selo, semDados, tabela, valor,
+  abasFonte, alertas, ausenciaDeCobertura, cabecalhoFonte, cascata, composicao, faixaKpis, filtroDePeriodo, gaveta, comparacaoFonte, graficoEvolucao, kpi, pc, recortar, selo, semDados, tabela, valor,
 } from "./telasFontes.js";
 
 export const ABAS_IFOOD = Object.freeze([["visao", "Visão Geral"], ["vendas", "Vendas e Pedidos"], ["taxas", "Taxas e Comissões"], ["promocoes", "Promoções e Marketing"], ["repasses", "Repasses e Recebíveis"], ["conciliacao", "Conciliação"], ["importacoes", "Importações e Cobertura"]]);
@@ -98,7 +98,7 @@ ${typeof bruto === "number" && bruto > 0 ? cascata({
       { rotulo: "Entrega sob demanda", centavos: sobDemanda, centesimos: rz.entregaSobDemandaCentesimos, classe: 3 }, { rotulo: "Anúncios", centavos: anuncios, centesimos: rz.anunciosCentesimos, classe: 4 }],
     nota: "Percentuais sobre o faturamento bruto do período.",
   });
-  return `${alertas(alertasIfood(d, serie, ctx))}${aviso}${kpis}${sec}${comp}`;
+  return `${alertas(alertasIfood(d, serie, ctx))}${aviso}${kpis}${sec}${comp}${comparacaoFonte({ dados: ctx.comparacao, erro: ctx.comparacaoErro })}`;
 }
 
 function vendasIfood(d, f) {
@@ -210,7 +210,7 @@ function visao99(d, f, ctx) {
     kpi({ rotulo: "Repasse informado", valor: rep, ajuda: "Informado pela 99Food, sem data de pagamento: não é recebível confirmado nem crédito bancário." }),
   ], "Indicadores da 99Food")}
 <div class="grade-2">${graficoEvolucao({ titulo: "Vendas por dia", descricao: "Toque numa coluna para detalhar o dia.", serie: serie.map((x) => ({ data: x.data, valor: x.brutoCentavos })), competencia: d.competencia, classe: "noventa", rotuloValor: "Vendas" })}
-${typeof bruto === "number" && bruto > 0 ? cascata({ titulo: "Das vendas ao resultado apurado", passos: [{ rotulo: "Vendas de itens", centavos: bruto, centesimos: 10000, tipo: "total" }, { rotulo: "Taxa de processamento", centavos: tx, centesimos: rz.taxasCentesimos, tipo: "menos" }, { rotulo: "Comissões", centavos: com, centesimos: rz.comissoesCentesimos, tipo: "menos" }, { rotulo: "Marketing", centavos: mk, centesimos: rz.marketingCentesimos, tipo: "menos" }, { rotulo: "Resultado apurado", centavos: res, centesimos: rz.resultadoCentesimos, tipo: "total" }], nota: `Recompensas (${typeof rec === "number" ? moeda(rec) : "não informadas"}) ficam em conferência: só entram aqui quando se confirmar como compõem as vendas ou o repasse.` }) : semDados("Das vendas ao resultado", "Sem vendas aplicadas no período.")}</div>`;
+${typeof bruto === "number" && bruto > 0 ? cascata({ titulo: "Das vendas ao resultado apurado", passos: [{ rotulo: "Vendas de itens", centavos: bruto, centesimos: 10000, tipo: "total" }, { rotulo: "Taxa de processamento", centavos: tx, centesimos: rz.taxasCentesimos, tipo: "menos" }, { rotulo: "Comissões", centavos: com, centesimos: rz.comissoesCentesimos, tipo: "menos" }, { rotulo: "Marketing", centavos: mk, centesimos: rz.marketingCentesimos, tipo: "menos" }, { rotulo: "Resultado apurado", centavos: res, centesimos: rz.resultadoCentesimos, tipo: "total" }], nota: `Recompensas (${typeof rec === "number" ? moeda(rec) : "não informadas"}) ficam em conferência: só entram aqui quando se confirmar como compõem as vendas ou o repasse.` }) : semDados("Das vendas ao resultado", "Sem vendas aplicadas no período.")}</div>${comparacaoFonte({ dados: ctx.comparacao, erro: ctx.comparacaoErro })}`;
 }
 function vendas99(d, f) {
   const serie = recortar(d.serieDiaria ?? [], f);
