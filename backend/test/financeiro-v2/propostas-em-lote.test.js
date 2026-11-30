@@ -115,3 +115,20 @@ test("rota: se o lote falha, volta ao caminho individual COM aviso na resposta (
   assert.equal(ok.modo, "lote");
   assert.deepEqual(await resumo(m), await resumo(b));
 });
+
+test("resposta AMBÍGUA do lote (gravou e depois falhou): a reserva individual não aplica de novo — sem venda, lançamento ou recebível duplicado", async () => {
+  const m = await cenario();
+  const original = console.warn; console.warn = () => {};
+  try {
+    // o lote GRAVA tudo e a resposta se perde (rede caiu depois do COMMIT): o chamador vê uma exceção
+    const ambiguo = { ...m.nucleo, aprovarEAplicarPropostasEmLote: async (cx, e) => { await m.nucleo.aprovarEAplicarPropostasEmLote(cx, e); throw new Error("conexão perdida após o COMMIT"); } };
+    const r = await ESCRITAS["/propostas/aprovar-e-aplicar-prontas"].fazer(ambiguo, c, { importacao: m.imp.id });
+    assert.equal(r.modo, "reserva-individual");
+    assert.equal(r.falhas.length, 0);
+    const b = await cenario();
+    await ESCRITAS["/propostas/aprovar-e-aplicar-prontas"].fazer(b.nucleo, c, { importacao: b.imp.id });
+    assert.deepEqual(await resumo(m), await resumo(b), "mesmo resultado financeiro de uma aplicação normal: nada em dobro");
+    const hist = await m.nucleo.consultarHistorico(c, { registroTipo: "PROPOSTA", registroId: m.propostas[0].id });
+    assert.deepEqual(hist.filter((h) => h.evento === "MUDANCA_ESTADO").map((h) => h.depois.estado), ["APROVADA", "APLICADA"], "uma aprovação e uma aplicação apenas");
+  } finally { console.warn = original; }
+});
