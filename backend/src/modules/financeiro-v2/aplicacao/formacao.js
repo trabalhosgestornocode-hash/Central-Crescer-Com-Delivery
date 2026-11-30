@@ -334,11 +334,35 @@ export function operacoesDeFormacao(b) {
   };
 
   // ------------------------------------------------------------------------------------- persistência das propostas
-  async function persistir(tx, cx, imp, rascunho, contagem) {
+  /** Origem e chave de idempotência da proposta: só do rascunho (a barreira da abertura não os altera) — por isso podem ser calculadas antes. */
+  function identidadeDaProposta(imp, rascunho) {
     const registros = rascunho.registros ?? [rascunho.registro];
     const origemChave = rascunho.origemChave ?? (rascunho.operacao === OP.OBRIGACAO_ENTREGADOR ? `entregador:${rascunho.comando.entregador}:${imp.periodoInicio}:${imp.periodoFim}` : rascunho.registro.chaveIdempotencia);
     const conteudo = rascunho.conteudo ?? hash(registros.map((r) => r.impressao).join("|"));
-    const chave = `proposta:${rascunho.operacao}:${hash(origemChave)}:${conteudo}`;
+    return { registros, origemChave, chave: `proposta:${rascunho.operacao}:${hash(origemChave)}:${conteudo}` };
+  }
+
+  /**
+   * #267 — pré-carrega, em poucas consultas, o que `persistir` procuraria uma proposta por vez: as chaves de idempotência (uma
+   * consulta) e as propostas anteriores de cada origem ainda sem proposta (uma consulta por operação, em lotes). Só otimização de
+   * leitura: as regras e o resultado são os mesmos; sem o recurso (transação comum) cada proposta lê como antes.
+   */
+  async function precarregarParaPersistir(tx, cx, imp, rascunhos) {
+    if (!tx.carregarPorChaves || !tx.precarregarListasPorLista || !rascunhos.length) return;
+    const ident = rascunhos.map((r) => identidadeDaProposta(imp, r));
+    await tx.carregarPorChaves(cx, TIPO.PROPOSTA, ident.map((i) => i.chave));
+    const novas = new Map();
+    for (let i = 0; i < rascunhos.length; i += 1) {
+      if (await tx.buscarPorChave(cx, TIPO.PROPOSTA, ident[i].chave)) continue; // já existe: não precisa das anteriores
+      const lista = novas.get(rascunhos[i].operacao) ?? new Set();
+      lista.add(ident[i].origemChave);
+      novas.set(rascunhos[i].operacao, lista);
+    }
+    for (const [operacao, origens] of novas) await tx.precarregarListasPorLista(cx, TIPO.PROPOSTA, { operacao }, "origemChave", [...origens]);
+  }
+
+  async function persistir(tx, cx, imp, rascunho, contagem) {
+    const { registros, origemChave, chave } = identidadeDaProposta(imp, rascunho);
     const mesma = await tx.buscarPorChave(cx, TIPO.PROPOSTA, chave);
     if (mesma) {
       // REAVALIAÇÃO: proposta ainda não decidida acompanha evidência nova (ex.: venda que passou a casar com a transação).
@@ -557,7 +581,8 @@ export function operacoesDeFormacao(b) {
     /** Interpreta os registros de UMA importação concluída e cria propostas (sem nenhum efeito financeiro). */
     gerarPropostas(ctx, entrada) {
       const g = validarGeracao(entrada);
-      return b.executar(ctx, ACAO.REGISTRAR, async (cx, tx) => {
+      // Transação em lote (#267): leituras em cache e gravações agrupadas; sem isolamento por proposta (falhou, falha tudo, como antes).
+      return b.executarEmLote(ctx, ACAO.REGISTRAR, async (cx, tx) => {
         const imp = await b.obterOuFalhar(tx, cx, TIPO.IMPORTACAO, g.importacaoId, "Importação");
         if (!CONCLUIDAS.includes(imp.estado)) falhar(CODIGO.OPERACAO_INVALIDA, "Só uma importação concluída gera propostas.", { estado: imp.estado });
         await tx.travar(cx, `formacao:${imp.fonte}`, "EXCLUSIVA");
@@ -572,6 +597,7 @@ export function operacoesDeFormacao(b) {
         const rascunhos = porFonte[imp.fonte] ? await porFonte[imp.fonte]() : [];
         const contagem = { criadas: 0, existentes: 0, reavaliadas: 0, substituidas: 0, porEstado: {} };
         const abertura = await tx.buscarPorChave(cx, TIPO.ABERTURA, "abertura");
+        await precarregarParaPersistir(tx, cx, imp, rascunhos);
         for (const r of rascunhos) await persistir(tx, cx, imp, await barreiraDaAbertura(tx, cx, abertura, r), contagem);
         return { importacaoId: imp.id, ...contagem, semProposta: registros.length - new Set(rascunhos.flatMap((r) => (r.registros ?? [r.registro]).map((x) => x.id))).size };
       });

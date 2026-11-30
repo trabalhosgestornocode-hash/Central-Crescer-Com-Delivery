@@ -226,6 +226,29 @@ export function criarTxEmLote(base, { limiteDaFila = 4000 } = {}) {
         if (r) mapa(cache.id, tipo).set(r.id, r);
       }
     },
+    /**
+     * Pré-carrega listas `listar(tipo, { onde: { ...fixo, [campo]: valor } })` para vários valores de `campo` com poucas consultas
+     * (o que não existir fica registrado como lista vazia). Resultado idêntico ao de uma `listar` por valor, na mesma ordem de gravação.
+     */
+    async precarregarListasPorLista(escopo, tipo, fixo, campo, valores) {
+      conferirEscopo(escopo);
+      const unicos = [...new Set(valores.map(String))];
+      if (!unicos.length) return;
+      await descarregarSe(tipo);
+      const listas = mapa(cache.lista, tipo);
+      const porValor = new Map(unicos.map((v) => [v, []]));
+      const TAM = 100;
+      const PAGINA = 500;
+      for (let i = 0; i < unicos.length; i += TAM) {
+        const parte = unicos.slice(i, i + TAM);
+        for (let deslocamento = 0; ; deslocamento += PAGINA) {
+          const { itens } = await base.paginar(escopo, tipo, { onde: fixo, em: { [campo]: parte }, limite: PAGINA, deslocamento, contar: false });
+          for (const r of itens) { mapa(cache.id, tipo).set(r.id, r); porValor.get(String(r[campo]))?.push(r); }
+          if (itens.length < PAGINA) break;
+        }
+      }
+      for (const [valor, itens] of porValor) listas.set(chaveDoOnde({ ...fixo, [campo]: valor }), { onde: { ...fixo, [campo]: valor }, itens });
+    },
     /** Vários registros por id numa consulta (reservados até o fim da transação); alimenta o cache de `obter`. */
     async obterVarios(escopo, tipo, ids) {
       conferirEscopo(escopo);
