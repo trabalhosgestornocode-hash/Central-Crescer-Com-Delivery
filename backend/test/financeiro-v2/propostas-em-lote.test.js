@@ -3,7 +3,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { ACAO, CODIGO } from "../../src/modules/financeiro-v2/index.js";
-import { ORG_A, TODAS, UNI_A, ctx, montar, rejeita } from "./helpers/cenario.js";
+import { ESCRITAS } from "../../src/modules/fv2-integracao/escritas.js";
+import { ORG_A, ORG_B, TODAS, UNI_A, UNI_B, ctx, montar, rejeita } from "./helpers/cenario.js";
 import { xlsx } from "./helpers/formatos.js";
 
 const c = ctx();
@@ -74,4 +75,43 @@ test("exige APROVAR e APLICAR; limite de 500 propostas e lista vazia são recusa
   }
   await rejeita(Promise.resolve().then(() => m.nucleo.aprovarEAplicarPropostasEmLote(c, { propostaIds: [] })), CODIGO.ENTRADA_INVALIDA);
   assert.equal((await m.nucleo.listarPropostas(c, { importacaoId: m.imp.id, estado: "PROPOSTA" })).length, m.propostas.length);
+});
+
+test("isolamento entre empresas: outra organização não enxerga nem aplica as propostas", async () => {
+  const m = await cenario();
+  const r = await m.nucleo.aprovarEAplicarPropostasEmLote(ctx(ORG_B, UNI_B), { propostaIds: m.propostas.map((p) => p.id), justificativa: "Lote." });
+  assert.equal(r.filter((x) => x.aplicada).length, 0);
+  assert.equal((await m.nucleo.listarPropostas(c, { importacaoId: m.imp.id, estado: "PROPOSTA" })).length, m.propostas.length);
+});
+
+test("dois lotes ao mesmo tempo sobre as mesmas propostas: nenhuma venda duplicada", async () => {
+  const m = await cenario();
+  const ids = m.propostas.map((p) => p.id);
+  await Promise.allSettled([
+    m.nucleo.aprovarEAplicarPropostasEmLote(c, { propostaIds: ids, justificativa: "A." }),
+    m.nucleo.aprovarEAplicarPropostasEmLote(c, { propostaIds: ids, justificativa: "B." }),
+  ]);
+  const depois = await resumo(m);
+  assert.equal(depois.vendas.length, m.propostas.length);
+  assert.equal(new Set(depois.vendas).size >= 1, true);
+  assert.equal(depois.propostas.every((e) => e === "APLICADA"), true);
+});
+
+test("rota: se o lote falha, volta ao caminho individual COM aviso na resposta (nunca silenciosa) e o mesmo resultado", async () => {
+  const m = await cenario();
+  const avisos = [];
+  const original = console.warn;
+  console.warn = (...a) => avisos.push(a.join(" "));
+  try {
+    const falho = { ...m.nucleo, aprovarEAplicarPropostasEmLote: async () => { throw new Error("falha simulada do lote"); } };
+    const r = await ESCRITAS["/propostas/aprovar-e-aplicar-prontas"].fazer(falho, c, { importacao: m.imp.id });
+    assert.equal(r.modo, "reserva-individual");
+    assert.equal(r.reserva[0].motivo, "falha simulada do lote");
+    assert.deepEqual([r.aplicadas, r.falhas.length], [m.propostas.length, 0]);
+    assert.ok(avisos.some((a) => a.includes("caminho lento")));
+  } finally { console.warn = original; }
+  const b = await cenario();
+  const ok = await ESCRITAS["/propostas/aprovar-e-aplicar-prontas"].fazer(b.nucleo, c, { importacao: b.imp.id });
+  assert.equal(ok.modo, "lote");
+  assert.deepEqual(await resumo(m), await resumo(b));
 });

@@ -285,6 +285,7 @@ export const ESCRITAS = Object.freeze({
     let aplicadas = 0;
     let valorCentavos = 0;
     const falhas = [];
+    const reserva = [];
     const registrar = (p, e) => falhas.push({ propostaId: p.id, data: p.dataOperacao, mensagem: e?.message ?? "Falha ao aplicar." });
     // Caminho individual (uma transação por proposta): usado como RESERVA quando o lote não pôde ser concluído.
     const individual = async (p) => {
@@ -305,8 +306,11 @@ export const ESCRITAS = Object.freeze({
       let resultados = null;
       try {
         resultados = await n.aprovarEAplicarPropostasEmLote(c, { propostaIds: parte.map((p) => p.id), justificativa: "Aprovada em lote (propostas prontas da importação)." });
-      } catch {
+      } catch (e) {
         resultados = null; // nada foi gravado (a transação foi desfeita): refaz uma a uma, com o diagnóstico exato de cada falha
+        // A volta ao caminho lento NUNCA é silenciosa: fica no log do servidor e na resposta (modo, quantidade e motivo).
+        reserva.push({ propostas: parte.length, motivo: String(e?.message ?? e).slice(0, 200) });
+        console.warn(`[fv2] lote de ${parte.length} proposta(s) desfeito; refazendo uma a uma (caminho lento): ${String(e?.message ?? e).slice(0, 200)}`);
       }
       if (!resultados) { for (const p of parte) await individual(p); continue; }
       const porId = new Map(parte.map((p) => [p.id, p]));
@@ -315,7 +319,7 @@ export const ESCRITAS = Object.freeze({
         if (r.aplicada) { aplicadas += 1; valorCentavos += p.valorCentavos ?? 0; } else registrar(p, r.erro);
       }
     }
-    return { importacaoId, prontas: prontas.length, aplicadas, valorCentavos, falhas, restantes: todas.length - prontas.length };
+    return { importacaoId, prontas: prontas.length, aplicadas, valorCentavos, falhas, restantes: todas.length - prontas.length, modo: reserva.length ? "reserva-individual" : "lote", reserva };
   } },
   // `chave` (UUID do formulário): o MESMO envio repetido (clique duplo, rede) devolve o registro já gravado, sem duplicar.
   "/obrigacoes/registrar": { campos: ["fornecedor", "fornecedorNovo", "descricao", "valor", "categoria", "competencia", "dataEmissao", "vencimento", "identificador", "chave"], fazer: (n, c, b) => n.registrarObrigacao(c, {
