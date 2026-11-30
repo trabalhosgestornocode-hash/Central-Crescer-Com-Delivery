@@ -4,7 +4,7 @@ import { dataBR, esc, moeda } from "./formatar.js";
 import { calendarioCanal } from "./telasCalendarioCanais.js";
 import { importacoesDoCanal } from "./telasImportacoesCanais.js";
 import {
-  abasFonte, alertas, ausenciaDeCobertura, cabecalhoFonte, cascata, composicao, faixaKpis, filtroDePeriodo, gaveta, graficoEvolucao, kpi, pct, recortar, selo, semDados, soma, tabela, valor,
+  abasFonte, alertas, ausenciaDeCobertura, cabecalhoFonte, cascata, composicao, faixaKpis, filtroDePeriodo, gaveta, graficoEvolucao, kpi, pc, recortar, selo, semDados, tabela, valor,
 } from "./telasFontes.js";
 
 export const ABAS_IFOOD = Object.freeze([["visao", "Visão Geral"], ["vendas", "Vendas e Pedidos"], ["taxas", "Taxas e Comissões"], ["promocoes", "Promoções e Marketing"], ["repasses", "Repasses e Recebíveis"], ["conciliacao", "Conciliação"], ["importacoes", "Importações e Cobertura"]]);
@@ -19,7 +19,7 @@ const NIVEL_PENDENCIA = Object.freeze({ REPASSE_ATRASADO: "erro", DIFERENCA_SAIP
 const RELATORIO = Object.freeze({ IFOOD: "Relatório de Conciliação Financeira do iFood", NOVENTA_E_NOVE_FOOD: "relatório Dados da loja da 99Food" });
 const tem = (perm, acao) => (perm ?? []).includes(acao);
 const hojeSP = () => new Date().toLocaleDateString("sv-SE", { timeZone: "America/Sao_Paulo" });
-const ticket = (bruto, pedidos) => (typeof bruto === "number" && pedidos > 0 ? Number(BigInt(bruto) / BigInt(pedidos)) : null);
+const resumo = (d) => ({ t: d.periodo?.totais ?? null, dv: d.periodo?.derivados ?? {}, rz: d.periodo?.razoes ?? {} });
 const celulaSituacao = (s) => { const [r, c] = SITUACAO[s] ?? [s, "neutro"]; return selo(r, c); };
 
 /** Dias da competência até hoje (ou o fim do mês) que NÃO têm registro na fonte: cobertura, nunca zero. */
@@ -49,7 +49,6 @@ export function faixas(datas) {
 }
 
 // ------------------------------------------------------------------------------------------------- iFood
-const somaSerie = (serie, k) => soma(serie, (x) => x[k]);
 
 function alertasIfood(d, serie, ctx) {
   const lista = [];
@@ -68,41 +67,35 @@ function alertasIfood(d, serie, ctx) {
 }
 
 function visaoIfood(d, f, ctx) {
-  const t = d.totais;
-  const todaCompetencia = !f.inicio && !f.fim;
+  const t = d.totais; // repasses (competência inteira)
+  const { t: pt, dv, rz } = resumo(d);
+  const filtrado = !!(f.inicio || f.fim);
   const serie = recortar(d.serieDiaria ?? [], f).filter((x) => x.aplicado);
-  const filtrado = !todaCompetencia;
-  const s = (k) => (filtrado ? somaSerie(serie, k) : null);
-  const bruto = filtrado ? s("brutoCentavos") : t?.brutoCentavos ?? null;
-  const liquido = filtrado ? s("liquidoCentavos") : t?.liquidoCentavos ?? null;
-  const pedidos = filtrado ? s("pedidos") : t?.pedidos ?? null;
-  const cancel = filtrado ? s("cancelamentos") : t?.cancelamentos ?? null;
-  const comissoes = filtrado ? s("comissoesCentavos") : t?.comissoesCentavos ?? null;
-  const taxas = filtrado ? s("taxasCentavos") : t?.taxasCentavos ?? null;
-  const promoLoja = filtrado ? s("promocoesLojaCentavos") : t?.descontosEPromocoesCentavos ?? null;
-  const sobDemanda = s("entregaSobDemandaCentavos"), anuncios = s("anunciosCentavos"), classificados = s("classificadosCentavos");
-  const deducoes = [comissoes, taxas, promoLoja].every((x) => typeof x === "number") ? comissoes + taxas + promoLoja : null;
+  const bruto = pt?.brutoCentavos ?? null, liquido = pt?.liquidoCentavos ?? null, pedidos = pt?.pedidos ?? null, cancel = pt?.cancelamentos ?? null;
+  const comissoes = pt?.comissoesCentavos ?? null, taxas = pt?.taxasCentavos ?? null, promoLoja = pt?.promocoesLojaCentavos ?? null;
+  const sobDemanda = pt?.entregaSobDemandaCentavos ?? null, anuncios = pt?.anunciosCentavos ?? null, classificados = pt?.classificadosCentavos ?? null;
+  const deducoes = dv.deducoesCentavos ?? null;
   const kpis = faixaKpis([
     kpi({ rotulo: "Faturamento bruto", valor: bruto, destaque: true, ajuda: "Produtos + entrega paga pela loja, pelo relatório oficial. Promoções do iFood e da rede não entram nem saem daqui." }),
     kpi({ rotulo: "Líquido informado", valor: liquido, ajuda: "Resultado do relatório oficial depois de todos os componentes." }),
     kpi({ rotulo: "Pedidos", valor: pedidos === null ? null : String(pedidos), nota: cancel === null ? "" : `${cancel} cancelado(s)` }),
-    kpi({ rotulo: "Ticket médio", valor: ticket(bruto, pedidos) ?? null, nota: "Bruto ÷ pedidos do período", ajuda: "Calculado só quando há pedidos aplicados." }),
-    kpi({ rotulo: "Deduções efetivas", valor: deducoes === null ? null : pct(deducoes, bruto), nota: deducoes === null ? "" : `${moeda(deducoes)} em comissões, taxas e promoções da loja`, ajuda: "Comissões + taxa de transação + promoções custeadas pela loja, sobre o bruto." }),
+    kpi({ rotulo: "Ticket médio", valor: dv.ticketCentavos ?? null, nota: "Bruto ÷ pedidos do período", ajuda: "Calculado só quando há pedidos aplicados." }),
+    kpi({ rotulo: "Deduções efetivas", valor: deducoes === null ? null : pc(rz.deducaoEfetivaCentesimos), nota: deducoes === null ? "" : `${moeda(deducoes)} em comissões, taxas e promoções da loja`, ajuda: "Comissões + taxa de transação + promoções custeadas pela loja, sobre o bruto." }),
     kpi({ rotulo: "Repasse a receber", valor: t?.saldoAReceberCentavos ?? null, nota: t?.repassePrevistoCentavos === undefined ? "" : `Previsto ${moeda(t.repassePrevistoCentavos)} · recebido ${moeda(t.repasseRecebidoCentavos ?? 0)}`, ajuda: "Saldo dos repasses previstos que ainda não entraram na conta. Só o que o extrato confirmou conta como recebido." }),
   ], "Indicadores do iFood");
   const aviso = filtrado ? '<p class="nota nota--periodo">Período filtrado: somam só os dias aplicados dentro dele. Repasses seguem a competência inteira.</p>' : "";
   const sec = `<div class="grade-2">${graficoEvolucao({ titulo: "Faturamento bruto por dia", descricao: "Toque numa coluna para detalhar o dia.", serie: serie.map((x) => ({ data: x.data, valor: x.brutoCentavos })), competencia: d.competencia, classe: "ifood", rotuloValor: "Bruto" })}
 ${typeof bruto === "number" && bruto > 0 ? cascata({
     titulo: "Do faturamento bruto ao líquido", passos: [
-      { rotulo: "Faturamento bruto", centavos: bruto, tipo: "total" }, { rotulo: "Promoções da loja", centavos: promoLoja, tipo: "menos" }, { rotulo: "Comissões", centavos: comissoes, tipo: "menos" }, { rotulo: "Taxa de transação", centavos: taxas, tipo: "menos" },
-      ...(sobDemanda || anuncios || classificados ? [{ rotulo: "Entrega sob demanda", centavos: sobDemanda, tipo: "menos" }, { rotulo: "Anúncios", centavos: anuncios, tipo: "menos" }, { rotulo: "Outros classificados", centavos: classificados, tipo: "menos" }] : []),
-      { rotulo: "Líquido informado pela fonte", centavos: liquido, tipo: "total" }],
+      { rotulo: "Faturamento bruto", centavos: bruto, centesimos: 10000, tipo: "total" }, { rotulo: "Promoções da loja", centavos: promoLoja, centesimos: rz.promocoesLojaCentesimos, tipo: "menos" }, { rotulo: "Comissões", centavos: comissoes, centesimos: rz.comissoesCentesimos, tipo: "menos" }, { rotulo: "Taxa de transação", centavos: taxas, centesimos: rz.taxasCentesimos, tipo: "menos" },
+      ...(sobDemanda || anuncios || classificados ? [{ rotulo: "Entrega sob demanda", centavos: sobDemanda, centesimos: rz.entregaSobDemandaCentesimos, tipo: "menos" }, { rotulo: "Anúncios", centavos: anuncios, centesimos: rz.anunciosCentesimos, tipo: "menos" }, { rotulo: "Outros classificados", centavos: classificados, centesimos: rz.classificadosCentesimos, tipo: "menos" }] : []),
+      { rotulo: "Líquido informado pela fonte", centavos: liquido, centesimos: rz.liquidoCentesimos, tipo: "total" }],
     nota: "A barra de cada linha mostra quanto do bruto ela consome. Promoções do iFood e da rede são subsídio de terceiros: não reduzem o resultado da loja.",
   }) : semDados("Do bruto ao líquido", "Sem faturamento aplicado no período.")}</div>`;
   const comp = composicao({
     titulo: "Para onde vai o bruto", base: bruto, partes: [
-      { rotulo: "Comissões", centavos: comissoes, classe: 0 }, { rotulo: "Taxa de transação", centavos: taxas, classe: 1 }, { rotulo: "Promoções da loja", centavos: promoLoja, classe: 2 },
-      ...(filtrado ? [{ rotulo: "Entrega sob demanda", centavos: sobDemanda, classe: 3 }, { rotulo: "Anúncios", centavos: anuncios, classe: 4 }] : [])],
+      { rotulo: "Comissões", centavos: comissoes, centesimos: rz.comissoesCentesimos, classe: 0 }, { rotulo: "Taxa de transação", centavos: taxas, centesimos: rz.taxasCentesimos, classe: 1 }, { rotulo: "Promoções da loja", centavos: promoLoja, centesimos: rz.promocoesLojaCentesimos, classe: 2 },
+      { rotulo: "Entrega sob demanda", centavos: sobDemanda, centesimos: rz.entregaSobDemandaCentesimos, classe: 3 }, { rotulo: "Anúncios", centavos: anuncios, centesimos: rz.anunciosCentesimos, classe: 4 }],
     nota: "Percentuais sobre o faturamento bruto do período.",
   });
   return `${alertas(alertasIfood(d, serie, ctx))}${aviso}${kpis}${sec}${comp}`;
@@ -111,39 +104,41 @@ ${typeof bruto === "number" && bruto > 0 ? cascata({
 function vendasIfood(d, f) {
   const serie = recortar(d.serieDiaria ?? [], f);
   const aplic = serie.filter((x) => x.aplicado);
-  const bruto = somaSerie(aplic, "brutoCentavos"), pedidos = somaSerie(aplic, "pedidos");
+  const { t, dv } = resumo(d);
+  const txt = (n) => (typeof n === "number" ? String(n) : null);
   return `${faixaKpis([
-    kpi({ rotulo: "Pedidos (válidos)", valor: String(pedidos) }), kpi({ rotulo: "Cancelamentos", valor: String(somaSerie(aplic, "cancelamentos")) }),
-    kpi({ rotulo: "Ticket médio", valor: ticket(bruto, pedidos) ?? null }), kpi({ rotulo: "Produtos", valor: somaSerie(aplic, "produtosCentavos") }), kpi({ rotulo: "Entrega (paga pela loja)", valor: somaSerie(aplic, "entregasCentavos") }),
+    kpi({ rotulo: "Pedidos (válidos)", valor: txt(t?.pedidos) }), kpi({ rotulo: "Cancelamentos", valor: txt(t?.cancelamentos) }),
+    kpi({ rotulo: "Ticket médio", valor: dv.ticketCentavos ?? null }), kpi({ rotulo: "Produtos", valor: t?.produtosCentavos ?? null }), kpi({ rotulo: "Entrega (paga pela loja)", valor: t?.entregasCentavos ?? null }),
   ], "Indicadores de vendas")}
 ${graficoEvolucao({ titulo: "Pedidos por dia", serie: aplic.map((x) => ({ data: x.data, valor: x.pedidos })), competencia: d.competencia, classe: "pedidos", rotuloValor: "Pedidos", unidade: "inteiro" })}
 <section class="card"><h2>Vendas por dia</h2>${tabela({
     legenda: "Vendas diárias do iFood", linhas: serie, gaveta: (l) => l.data, vazio: "Nenhum dia do relatório oficial neste período.",
     colunas: [{ t: "Dia", f: (l) => esc(dataBR(l.data)) }, { t: "Pedidos", num: true, f: (l) => String(l.pedidos) }, { t: "Cancel.", num: true, f: (l) => String(l.cancelamentos) }, { t: "Produtos", num: true, f: (l) => valor(l.produtosCentavos) }, { t: "Entrega", num: true, f: (l) => valor(l.entregasCentavos) }, { t: "Bruto", num: true, f: (l) => valor(l.brutoCentavos) }, { t: "Situação", f: (l) => celulaSituacao(l.situacao) }],
-    rodape: ["Total (aplicados)", String(pedidos), String(somaSerie(aplic, "cancelamentos")), valor(somaSerie(aplic, "produtosCentavos")), valor(somaSerie(aplic, "entregasCentavos")), valor(bruto), ""],
+    rodape: ["Total (aplicados)", txt(t?.pedidos) ?? "—", txt(t?.cancelamentos) ?? "—", valor(t?.produtosCentavos ?? null), valor(t?.entregasCentavos ?? null), valor(t?.brutoCentavos ?? null), ""],
   })}</section>`;
 }
 
 function taxasIfood(d, f) {
   const serie = recortar(d.serieDiaria ?? [], f).filter((x) => x.aplicado);
-  const bruto = somaSerie(serie, "brutoCentavos");
-  const com = somaSerie(serie, "comissoesCentavos"), tx = somaSerie(serie, "taxasCentavos"), sd = somaSerie(serie, "entregaSobDemandaCentavos"), an = somaSerie(serie, "anunciosCentavos");
+  const { t, rz } = resumo(d);
+  const bruto = t?.brutoCentavos ?? null, com = t?.comissoesCentavos ?? null, tx = t?.taxasCentavos ?? null, sd = t?.entregaSobDemandaCentavos ?? null, an = t?.anunciosCentavos ?? null;
   const mensal = d.totais?.mensalidadesCentavos;
   return `${faixaKpis([
-    kpi({ rotulo: "Comissões", valor: com, nota: `${pct(com, bruto)} do bruto` }), kpi({ rotulo: "Taxa de transação", valor: tx, nota: `${pct(tx, bruto)} do bruto` }),
+    kpi({ rotulo: "Comissões", valor: com, nota: `${pc(rz.comissoesCentesimos)} do bruto` }), kpi({ rotulo: "Taxa de transação", valor: tx, nota: `${pc(rz.taxasCentesimos)} do bruto` }),
     kpi({ rotulo: "Entrega sob demanda", valor: sd }), kpi({ rotulo: "Anúncios", valor: an }), kpi({ rotulo: "Mensalidade", valor: mensal ?? null, nota: mensal === undefined ? "" : "Do demonstrativo oficial" }),
   ], "Indicadores de taxas")}
-${composicao({ titulo: "Composição das taxas e comissões", base: bruto, partes: [{ rotulo: "Comissões", centavos: com, classe: 0 }, { rotulo: "Taxa de transação", centavos: tx, classe: 1 }, { rotulo: "Entrega sob demanda", centavos: sd, classe: 3 }, { rotulo: "Anúncios", centavos: an, classe: 4 }] })}
+${composicao({ titulo: "Composição das taxas e comissões", base: bruto, partes: [{ rotulo: "Comissões", centavos: com, centesimos: rz.comissoesCentesimos, classe: 0 }, { rotulo: "Taxa de transação", centavos: tx, centesimos: rz.taxasCentesimos, classe: 1 }, { rotulo: "Entrega sob demanda", centavos: sd, centesimos: rz.entregaSobDemandaCentesimos, classe: 3 }, { rotulo: "Anúncios", centavos: an, centesimos: rz.anunciosCentesimos, classe: 4 }] })}
 <section class="card"><h2>Taxas por dia</h2>${tabela({
     legenda: "Taxas diárias do iFood", linhas: serie, gaveta: (l) => l.data, vazio: "Sem dias aplicados neste período.",
-    colunas: [{ t: "Dia", f: (l) => esc(dataBR(l.data)) }, { t: "Bruto", num: true, f: (l) => valor(l.brutoCentavos) }, { t: "Comissões", num: true, f: (l) => valor(l.comissoesCentavos) }, { t: "Transação", num: true, f: (l) => valor(l.taxasCentavos) }, { t: "Sob demanda", num: true, f: (l) => valor(l.entregaSobDemandaCentavos) }, { t: "Anúncios", num: true, f: (l) => valor(l.anunciosCentavos) }, { t: "% do bruto", num: true, f: (l) => esc(pct(l.comissoesCentavos + l.taxasCentavos + l.entregaSobDemandaCentavos + l.anunciosCentavos, l.brutoCentavos)) }],
-    rodape: ["Total", valor(bruto), valor(com), valor(tx), valor(sd), valor(an), esc(pct(com + tx + sd + an, bruto))],
+    colunas: [{ t: "Dia", f: (l) => esc(dataBR(l.data)) }, { t: "Bruto", num: true, f: (l) => valor(l.brutoCentavos) }, { t: "Comissões", num: true, f: (l) => valor(l.comissoesCentavos) }, { t: "Transação", num: true, f: (l) => valor(l.taxasCentavos) }, { t: "Sob demanda", num: true, f: (l) => valor(l.entregaSobDemandaCentavos) }, { t: "Anúncios", num: true, f: (l) => valor(l.anunciosCentavos) }, { t: "% do bruto", num: true, f: (l) => esc(pc(l.custosPlataformaCentesimos)) }],
+    rodape: ["Total", valor(bruto), valor(com), valor(tx), valor(sd), valor(an), esc(pc(rz.custosPlataformaCentesimos))],
   })}</section>`;
 }
 
 function promocoesIfood(d, f) {
   const serie = recortar(d.serieDiaria ?? [], f).filter((x) => x.aplicado);
-  const loja = somaSerie(serie, "promocoesLojaCentavos"), ifood = somaSerie(serie, "promocoesIfoodCentavos"), rede = somaSerie(serie, "promocoesRedeCentavos"), an = somaSerie(serie, "anunciosCentavos");
+  const { t, rz } = resumo(d);
+  const loja = t?.promocoesLojaCentavos ?? null, ifood = t?.promocoesIfoodCentavos ?? null, rede = t?.promocoesRedeCentavos ?? null, an = t?.anunciosCentavos ?? null;
   return `${faixaKpis([
     kpi({ rotulo: "Promoções custeadas pela loja", valor: loja, destaque: true, ajuda: "Reduzem o resultado da loja (dedução do bruto)." }),
     kpi({ rotulo: "Promoções custeadas pelo iFood", valor: ifood, ajuda: "Subsídio do iFood: informativo, não reduz o resultado da loja." }),
@@ -152,8 +147,8 @@ function promocoesIfood(d, f) {
 <p class="nota">Só as promoções da loja e os anúncios saem do resultado. Subsídios do iFood e da rede aparecem para análise e <strong>não</strong> são somados nem subtraídos do faturamento (nada é contado duas vezes).</p>
 <section class="card"><h2>Promoções por dia</h2>${tabela({
     legenda: "Promoções diárias do iFood", linhas: serie, gaveta: (l) => l.data, vazio: "Sem dias aplicados neste período.",
-    colunas: [{ t: "Dia", f: (l) => esc(dataBR(l.data)) }, { t: "Loja", num: true, f: (l) => valor(l.promocoesLojaCentavos) }, { t: "iFood", num: true, f: (l) => valor(l.promocoesIfoodCentavos) }, { t: "Rede", num: true, f: (l) => valor(l.promocoesRedeCentavos) }, { t: "Anúncios", num: true, f: (l) => valor(l.anunciosCentavos) }, { t: "Loja % do bruto", num: true, f: (l) => esc(pct(l.promocoesLojaCentavos, l.brutoCentavos)) }],
-    rodape: ["Total", valor(loja), valor(ifood), valor(rede), valor(an), esc(pct(loja, somaSerie(serie, "brutoCentavos")))],
+    colunas: [{ t: "Dia", f: (l) => esc(dataBR(l.data)) }, { t: "Loja", num: true, f: (l) => valor(l.promocoesLojaCentavos) }, { t: "iFood", num: true, f: (l) => valor(l.promocoesIfoodCentavos) }, { t: "Rede", num: true, f: (l) => valor(l.promocoesRedeCentavos) }, { t: "Anúncios", num: true, f: (l) => valor(l.anunciosCentavos) }, { t: "Loja % do bruto", num: true, f: (l) => esc(pc(l.promocoesLojaCentesimos)) }],
+    rodape: ["Total", valor(loja), valor(ifood), valor(rede), valor(an), esc(pc(rz.promocoesLojaCentesimos))],
   })}</section>`;
 }
 
@@ -203,41 +198,42 @@ function alertas99(d, serie, ctx) {
 function visao99(d, f, ctx) {
   const filtrado = !!(f.inicio || f.fim);
   const serie = recortar(d.serieDiaria ?? [], f).filter((x) => x.aplicado);
-  const t = d.totais;
-  const s = (k, kt) => (filtrado ? somaSerie(serie, k) : t?.[kt] ?? null);
-  const bruto = s("brutoCentavos", "brutoCentavos"), com = s("comissoesCentavos", "comissoesCentavos"), tx = s("taxasCentavos", "taxasCentavos"), mk = s("marketingCentavos", "marketingCentavos");
-  const res = s("resultadoPreliminarCentavos", "resultadoPreliminarCentavos"), rep = s("repasseInformadoCentavos", "repassePrevistoCentavos"), rec = s("recompensasCentavos", "recompensasCentavos");
-  const pedidos = somaSerie(serie, "pedidos");
-  const deducoes = [com, tx, mk].every((x) => typeof x === "number") ? com + tx + mk : null;
+  const { t: pt, dv, rz } = resumo(d);
+  const bruto = pt?.brutoCentavos ?? null, com = pt?.comissoesCentavos ?? null, tx = pt?.taxasCentavos ?? null, mk = pt?.marketingCentavos ?? null;
+  const res = pt?.resultadoPreliminarCentavos ?? null, rep = pt?.repasseInformadoCentavos ?? null, rec = pt?.recompensasCentavos ?? null;
+  const pedidos = pt?.pedidos ?? null;
+  const deducoes = dv.deducoesCentavos ?? null;
   return `${alertas(alertas99(d, serie, ctx))}${filtrado ? '<p class="nota nota--periodo">Período filtrado: somam só os dias aplicados dentro dele.</p>' : ""}${faixaKpis([
     kpi({ rotulo: "Vendas de itens (bruto)", valor: bruto, destaque: true }), kpi({ rotulo: "Resultado apurado", valor: res, ajuda: "Vendas − taxas de processamento − comissões − marketing. Preliminar: pode mudar quando a diferença para o repasse for explicada." }),
-    kpi({ rotulo: "Pedidos", valor: serie.length ? String(pedidos) : null }), kpi({ rotulo: "Ticket médio", valor: ticket(bruto, pedidos) ?? null, nota: "Vendas ÷ pedidos" }),
-    kpi({ rotulo: "Deduções efetivas", valor: deducoes === null ? null : pct(deducoes, bruto), nota: deducoes === null ? "" : `${moeda(deducoes)} em taxas, comissões e marketing` }),
+    kpi({ rotulo: "Pedidos", valor: typeof pedidos === "number" ? String(pedidos) : null }), kpi({ rotulo: "Ticket médio", valor: dv.ticketCentavos ?? null, nota: "Vendas ÷ pedidos" }),
+    kpi({ rotulo: "Deduções efetivas", valor: deducoes === null ? null : pc(rz.deducaoEfetivaCentesimos), nota: deducoes === null ? "" : `${moeda(deducoes)} em taxas, comissões e marketing` }),
     kpi({ rotulo: "Repasse informado", valor: rep, ajuda: "Informado pela 99Food, sem data de pagamento: não é recebível confirmado nem crédito bancário." }),
   ], "Indicadores da 99Food")}
 <div class="grade-2">${graficoEvolucao({ titulo: "Vendas por dia", descricao: "Toque numa coluna para detalhar o dia.", serie: serie.map((x) => ({ data: x.data, valor: x.brutoCentavos })), competencia: d.competencia, classe: "noventa", rotuloValor: "Vendas" })}
-${typeof bruto === "number" && bruto > 0 ? cascata({ titulo: "Das vendas ao resultado apurado", passos: [{ rotulo: "Vendas de itens", centavos: bruto, tipo: "total" }, { rotulo: "Taxa de processamento", centavos: tx, tipo: "menos" }, { rotulo: "Comissões", centavos: com, tipo: "menos" }, { rotulo: "Marketing", centavos: mk, tipo: "menos" }, { rotulo: "Resultado apurado", centavos: res, tipo: "total" }], nota: `Recompensas (${typeof rec === "number" ? moeda(rec) : "não informadas"}) ficam em conferência: só entram aqui quando se confirmar como compõem as vendas ou o repasse.` }) : semDados("Das vendas ao resultado", "Sem vendas aplicadas no período.")}</div>`;
+${typeof bruto === "number" && bruto > 0 ? cascata({ titulo: "Das vendas ao resultado apurado", passos: [{ rotulo: "Vendas de itens", centavos: bruto, centesimos: 10000, tipo: "total" }, { rotulo: "Taxa de processamento", centavos: tx, centesimos: rz.taxasCentesimos, tipo: "menos" }, { rotulo: "Comissões", centavos: com, centesimos: rz.comissoesCentesimos, tipo: "menos" }, { rotulo: "Marketing", centavos: mk, centesimos: rz.marketingCentesimos, tipo: "menos" }, { rotulo: "Resultado apurado", centavos: res, centesimos: rz.resultadoCentesimos, tipo: "total" }], nota: `Recompensas (${typeof rec === "number" ? moeda(rec) : "não informadas"}) ficam em conferência: só entram aqui quando se confirmar como compõem as vendas ou o repasse.` }) : semDados("Das vendas ao resultado", "Sem vendas aplicadas no período.")}</div>`;
 }
 function vendas99(d, f) {
   const serie = recortar(d.serieDiaria ?? [], f);
   const ap = serie.filter((x) => x.aplicado);
-  const bruto = somaSerie(ap, "brutoCentavos"), pedidos = somaSerie(ap, "pedidos");
-  return `${faixaKpis([kpi({ rotulo: "Pedidos", valor: String(pedidos) }), kpi({ rotulo: "Vendas de itens", valor: bruto }), kpi({ rotulo: "Ticket médio", valor: ticket(bruto, pedidos) ?? null })], "Indicadores de vendas")}
+  const { t, dv } = resumo(d);
+  const pedidos = typeof t?.pedidos === "number" ? String(t.pedidos) : null;
+  return `${faixaKpis([kpi({ rotulo: "Pedidos", valor: pedidos }), kpi({ rotulo: "Vendas de itens", valor: t?.brutoCentavos ?? null }), kpi({ rotulo: "Ticket médio", valor: dv.ticketCentavos ?? null })], "Indicadores de vendas")}
 <section class="card"><h2>Vendas por dia</h2>${tabela({ legenda: "Vendas diárias da 99Food", linhas: serie, gaveta: (l) => l.data, vazio: "Nenhum dia do relatório oficial neste período.",
     colunas: [{ t: "Dia", f: (l) => esc(dataBR(l.data)) }, { t: "Pedidos", num: true, f: (l) => String(l.pedidos) }, { t: "Vendas", num: true, f: (l) => valor(l.brutoCentavos) }, { t: "Situação", f: (l) => celulaSituacao(l.situacao) }],
-    rodape: ["Total (aplicados)", String(pedidos), valor(bruto), ""] })}</section>`;
+    rodape: ["Total (aplicados)", pedidos ?? "—", valor(t?.brutoCentavos ?? null), ""] })}</section>`;
 }
 function taxas99(d, f) {
   const serie = recortar(d.serieDiaria ?? [], f).filter((x) => x.aplicado);
-  const bruto = somaSerie(serie, "brutoCentavos"), com = somaSerie(serie, "comissoesCentavos"), tx = somaSerie(serie, "taxasCentavos");
-  return `${faixaKpis([kpi({ rotulo: "Comissões", valor: com, nota: `${pct(com, bruto)} das vendas` }), kpi({ rotulo: "Taxa de processamento", valor: tx, nota: `${pct(tx, bruto)} das vendas` })], "Indicadores de taxas")}
+  const { t, rz } = resumo(d);
+  const bruto = t?.brutoCentavos ?? null, com = t?.comissoesCentavos ?? null, tx = t?.taxasCentavos ?? null;
+  return `${faixaKpis([kpi({ rotulo: "Comissões", valor: com, nota: `${pc(rz.comissoesCentesimos)} das vendas` }), kpi({ rotulo: "Taxa de processamento", valor: tx, nota: `${pc(rz.taxasCentesimos)} das vendas` })], "Indicadores de taxas")}
 <section class="card"><h2>Taxas por dia</h2>${tabela({ legenda: "Taxas diárias da 99Food", linhas: serie, gaveta: (l) => l.data, vazio: "Sem dias aplicados neste período.",
-    colunas: [{ t: "Dia", f: (l) => esc(dataBR(l.data)) }, { t: "Vendas", num: true, f: (l) => valor(l.brutoCentavos) }, { t: "Comissões", num: true, f: (l) => valor(l.comissoesCentavos) }, { t: "Processamento", num: true, f: (l) => valor(l.taxasCentavos) }, { t: "% das vendas", num: true, f: (l) => esc(pct(l.comissoesCentavos + l.taxasCentavos, l.brutoCentavos)) }],
-    rodape: ["Total", valor(bruto), valor(com), valor(tx), esc(pct(com + tx, bruto))] })}</section>`;
+    colunas: [{ t: "Dia", f: (l) => esc(dataBR(l.data)) }, { t: "Vendas", num: true, f: (l) => valor(l.brutoCentavos) }, { t: "Comissões", num: true, f: (l) => valor(l.comissoesCentavos) }, { t: "Processamento", num: true, f: (l) => valor(l.taxasCentavos) }, { t: "% das vendas", num: true, f: (l) => esc(pc(l.custosPlataformaCentesimos)) }],
+    rodape: ["Total", valor(bruto), valor(com), valor(tx), esc(pc(rz.custosPlataformaCentesimos))] })}</section>`;
 }
 function promocoes99(d, f) {
   const serie = recortar(d.serieDiaria ?? [], f).filter((x) => x.aplicado);
-  const mk = somaSerie(serie, "marketingCentavos"), rec = somaSerie(serie, "recompensasCentavos");
+  const mk = d.periodo?.totais?.marketingCentavos ?? null, rec = d.periodo?.totais?.recompensasCentavos ?? null;
   return `${faixaKpis([kpi({ rotulo: "Marketing", valor: mk, ajuda: "Despesa de marketing informada pela 99Food (dedução do resultado apurado)." }), kpi({ rotulo: "Recompensas (em conferência)", valor: rec, ajuda: "Informadas pela plataforma. Não entram na DRE até confirmar como compõem as vendas ou o repasse." })], "Indicadores de marketing")}
 <p class="nota">O relatório da 99Food não separa promoções custeadas pela loja das custeadas pela plataforma: essa abertura <strong>depende de um relatório que ainda não é importado</strong>.</p>
 <section class="card"><h2>Marketing e recompensas por dia</h2>${tabela({ legenda: "Marketing diário da 99Food", linhas: serie, gaveta: (l) => l.data, vazio: "Sem dias aplicados neste período.",
@@ -245,15 +241,15 @@ function promocoes99(d, f) {
 }
 function repasses99(d, f) {
   const serie = recortar(d.serieDiaria ?? [], f).filter((x) => x.aplicado);
-  return `${faixaKpis([kpi({ rotulo: "Repasse informado", valor: somaSerie(serie, "repasseInformadoCentavos"), ajuda: "Sem data de pagamento no relatório: não é recebível nem depósito." }), kpi({ rotulo: "Resultado apurado", valor: somaSerie(serie, "resultadoPreliminarCentavos") })], "Indicadores de repasses")}
+  return `${faixaKpis([kpi({ rotulo: "Repasse informado", valor: d.periodo?.totais?.repasseInformadoCentavos ?? null, ajuda: "Sem data de pagamento no relatório: não é recebível nem depósito." }), kpi({ rotulo: "Resultado apurado", valor: d.periodo?.totais?.resultadoPreliminarCentavos ?? null })], "Indicadores de repasses")}
 <p class="nota">A 99Food informa o repasse por dia, mas não a data do pagamento nem o ciclo. Por isso nada aqui é tratado como <strong>a receber</strong> ou <strong>recebido</strong> até haver evidência no extrato.</p>
 <section class="card"><h2>Repasse por dia</h2>${tabela({ legenda: "Repasse informado por dia", linhas: serie, gaveta: (l) => l.data, vazio: "Sem dias aplicados neste período.",
-    colunas: [{ t: "Dia", f: (l) => esc(dataBR(l.data)) }, { t: "Resultado apurado", num: true, f: (l) => valor(l.resultadoPreliminarCentavos) }, { t: "Repasse informado", num: true, f: (l) => valor(l.repasseInformadoCentavos) }], rodape: ["Total", valor(somaSerie(serie, "resultadoPreliminarCentavos")), valor(somaSerie(serie, "repasseInformadoCentavos"))] })}</section>`;
+    colunas: [{ t: "Dia", f: (l) => esc(dataBR(l.data)) }, { t: "Resultado apurado", num: true, f: (l) => valor(l.resultadoPreliminarCentavos) }, { t: "Repasse informado", num: true, f: (l) => valor(l.repasseInformadoCentavos) }], rodape: ["Total", valor(d.periodo?.totais?.resultadoPreliminarCentavos ?? null), valor(d.periodo?.totais?.repasseInformadoCentavos ?? null)] })}</section>`;
 }
 function divergencias99(d, f) {
   const serie = recortar(d.serieDiaria ?? [], f).filter((x) => x.aplicado && x.diferencaRepasseCentavos);
-  const abs = soma(serie, (x) => Math.abs(x.diferencaRepasseCentavos));
-  return `${faixaKpis([kpi({ rotulo: "Dias com diferença", valor: String(serie.length) }), kpi({ rotulo: "Soma absoluta das diferenças", valor: abs, ajuda: "Soma dos módulos das diferenças diárias. Não é receita nem despesa." })], "Indicadores de divergência")}
+  const dv = d.periodo?.derivados ?? {};
+  return `${faixaKpis([kpi({ rotulo: "Dias com diferença", valor: typeof dv.diasComDiferenca === "number" ? String(dv.diasComDiferenca) : null }), kpi({ rotulo: "Soma absoluta das diferenças", valor: dv.diferencaAbsolutaCentavos ?? null, ajuda: "Soma dos módulos das diferenças diárias. Não é receita nem despesa." })], "Indicadores de divergência")}
 <p class="nota">Diferença = resultado apurado (vendas − processamento − comissões − marketing) − repasse informado. É só <strong>conferência</strong>: nenhum lançamento compensatório é criado.</p>
 <section class="card"><h2>Composição por dia</h2>${tabela({ legenda: "Dias com diferença de repasse da 99Food", linhas: serie, gaveta: (l) => l.data, vazio: "Nenhum dia com diferença no período: o repasse informado fecha com o resultado apurado.",
     colunas: [{ t: "Dia", f: (l) => esc(dataBR(l.data)) }, { t: "Vendas", num: true, f: (l) => valor(l.brutoCentavos) }, { t: "− Processamento", num: true, f: (l) => valor(l.taxasCentavos) }, { t: "− Comissões", num: true, f: (l) => valor(l.comissoesCentavos) }, { t: "− Marketing", num: true, f: (l) => valor(l.marketingCentavos) }, { t: "= Apurado", num: true, f: (l) => valor(l.resultadoPreliminarCentavos) }, { t: "Repasse informado", num: true, f: (l) => valor(l.repasseInformadoCentavos) }, { t: "Diferença", num: true, f: (l) => valor(l.diferencaRepasseCentavos) }] })}</section>

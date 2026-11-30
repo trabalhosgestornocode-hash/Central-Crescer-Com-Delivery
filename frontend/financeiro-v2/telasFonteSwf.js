@@ -6,7 +6,7 @@ import { calendarioCanal } from "./telasCalendarioCanais.js";
 import { importacoesDoCanal } from "./telasImportacoesCanais.js";
 import { faixas } from "./telasFontePlataforma.js";
 import {
-  abasFonte, alertas, ausenciaDeCobertura, cabecalhoFonte, composicao, faixaKpis, graficoEvolucao, kpi, pct, selo, soma, tabela, valor,
+  abasFonte, alertas, ausenciaDeCobertura, cabecalhoFonte, composicao, faixaKpis, graficoEvolucao, kpi, pc, selo, tabela, valor,
 } from "./telasFontes.js";
 
 export const ABAS_SWF = Object.freeze([["visao", "Visão Geral"], ["presencial", "Faturamento Presencial"], ["formas", "Formas de Pagamento"], ["sangrias", "Sangrias e Reforços"], ["caixa", "Controle de Caixa"], ["conferencia", "Conferência de Canais"], ["importacoes", "Importações e Cobertura"]]);
@@ -36,10 +36,9 @@ function alertasSwf(d, ctx) {
 
 function visao(d, ctx) {
   const ap = aplicados(d);
-  const balcao = ap.length ? soma(ap, (p) => p.balcao.valorCentavos) : null;
-  const total76 = d.periodos.length ? soma(d.periodos, (p) => p.totalCentavos) : null;
+  const r = d.resumo ?? {}; // números do período calculados no servidor
+  const balcao = r.balcaoAplicadoCentavos ?? null, total76 = r.total76Centavos ?? null, controle = r.controleDiarioCentavos ?? null;
   const dias = d.dias ?? [];
-  const controle = dias.length ? soma(dias, (x) => x.faturamentoTodosCanaisCentavos) : null;
   const kpis = faixaKpis([
     kpi({ rotulo: "Faturamento do Balcão", valor: balcao, destaque: true, nota: ap.length ? `${ap.length} período(s) aplicado(s)` : "Nenhum período aplicado", ajuda: "Só o Balcão do relatório 76 é faturamento pelo SWF. É um total do período: o relatório não traz o valor de cada dia." }),
     kpi({ rotulo: "Total do relatório 76", valor: total76, nota: "Todos os canais do SWF (controle)", ajuda: "Soma de Balcão, iFood e 99Food no SWF. Só iFood/99Food oficiais são receita dessas plataformas." }),
@@ -48,11 +47,11 @@ function visao(d, ctx) {
   ], "Indicadores do SWF");
   if (!d.importado) return `${alertas(alertasSwf(d, ctx))}${kpis}${ausenciaDeCobertura("Nenhum relatório do SWF importado neste mês. Ausência de dados não é faturamento zero.", REL[76])}`;
   const grafico = dias.length ? graficoEvolucao({ titulo: "Controle diário — todos os canais (relatório 45)", descricao: "Controle do dia, não faturamento. Toque numa coluna para detalhar.", serie: dias.map((x) => ({ data: x.data, valor: x.faturamentoTodosCanaisCentavos })), competencia: d.mes, classe: "swf", rotuloValor: "Todos os canais" }) : ausenciaDeCobertura("Relatório 45 não importado neste mês: sem controle diário.", REL[45]);
-  const p = ap.length ? ap : d.periodos;
+  const cc = r.composicao?.porCanalCentavos ?? {}, ct = r.composicao?.porCanalCentesimos ?? {};
   const comp = composicao({
     titulo: "Canais no relatório 76", base: total76, partes: [
-      { rotulo: "Balcão (faturamento SWF)", centavos: soma(p, (x) => x.porCanal.BALCAO.valorCentavos), classe: 0 },
-      { rotulo: "iFood no SWF (só conferência)", centavos: soma(p, (x) => x.porCanal.IFOOD.valorCentavos), classe: 1 }, { rotulo: "99Food no SWF (só conferência)", centavos: soma(p, (x) => x.porCanal.NOVENTA_E_NOVE_FOOD.valorCentavos), classe: 3 }],
+      { rotulo: "Balcão (faturamento SWF)", centavos: cc.BALCAO ?? null, centesimos: ct.BALCAO, classe: 0 },
+      { rotulo: "iFood no SWF (só conferência)", centavos: cc.IFOOD ?? null, centesimos: ct.IFOOD, classe: 1 }, { rotulo: "99Food no SWF (só conferência)", centavos: cc.NOVENTA_E_NOVE_FOOD ?? null, centesimos: ct.NOVENTA_E_NOVE_FOOD, classe: 3 }],
     nota: ap.length ? "Períodos aplicados." : "Nenhum período aplicado ainda: números do que foi importado.",
   });
   return `${alertas(alertasSwf(d, ctx))}${kpis}<div class="grade-2">${grafico}${comp}</div>`;
@@ -66,7 +65,7 @@ function presencial(d, ctx) {
       { t: "Período", f: (p) => `<strong>${esc(periodo(p))}</strong>` },
       { t: "Vendas", num: true, f: (p) => String(p.balcao.quantidade) },
       { t: "Balcão", num: true, f: (p) => valor(p.balcao.valorCentavos) },
-      { t: "Ticket médio", num: true, f: (p) => (p.balcao.quantidade ? valor(Number(BigInt(p.balcao.valorCentavos) / BigInt(p.balcao.quantidade))) : "—") },
+      { t: "Ticket médio", num: true, f: (p) => valor(p.balcao.ticketCentavos ?? null) },
       { t: "Situação", f: (p) => { const [r, c] = SITUACAO_BALCAO[p.balcao.situacao] ?? [p.balcao.situacao, "neutro"]; return selo(r, c); } },
     ],
   });
@@ -78,13 +77,13 @@ function formas(d) {
   if (!com.length) return ausenciaDeCobertura("Nenhum relatório 03 (formas de pagamento) importado para os períodos do mês.", REL[3]);
   return com.map((p) => {
     const f = p.formas;
-    const linhas = Object.entries(f.porForma ?? {}).map(([k, v]) => { const [g, forma] = k.split("|"); return { grupo: g, forma, valor: v }; }).sort((a, b) => b.valor - a.valor);
+    const linhas = f.linhas ?? [];
     const tab = tabela({
-      legenda: `Formas de pagamento de ${periodo(p)}`, linhas: linhas.length ? linhas : Object.entries(f.porGrupo).map(([g, v]) => ({ grupo: g, forma: null, valor: v })),
-      colunas: [{ t: "Grupo", f: (x) => esc(GRUPO[x.grupo] ?? x.grupo) }, { t: "Forma", f: (x) => (x.forma ? esc(FORMA[x.forma] ?? x.forma) : "—") }, { t: "Valor", num: true, f: (x) => valor(x.valor) }, { t: "% do total", num: true, f: (x) => pct(x.valor, f.totalCentavos) }],
-      rodape: ["Total do relatório 03", "", valor(f.totalCentavos), "100%"],
+      legenda: `Formas de pagamento de ${periodo(p)}`, linhas: linhas.length ? linhas : (f.grupos ?? []).map((g) => ({ ...g, forma: null })),
+      colunas: [{ t: "Grupo", f: (x) => esc(GRUPO[x.grupo] ?? x.grupo) }, { t: "Forma", f: (x) => (x.forma ? esc(FORMA[x.forma] ?? x.forma) : "—") }, { t: "Valor", num: true, f: (x) => valor(x.valorCentavos) }, { t: "% do total", num: true, f: (x) => pc(x.percentualCentesimos) }],
+      rodape: ["Total do relatório 03", "", valor(f.totalCentavos), f.totalCentavos ? "100%" : "—"],
     });
-    return `<section class="card"><h2>${esc(periodo(p))}</h2>${composicao({ titulo: "Por grupo", base: f.totalCentavos, partes: Object.entries(f.porGrupo).map(([g, v], i) => ({ rotulo: GRUPO[g] ?? g, centavos: v, classe: i })) })}${tab}<p class="nota">Formas da loja (cartão, dinheiro, Pix) também recebem pedidos de plataforma pagos na entrega: a loja não é só Balcão. Todos os canais juntos.</p></section>`;
+    return `<section class="card"><h2>${esc(periodo(p))}</h2>${composicao({ titulo: "Por grupo", base: f.totalCentavos, partes: (f.grupos ?? []).map((g, i) => ({ rotulo: GRUPO[g.grupo] ?? g.grupo, centavos: g.valorCentavos, centesimos: g.percentualCentesimos, classe: i })) })}${tab}<p class="nota">Formas da loja (cartão, dinheiro, Pix) também recebem pedidos de plataforma pagos na entrega: a loja não é só Balcão. Todos os canais juntos.</p></section>`;
   }).join("");
 }
 
@@ -98,7 +97,7 @@ function caixa(d) {
       { t: "Combos", num: true, f: (x) => valor(x.combosCentavos) }, { t: "Descontos", num: true, f: (x) => valor(x.descontosCentavos) }, { t: "Total (todos os canais)", num: true, f: (x) => valor(x.faturamentoTodosCanaisCentavos) },
       { t: "Fecha", f: (x) => (x.fecha ? selo("Fecha", "ok") : selo("Não fecha", "erro")) },
     ],
-    rodape: ["Total do mês", "", "", "", "", valor(soma(dias, (x) => x.faturamentoTodosCanaisCentavos)), ""],
+    rodape: ["Total do mês", "", "", "", "", valor(d.resumo?.controleDiarioCentavos ?? null), ""],
   })}`;
 }
 

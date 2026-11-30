@@ -5,13 +5,8 @@
 import { dataBR, esc, moeda, percentual } from "./formatar.js";
 
 // ------------------------------------------------------------------------------------------------- aritmética de exibição
-export const soma = (lista, f) => lista.reduce((s, x) => s + (f(x) ?? 0), 0);
-/** Proporção a/b em centésimos de ponto percentual (10000 = 100%), com inteiros. Base zero/ausente → null (nunca 0%). */
-export function proporcao(a, b) {
-  if (a === null || a === undefined || !b) return null;
-  return Number((BigInt(a) * 10000n) / BigInt(b));
-}
-export const pct = (a, b) => { const p = proporcao(a, b); return p === null ? "—" : percentual(p); };
+/** Percentual JÁ calculado pelo servidor (centésimos de ponto): aqui só se formata. Ausente → "—" (nunca 0%). */
+export const pc = (centesimos) => (typeof centesimos === "number" ? percentual(centesimos) : "—");
 /** Valor compacto para eixos de gráfico (apresentação). */
 export function compacto(centavos) {
   const n = Math.abs(centavos) / 100;
@@ -51,13 +46,12 @@ export const recortar = (serie, f) => serie.filter((x) => (!f.inicio || x.data >
  * Indicador compacto. `variacao` só aparece quando existe base comparável (`anterior` informado e diferente de zero);
  * sem base, não há seta nem percentual inventado.
  */
-export function kpi({ rotulo, valor: v, nota = "", ajuda = "", destaque = false, anterior = undefined, bom = "alto" }) {
+export function kpi({ rotulo, valor: v, nota = "", ajuda = "", destaque = false, variacao = null, bom = "alto" }) {
   let delta = "";
-  if (anterior !== undefined && anterior !== null && anterior !== 0 && typeof v === "number") {
-    const dif = v - anterior;
-    const p = proporcao(Math.abs(dif), Math.abs(anterior));
+  if (variacao && typeof variacao.variacaoCentesimos === "number" && typeof variacao.diferencaCentavos === "number") {
+    const dif = variacao.diferencaCentavos;
     const melhor = bom === "alto" ? dif > 0 : dif < 0;
-    delta = `<span class="kpi-delta kpi-delta--${dif === 0 ? "neutro" : melhor ? "bom" : "ruim"}" title="Variação em relação ao período anterior">${dif > 0 ? "▲" : dif < 0 ? "▼" : "="} ${esc(percentual(p ?? 0))}</span>`;
+    delta = `<span class="kpi-delta kpi-delta--${dif === 0 ? "neutro" : melhor ? "bom" : "ruim"}" title="${esc(variacao.titulo ?? "Variação em relação ao período de comparação")}">${dif > 0 ? "▲" : dif < 0 ? "▼" : "="} ${esc(percentual(Math.abs(variacao.variacaoCentesimos)))}</span>`;
   }
   const texto = typeof v === "number" ? moeda(v) : v;
   return `<div class="kpi${destaque ? " kpi--destaque" : ""}"><span class="kpi-rotulo">${esc(rotulo)}${ajuda ? ` <details class="explica explica--kpi"><summary aria-label="Explicação: ${esc(rotulo)}"><span aria-hidden="true">i</span></summary><p>${esc(ajuda)}</p></details>` : ""}</span>
@@ -110,9 +104,8 @@ export function graficoEvolucao({ titulo, descricao, serie, competencia, classe 
  */
 export function composicao({ titulo, base, partes, nota = "" }) {
   const com = partes.filter((p) => typeof p.centavos === "number" && p.centavos !== 0);
-  const total = soma(com, (p) => Math.abs(p.centavos));
-  const barra = total ? `<div class="comp-barra" role="img" aria-label="${esc(titulo)}: ${esc(com.map((p) => `${p.rotulo} ${pct(Math.abs(p.centavos), total)}`).join("; "))}">${com.map((p, i) => `<span class="comp-seg comp-seg--${p.classe ?? i % 6}" data-peso="${Math.abs(p.centavos)}" title="${esc(p.rotulo)}: ${esc(moeda(p.centavos))}"></span>`).join("")}</div>` : "";
-  const lista = partes.map((p, i) => `<li><span class="comp-chave comp-seg--${p.classe ?? com.indexOf(p) % 6}"></span><span class="comp-rotulo">${esc(p.rotulo)}</span><span class="comp-valor">${typeof p.centavos === "number" ? esc(moeda(p.centavos)) : '<span class="valor--desconhecido">Não informado</span>'}</span><span class="comp-pct">${typeof p.centavos === "number" && base ? esc(pct(Math.abs(p.centavos), base)) : "—"}</span></li>`).join("");
+  const barra = com.length ? `<div class="comp-barra" role="img" aria-label="${esc(titulo)}: ${esc(com.map((p) => `${p.rotulo} ${pc(p.centesimos)}`).join("; "))}">${com.map((p, i) => `<span class="comp-seg comp-seg--${p.classe ?? i % 6}" data-peso="${Math.abs(p.centavos)}" title="${esc(p.rotulo)}: ${esc(moeda(p.centavos))}"></span>`).join("")}</div>` : "";
+  const lista = partes.map((p, i) => `<li><span class="comp-chave comp-seg--${p.classe ?? com.indexOf(p) % 6}"></span><span class="comp-rotulo">${esc(p.rotulo)}</span><span class="comp-valor">${typeof p.centavos === "number" ? esc(moeda(p.centavos)) : '<span class="valor--desconhecido">Não informado</span>'}</span><span class="comp-pct">${esc(pc(p.centesimos))}</span></li>`).join("");
   return `<section class="card card--comp" aria-label="${esc(titulo)}"><h2>${esc(titulo)}</h2>${barra}<ul class="comp-lista">${lista}</ul>${nota ? `<p class="nota">${esc(nota)}</p>` : ""}</section>`;
 }
 
@@ -130,7 +123,7 @@ export function cascata({ titulo, passos, nota = "" }) {
     let antes = 0, tam = 0;
     if (p.tipo === "total") { antes = 0; tam = Math.max(Math.min(c, inicio), 0); acumulado = c; } else { antes = Math.max(acumulado - c, 0); tam = Math.min(c, acumulado); acumulado = antes; }
     const resto = Math.max(inicio - antes - tam, 0);
-    return `<li class="casc-linha casc-linha--${p.tipo}"><span class="casc-rotulo">${esc(p.rotulo)}</span><span class="casc-trilho" aria-hidden="true"><span class="casc-vazio" data-peso="${antes}"></span><span class="casc-barra" data-peso="${tam || 1}"></span><span class="casc-vazio" data-peso="${resto}"></span></span><span class="casc-valor">${p.centavos === null || p.centavos === undefined ? '<span class="valor--desconhecido">Não informado</span>' : esc(`${p.tipo === "menos" ? "−" : ""}${moeda(Math.abs(p.centavos))}`)}</span><span class="casc-pct">${p.centavos === null || p.centavos === undefined ? "—" : esc(pct(Math.abs(p.centavos), inicio))}</span></li>`;
+    return `<li class="casc-linha casc-linha--${p.tipo}"><span class="casc-rotulo">${esc(p.rotulo)}</span><span class="casc-trilho" aria-hidden="true"><span class="casc-vazio" data-peso="${antes}"></span><span class="casc-barra" data-peso="${tam || 1}"></span><span class="casc-vazio" data-peso="${resto}"></span></span><span class="casc-valor">${p.centavos === null || p.centavos === undefined ? '<span class="valor--desconhecido">Não informado</span>' : esc(`${p.tipo === "menos" ? "−" : ""}${moeda(Math.abs(p.centavos))}`)}</span><span class="casc-pct">${p.centavos === null || p.centavos === undefined ? "—" : esc(pc(p.centesimos))}</span></li>`;
   }).join("");
   return `<section class="card card--cascata" aria-label="${esc(titulo)}"><h2>${esc(titulo)}</h2><ol class="casc">${linhas}</ol>${nota ? `<p class="nota">${esc(nota)}</p>` : ""}</section>`;
 }
