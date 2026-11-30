@@ -81,3 +81,17 @@ test("comparação: fonte desconhecida e janela em duas competências são recus
   await assert.rejects(CONSULTAS["/comparacao-fonte"](n, c, { fonte: "OUTRA", periodoInicio: "2026-11-01", periodoFim: "2026-11-05" }));
   await assert.rejects(CONSULTAS["/comparacao-fonte"](n, c, { fonte: "NOVENTA_E_NOVE_FOOD", periodoInicio: "2026-10-30", periodoFim: "2026-11-05" }));
 });
+
+test("resultado da importação: consulta só-leitura; id inválido/desconhecido é recusado; sem propostas nunca é 'concluída' nem R$ 0 inventado", async () => {
+  const n = montar({ relogio: () => AGORA }).nucleo;
+  await ESCRITAS["/configuracoes/unidade"].fazer(n, c, { nomeExibicao: "Unidade sintética", justificativa: JUST });
+  const r = await n.receberArquivoParaImportacao(c, { fonte: "OUTRO", tipoRelatorio: "NOVENTA_E_NOVE_FOOD_RELATORIO", tipoMime: "text/csv", conteudo: csv(DIAS.map(([data, itens, proc, com, qtd, repasse]) => linha(data, { itens, proc, com, qtd, repasse }))), periodoInicio: "2026-11-01", periodoFim: "2026-11-05" });
+  const res = await CONSULTAS["/importacao-resultado"](n, c, { importacao: r.importacao.id });
+  assert.equal(res.importacaoId, r.importacao.id);
+  assert.equal(res.propostas.total, res.propostas.total | 0);
+  assert.equal(res.pendentes, 0);
+  assert.equal(res.concluida, res.propostas.total > 0 && res.pendentes === 0);
+  assert.equal(typeof res.aplicadasCentavos, "number");
+  await assert.rejects(CONSULTAS["/importacao-resultado"](n, c, { importacao: "nao-e-uuid" }));
+  await assert.rejects(CONSULTAS["/importacao-resultado"](n, c, { importacao: "00000000-0000-4000-8000-000000000000" }));
+});

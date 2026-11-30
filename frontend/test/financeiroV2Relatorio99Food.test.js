@@ -2,6 +2,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { previaDoRelatorio99Food, importacoesDoCanal } from "../financeiro-v2/telasImportacoesCanais.js";
+import { fila as filaDoCentro } from "../financeiro-v2/telasCentroImportacao.js";
+import { novoItem } from "../financeiro-v2/importacaoLote.js";
 import { diaDoCanal } from "../financeiro-v2/telasCalendarioCanais.js";
 import { plataforma } from "../financeiro-v2/telasCanais.js";
 import { dre } from "../financeiro-v2/telas.js";
@@ -44,7 +46,11 @@ test("envio aceita XLSX e ZIP e oferece corrigir um relatório já importado", (
   const h = importacoesDoCanal({ canal: "NOVENTA_E_NOVE_FOOD", unidade: { nome: "U" }, acoes: { importar: true }, demonstrativos: [], formatos: [{ id: "NOVENTA_E_NOVE_FOOD_RELATORIO", tipoRelatorio: "NOVENTA_E_NOVE_FOOD_RELATORIO", nome: "Relatório oficial da 99Food", principal: true, disponivel: true, aceitaArquivo: true, homologado: true, extensoesHomologadas: ["xlsx"], extensoes: ["xlsx"] }],
     historico: [{ id: "ref-1", tipoRelatorio: "NOVENTA_E_NOVE_FOOD_RELATORIO", relatorio: "Relatório oficial da 99Food", estado: "IMPORTADO", periodoInicio: "2026-11-01", periodoFim: "2026-11-17", erros: 0, divergencias: 0, jaExistentes: 0 }] });
   assert.match(h, /accept="\.xlsx,\.zip"/);
-  assert.match(h, /name="substitui"/);
+  const formatos = [{ tipoRelatorio: "NOVENTA_E_NOVE_FOOD_RELATORIO", aceitaArquivo: true }];
+  const item = novoItem({ arquivo: { name: "relatorio.xlsx", size: 100 }, formatos, competencia: "2026-11", canal: "NOVENTA_E_NOVE_FOOD", indice: 0 });
+  const fila = filaDoCentro([item], { dados: { formatos, historico: [{ id: "ref-1", tipoRelatorio: "NOVENTA_E_NOVE_FOOD_RELATORIO", estado: "IMPORTADO", periodoInicio: "2026-11-01", periodoFim: "2026-11-17" }] }, competencia: "2026-11" });
+  assert.match(fila, /data-campo="substitui"/, "a correção é escolha explícita, por arquivo da fila");
+  assert.match(fila, /value="ref-1"/);
   assert.match(h, /data-detalhe="relatorio-99food:ref-1"/);
 });
 

@@ -3,6 +3,7 @@
 // demonstrativo do iFood (a conta é conferida lá). O envio do arquivo, a prévia do arquivo e a confirmação são os MESMOS da Central.
 // Nada aqui soma, calcula ou presume: formato sem leitor validado aparece bloqueado, com o motivo, e não há como confirmá-lo.
 import { dataBR, esc, moeda } from "./formatar.js";
+import { casca as centroDeImportacao } from "./telasCentroImportacao.js";
 
 /** Unidade sem SAIPOS (usa o SWF): a conferência não se aplica; o iFood/99Food do SWF 76 é conferido na área SWF. */
 const semSaipos = (conf) => conf?.situacao === "NAO_APLICAVEL";
@@ -28,13 +29,6 @@ function formatosDoCanal(d) {
 }
 
 // -------------------------------------------------------------------------------------------------- envio de arquivo
-/** Versão corrigida de um relatório oficial: escolha explícita. Sem escolha, o arquivo é complementar e nada anterior é retirado. */
-function substituiveis(d) {
-  const lista = (d.historico ?? []).filter((i) => ["IFOOD_CONCILIACAO", "NOVENTA_E_NOVE_FOOD_RELATORIO", "SWF_CANAIS", "SWF_PAGAMENTOS", "SWF_ANALISE_FATURAMENTO"].includes(i.tipoRelatorio) && ["IMPORTADO", "IMPORTADO_COM_PENDENCIAS"].includes(i.estado));
-  if (!lista.length) return "";
-  return `<label class="campo--largo">Este arquivo corrige outro? <select name="substitui"><option value="">Não: é um relatório novo ou complementar</option>${lista.map((i) => `<option value="${esc(i.id)}">Sim: substitui ${esc(dataBR(i.periodoInicio))} a ${esc(dataBR(i.periodoFim))}</option>`).join("")}</select></label>`;
-}
-
 function formularioDeArquivo(d, ctx) {
   const aceitos = d.formatos.filter((f) => f.aceitaArquivo);
   const nome = NOME_DO_CANAL[d.canal];
@@ -55,24 +49,8 @@ function formularioDeArquivo(d, ctx) {
   if (!d.acoes.importar) {
     return `<section class="card imp-envio" aria-labelledby="t-env-${esc(d.canal)}"><h3 id="t-env-${esc(d.canal)}">Enviar relatório ${esc(nome)}</h3>${unidade}<p class="nota">Você não tem permissão para importar nesta unidade (exige "Importar"). O histórico abaixo continua visível.</p></section>`;
   }
-  const hoje = ctx.periodoPadrao ?? { inicio: "", fim: "" };
-  return `<section class="card imp-envio" aria-labelledby="t-env-${esc(d.canal)}"><h3 id="t-env-${esc(d.canal)}">Enviar relatório ${esc(nome)}</h3>${unidade}
-<ol class="passos"><li>Escolher o relatório e o período</li><li>Enviar e conferir a prévia</li><li>Confirmar a importação</li><li>Gerar e aplicar as propostas</li><li>Conferir o calendário e os cards</li></ol>
-<form class="acao acao--formulario" data-acao="/api/fv2/acoes/importacao/receber" data-recarregar="resultado:documento" data-envio-evidencia>
-  <div class="campos-form">
-  <label class="campo--largo">Relatório <select name="tipoRelatorio" required>${aceitos.map((f) => `<option value="${esc(f.tipoRelatorio)}"${f.principal ? " selected" : ""}>${esc(f.nome)}${f.principal ? " — recomendado" : ""}</option>`).join("")}</select></label>
-  <label>Início do período <input type="date" name="periodoInicio" value="${esc(hoje.inicio)}" required></label>
-  <label>Fim do período <input type="date" name="periodoFim" value="${esc(hoje.fim)}" required></label>
-  <label class="campo--largo">Arquivo <input type="file" name="arquivo" accept="${d.canal === "NOVENTA_E_NOVE_FOOD" ? ".xlsx,.zip" : d.canal === "SWF" ? ".xlsx" : ".xlsx,.pdf,.csv"}" required></label>
-  ${substituiveis(d)}
-  </div>
-  <label class="caixa-marcar"><input type="checkbox" name="confirmar" required> Confirmo que é o arquivo original exportado ${d.canal === "SWF" ? "do" : "da"} ${esc(nome)}, do período informado, para a unidade ${esc(d.unidade?.nome ?? "")}. Nada entra no financeiro antes da confirmação da prévia.</label>
-  <div class="acoes-form"><button type="submit" class="botao botao--primario">Enviar e gerar a prévia</button></div>
-  <p class="resultado-acao" role="status" aria-live="polite"></p>
-</form>
-<p class="nota">O arquivo é lido e descartado: ficam só a impressão digital e as linhas extraídas. A prévia mostra os pedidos por canal, as duplicidades, as pendências e os erros antes de você confirmar.</p></section>`;
+  return centroDeImportacao(d);
 }
-
 // ---------------------------------------------------------------------------- demonstrativo oficial do iFood (prévia)
 function formularioDoDemonstrativo(d) {
   if (!d.acoes.registrarDemonstrativo) return `<section class="card imp-envio"><h3>Registrar demonstrativo oficial do iFood</h3><p class="nota">Você não tem permissão para registrar o demonstrativo nesta unidade (exige "Registrar").</p></section>`;
