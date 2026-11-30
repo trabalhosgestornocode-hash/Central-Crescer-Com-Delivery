@@ -103,3 +103,12 @@ test("aplicação incompleta: não é final, é retomável, volta do servidor e 
   assert.equal(r.length, 1); assert.equal(r[0].etapa, ETAPA.INCOMPLETO); assert.equal(r[0].restantes, 50);
   assert.equal(progressoDoItem(r[0]), 88, "400 de 450");
 });
+
+test("as QUATRO fontes usam o mesmo Centro de Importação (uma só arquitetura)", async () => {
+  const { importacoesDoCanal } = await import("../financeiro-v2/telasImportacoesCanais.js");
+  for (const canal of ["SAIPOS", "SWF", "IFOOD", "NOVENTA_E_NOVE_FOOD"]) {
+    const html = importacoesDoCanal({ canal, unidade: { nome: "U" }, acoes: { importar: true }, demonstrativos: [], historico: [], formatos: [{ id: "X", tipoRelatorio: "SWF_CANAIS", nome: "Rel", principal: true, disponivel: true, aceitaArquivo: true }] });
+    assert.match(html, new RegExp(`data-centro-importacao="${canal}"`), canal);
+    assert.match(html, /data-zona/); assert.match(html, /data-fila/); assert.doesNotMatch(html, /name="arquivo"/, `${canal}: sem formulário paralelo`);
+  }
+});

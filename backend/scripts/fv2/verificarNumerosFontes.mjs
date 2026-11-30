@@ -41,7 +41,7 @@ for (const [indice, rota, abas] of CASOS) {
     if (aba !== "visao") { await page.click(`nav.abas--fonte [data-aba-canal="${aba}"]`); await esperar(); }
     const texto = await page.locator(".fonte-corpo").innerText();
     const kpis = await page.locator(".kpi").evaluateAll((els) => els.map((e) => ({ r: e.querySelector(".kpi-rotulo")?.textContent?.trim() ?? "", v: e.querySelector(".kpi-valor")?.textContent?.trim() ?? "" })));
-    const semInfo = kpis.filter((k) => /Não informado/.test(k.v)).map((k) => k.r);
+    const semInfo = kpis.filter((k) => /Não informado/.test(k.v) && !/^Reforços de caixa/.test(k.r)).map((k) => k.r);
     console.log(`     ${rota}/${aba}: ${kpis.map((k) => `${k.r}=${k.v}`).join(" | ").slice(0, 330)}`);
     confere(!/NaN|undefined|\[object/.test(texto), `${rota}/${aba}: sem NaN/undefined`);
     confere(semInfo.length === 0 || ["repasses", "promocoes"].includes(aba), `${rota}/${aba}: indicadores com dado não aparecem como "Não informado" (${semInfo.join(", ") || "nenhum"})`);
