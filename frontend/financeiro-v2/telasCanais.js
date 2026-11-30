@@ -7,6 +7,7 @@ import { conferenciaDoDinheiro, movimentosDoDia } from "./telasMovimentosCaixa.j
 import { importacoesDoCanal } from "./telasImportacoesCanais.js";
 import { gavetaDiaPlataforma, plataformaNova } from "./telasFontePlataforma.js";
 import { gavetaDiaSaipos, saiposNova } from "./telasFonteSaipos.js";
+import { gavetaDiaSwf, swfNovo } from "./telasFonteSwf.js";
 
 const valor = (c) => `<span class="${c === null || c === undefined ? "valor valor--desconhecido" : c < 0 ? "valor valor--negativo" : "valor"}">${esc(moeda(c))}</span>`;
 const selo = (rotulo, classe, titulo = "") => `<span class="selo selo--${classe}"${titulo ? ` title="${esc(titulo)}"` : ""}>${esc(rotulo)}</span>`;
@@ -103,7 +104,7 @@ export function saipos(d, f, ctx = {}) {
 }
 export { gavetaDiaSaipos } from "./telasFonteSaipos.js";
 /** Gaveta de um dia da fonte aberta (iFood/99Food ou SAIPOS), a partir dos dados já carregados. */
-export const gavetaDiaFonte = (d, data) => (d?.canais ? gavetaDiaSaipos(d, data) : gavetaDiaPlataforma(d, data));
+export const gavetaDiaFonte = (d, data) => (d?.canais ? gavetaDiaSaipos(d, data) : d?.periodos ? gavetaDiaSwf(d, data) : gavetaDiaPlataforma(d, data));
 
 /** Painel: pagamentos (e vendas) que compõem um total de card. */
 export function detalheDoCard(d) {
@@ -374,48 +375,10 @@ export function textoDaGradeDeTaxas(entradas) {
 // 19/11/2026 (doc 54): área do sistema de loja SWF. Só o Balcão do relatório 76 é faturamento, e é TOTAL DO PERÍODO (nunca
 // repartido por dia). iFood e 99Food do SWF são conferência com as fontes oficiais; o 03 (formas) e o 45 (dia, todos os canais)
 // são controle. Todos os números chegam prontos do servidor (/conferencia-swf); nenhum rótulo da SAIPOS aparece aqui.
-const SITUACAO_BALCAO_SWF = Object.freeze({
-  APLICADO: ["Aplicado ao Financeiro", "ok"], PROPOSTA_ABERTA: ["Proposta aguardando aprovação e aplicação", "alerta"],
-  SEM_PROPOSTA: ["Importado: gere a proposta na Central", "alerta"], REJEITADO: ["Proposta rejeitada", "neutro"],
-});
-const COMPARACAO_SWF = Object.freeze({ CONFERE: ["Confere", "ok"], PENDENTE_DE_INVESTIGACAO: ["Pendente de investigação", "alerta"] });
 
-function periodoSwf(p) {
-  const [rs, cs] = SITUACAO_BALCAO_SWF[p.balcao.situacao] ?? [p.balcao.situacao, "neutro"];
-  const cards = [
-    ["Faturamento do Balcão", `${valor(p.balcao.valorCentavos)}<br><span class="nota">${p.balcao.quantidade} venda(s) · total do período</span>`, "Relatório 76 do SWF, canal Balcão. É o único faturamento reconhecido pelo SWF. Não é repartido por dia: o relatório não traz o valor de cada dia."],
-    ["iFood no SWF", `${valor(p.porCanal.IFOOD.valorCentavos)}<br><span class="nota">${p.porCanal.IFOOD.quantidade} pedido(s) · só conferência</span>`, "Não é receita: o faturamento do iFood vem do relatório oficial do iFood."],
-    ["99Food no SWF", `${valor(p.porCanal.NOVENTA_E_NOVE_FOOD.valorCentavos)}<br><span class="nota">${p.porCanal.NOVENTA_E_NOVE_FOOD.quantidade} pedido(s) · só conferência</span>`, "Não é receita: o faturamento da 99Food vem do relatório oficial da 99Food."],
-    ["Total do relatório 76", valor(p.totalCentavos), "Soma de todos os canais do SWF no período (controle)."],
-  ].map(([titulo, conteudo, exp]) => `<article class="card card--sec"><div class="card-topo"><h3>${esc(titulo)}</h3>${explicar(titulo, exp)}</div><p>${conteudo}</p></article>`).join("");
-  const comparacoes = p.comparacoes.length ? `<div class="tabela-rolavel"><table class="tabela tabela--cartoes"><caption class="sr">Conferência entre os relatórios do SWF</caption><thead><tr><th scope="col">Conferência</th><th scope="col">Valor A</th><th scope="col">Valor B</th><th scope="col">Diferença</th><th scope="col">Situação</th></tr></thead><tbody>
-${p.comparacoes.map((c) => { const [r, k] = COMPARACAO_SWF[c.situacao] ?? [c.situacao, "neutro"]; return `<tr>${td("Conferência", `${esc(c.descricao)}${c.explicacao && c.situacao !== "CONFERE" ? `<br><span class="nota">${esc(c.explicacao)}</span>` : ""}`, "esquerda")}${td("Valor A", valor(c.aCentavos))}${td("Valor B", valor(c.bCentavos))}${td("Diferença", valor(c.diferencaCentavos))}${td("Situação", selo(r, k))}</tr>`; }).join("")}
-</tbody></table></div>` : nenhum("Importe o 03 (formas de pagamento) e o 45 (análise por dia) do MESMO período para conferir o 76.");
-  return `<section class="card" aria-label="Período de ${esc(dataBR(p.periodoInicio))} a ${esc(dataBR(p.periodoFim))}"><div class="card-topo"><h2>${esc(dataBR(p.periodoInicio))} a ${esc(dataBR(p.periodoFim))}</h2>${selo(rs, cs)}</div>
-<section class="resumo" aria-label="Números do período">${cards}</section>
-<h3>Conferência 76 × 03 × 45</h3>${comparacoes}
-<p class="nota">Relatório 45: ${p.diasDo45} de ${p.diasNoPeriodo} dia(s) do período importados.${p.formas ? "" : " Relatório 03 do mesmo período: não importado."}</p></section>`;
-}
-
-/** Área SWF: Resumo (Balcão, conferência, pendências, calendário) e Importações. `d` = resposta de /conferencia-swf. */
-export function swf(d, ctx = {}) {
-  const aba = ["importacoes", "sangrias"].includes(ctx.aba) ? ctx.aba : "resumo";
-  const abasSwf = `<nav class="abas abas--botoes" aria-label="Seções do SWF">${[["resumo", "Resumo"], ["importacoes", "Importações"], ["sangrias", "Sangrias do caixa"]].map(([k, t]) => `<button type="button" data-aba-canal="${k}"${k === aba ? ' aria-current="page"' : ""}>${t}</button>`).join("")}</nav>`;
-  if (aba === "sangrias") return `${cabecalho("SWF", "Sangrias do caixa · despesas pagas em dinheiro")}${abasSwf}${sangriasSwf(d, ctx)}`;
-  if (!d.usaSwf) return `${cabecalho("SWF", "Sistema de loja da Subway")}<p class="aviso">Esta unidade não usa o SWF como fonte de faturamento. As fontes da unidade ficam em Configurações → Fontes de faturamento.</p>`;
-  if (aba === "importacoes") return `${cabecalho("SWF", `Importações do sistema de loja · ${esc(d.mes)}`)}${abasSwf}${importacoesDoCanal(ctx.importacoes, { erro: ctx.importacoesErro ?? null })}`;
-  const pendentes = d.periodos.flatMap((p) => p.comparacoes.filter((c) => c.situacao !== "CONFERE").map((c) => ({ ...c, periodo: `${dataBR(p.periodoInicio)} a ${dataBR(p.periodoFim)}` })));
-  const naoAplicados = d.periodos.filter((p) => p.balcao.situacao !== "APLICADO");
-  return `${cabecalho("SWF", `Balcão pelo sistema de loja · ${esc(d.mes)}`)}${abasSwf}
-${d.importado ? "" : '<p class="aviso">Nenhum relatório do SWF importado neste mês. Nada é presumido: envie o 76 (vendas por canais) na aba Importações.</p>'}
-<ul class="lista-simples nota">${d.regras.map((r) => `<li><span>${esc(r)}</span></li>`).join("")}</ul>
-${d.periodos.map(periodoSwf).join("")}
-${pendentes.length || naoAplicados.length ? `<section class="card card--alertas"><h2>Pendências</h2><ul class="lista-simples">
-${naoAplicados.map((p) => `<li><span>Balcão de ${esc(dataBR(p.periodoInicio))} a ${esc(dataBR(p.periodoFim))}: ${esc((SITUACAO_BALCAO_SWF[p.balcao.situacao] ?? [p.balcao.situacao])[0])}.</span>${valor(p.balcao.valorCentavos)}</li>`).join("")}
-${pendentes.map((c) => `<li><span>${esc(c.descricao)} (${esc(c.periodo)}): diferença pendente de investigação, sem presumir a causa.</span>${valor(c.diferencaCentavos)}</li>`).join("")}
-</ul><p class="nota">Aprovar e aplicar a proposta do Balcão: Central de Importações e Conferências → Propostas.</p></section>` : ""}
-${calendarioCanal(ctx.calendario, { selecionado: ctx.calDia ?? null, erro: ctx.calendarioErro ?? null })}`;
-}
+/** Área SWF: central analítica em telasFonteSwf.js. `d` = /conferencia-swf (ou /sangrias-swf na aba de sangrias). */
+export function swf(d, ctx = {}) { return swfNovo(d, ctx, { sangriasSwf }); }
+export { gavetaDiaSwf } from "./telasFonteSwf.js";
 
 const SITUACAO_SANGRIA = Object.freeze({ PAGO: ["Paga em dinheiro", "ok"], CONTA_EXISTENTE_EM_ABERTO: ["Conta existente em aberto", "alerta"], A_LANCAR: ["A lançar", "info"], A_CONFERIR: ["Para conferir", "alerta"], BLOQUEADA: ["Bloqueada: possível duplicidade", "erro"] });
 const DESTINO_SANGRIA = Object.freeze({ CRIAR_DESPESA_PAGA: "Vai criar despesa já paga", BAIXAR_OBRIGACAO_EXISTENTE: "Vai baixar obrigação já provisionada (sem despesa nova)" });
