@@ -138,8 +138,8 @@ test("integração nas áreas: SAIPOS › Importações e as abas Resumo | Impor
   assert.match(can.saipos(dados, f("importacoes"), { importacoesErro: "Falhou", permissoes: [] }), /role="alert"[^>]*>Falhou/);
   const plat = (canal, ctx) => can.plataforma({ canal, competencia: "2026-11", situacao: "PRELIMINAR", totais: null, historico: [], pendencias: [], conferenciaSaipos: null, ...(canal === "NOVENTA_E_NOVE_FOOD" ? { dependeDeRelatorioOficial: true } : {}) }, { permissoes: ["financeiro_v2.registrar"], ...ctx });
   for (const [canal, dado] of [["IFOOD", ifood()], ["NOVENTA_E_NOVE_FOOD", noventa()]]) {
-    const resumo = plat(canal, { aba: "resumo" });
-    assert.match(resumo, /data-aba-canal="resumo" aria-current="page"/);
+    const resumo = plat(canal, { aba: "visao" });
+    assert.match(resumo, /data-aba-canal="visao" aria-current="page"/);
     assert.match(resumo, /data-aba-canal="importacoes"(?! aria-current)/);
     assert.doesNotMatch(resumo, /data-importacoes-canal/);
     const abaImp = plat(canal, { aba: "importacoes", importacoes: dado });
@@ -147,7 +147,7 @@ test("integração nas áreas: SAIPOS › Importações e as abas Resumo | Impor
     assert.match(abaImp, new RegExp(`data-importacoes-canal="${canal}"`));
     assert.doesNotMatch(abaImp, /class="resumo"/, "a aba Importações não repete os cards do Resumo");
   }
-  assert.match(plat("IFOOD", { aba: "resumo" }), /data-aba-canal="importacoes">Registrar demonstrativo \(aba Importações\)/, "o atalho do iFood leva à aba, não a Configurações");
+  assert.match(plat("IFOOD", { aba: "repasses" }), /data-aba-canal="importacoes">Registrar demonstrativo \(aba Importações\)/, "o atalho do iFood leva à aba, não a Configurações");
 });
 
 test("arquitetura: as importações do canal só são consultadas na aba Importações; nenhum cálculo de dinheiro; mesmos serviços da Central", () => {

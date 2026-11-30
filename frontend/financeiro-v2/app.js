@@ -5,7 +5,7 @@ import { criarConsultor, definirTransporte, enviar, invalidarCache, lerJson } fr
 import { ROTAS_PLATAFORMA, aquecerCredenciais, credenciaisDaPlataforma, criarTransportePlataforma, emModoPlataforma, estadoDoErro, renovarCredenciaisDaPlataforma } from "./plataforma.js";
 import * as telas from "./telas.js";
 import * as tes from "./telasTesouraria.js";
-import { definirFontesDaUnidade, esc } from "./formatar.js";
+import { definirFontesDaUnidade, esc, sistemaDeLoja } from "./formatar.js";
 import { iniciarMenuRecolhivel } from "./menu.js";
 
 // Módulos das telas pesadas: baixados SOB DEMANDA (só o da tela aberta entra no caminho da primeira pintura) e aquecidos logo depois
@@ -208,7 +208,7 @@ function aplicarPesos(raiz) {
 
 /** Fase 10 — calendário de faturamento do canal da tela (SAIPOS Presencial/Anota Aí, iFood, 99Food): UMA consulta mensal consolidada. */
 function consultaDoCalendario() {
-  const canal = estado.rota === "saipos" ? { presencial: "BALCAO", anota: "ANOTA_AI" }[estado.filtros.saipos?.aba] : estado.rota === "swf" && !["importacoes", "sangrias"].includes(estado.filtros.swf?.aba) ? "BALCAO" : estado.rota === "ifood" && estado.filtros.ifood?.aba !== "importacoes" ? "IFOOD" : estado.rota === "noventa-e-nove-food" && estado.filtros["noventa-e-nove-food"]?.aba !== "importacoes" ? "NOVENTA_E_NOVE_FOOD" : null;
+  const canal = estado.rota === "saipos" ? { presencial: "BALCAO", anota: "ANOTA_AI" }[estado.filtros.saipos?.aba] : estado.rota === "swf" && !["importacoes", "sangrias"].includes(estado.filtros.swf?.aba) ? "BALCAO" : estado.rota === "ifood" && estado.filtros.ifood?.aba === "importacoes" ? "IFOOD" : estado.rota === "noventa-e-nove-food" && estado.filtros["noventa-e-nove-food"]?.aba === "importacoes" ? "NOVENTA_E_NOVE_FOOD" : null;
   return canal ? `/api/fv2/calendario-faturamento?${qs({ competencia: undefined, canal, mes: estado.competencia })}` : null;
 }
 /** 23/11 — Informações dos entregadores: só com a aba aberta. Mesma fonte de contatos do MOVA (duas leituras). */
@@ -296,7 +296,7 @@ function desenhar(dados) {
     case "saipos": return can.saipos(dados, estado.filtros.saipos ?? {}, { permissoes: permissoesDaUnidade(), ...contextoDoCalendario(), ...contextoDasImportacoes(), abrirProvisorio: estado.filtros.saipos?.foco === "provisorio" });
     case "operadoras-taxas": return can.operadorasTaxas(dados, { permissoes: permissoesDaUnidade(), filtro: estado.filtros["operadoras-taxas"] ?? {} });
     case "swf": return can.swf(dados, { permissoes: permissoesDaUnidade(), aba: f.aba, ...contextoDoCalendario(), ...contextoDasImportacoes() });
-    case "ifood": case "noventa-e-nove-food": return can.plataforma(dados, { permissoes: permissoesDaUnidade(), aba: f.aba, ...contextoDoCalendario(), ...contextoDasImportacoes() });
+    case "ifood": case "noventa-e-nove-food": estado.dadosDaFonte = dados; return can.plataforma(dados, { permissoes: permissoesDaUnidade(), aba: f.aba, periodo: { inicio: f.inicio, fim: f.fim }, semSaipos: sistemaDeLoja() === "SWF", ...contextoDoCalendario(), ...contextoDasImportacoes() });
     case "configuracoes": {
       const perm = permissoesDaUnidade();
       const ctx = { unidadeNome: nomeUnidade(), podeConfigurar: perm.includes("financeiro_v2.configurar"), pessoasDemo: estado.pessoasDemo ?? [], permissoes: perm };
@@ -615,6 +615,14 @@ async function baixarDocumentoDoEntregador(botao) {
   a.href = url; a.download = r.dados.nome; document.body.appendChild(a); a.click(); a.remove();
   URL.revokeObjectURL(url);
 }
+/** Gaveta lateral de um dia da fonte (dados já carregados na tela: nenhuma nova consulta). */
+function abrirGavetaDoDia(data, origem) {
+  const painel = $("#painel");
+  if (!painel.contains(origem) || !focoAntesDoPainel) focoAntesDoPainel = origem;
+  painel.querySelector(".painel-conteudo").innerHTML = can.gavetaDiaPlataforma(estado.dadosDaFonte, data);
+  painel.hidden = false;
+  painel.querySelector("[data-fechar-painel]")?.focus();
+}
 function fecharPainel(restaurarFoco = true) {
   const painel = $("#painel");
   if (!painel || painel.hidden) return;
@@ -899,6 +907,9 @@ document.addEventListener("click", (e) => {
   }
   const comp = e.target.closest("[data-composicao]");
   if (comp) { abrirPainel(comp.dataset.composicao, comp); return; }
+  const gavetaDia = e.target.closest("[data-gaveta-dia]");
+  if (gavetaDia && estado.dadosDaFonte) { abrirGavetaDoDia(gavetaDia.dataset.gavetaDia, gavetaDia); return; }
+  if (e.target.closest("[data-limpar-periodo]")) { const f = estado.filtros[estado.rota] ?? {}; estado.filtros[estado.rota] = { aba: f.aba }; carregar(); return; }
   const det = e.target.closest("[data-detalhe]");
   if (det) { abrirDetalhe(det.dataset.detalhe, det); return; }
   const agrupar = e.target.closest("[data-baixa-agrupada]");
