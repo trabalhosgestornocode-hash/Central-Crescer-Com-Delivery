@@ -54,8 +54,8 @@ export async function leituraDoSwf(tx, cx, { inicio, fim }) {
     const pagamentos = importacoes.find((i) => i.tipoRelatorio === SWF_PAGAMENTOS && i.periodoInicio === imp.periodoInicio && i.periodoFim === imp.periodoFim) ?? null;
     let formas = null;
     if (pagamentos) {
-      formas = { importacaoId: pagamentos.id, porGrupo: {}, totalCentavos: 0 };
-      for (const r of deImp(pagamentos.id)) { formas.porGrupo[r.dados.grupo] = somar(formas.porGrupo[r.dados.grupo] ?? 0, r.valorCentavos); formas.totalCentavos = somar(formas.totalCentavos, r.valorCentavos); }
+      formas = { importacaoId: pagamentos.id, porGrupo: {}, porForma: {}, totalCentavos: 0 };
+      for (const r of deImp(pagamentos.id)) { formas.porForma[`${r.dados.grupo}|${r.dados.forma ?? "OUTRA"}`] = somar(formas.porForma[`${r.dados.grupo}|${r.dados.forma ?? "OUTRA"}`] ?? 0, r.valorCentavos); formas.porGrupo[r.dados.grupo] = somar(formas.porGrupo[r.dados.grupo] ?? 0, r.valorCentavos); formas.totalCentavos = somar(formas.totalCentavos, r.valorCentavos); }
     }
     const diasDoPeriodo = [...porDia.entries()].filter(([d]) => d >= imp.periodoInicio && d <= imp.periodoFim);
     const total76 = CANAIS.reduce((s, c) => somar(s, porCanal[c].valorCentavos), naoIdentificadoCentavos);
