@@ -263,7 +263,8 @@ export function operacoesDeImportacao(b, { cofre, fontes, estabelecimentosDaUnid
           justificativa: c.justificativa,
         }, EVENTO_HISTORICO.IMPORTACAO, c.justificativa);
         return { importacao: imp, relatorio, repetido: false };
-      });
+        // Em LOTE (txEmLote): a substituição de milhares de registros e o histórico saem em poucos comandos, não 2 idas por registro.
+      }, { lote: true });
     },
 
     rejeitarImportacao(ctx, entrada) {
