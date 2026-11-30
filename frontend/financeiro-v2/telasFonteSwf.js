@@ -87,10 +87,24 @@ function formas(d) {
   }).join("");
 }
 
+/** Dinheiro do caixa: cada componente com a sua cobertura; o servidor não monta saldo (limitação declarada) e a tela não calcula nada. */
+function dinheiroDoCaixa(c) {
+  if (!c) return "";
+  const dias = c.sangrias.diasComSangria.length;
+  const kpis = faixaKpis([
+    kpi({ rotulo: "Fundo fixo do caixa", valor: c.fundoFixoCentavos, nota: c.fundoFixoCentavos === null ? "Não configurado na unidade" : "Troco que fica para o próximo expediente", ajuda: "Valor configurado para a unidade. Não é receita nem despesa." }),
+    kpi({ rotulo: "Dinheiro recebido (relatório 03)", valor: c.dinheiroRecebidoCentavos, nota: c.periodosComFormas.length ? `${c.periodosComFormas.length} período(s) com formas de pagamento` : "Relatório 03 não aplicado", ajuda: "Forma DINHEIRO do relatório 03, nos períodos aplicados. Pode incluir pedidos de plataforma pagos na entrega." }),
+    kpi({ rotulo: "Sangrias importadas", valor: c.sangrias.totalCentavos, nota: c.sangrias.registros ? `${c.sangrias.registros} retirada(s) em ${dias} dia(s)` : "Nenhuma sangria importada neste mês", ajuda: "Retiradas do caixa importadas do SWF. Importar não lança nada." }),
+    kpi({ rotulo: "Reforços de caixa", valor: "Não informado", nota: "O SWF não traz reforços", ajuda: "Ausência de informação não é reforço zero." }),
+  ], "Dinheiro e caixa do SWF");
+  return `<section class="card" aria-labelledby="t-dinheiro-caixa"><h2 id="t-dinheiro-caixa">Dinheiro e caixa</h2>${kpis}<p class="aviso aviso--info" role="note"><strong>Limitação:</strong> ${esc(c.limitacao)}</p></section>`;
+}
+
 function caixa(d) {
   const dias = d.dias ?? [];
-  if (!dias.length) return ausenciaDeCobertura("Relatório 45 não importado neste mês: sem controle diário do caixa.", REL[45]);
-  return `<p class="aviso">Controle diário de <strong>todos os canais juntos</strong> (relatório 45). Não é faturamento do Balcão e não é somado ao Financeiro. “Fecha” indica se a composição do dia bate com o total.</p>${tabela({
+  const dinheiro = dinheiroDoCaixa(d.caixa);
+  if (!dias.length) return dinheiro + ausenciaDeCobertura("Relatório 45 não importado neste mês: sem controle diário do caixa.", REL[45]);
+  return dinheiro + `<p class="aviso">Controle diário de <strong>todos os canais juntos</strong> (relatório 45). Não é faturamento do Balcão e não é somado ao Financeiro. “Fecha” indica se a composição do dia bate com o total.</p>${tabela({
     legenda: "Controle diário do SWF", linhas: [...dias].reverse(),
     colunas: [
       { t: "Dia", f: (x) => `<strong>${esc(dataBR(x.data))}</strong>` }, { t: "Produtos", num: true, f: (x) => valor(x.produtosCentavos) }, { t: "Entregas", num: true, f: (x) => valor(x.entregasCentavos) },

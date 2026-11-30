@@ -49,6 +49,16 @@ for (const rota of FONTES) {
     await page.screenshot({ path: join(saida, `${prefixo}${rota}${aba ? `-${aba}` : ""}.png`), fullPage: true });
   }
 }
+// comparação com período equivalente: janela 15–22/11 (iFood) tem o período anterior 07–14/11 com dados
+await page.evaluate(() => { location.hash = "#/ifood"; }); await esperar();
+await page.click('nav.abas--fonte [data-aba-canal="visao"]').catch(() => {}); await esperar();
+if (await page.locator('form[data-filtro-local] input[name="inicio"]').count()) {
+  await page.locator('form[data-filtro-local] input[name="inicio"]').fill("2026-11-15"); await esperar();
+  await page.locator('form[data-filtro-local] input[name="fim"]').fill("2026-11-22"); await esperar();
+  await page.locator('form[data-filtro-local] button[type="submit"]').click(); await esperar();
+  await page.screenshot({ path: join(saida, `${prefixo}ifood-visao-comparavel.png`), fullPage: true });
+  console.log("comparação com janela 15–22/11: capturada");
+} else problemas.push("ifood: filtro de período não encontrado");
 // gaveta do dia (iFood)
 await page.evaluate((r) => { location.hash = `#/${r}`; }, FONTES[0] === "swf" ? "swf" : "saipos");
 await esperar();

@@ -1074,6 +1074,7 @@ html[data-modo="plataforma"] .faixa-demo { display: none; }
 .grafico figcaption { display: grid; gap: 2px; margin-bottom: var(--e2); }
 .graf-svg { width: 100%; height: auto; display: block; }
 .graf-grade { stroke: var(--linha); stroke-width: 1; } .graf-eixo { fill: var(--suave); font-size: 11px; font-family: var(--fonte); }
+@media (max-width: 640px) { .graf-eixo { font-size: 18px; } }
 .graf-coluna { transition: opacity var(--transicao); cursor: pointer; } .graf-coluna:hover, .graf-coluna:focus-visible { opacity: .75; outline: none; stroke: var(--texto); stroke-width: 1.5; }
 .graf-coluna--ifood { fill: var(--c-ifood); } .graf-coluna--noventa { fill: var(--c-noventa); } .graf-coluna--pedidos { fill: var(--c-pedidos); } .graf-coluna--swf { fill: var(--c-swf); } .graf-coluna--saipos { fill: var(--c-saipos); }
 .graf-sem-dado { fill: none; stroke: var(--linha-forte); stroke-width: 1; stroke-dasharray: 3 2; }
@@ -1122,6 +1123,7 @@ html[data-modo="plataforma"] .faixa-demo { display: none; }
 .comp-periodo h3 { font-size: 0.95rem; margin: 0 0 4px; }
 .comp-periodo .tabela-rolavel { margin-top: 6px; }
 .comp-periodo--nao { padding: var(--e3, 12px); border: 1px dashed var(--borda, #d8dde3); border-radius: 8px; }
+.comp-periodo:not(.comp-periodo--nao) { grid-column: 1 / -1; order: -1; }
 @media (max-width: 1100px) { .grade-comparacao { grid-template-columns: minmax(0, 1fr); } }
 
 /* 30/11 — Centro de Importação compartilhado */
