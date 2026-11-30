@@ -5,7 +5,8 @@ import { dataBR, esc, moeda, oSistemaDeLoja, percentual, sistemaDeLoja } from ".
 import { calendarioCanal } from "./telasCalendarioCanais.js";
 import { conferenciaDoDinheiro, movimentosDoDia } from "./telasMovimentosCaixa.js";
 import { importacoesDoCanal } from "./telasImportacoesCanais.js";
-import { plataformaNova } from "./telasFontePlataforma.js";
+import { gavetaDiaPlataforma, plataformaNova } from "./telasFontePlataforma.js";
+import { gavetaDiaSaipos, saiposNova } from "./telasFonteSaipos.js";
 
 const valor = (c) => `<span class="${c === null || c === undefined ? "valor valor--desconhecido" : c < 0 ? "valor valor--negativo" : "valor"}">${esc(moeda(c))}</span>`;
 const selo = (rotulo, classe, titulo = "") => `<span class="selo selo--${classe}"${titulo ? ` title="${esc(titulo)}"` : ""}>${esc(rotulo)}</span>`;
@@ -25,7 +26,6 @@ const formAcao = ({ url, titulo, campos, aviso, rotulo, recarregar = "lista", cl
 <button type="submit" class="botao botao--primario">${esc(rotulo)}</button><p class="resultado-acao" role="status" aria-live="polite"></p></form></section>`;
 };
 
-export const ABAS_SAIPOS = Object.freeze([["resumo", "Resumo"], ["presencial", "Presencial"], ["anota", "Anota Aí"], ["importacoes", "Importações"], ["fechamento", "Fechamento manual"], ["conferencias", "Conferências"]]);
 const MODALIDADES = Object.freeze({ CREDITO_A_VISTA: "Crédito (1x à vista)", DEBITO: "Débito", PIX: "Pix", DINHEIRO: "Dinheiro", VOUCHER: "Voucher / vale", OUTRA: "Outras formas" });
 const ORDEM = ["CREDITO_A_VISTA", "DEBITO", "PIX", "DINHEIRO", "VOUCHER", "OUTRA"];
 const OPERADORAS = Object.freeze({ STONE: "Stone", PAGBANK: "PagBank", MAQUININHA_IFOOD: "Maquininha do iFood", DIRETO: "Pix direto na conta", NAO_INFORMADA: "Operadora não informada", ANOTA_AI: "Anota AI (repasse)", OPERADORA_BENEFICIOS: "Operadora de benefícios" });
@@ -50,7 +50,6 @@ ${extra}<label>De <input type="date" name="inicio" value="${esc(f.inicio ?? "")}
 <label>Até <input type="date" name="fim" value="${esc(f.fim ?? "")}" required></label>
 <button type="submit" class="botao">Aplicar</button></form>`;
 }
-const abas = (atual) => `<nav class="abas abas--botoes" aria-label="Seções da SAIPOS">${ABAS_SAIPOS.map(([k, t]) => `<button type="button" data-aba-saipos="${k}"${k === atual ? ' aria-current="page"' : ""}>${esc(t)}</button>`).join("")}</nav>`;
 
 // ------------------------------------------------------------------------------------------------- cards por modalidade
 function cardModalidade(m, { canal, inicio, fim }) {
@@ -99,33 +98,12 @@ function cardsDoCanal(dadosCanal, ctx) {
 
 // ------------------------------------------------------------------------------------------------------------ SAIPOS
 export function saipos(d, f, ctx = {}) {
-  const aba = ABAS_SAIPOS.some(([k]) => k === f.aba) ? f.aba : "resumo";
-  const periodo = { inicio: f.inicio, fim: f.fim };
-  const sub = `Presencial e Anota Aí · ${esc(dataBR(f.inicio))} a ${esc(dataBR(f.fim))}`;
-  const topo = `${cabecalho("SAIPOS", sub)}${abas(aba)}${filtroPeriodo("saipos", { ...f, ...periodo }, `<input type="hidden" name="aba" value="${esc(aba)}">`)}`;
-  if (aba === "fechamento") return topo + fechamentoManual(d, ctx);
-  const c = d.canais ?? {};
-  const calendario = () => calendarioCanal(ctx.calendario, { selecionado: ctx.calDia ?? null, erro: ctx.calendarioErro ?? null });
-  if (aba === "presencial") return `${topo}<p class="aviso">Vendas presenciais (fichas) do relatório SAIPOS. Pix da maquininha do iFood é presencial — não é o canal iFood.</p>${calendario()}${cardsDoCanal(d.cards?.BALCAO, { canal: "BALCAO", ...periodo })}`;
-  if (aba === "anota") return `${topo}<p class="aviso">Pedidos do Anota Aí: faturamento separado do Presencial.</p>${calendario()}${cardsDoCanal(d.cards?.ANOTA_AI, { canal: "ANOTA_AI", ...periodo })}`;
-  if (aba === "importacoes") return `${topo}${importacoesDoCanal(ctx.importacoes, { erro: ctx.importacoesErro ?? null, periodoPadrao: { inicio: f.inicio, fim: f.fim } })}`;
-  if (aba === "conferencias") {
-    return `${topo}<section class="card"><h2>Pendências das importações</h2>
-${d.divergencias?.length ? `<ul class="lista-simples">${d.divergencias.map((x) => `<li><span><strong>${esc(x.codigo.replaceAll("_", " ").toLowerCase())}</strong><br><span class="nota">${esc(x.exemplo)}</span></span><span>${x.quantidade} · ${valor(x.valorCentavos)}</span></li>`).join("")}</ul>` : nenhum("Nenhuma pendência nas importações do período.")}
-<p class="nota">${d.propostas?.abertas ? `${d.propostas.abertas} proposta(s) ainda não aplicada(s).` : "Nenhuma proposta pendente."} <a class="botao-link" href="#/conferencias">Abrir a Central de Conferências</a></p></section>
-<section class="card"><h2>Pedidos de plataformas no relatório SAIPOS</h2><p class="nota">Ficam SÓ para conferência: o faturamento do iFood e da 99Food vem das fontes oficiais.</p>
-<ul class="lista-simples"><li><span>iFood</span><span>${d.soConferencia?.IFOOD?.pedidos ?? 0} pedido(s) · ${valor(d.soConferencia?.IFOOD?.totalCentavos ?? 0)}</span></li><li><span>99Food</span><span>${d.soConferencia?.NOVENTA_E_NOVE_FOOD?.pedidos ?? 0} pedido(s) · ${valor(d.soConferencia?.NOVENTA_E_NOVE_FOOD?.totalCentavos ?? 0)}</span></li></ul></section>`;
-  }
-  // resumo
-  const canalCard = (titulo, x, aba2) => `<article class="card card--sec"><div class="card-topo"><h3>${esc(titulo)}</h3></div><p>${x?.brutoCentavos === null || x?.brutoCentavos === undefined ? '<span class="valor valor--desconhecido">Sem vendas no período</span>' : valor(x.brutoCentavos)}</p>
-<p class="nota">${x?.vendas ?? 0} venda(s) em ${x?.dias ?? 0} dia(s)${x?.semPagamento?.vendas ? ` · ${x.semPagamento.vendas} sem pagamento identificado` : ""}${x?.provisorias?.vendas ? ` · <strong>${x.provisorias.vendas} provisória(s) manual(is): ${esc(moeda(x.provisorias.valorCentavos))}</strong>` : ""}</p><button type="button" class="botao-link" data-aba-saipos="${aba2}">Ver detalhes</button></article>`;
-  return `${topo}<section class="resumo" aria-label="Faturamento SAIPOS">
-${canalCard("Presencial", c.BALCAO, "presencial")}${canalCard("Anota Aí", c.ANOTA_AI, "anota")}
-<article class="card card--sec"><div class="card-topo"><h3>Só conferência (não é faturamento SAIPOS)</h3>${explicar("Só conferência", "Pedidos iFood e 99Food que aparecem no relatório SAIPOS. O faturamento deles vem das fontes oficiais de cada plataforma.")}</div>
-<p class="nota">iFood: ${d.soConferencia?.IFOOD?.pedidos ?? 0} pedido(s) · 99Food: ${d.soConferencia?.NOVENTA_E_NOVE_FOOD?.pedidos ?? 0} pedido(s)</p></article>
-<article class="card card--sec"><div class="card-topo"><h3>Importações e pendências</h3></div><p class="nota">${d.importacoes?.length ?? 0} relatório(s) · ${d.diasComImportacao ?? 0} dia(s) com vendas importadas · ${d.propostas?.abertas ?? 0} proposta(s) pendente(s)</p><button type="button" class="botao-link" data-aba-saipos="conferencias">Ver conferências</button></article>
-</section><p class="nota">${esc(d.observacao ?? "")}</p>`;
+  const aba = f.aba === "conferencias" ? "conciliacao" : f.aba;
+  return saiposNova(d, { ...ctx, aba, periodo: { inicio: f.inicio, fim: f.fim } }, { cardsDoCanal, fechamentoManual, nomeChave, nomeModalidade: (m) => MODALIDADES[m] ?? m, seloConf });
 }
+export { gavetaDiaSaipos } from "./telasFonteSaipos.js";
+/** Gaveta de um dia da fonte aberta (iFood/99Food ou SAIPOS), a partir dos dados já carregados. */
+export const gavetaDiaFonte = (d, data) => (d?.canais ? gavetaDiaSaipos(d, data) : gavetaDiaPlataforma(d, data));
 
 /** Painel: pagamentos (e vendas) que compõem um total de card. */
 export function detalheDoCard(d) {

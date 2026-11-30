@@ -84,7 +84,7 @@ const estado = {
   impCanal: null,
 };
 function filtrosIniciais() {
-  return { saipos: { aba: "resumo" }, swf: { aba: "resumo" }, ifood: { aba: "resumo" }, "noventa-e-nove-food": { aba: "resumo" }, "contas-a-pagar": {}, "contas-a-receber": {}, "caixa-e-bancos": {}, "fluxo-de-caixa": { preset: "competencia", granularidade: "SEMANA" }, "vendas-e-recebimentos": { aba: "vendas" }, conferencias: { secao: "resumo" }, configuracoes: { secao: "unidade" }, documentos: {}, "entregadores-proprios": { aba: "resumo" } };
+  return { saipos: { aba: "visao" }, swf: { aba: "resumo" }, ifood: { aba: "resumo" }, "noventa-e-nove-food": { aba: "resumo" }, "contas-a-pagar": {}, "contas-a-receber": {}, "caixa-e-bancos": {}, "fluxo-de-caixa": { preset: "competencia", granularidade: "SEMANA" }, "vendas-e-recebimentos": { aba: "vendas" }, conferencias: { secao: "resumo" }, configuracoes: { secao: "unidade" }, documentos: {}, "entregadores-proprios": { aba: "resumo" } };
 }
 let focoAntesDoPainel = null;
 let recarregarAoFechar = false;
@@ -208,7 +208,7 @@ function aplicarPesos(raiz) {
 
 /** Fase 10 — calendário de faturamento do canal da tela (SAIPOS Presencial/Anota Aí, iFood, 99Food): UMA consulta mensal consolidada. */
 function consultaDoCalendario() {
-  const canal = estado.rota === "saipos" ? { presencial: "BALCAO", anota: "ANOTA_AI" }[estado.filtros.saipos?.aba] : estado.rota === "swf" && !["importacoes", "sangrias"].includes(estado.filtros.swf?.aba) ? "BALCAO" : estado.rota === "ifood" && estado.filtros.ifood?.aba === "importacoes" ? "IFOOD" : estado.rota === "noventa-e-nove-food" && estado.filtros["noventa-e-nove-food"]?.aba === "importacoes" ? "NOVENTA_E_NOVE_FOOD" : null;
+  const canal = estado.rota === "saipos" ? (estado.filtros.saipos?.aba === "importacoes" ? "BALCAO" : null) : estado.rota === "swf" && !["importacoes", "sangrias"].includes(estado.filtros.swf?.aba) ? "BALCAO" : estado.rota === "ifood" && estado.filtros.ifood?.aba === "importacoes" ? "IFOOD" : estado.rota === "noventa-e-nove-food" && estado.filtros["noventa-e-nove-food"]?.aba === "importacoes" ? "NOVENTA_E_NOVE_FOOD" : null;
   return canal ? `/api/fv2/calendario-faturamento?${qs({ competencia: undefined, canal, mes: estado.competencia })}` : null;
 }
 /** 23/11 — Informações dos entregadores: só com a aba aberta. Mesma fonte de contatos do MOVA (duas leituras). */
@@ -244,7 +244,7 @@ function consultaDaRota() {
         estado.filtros.saipos = f;
       }
       const periodo = { competencia: undefined, periodoInicio: f.inicio, periodoFim: f.fim };
-      return f.aba === "fechamento" ? `/api/fv2/fechamento-manual?${qs(periodo)}` : `/api/fv2/saipos?${qs(periodo)}`;
+      return f.aba === "fechamento" ? `/api/fv2/fechamento-manual?${qs(periodo)}` : f.aba === "sangrias" ? `/api/fv2/movimentos-caixa?${qs(periodo)}` : `/api/fv2/saipos?${qs(periodo)}`;
     }
     case "operadoras-taxas": {
       // 18/11/2026: período do painel — o escolhido; senão o mês da competência (até a data-base, se for o mês corrente).
@@ -293,7 +293,7 @@ function desenhar(dados) {
   switch (estado.rota) {
     case "dre": return telas.dre(dados, { unidadeNome: nomeUnidade() });
     case "entregadores-proprios": return ent.entregadoresProprios(dados, f, { permissoes: permissoesDaUnidade(), unidadeNome: nomeUnidade(), cadastro: estado.cadEnt });
-    case "saipos": return can.saipos(dados, estado.filtros.saipos ?? {}, { permissoes: permissoesDaUnidade(), ...contextoDoCalendario(), ...contextoDasImportacoes(), abrirProvisorio: estado.filtros.saipos?.foco === "provisorio" });
+    case "saipos": estado.dadosDaFonte = dados; return can.saipos(dados, estado.filtros.saipos ?? {}, { competencia: estado.competencia, movimentos: estado.filtros.saipos?.aba === "sangrias" ? dados : null, permissoes: permissoesDaUnidade(), ...contextoDoCalendario(), ...contextoDasImportacoes(), abrirProvisorio: estado.filtros.saipos?.foco === "provisorio" });
     case "operadoras-taxas": return can.operadorasTaxas(dados, { permissoes: permissoesDaUnidade(), filtro: estado.filtros["operadoras-taxas"] ?? {} });
     case "swf": return can.swf(dados, { permissoes: permissoesDaUnidade(), aba: f.aba, ...contextoDoCalendario(), ...contextoDasImportacoes() });
     case "ifood": case "noventa-e-nove-food": estado.dadosDaFonte = dados; return can.plataforma(dados, { permissoes: permissoesDaUnidade(), aba: f.aba, periodo: { inicio: f.inicio, fim: f.fim }, semSaipos: sistemaDeLoja() === "SWF", ...contextoDoCalendario(), ...contextoDasImportacoes() });
@@ -619,7 +619,7 @@ async function baixarDocumentoDoEntregador(botao) {
 function abrirGavetaDoDia(data, origem) {
   const painel = $("#painel");
   if (!painel.contains(origem) || !focoAntesDoPainel) focoAntesDoPainel = origem;
-  painel.querySelector(".painel-conteudo").innerHTML = can.gavetaDiaPlataforma(estado.dadosDaFonte, data);
+  painel.querySelector(".painel-conteudo").innerHTML = can.gavetaDiaFonte(estado.dadosDaFonte, data);
   painel.hidden = false;
   painel.querySelector("[data-fechar-painel]")?.focus();
 }
@@ -765,7 +765,7 @@ function acaoDoDiaDoCanal(acao, data, origem) {
     abrirNoPainel(`/api/fv2/vendas?${qs({ competencia: undefined, canal, inicio: data, fim: data, pagina: 1, tamanho: 25 })}`, (d) => calCanais.vendasDoDia(d, { canal, data }), origem);
     return;
   }
-  const aba = { importacoes: "importacoes", fechamentos: "fechamento", provisorio: "fechamento", conferencias: "conferencias" }[acao];
+  const aba = { importacoes: "importacoes", fechamentos: "fechamento", provisorio: "fechamento", conferencias: "conciliacao" }[acao];
   if (!aba) return;
   estado.filtros.saipos = { ...(estado.filtros.saipos ?? {}), aba, inicio: data, fim: data, competenciaBase: estado.competencia, foco: acao === "provisorio" ? "provisorio" : undefined };
   carregar().then(() => { if (estado.filtros.saipos) estado.filtros.saipos.foco = undefined; });
