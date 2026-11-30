@@ -125,7 +125,8 @@ test("C6 semana APROVADA com a nota de outubro: a nota nova de novembro que CONF
   const r = await s.e.atender(evento("a"), grupo);
   assert.equal(r.decisao, "EXECUTADO");
   assert.equal(s.anexos.length, 1, "anexada pelo fluxo oficial (o Financeiro volta a conferir)");
-  assert.deepEqual((await notas(s)).map((n) => n.estado).sort(), ["ANEXADA", "ANEXADA"]);
+  assert.deepEqual((await notas(s)).map((n) => n.estado).sort(), ["ANEXADA", "RECUSADA"], "só UMA nota vigente por obrigação; a antiga fica no histórico como substituída");
+  assert.equal((await notas(s)).filter((n) => n.estado === "RECUSADA")[0].motivo.startsWith("SUBSTITUIDA_POR:"), true);
   const trilha = (await s.a.auditoria.listar?.()) ?? null;
   if (trilha) assert.ok(trilha.some((x) => x.acao === "NOTA_ENTREGADOR_SUBSTITUTIVA"));
 });

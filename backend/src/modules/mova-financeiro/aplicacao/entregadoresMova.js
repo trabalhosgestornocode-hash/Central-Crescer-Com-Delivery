@@ -262,6 +262,12 @@ export function criarEntregadoresMova({ cfg, porta, armazenamento: a, operaciona
       const situacao = r.situacaoDocumental ?? r.fechamento?.situacaoDocumental ?? null;
       await a.notasEntregador.concluir(nota.id, { estado: "ANEXADA", documentoId: r.documento?.id ?? null, situacaoDocumental: situacao });
       await a.auditoria.registrar({ acao: "NOTA_ENTREGADOR_ANEXADA", atorTipo: "SISTEMA", atorRef: operacional.identidade, alvo: nota.id, dados: { semana: alvo.semanaInicio, situacao } });
+      // 30/11: substitutiva anexada ⇒ a(s) nota(s) anterior(es) deixam de ser vigentes (histórico preservado): uma só nota vigente por obrigação
+      if (substitutiva && typeof a.notasEntregador.substituir === "function") {
+        for (const n of (notasDe.get(ent.unidadeId) ?? []).filter((x) => x.semanaInicio === alvo.semanaInicio && x.estado === "ANEXADA" && x.id !== nota.id)) {
+          if (await a.notasEntregador.substituir(n.id, nota.id)) await a.auditoria.registrar({ acao: "NOTA_ENTREGADOR_SUBSTITUIDA", atorTipo: "SISTEMA", alvo: n.id, dados: { semana: alvo.semanaInicio, substitutiva: nota.id } }).catch(() => {});
+        }
+      }
       await noGrupo(resultado === "CONFERE" ? "CONFERIDA_ANEXADA" : resultado === "DIVERGENTE" ? "DIVERGENTE_ANEXADA" : "AGUARDANDO_REVISAO_ANEXADA");
       return { decisao: "EXECUTADO", motivo: "NOTA_ANEXADA", resposta: conferencia?.resultado === "CONFERE" ? mensagemNotaConferida({ ...alvo, vencimento: alvo.vencimento ?? null }, { empresa: rotuloDe(ent.unidadeId).empresa ?? rotuloDe(ent.unidadeId).unidade }) : conferencia?.resultado === "DIVERGENTE" && situacao !== "LIBERADO_PAGAMENTO" ? respostaLida : RESPOSTA_ENTREGADOR.notaAnexada(alvo, situacao), escopo };
     } catch (e) {

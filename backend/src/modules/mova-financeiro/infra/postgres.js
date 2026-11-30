@@ -404,6 +404,11 @@ export function criarArmazenamentoPostgres({ pool, gerarId = randomUUID }) {
         const r = await q("select * from mova.nota_entregador where unidade_id = $1 and entregador = $2 and semana_inicio = $3 and sha256 = $4", [n.unidadeId, n.entregador, n.semanaInicio, n.sha256]);
         return { nota: linhaNota(r.rows[0]), nova: false };
       },
+      /** 30/11: a nota ANEXADA foi substituída por outra (histórico preservado; atômico e idempotente: só vale se ainda estiver ANEXADA). */
+      async substituir(id, porId) {
+        const r = await q("update mova.nota_entregador set estado = 'RECUSADA', motivo = $2, atualizada_em = now() where id = $1 and estado = 'ANEXADA'", [id, `SUBSTITUIDA_POR:${porId}`.slice(0, 120)]);
+        return r.rowCount === 1;
+      },
       async concluir(id, { estado, motivo = null, documentoId = null, situacaoDocumental = null }) {
         const r = await q(`update mova.nota_entregador set estado = $2, motivo = $3, documento_id = $4, situacao_documental = $5, atualizada_em = now() where id = $1 and estado = 'PENDENTE_ANEXO'`, [id, estado, motivo, documentoId, situacaoDocumental]);
         return r.rowCount === 1;
