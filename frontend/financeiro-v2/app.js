@@ -921,13 +921,13 @@ document.addEventListener("click", (e) => {
     if (alvo) alvo.hidden = aberto;
     return;
   }
-  const aba = e.target.closest("[data-aba]");
+  const aba = e.target.closest("button[data-aba]");
   if (aba) {
     const anterior = estado.filtros["vendas-e-recebimentos"] ?? {};
     // Filtros comuns permanecem; os específicos de cada aba não vazam para a outra.
     estado.filtros["vendas-e-recebimentos"] = { aba: aba.dataset.aba, canal: anterior.canal, forma: anterior.forma, processador: anterior.processador };
     estado.pagina["vendas-e-recebimentos"] = 1;
-    carregar().then(() => document.querySelector(`[data-aba="${aba.dataset.aba}"]`)?.focus());
+    carregar().then(() => document.querySelector(`button[data-aba="${aba.dataset.aba}"]`)?.focus());
     return;
   }
   const abaCanal = e.target.closest("[data-aba-canal]");

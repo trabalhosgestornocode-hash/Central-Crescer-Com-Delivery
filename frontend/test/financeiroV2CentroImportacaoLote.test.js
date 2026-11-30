@@ -89,3 +89,9 @@ test("retomada: guarda só ids/etapas (sem arquivo); etapa em trânsito volta pa
   assert.equal(chaveDeRetomada("u1", "SWF", "2026-11"), "fv2.centroImportacao:u1:SWF:2026-11");
   assert.ok(ehFinal(ETAPA.PENDENTE_DE_DECISAO) && !ehFinal(ETAPA.PREVIA));
 });
+
+test("o tratador global de abas só reage a BOTÕES: o corpo da fonte (data-aba) não recarrega a tela a cada clique", async () => {
+  const { readFileSync } = await import("node:fs");
+  const app = readFileSync(new URL("../financeiro-v2/app.js", import.meta.url), "utf8");
+  assert.match(app, /const aba = e\.target\.closest\("button\[data-aba\]"\);/);
+});
