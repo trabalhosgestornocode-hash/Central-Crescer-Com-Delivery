@@ -53,11 +53,11 @@ test("pendência de classificação mostra o valor, só oferece categoria compat
 
 test("área do iFood mostra o estado real e a busca no extrato não baixa nada", () => {
   const d = { canal: "IFOOD", competencia: "2026-11", situacao: "DIVERGENTE", fonteOficial: "Relatório", totais: null, historico: [], pendencias: [], conciliacao: {} };
-  const h = plataforma(d, { permissoes: ["financeiro_v2.conciliar"] });
+  const h = plataforma(d, { permissoes: ["financeiro_v2.conciliar"], aba: "conciliacao" });
   assert.match(h, /Divergente/);
   assert.match(h, /conciliacoes\/gerar-repasses-ifood/);
   assert.match(h, /Nada é baixado aqui/);
-  assert.doesNotMatch(plataforma(d, { permissoes: [] }), /gerar-repasses-ifood/);
+  assert.doesNotMatch(plataforma(d, { permissoes: [], aba: "conciliacao" }), /gerar-repasses-ifood/);
   assert.match(plataforma({ ...d, situacao: "CONCILIADO" }, {}), /Conciliado/);
 });
 
