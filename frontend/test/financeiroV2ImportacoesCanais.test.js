@@ -30,18 +30,14 @@ test("SAIPOS: formatos com selos, unidade, período, arquivo, confirmação e hi
   assert.match(html, /data-importacoes-canal="SAIPOS"/);
   assert.equal((html.match(/class="formato formato--ok"/g) ?? []).length, 4);
   assert.match(html, /Vendas por período \(XLSX, por pedido\)[\s\S]*?Disponível[\s\S]*?Principal[\s\S]*?Leitor homologado \(XLSX\)/);
-  const form = html.match(/<form class="acao acao--formulario" data-acao="\/api\/fv2\/acoes\/importacao\/receber"[\s\S]*?<\/form>/)[0];
-  assert.match(form, /data-envio-evidencia/, "mesmo envio da Central (arquivo lido e conferido)");
-  assert.match(form, /data-recarregar="resultado:documento"/, "a prévia abre no painel logo depois do envio");
-  assert.match(form, /name="periodoInicio" value="2026-11-01" required/);
-  assert.match(form, /name="periodoFim" value="2026-11-25" required/);
-  assert.match(form, /type="file" name="arquivo" accept="\.xlsx,\.pdf,\.csv" required/);
-  assert.match(form, /name="confirmar" required/);
-  const opcoes = [...form.matchAll(/<option value="([^"]+)"/g)].map((m) => m[1]);
-  assert.deepEqual(opcoes, ["SAIPOS_VENDAS", "SAIPOS_FORMAS_PAGAMENTO", "SAIPOS_DESEMPENHO_POR_ATENDENTE", "SAIPOS_FATURAMENTO_POR_DIA"]);
-  assert.match(form, /value="SAIPOS_VENDAS" selected>[^<]*recomendado/);
-  assert.match(html, /<strong>Unidade:<\/strong> Unidade sintética/);
-  assert.match(html, /Unidade sintética\. Nada entra no financeiro antes da confirmação da prévia/);
+  // Centro de Importação compartilhado: zona de soltar + vários arquivos + fila (a fila e as prévias são montadas no navegador).
+  assert.match(html, /data-centro-importacao="SAIPOS"/);
+  assert.match(html, /data-zona[^>]*role="button"/, "área de soltar arquivos, acessível pelo teclado");
+  assert.match(html, /<input type="file" multiple accept="\.xlsx,\.pdf,\.csv" data-arquivos/, "vários arquivos de uma vez");
+  assert.match(html, /<div data-fila><\/div>/); assert.match(html, /data-consolidado/); assert.match(html, /data-acoes/);
+  assert.match(html, /só <strong>sugere<\/strong> o tipo e o período/, "o nome do arquivo só sugere: o servidor confere o layout");
+  assert.match(html, /Unidade: <strong>Unidade sintética<\/strong>/);
+  assert.match(html, /nada entra no Financeiro antes da sua confirmação/);
   // Histórico: situação, erros, divergências, já existentes e abertura da prévia/confirmação sem sair da página.
   assert.match(html, /data-detalhe="documento:imp-1">Ver prévia e propostas/);
   assert.match(html, /data-detalhe="documento:imp-2">Conferir prévia e confirmar/);
@@ -158,7 +154,9 @@ test("arquitetura: as importações do canal só são consultadas na aba Importa
   assert.match(app, /\/api\/fv2\/previa-demonstrativo-ifood/);
   const fonte = arquivo("telasImportacoesCanais.js");
   assert.ok(!/reduce\(|Centavos\s*[+\-*\/]\s*\w+Centavos/.test(fonte), "a tela calcula dinheiro");
-  assert.match(fonte, /\/api\/fv2\/acoes\/importacao\/receber/, "o envio é o da Central");
+  const centro = arquivo("centroImportacao.js");
+  for (const acao of ["importacao/receber", "importacao/confirmar", "propostas/gerar", "propostas/aprovar-e-aplicar-prontas"]) assert.ok(centro.includes(acao), `o Centro usa a ação da Central: ${acao}`);
+  assert.doesNotMatch(fonte, /importacao\/receber/, "o envio mora num só lugar: o Centro de Importação compartilhado");
   assert.match(fonte, /\/api\/fv2\/acoes\/vendas\/demonstrativo-ifood/, "o registro é o oficial existente");
   assert.doesNotMatch(fonte, /importacao\/confirmar/, "a confirmação do arquivo continua no detalhe da Central (um só lugar)");
 });

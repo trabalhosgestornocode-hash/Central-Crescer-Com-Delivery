@@ -13,6 +13,7 @@ import { operacoesDePrestacaoDeSangria } from "./prestacaoDeSangria.js";
 import { operacoesEntreEmpresas } from "./intercompany.js";
 import { operacoesDoCanalPlataforma } from "./canalPlataforma.js";
 import { operacoesDaComparacaoDeFontes } from "./comparacaoFontes.js";
+import { operacoesDoResultadoDeImportacao } from "./resultadoImportacao.js";
 import { operacoesDoCalendarioFaturamento } from "./calendarioFaturamento.js";
 import { operacoesDeImportacoesPorCanal } from "./importacoesPorCanal.js";
 import { operacoesDeFontesDeFaturamento } from "./fontesDeFaturamento.js";
@@ -111,6 +112,7 @@ export function criarNucleoFinanceiro({
     ...operacoesEntreEmpresas(base),
     ...operacoesDoCanalPlataforma(base),
     ...operacoesDaComparacaoDeFontes(base),
+    ...operacoesDoResultadoDeImportacao(base),
     ...operacoesDoCalendarioFaturamento(base),
     ...operacoesDeImportacoesPorCanal(base, { fontes }),
     ...operacoesDeFontesDeFaturamento(base),
