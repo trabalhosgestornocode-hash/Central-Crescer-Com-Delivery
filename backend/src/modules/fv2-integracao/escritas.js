@@ -281,7 +281,9 @@ export const ESCRITAS = Object.freeze({
     const importacaoId = id(b.importacao);
     // Prontas = PROPOSTA (aprova e aplica) e APROVADA ainda não aplicada (ex.: recusada antes por conflito já resolvido: só aplica).
     const todas = [...await n.listarPropostas(c, { importacaoId, estado: "PROPOSTA" }), ...await n.listarPropostas(c, { importacaoId, estado: "APROVADA" })].sort((x, y) => String(x.dataOperacao).localeCompare(String(y.dataOperacao)));
-    const prontas = todas.slice(0, 400); // por chamada; o restante sai no clique seguinte (a resposta informa quantas faltam)
+    // LIMITES (não confundir): até 400 propostas por CHAMADA desta rota (o restante sai na chamada seguinte; a resposta informa quantas
+    // faltam); cada chamada é dividida em transações de até 200 propostas (abaixo); o núcleo aceita até 500 por transação em lote.
+    const prontas = todas.slice(0, 400);
     let aplicadas = 0;
     let valorCentavos = 0;
     const falhas = [];
