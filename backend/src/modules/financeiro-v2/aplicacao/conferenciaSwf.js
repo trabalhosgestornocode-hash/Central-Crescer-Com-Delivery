@@ -11,6 +11,7 @@ import { exigirCompetencia, primeiroDiaDe, ultimoDiaDe } from "../dominio/tempo.
 import { semCamposDesconhecidos } from "../dominio/validacao.js";
 import { RELATORIOS_SWF, SWF_ANALISE_FATURAMENTO, SWF_CANAIS, SWF_PAGAMENTOS } from "../importacao/fontes/swf.js";
 import { fontesDaUnidade } from "./fontesDeFaturamento.js";
+import { enriquecerPeriodoSwf, resumirSwf } from "./analiseFontes.js";
 
 const VALIDAS = [ESTADO_IMPORTACAO.IMPORTADO, ESTADO_IMPORTACAO.IMPORTADO_COM_PENDENCIAS];
 const CANAIS = ["BALCAO", "IFOOD", "NOVENTA_E_NOVE_FOOD"];
@@ -92,8 +93,9 @@ export function operacoesDaConferenciaSwf(b) {
         const leitura = fontes.sistemaDeLoja === "SWF" ? await leituraDoSwf(tx, cx, { inicio: primeiroDiaDe(mes), fim: ultimoDiaDe(mes) }) : null;
         return {
           mes, usaSwf: fontes.sistemaDeLoja === "SWF", fontes: fontes.fontes, importado: Boolean(leitura),
-          importacoes: leitura?.importacoes ?? [], periodos: leitura?.periodos ?? [],
-          dias: leitura ? [...leitura.porDia.entries()].sort(([a], [c]) => a.localeCompare(c)).map(([data, d]) => ({ data, ...d })) : [],
+          importacoes: leitura?.importacoes ?? [], periodos: (leitura?.periodos ?? []).map(enriquecerPeriodoSwf),
+          dias: leitura ? [...leitura.porDia.entries()].sort(([a], [c]) => a.localeCompare(c)).filter(([data]) => data.slice(0, 7) === mes).map(([data, d]) => ({ data, ...d })) : [],
+          resumo: leitura ? resumirSwf(leitura.periodos, [...leitura.porDia.entries()].filter(([data]) => data.slice(0, 7) === mes).map(([, d]) => d)) : null,
           regras: [
             "Só o Balcão do relatório 76 é faturamento pelo SWF. iFood e 99Food do SWF servem só para conferir as fontes oficiais.",
             "O relatório 76 é total do período: o Balcão não é repartido por dia.",

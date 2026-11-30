@@ -6,6 +6,7 @@ import { ESTADO_PROPOSTA, SITUACAO_REGISTRO_FONTE, SITUACAO_VENDA, TIPO } from "
 import { exigirData } from "../dominio/tempo.js";
 import { semCamposDesconhecidos } from "../dominio/validacao.js";
 import { ehProvisoria } from "./fechamentoManual.js";
+import { resumirSaipos } from "./analiseFontes.js";
 
 const CANAIS_SAIPOS = ["BALCAO", "ANOTA_AI"];
 
@@ -67,7 +68,7 @@ export function operacoesDoCanalSaipos(b) {
         const serieDiaria = [...serieMapa.values()].sort((x, y) => x.data.localeCompare(y.data));
         const comImportacao = new Set(vendas.filter((v) => v.fonte?.sistema === "SAIPOS").map((v) => v.dataVenda));
         return {
-          periodoInicio: inicio, periodoFim: fim, canais: porCanal, serieDiaria, soConferencia, importacoes,
+          periodoInicio: inicio, periodoFim: fim, canais: porCanal, serieDiaria, resumo: resumirSaipos(serieDiaria, { inicio, fim, hoje: b.hoje() }).resumo, soConferencia, importacoes,
           propostas: { abertas: abertas.length, porEstado: Object.fromEntries(Object.values(ESTADO_PROPOSTA).map((e) => [e, propostas.filter((p) => p.estado === e).length]).filter(([, n]) => n)) },
           divergencias: Object.values(divergencias).sort((a, x) => x.quantidade - a.quantidade), diasComImportacao: comImportacao.size,
           observacao: "Presencial e Anota Aí vêm da SAIPOS. Pedidos iFood e 99Food do relatório SAIPOS ficam só para conferência: o faturamento deles vem das fontes oficiais.",
