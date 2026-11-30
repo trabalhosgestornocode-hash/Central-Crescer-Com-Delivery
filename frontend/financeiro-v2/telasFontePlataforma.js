@@ -290,7 +290,7 @@ export function gavetaDiaPlataforma(d, data) {
   const v = (c) => valor(c);
   const linhas = ifood ? [
     ["Pedidos", String(x.pedidos)], ["Cancelamentos", String(x.cancelamentos)], ["Produtos", v(x.produtosCentavos)], ["Entrega (paga pela loja)", v(x.entregasCentavos)], ["Faturamento bruto", v(x.brutoCentavos)],
-    ["Promoções da loja", v(x.promocoesLojaCentavos)], ["Promoções do iFood (informativo)", v(x.promocoesIfoodCentavos)], ["Subsídios da rede (informativo)", v(x.promocoesRedeCentavos)], ["Comissões", v(x.comissoesCentavos)], ["Taxa de transação", v(x.taxasCentavos)],
+    ["Promoções da loja", v(x.promocoesLojaCentavos)], ["Promoções do iFood (informativo)", v(x.promocoesIfoodCentavos)], ["Subsídios da rede (informativo)", v(x.promocoesRedeCentavos)], ["Subsídios da indústria (informativo)", v(x.promocoesIndustriaCentavos)], ["Comissões", v(x.comissoesCentavos)], ["Taxa de transação", v(x.taxasCentavos)],
     ["Entrega sob demanda", v(x.entregaSobDemandaCentavos)], ["Anúncios", v(x.anunciosCentavos)], ["Outros classificados", v(x.classificadosCentavos)], ["Líquido informado", v(x.liquidoCentavos)], ["Situação", celulaSituacao(x.situacao)],
   ] : [
     ["Pedidos", String(x.pedidos)], ["Vendas de itens", v(x.brutoCentavos)], ["Taxa de processamento", v(x.taxasCentavos)], ["Comissões", v(x.comissoesCentavos)], ["Marketing", v(x.marketingCentavos)], ["Recompensas (em conferência)", v(x.recompensasCentavos)],

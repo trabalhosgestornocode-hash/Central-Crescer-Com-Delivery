@@ -77,7 +77,12 @@ export const CONSULTAS = Object.freeze({
   "/visao-geral": async (n, c, p) => {
     const vg = await n.apurarVisaoGeral(c, competencia(p));
     const situacao = await n.consultarCompetencia(c, competencia(p));
-    return { ...vg, financeiro: await n.consultarResumoFinanceiro(c, competencia(p)), fechamento: { estado: situacao.estado, revisoes: situacao.revisoes } };
+    // Sangrias do PDV (SWF) por destino: só em unidade com SWF; em qualquer outra (ou falha) o painel some, a Visão Geral abre igual.
+    const [ano, mes] = competencia(p).competencia.split("-").map(Number);
+    const fimDoMes = `${ano}-${String(mes).padStart(2, "0")}-${String(new Date(Date.UTC(ano, mes, 0)).getUTCDate()).padStart(2, "0")}`;
+    const sangriasPdv = typeof n.previaSangriasSwf === "function"
+      ? await n.previaSangriasSwf(c, { periodoInicio: `${ano}-${String(mes).padStart(2, "0")}-01`, periodoFim: fimDoMes }).then((r) => (r.painelPdv?.registradasNoPdv?.quantidade ? r.painelPdv : null)).catch(() => null) : null;
+    return { ...vg, financeiro: { ...(await n.consultarResumoFinanceiro(c, competencia(p))), sangriasPdv }, fechamento: { estado: situacao.estado, revisoes: situacao.revisoes } };
   },
   "/dre": async (n, c, p) => {
     const ap = await n.apurarCompetencia(c, competencia(p));
