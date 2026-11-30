@@ -16,7 +16,7 @@ test("cards: taxa pendente nunca aparece como zero; recebido não confirmado é 
   const voucher = { modalidade: "VOUCHER", ...grupo({ taxaCentavos: 0, brutoCalculadoCentavos: 0, liquidoEsperadoCentavos: 0, percentualEfetivoCentesimos: null, brutoSemCalculoCentavos: 2500, situacao: "PENDENTE", situacaoConferencia: "PENDENTE" }), bandeiras: [{ bandeira: "—", ...grupo({ situacao: "PENDENTE" }) }] };
   const pix = { modalidade: "PIX", ...grupo(), bandeiras: [{ bandeira: "MAQUININHA_IFOOD", ...grupo() }] };
   const total = grupo({ brutoCentavos: 22500 });
-  const html = can.saipos({ cards: { BALCAO: { modalidades: [debito, voucher, pix], total } } }, PERIODO);
+  const html = can.saipos({ cards: { BALCAO: { modalidades: [debito, voucher, pix], total } } }, { ...PERIODO, aba: "formas" });
   const cardVoucher = html.slice(html.indexOf('data-modalidade="VOUCHER"'));
   assert.match(cardVoucher, /Taxa não configurada/);
   assert.match(cardVoucher, /nunca considerado zero/);
@@ -27,15 +27,17 @@ test("cards: taxa pendente nunca aparece como zero; recebido não confirmado é 
   assert.match(html, /Ver lançamentos \(1\)/, "voucher sem bandeira: link direto aos lançamentos");
 });
 
+const plataforma99Importacoes = () => can.plataforma({ canal: "NOVENTA_E_NOVE_FOOD", competencia: "2026-11", situacao: "SEM_FONTE_OFICIAL", dependeDeRelatorioOficial: true, totais: null, historico: [], pendencias: [] }, { aba: "importacoes" });
+
 test("sem vendas: ausência de dados, nunca zero confirmado; iFood/99Food sem fonte oficial idem", () => {
   assert.match(can.saipos({ cards: { BALCAO: { modalidades: [], total: null } } }, PERIODO), /não é zero confirmado/);
   const ifood = can.plataforma({ canal: "IFOOD", competencia: "2026-11", situacao: "PRELIMINAR", totais: null, historico: [], pendencias: [{ codigo: "DEMONSTRATIVO_AUSENTE", mensagem: "Sem demonstrativo oficial (não é zero)." }], conferenciaSaipos: { pedidos: 3, cancelados: 0, totalCentavos: 9000 } });
-  assert.match(ifood, /Depende do relatório oficial/);
-  assert.doesNotMatch(ifood.split("só conferência")[0], /R\$ 0,00/);
+  assert.match(ifood, /Nenhum número é presumido/);
+  assert.doesNotMatch(ifood, /R\$ 0,00/);
   assert.match(ifood, /Preliminar/);
   const noventa = can.plataforma({ canal: "NOVENTA_E_NOVE_FOOD", competencia: "2026-11", situacao: "SEM_FONTE_OFICIAL", dependeDeRelatorioOficial: true, totais: null, historico: [], pendencias: [] });
-  assert.match(noventa, /nenhum número é presumido/);
-  assert.match(noventa, /envie o arquivo Dados da loja na aba Importações/);
+  assert.match(noventa, /Nenhum número é presumido/);
+  assert.match(plataforma99Importacoes(), /Dados da loja/);
   assert.doesNotMatch(noventa, /for implementado|ainda não foram fornecidos/);
   assert.match(noventa, /da 99Food/);
 });

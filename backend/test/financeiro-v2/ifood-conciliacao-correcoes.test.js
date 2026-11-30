@@ -250,6 +250,9 @@ test("estado divergente com a SAIPOS e totais somam demonstrativos válidos sem 
   await aplicar(n, imp);
   await saipos(n, 4800);
   assert.equal((await area(n)).situacao, "DIVERGENTE");
+  const serie = (await area(n)).serieDiaria;
+  assert.equal(serie.reduce((x, d) => x + d.brutoCentavos, 0), (await area(n)).totais.brutoCentavos, "a série diária soma exatamente o total do período (nada repartido nem inventado)");
+  assert.ok(serie.every((d) => typeof d.data === "string" && "promocoesIfoodCentavos" in d && "anunciosCentavos" in d));
   assert.ok((await diaDe(n)).estados.includes("DIVERGENCIA"));
   await ESCRITAS["/vendas/demonstrativo-ifood"].fazer(n, c, { periodoInicio: "2026-11-20", periodoFim: "2026-11-25", vendas: "100,00", comissoes: "10,00", taxaPagamento: "0,00", mensalidade: "0,00", servicosEPromocoes: "0,00", ajustes: "0,00", liquido: "90,00", origem: "Sintético", justificativa: JUST });
   const t = (await area(n)).totais;

@@ -11,6 +11,9 @@ import { exigirCompetencia, primeiroDiaDe, ultimoDiaDe } from "../dominio/tempo.
 import { semCamposDesconhecidos } from "../dominio/validacao.js";
 import { RELATORIOS_SWF, SWF_ANALISE_FATURAMENTO, SWF_CANAIS, SWF_PAGAMENTOS } from "../importacao/fontes/swf.js";
 import { fontesDaUnidade } from "./fontesDeFaturamento.js";
+import { enriquecerPeriodoSwf, resumirSwf } from "./analiseFontes.js";
+import { fundoFixoDe } from "./movimentosDeCaixa.js";
+import { TIPO_REGISTRO_SANGRIA_SWF } from "../importacao/fontes/swfSangrias.js";
 
 const VALIDAS = [ESTADO_IMPORTACAO.IMPORTADO, ESTADO_IMPORTACAO.IMPORTADO_COM_PENDENCIAS];
 const CANAIS = ["BALCAO", "IFOOD", "NOVENTA_E_NOVE_FOOD"];
@@ -54,8 +57,8 @@ export async function leituraDoSwf(tx, cx, { inicio, fim }) {
     const pagamentos = importacoes.find((i) => i.tipoRelatorio === SWF_PAGAMENTOS && i.periodoInicio === imp.periodoInicio && i.periodoFim === imp.periodoFim) ?? null;
     let formas = null;
     if (pagamentos) {
-      formas = { importacaoId: pagamentos.id, porGrupo: {}, totalCentavos: 0 };
-      for (const r of deImp(pagamentos.id)) { formas.porGrupo[r.dados.grupo] = somar(formas.porGrupo[r.dados.grupo] ?? 0, r.valorCentavos); formas.totalCentavos = somar(formas.totalCentavos, r.valorCentavos); }
+      formas = { importacaoId: pagamentos.id, porGrupo: {}, porForma: {}, totalCentavos: 0 };
+      for (const r of deImp(pagamentos.id)) { formas.porForma[`${r.dados.grupo}|${r.dados.formaPagamento ?? "OUTRA"}`] = somar(formas.porForma[`${r.dados.grupo}|${r.dados.formaPagamento ?? "OUTRA"}`] ?? 0, r.valorCentavos); formas.porGrupo[r.dados.grupo] = somar(formas.porGrupo[r.dados.grupo] ?? 0, r.valorCentavos); formas.totalCentavos = somar(formas.totalCentavos, r.valorCentavos); }
     }
     const diasDoPeriodo = [...porDia.entries()].filter(([d]) => d >= imp.periodoInicio && d <= imp.periodoFim);
     const total76 = CANAIS.reduce((s, c) => somar(s, porCanal[c].valorCentavos), naoIdentificadoCentavos);
@@ -80,6 +83,26 @@ export async function leituraDoSwf(tx, cx, { inicio, fim }) {
   return { importacoes: importacoes.map((i) => ({ id: i.id, tipoRelatorio: i.tipoRelatorio, periodoInicio: i.periodoInicio, periodoFim: i.periodoFim, estado: i.estado })), porDia, periodos };
 }
 
+/**
+ * Dinheiro do caixa da loja no SWF (só leitura). Mostra cada componente com a sua cobertura e NÃO monta saldo: o SWF não traz reforços
+ * nem contagem física, então qualquer "saldo esperado" seria presumido. Nada é lançado para preencher lacuna.
+ */
+export async function caixaDoSwf(tx, cx, { mes, config, periodos }) {
+  const ap = periodos.filter((p) => p.balcao.situacao === "APLICADO" && p.formas);
+  const dinheiro = ap.length ? somar(...ap.map((p) => p.formas.porForma["RECEBIDO_PELA_LOJA|DINHEIRO"] ?? 0)) : null;
+  const sangrias = (await tx.listar(cx, TIPO.REGISTRO_FONTE, { onde: { fonte: "OUTRO", tipoRegistro: TIPO_REGISTRO_SANGRIA_SWF } }))
+    .filter((r) => r.situacao === SITUACAO_REGISTRO_FONTE.ATIVO && r.dataReferencia.slice(0, 7) === mes);
+  const diasComSangria = [...new Set(sangrias.map((r) => r.dataReferencia))].sort();
+  return {
+    fundoFixoCentavos: fundoFixoDe(config),
+    dinheiroRecebidoCentavos: dinheiro, periodosComFormas: ap.map((p) => ({ inicio: p.periodoInicio, fim: p.periodoFim })),
+    sangrias: { registros: sangrias.length, totalCentavos: sangrias.length ? somar(...sangrias.map((r) => r.valorCentavos ?? 0)) : null, diasComSangria },
+    reforcos: { disponivel: false },
+    saldoEstimadoCentavos: null,
+    limitacao: "O SWF informa o dinheiro recebido (relatório 03) e as retiradas (sangrias), mas não traz reforços de caixa nem contagem física. Por isso o sistema não calcula o dinheiro que deveria estar no caixa e não cria lançamentos para preencher lacunas.",
+  };
+}
+
 export function operacoesDaConferenciaSwf(b) {
   return {
     /** Conferência dos relatórios do SWF no mês (76 × 03 × 45). Só leitura. */
@@ -92,8 +115,10 @@ export function operacoesDaConferenciaSwf(b) {
         const leitura = fontes.sistemaDeLoja === "SWF" ? await leituraDoSwf(tx, cx, { inicio: primeiroDiaDe(mes), fim: ultimoDiaDe(mes) }) : null;
         return {
           mes, usaSwf: fontes.sistemaDeLoja === "SWF", fontes: fontes.fontes, importado: Boolean(leitura),
-          importacoes: leitura?.importacoes ?? [], periodos: leitura?.periodos ?? [],
-          dias: leitura ? [...leitura.porDia.entries()].sort(([a], [c]) => a.localeCompare(c)).map(([data, d]) => ({ data, ...d })) : [],
+          importacoes: leitura?.importacoes ?? [], periodos: (leitura?.periodos ?? []).map(enriquecerPeriodoSwf),
+          dias: leitura ? [...leitura.porDia.entries()].sort(([a], [c]) => a.localeCompare(c)).filter(([data]) => data.slice(0, 7) === mes).map(([data, d]) => ({ data, ...d })) : [],
+          resumo: leitura ? resumirSwf(leitura.periodos, [...leitura.porDia.entries()].filter(([data]) => data.slice(0, 7) === mes).map(([, d]) => d)) : null,
+          caixa: leitura ? await caixaDoSwf(tx, cx, { mes, config, periodos: leitura.periodos }) : null,
           regras: [
             "Só o Balcão do relatório 76 é faturamento pelo SWF. iFood e 99Food do SWF servem só para conferir as fontes oficiais.",
             "O relatório 76 é total do período: o Balcão não é repartido por dia.",
