@@ -154,7 +154,7 @@ test("integração das telas: SAIPOS (Presencial e Anota Aí), iFood e 99Food re
   assert.match(can.saipos(dadosSaipos, f("presencial"), { calendario: c, permissoes: [] }), /data-cal-canal="BALCAO"/);
   assert.match(can.saipos(dadosSaipos, f("anota"), { calendario: { ...c, canal: "ANOTA_AI" }, permissoes: [] }), /data-cal-canal="ANOTA_AI"/);
   for (const aba of ["resumo", "importacoes", "fechamento", "conferencias"]) assert.doesNotMatch(can.saipos(dadosSaipos, f(aba), { calendario: c, permissoes: [] }), /data-cal-canal/, aba);
-  const plataforma = (canal, calendario) => can.plataforma({ canal, competencia: "2026-11", situacao: "PRELIMINAR", totais: null, historico: [], pendencias: [], conferenciaSaipos: null, ...(canal === "NOVENTA_E_NOVE_FOOD" ? { dependeDeRelatorioOficial: true } : {}) }, { calendario, permissoes: [] });
+  const plataforma = (canal, calendario) => can.plataforma({ canal, competencia: "2026-11", situacao: "PRELIMINAR", totais: null, historico: [], pendencias: [], conferenciaSaipos: null, ...(canal === "NOVENTA_E_NOVE_FOOD" ? { dependeDeRelatorioOficial: true } : {}) }, { calendario, permissoes: [], aba: "importacoes" });
   assert.match(plataforma("IFOOD", { ...c, canal: "IFOOD" }), /data-cal-canal="IFOOD"/);
   assert.match(plataforma("NOVENTA_E_NOVE_FOOD", { ...c, canal: "NOVENTA_E_NOVE_FOOD" }), /data-cal-canal="NOVENTA_E_NOVE_FOOD"/);
 });

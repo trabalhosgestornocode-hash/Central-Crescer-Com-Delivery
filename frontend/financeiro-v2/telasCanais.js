@@ -5,6 +5,7 @@ import { dataBR, esc, moeda, oSistemaDeLoja, percentual, sistemaDeLoja } from ".
 import { calendarioCanal } from "./telasCalendarioCanais.js";
 import { conferenciaDoDinheiro, movimentosDoDia } from "./telasMovimentosCaixa.js";
 import { importacoesDoCanal } from "./telasImportacoesCanais.js";
+import { plataformaNova } from "./telasFontePlataforma.js";
 
 const valor = (c) => `<span class="${c === null || c === undefined ? "valor valor--desconhecido" : c < 0 ? "valor valor--negativo" : "valor"}">${esc(moeda(c))}</span>`;
 const selo = (rotulo, classe, titulo = "") => `<span class="selo selo--${classe}"${titulo ? ` title="${esc(titulo)}"` : ""}>${esc(rotulo)}</span>`;
@@ -230,51 +231,9 @@ ${lista}`;
 }
 
 // -------------------------------------------------------------------------------------------- iFood e 99Food (oficiais)
-const SITUACAO_PLATAFORMA = Object.freeze({
-  PRELIMINAR: ["Preliminar — sem demonstrativo oficial", "alerta"], CONFIRMADO: ["Confirmado pela fonte oficial", "ok"],
-  CONFIRMADO_COM_REPASSE_PENDENTE: ["Confirmado · repasse pendente", "info"], SEM_FONTE_OFICIAL: ["Sem relatório oficial", "neutro"],
-  IMPORTADO: ["Importado · ainda não aplicado", "alerta"], AGUARDANDO_CONFERENCIA: ["Aguardando conferência", "info"], DIVERGENTE: ["Divergente", "erro"], CONCILIADO: ["Conciliado", "ok"],
-});
-const REPASSE = Object.freeze({ SEM_CICLO: ["Aguardando identificação", "alerta"], RECEBIDO: ["Recebido", "ok"], PARCIAL: ["Parcial", "alerta"], PREVISTO: ["Previsto", "info"], ATRASADO: ["Atrasado", "erro"], SEM_RECEBIVEL: ["Sem recebível", "neutro"] });
-const depende = (texto = "Depende do relatório oficial") => `<span class="valor valor--desconhecido">${esc(texto)}</span>`;
-
-/** iFood e 99Food: SÓ fontes oficiais. Totais vêm prontos do servidor; ausência aparece como ausência (nunca zero). */
-export function plataforma(d, ctx = {}) {
-  const ifood = d.canal === "IFOOD";
-  const nome = ifood ? "iFood" : "99Food";
-  const [rs, cs] = SITUACAO_PLATAFORMA[d.situacao] ?? [d.situacao, "neutro"];
-  const t = d.totais;
-  const v = (k) => (!t ? depende() : t[k] === null ? '<span class="nota">Não informado no relatório</span>' : valor(t[k]));
-  const cards = [
-    ["Faturamento bruto", v("brutoCentavos"), "Vendas do período pelo relatório oficial da plataforma."],
-    ["Pedidos e cancelamentos", t && t.pedidos !== null ? `${t.pedidos}${t.cancelamentos === null ? "" : ` · ${t.cancelamentos}`}` : depende("Depende do relatório de pedidos"), t?.observacaoPedidos ?? "O relatório oficial de pedidos ainda não é importado."],
-    ["Descontos e promoções", v("descontosEPromocoesCentavos"), "Serviços e promoções sem decomposição no demonstrativo: dedução a classificar."],
-    ["Comissões", v("comissoesCentavos"), "Comissão do marketplace (não é taxa de maquininha)."],
-    ["Taxas", v("taxasCentavos"), "Taxa de transação do pagamento online."],
-    ["Mensalidade", v("mensalidadesCentavos"), "Mensalidade da plataforma no período."],
-    ["Ajustes", v("ajustesCentavos"), "Ajustes informados pela plataforma."],
-    ...(t?.marketingCentavos !== undefined ? [["Marketing", v("marketingCentavos"), "Despesas de marketing informadas pela 99Food."], ["Resultado gerencial preliminar", v("resultadoPreliminarCentavos"), "Vendas de itens − taxas − comissões − marketing. Pode mudar quando a diferença para o repasse for explicada."], ["Diferença em conferência", v("diferencaRepasseCentavos"), `Resultado preliminar − repasse informado. ${t?.diasDivergentes ?? 0} dia(s) divergente(s). Não é receita nem despesa.`], ["Recompensas (em conferência)", v("recompensasCentavos"), "Valor informado pela plataforma. Não entra na DRE até confirmar como compõe as vendas ou o repasse."]] : []),
-    [t?.marketingCentavos !== undefined ? "Repasse informado" : "Repasse previsto", v("repassePrevistoCentavos"), t?.marketingCentavos !== undefined ? "Valor informado pela 99Food, sem data de pagamento. Não é recebível nem depósito." : "Líquido a receber da plataforma (recebível). Não é depósito."],
-    ["Repasse recebido", t ? (t.repasseRecebidoCentavos ? valor(t.repasseRecebidoCentavos) : '<span class="nota">Nenhum repasse confirmado</span>') : depende(), "Só o que já foi liquidado com a entrada no banco."],
-  ].map(([titulo, conteudo, exp]) => `<article class="card card--sec"><div class="card-topo"><h3>${esc(titulo)}</h3>${explicar(titulo, exp)}</div><p>${conteudo}</p></article>`).join("");
-  const historico = d.historico?.length ? `<div class="tabela-rolavel"><table class="tabela tabela--cartoes"><caption class="sr">Demonstrativos oficiais registrados</caption><thead><tr><th scope="col">Período</th><th scope="col">Bruto</th><th scope="col">Repasse previsto</th><th scope="col">Recebido</th><th scope="col">Repasse</th></tr></thead><tbody>
-${d.historico.map((x) => { const [r, c] = REPASSE[x.situacaoRepasse] ?? [x.situacaoRepasse, "neutro"]; return `<tr>${td("Período", `${esc(dataBR(x.periodoInicio))} a ${esc(dataBR(x.periodoFim))}`, "esquerda")}${td("Bruto", valor(x.brutoCentavos))}${td("Repasse previsto", valor(x.repassePrevistoCentavos))}${td("Recebido", valor(x.repasseRecebidoCentavos))}${td("Repasse", selo(r, c))}</tr>`; }).join("")}
-</tbody></table></div>` : nenhum(ifood ? "Nenhum demonstrativo oficial registrado." : "Nenhum relatório oficial importado.");
-  const cs2 = d.conferenciaSaipos;
-  const aba = ctx.aba === "importacoes" ? "importacoes" : "resumo";
-  const abasDoCanal = `<nav class="abas abas--botoes" aria-label="Seções de ${esc(nome)}">${[["resumo", "Resumo"], ["importacoes", "Importações"]].map(([k, t]) => `<button type="button" data-aba-canal="${k}"${k === aba ? ' aria-current="page"' : ""}>${t}</button>`).join("")}</nav>`;
-  if (aba === "importacoes") return `${cabecalho(nome, `Importações pela fonte oficial · ${esc(d.competencia ?? "")}`)}${abasDoCanal}${importacoesDoCanal(ctx.importacoes, { erro: ctx.importacoesErro ?? null })}`;
-  return `${cabecalho(nome, `Faturamento pela fonte oficial · ${esc(d.competencia ?? "")}`)}${abasDoCanal}
-<p>${selo(rs, cs)}${d.fonteOficial ? ` <span class="nota">Fonte: ${esc(d.fonteOficial)}</span>` : ""}</p>
-${d.dependeDeRelatorioOficial ? '<p class="aviso">Ainda não há relatório oficial da 99Food nesta competência, e nenhum número é presumido. Para ver os valores, envie o arquivo Dados da loja na aba Importações.</p>' : ""}
-${calendarioCanal(ctx.calendario, { selecionado: ctx.calDia ?? null, erro: ctx.calendarioErro ?? null })}
-<section class="resumo" aria-label="Números do canal ${esc(nome)}">${cards}</section>
-${d.pendencias?.length ? `<section class="card card--alertas"><h2>Pendências de conciliação</h2><ul class="lista-simples">${d.pendencias.map((p) => `<li><span>${esc(p.mensagem)}</span>${p.valorCentavos ? valor(p.valorCentavos) : ""}</li>`).join("")}</ul></section>` : ""}
-${ifood && d.conciliacao && tem(ctx.permissoes, "financeiro_v2.conciliar") ? `<section class="card"><h2>Repasses × extrato</h2><p class="nota">Procura, nos créditos que já estão na conta, os que podem ser estes repasses. Nada é baixado aqui: a confirmação é feita em Importações e Conferências.</p>
-<form class="acao" data-acao="/api/fv2/acoes/conciliacoes/gerar-repasses-ifood" data-recarregar="lista"><label class="caixa-marcar"><input type="checkbox" name="confirmar" required> Quero procurar os créditos no extrato.</label><button type="submit" class="botao">Procurar créditos no extrato</button><p class="resultado-acao" role="status" aria-live="polite"></p></form></section>` : ""}
-<section class="card"><div class="card-topo"><h2>Histórico de importações</h2>${ifood && tem(ctx.permissoes, "financeiro_v2.registrar") ? '<button type="button" class="botao-link" data-aba-canal="importacoes">Registrar demonstrativo (aba Importações)</button>' : ""}</div>${historico}</section>
-${sistemaDeLoja() === "SWF" ? "" : `<section class="card"><h2>Pedidos no relatório SAIPOS — só conferência</h2><p class="nota">${cs2 ? `${cs2.pedidos} pedido(s) · ${cs2.cancelados} cancelado(s) · ${esc(moeda(cs2.totalCentavos))}` : "—"}. Não entram no faturamento: a SAIPOS não é fonte oficial ${ifood ? "do iFood" : "da 99Food"}.</p></section>`}`;
-}
+export { gavetaDiaPlataforma } from "./telasFontePlataforma.js";
+/** iFood e 99Food: SÓ fontes oficiais. Central analítica em telasFontePlataforma.js (totais e série diária vêm prontos do servidor). */
+export function plataforma(d, ctx = {}) { return plataformaNova(d, ctx); }
 
 // ------------------------------------------------------------------------------------------------ Operadoras e Taxas
 // 18/11/2026: taxas informadas numa GRADE (bandeira × modalidade da operadora), dentro do card de cada operadora; a grade é

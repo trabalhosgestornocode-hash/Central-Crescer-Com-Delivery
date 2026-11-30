@@ -160,6 +160,7 @@ export async function leituraDaConciliacaoIfood(tx, cx, { inicio, fim, hoje }) {
     porDia.set(d.data, {
       pedidos: d.pedidos, pedidosCancelados: d.pedidosCancelados, movimentos: d.movimentos, faturamentoCentavos: d.itensCentavos + d.entregaLojaCentavos, produtosCentavos: d.itensCentavos, entregasCentavos: d.entregaLojaCentavos,
       descontosCentavos: -d.promocaoLojaCentavos, comissoesCentavos: -d.comissaoCentavos, taxasCentavos: -d.transacaoCentavos, ajustesCentavos: -(d.sobDemandaCentavos + d.anunciosCentavos + classificados), liquidoCentavos: d.liquidoCentavos, aplicado,
+      promocoesIfoodCentavos: d.promocaoIfoodCentavos ?? 0, promocoesRedeCentavos: d.promocaoRedeCentavos ?? 0, entregaSobDemandaCentavos: -(d.sobDemandaCentavos ?? 0), anunciosCentavos: -(d.anunciosCentavos ?? 0), classificadosCentavos: classificados,
       situacaoConferencia: situacaoDoDia({ aplicado, conf, repasses }), saipos: conf, repasses,
     });
   }

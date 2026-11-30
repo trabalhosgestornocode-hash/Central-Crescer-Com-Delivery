@@ -33,9 +33,11 @@ test("calendário mostra os valores do dia, o repasse sem data e nunca oferece m
 
 test("área mostra resultado, marketing e recompensas sem chamar o repasse de recebível", () => {
   const t = { brutoCentavos: 10000, comissoesCentavos: 1000, taxasCentavos: 200, mensalidadesCentavos: null, descontosEPromocoesCentavos: null, ajustesCentavos: null, marketingCentavos: 500, recompensasCentavos: 3000, resultadoPreliminarCentavos: 8300, diferencaRepasseCentavos: 1300, diasDivergentes: 1, repassePrevistoCentavos: 7000, repasseRecebidoCentavos: 0, pedidos: 2, cancelamentos: null, observacaoPedidos: "Por dia." };
-  const h = plataforma({ canal: "NOVENTA_E_NOVE_FOOD", competencia: "2026-11", situacao: "AGUARDANDO_CONFERENCIA", fonteOficial: "Relatório oficial da 99Food", totais: t, historico: [{ periodoInicio: "2026-11-01", periodoFim: "2026-11-01", brutoCentavos: 10000, repassePrevistoCentavos: 7000, repasseRecebidoCentavos: null, situacaoRepasse: "SEM_CICLO" }], pendencias: [] }, {});
-  for (const x of ["Marketing", "Resultado gerencial preliminar", "Diferença em conferência", "Não informado no relatório", "Recompensas (em conferência)", "Repasse informado", "Aguardando identificação", "Aguardando conferência"]) assert.ok(h.includes(x), x);
-  assert.doesNotMatch(h, /undefined|null|NaN/);
+  const dados = { canal: "NOVENTA_E_NOVE_FOOD", competencia: "2026-11", situacao: "AGUARDANDO_CONFERENCIA", fonteOficial: "Relatório oficial da 99Food", totais: t, historico: [{ periodoInicio: "2026-11-01", periodoFim: "2026-11-01", brutoCentavos: 10000, repassePrevistoCentavos: 7000, repasseRecebidoCentavos: null, situacaoRepasse: "SEM_CICLO" }], pendencias: [] };
+  const aba = (x) => plataforma(dados, { aba: x });
+  for (const [x, texto] of [["visao", "Resultado apurado"], ["visao", "Repasse informado"], ["visao", "Aguardando conferência"], ["promocoes", "Marketing"], ["promocoes", "Recompensas (em conferência)"], ["repasses", "Aguardando identificação"], ["repasses", "sem data"], ["divergencias", "Diferença"]]) assert.ok(aba(x).includes(texto), x + ": " + texto);
+  for (const x of ["visao", "vendas", "taxas", "promocoes", "repasses", "divergencias", "importacoes"]) assert.doesNotMatch(aba(x), /undefined|null|NaN/, x);
+  assert.doesNotMatch(aba("repasses"), /recebível confirmado|a receber confirmado/i);
 });
 
 test("envio aceita XLSX e ZIP e oferece corrigir um relatório já importado", () => {
