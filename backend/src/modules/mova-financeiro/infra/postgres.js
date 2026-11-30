@@ -66,6 +66,9 @@ const linhaProposta = (r) => r && Object.freeze({
 
 const linhaNota = (r) => r && Object.freeze({ id: r.id, organizacaoId: r.organizacao_id, unidadeId: r.unidade_id, entregador: r.entregador, semanaInicio: dia(r.semana_inicio), sha256: r.sha256,
   eventoId: r.evento_id, estado: r.estado, motivo: r.motivo, documentoId: r.documento_id, situacaoDocumental: r.situacao_documental, conferencia: r.conferencia ?? null, leitura: r.leitura ?? null, criadaEm: r.criada_em.toISOString() });
+const linhaAutorizacao = (r) => (r ? Object.freeze({ id: r.id, organizacaoId: r.organizacao_id, unidadeId: r.unidade_id, entregador: r.entregador, semanaInicio: dia(r.semana_inicio), notasSha256: [...r.notas_sha256],
+  valorMaximoCentavos: Number(r.valor_maximo_centavos), autorizadaPor: r.autorizada_por, justificativa: r.justificativa, validaAte: r.valida_ate.toISOString(), criadaEm: r.criada_em.toISOString(),
+  revogadaEm: r.revogada_em ? r.revogada_em.toISOString() : null, revogadaPor: r.revogada_por, estado: r.estado, resultado: r.resultado ?? null, consumidaEm: r.consumida_em ? r.consumida_em.toISOString() : null }) : null);
 const linhaNotificacao = (r) => r && Object.freeze({ id: r.id, chave: r.chave, organizacaoId: r.organizacao_id, unidadeId: r.unidade_id, entregador: r.entregador, destino: r.destino, tipo: r.tipo,
   estado: r.estado, eventoPaiId: r.evento_pai_id ?? null, dados: r.dados, respostaId: r.resposta_id ?? null, tentativasEnvio: r.tentativas_envio, reenvios: r.reenvios, ultimoErro: r.ultimo_erro ?? null,
   enviadoEm: r.enviado_em?.toISOString() ?? null, criadoEm: r.criado_em.toISOString(), atualizadoEm: r.atualizado_em.toISOString() });
@@ -675,6 +678,20 @@ export function criarArmazenamentoPostgres({ pool, gerarId = randomUUID }) {
              and ($2 = any(p.ids) or p.privado = $2 or ($3::text is not null and $3 = any(p.telefones)))`, [grupoId, participanteId, telefoneE164]);
         return r.rows.map((x) => ({ perfil: x.perfil, unidades: x.unidades }));
       },
+    }),
+    // 30/11: autorização individual de conferência + liberação (migração 0030; sem a migração, nada disso é usado)
+    autorizacoesLiberacao: Object.freeze({
+      async criar(n) {
+        const r = await q(`insert into mova.autorizacao_liberacao (organizacao_id, unidade_id, entregador, semana_inicio, notas_sha256, valor_maximo_centavos, autorizada_por, justificativa, valida_ate)
+                           values ($1,$2,$3,$4,$5,$6,$7,$8,$9) on conflict do nothing returning *`, [n.organizacaoId, n.unidadeId, n.entregador, n.semanaInicio, n.notasSha256, n.valorMaximoCentavos, n.autorizadaPor, n.justificativa, n.validaAte]);
+        return linhaAutorizacao(r.rows[0]);
+      },
+      async obter(id) { return linhaAutorizacao((await q("select * from mova.autorizacao_liberacao where id = $1", [id])).rows[0]); },
+      async listar(escopo) { return (await q("select * from mova.autorizacao_liberacao where organizacao_id = $1 and unidade_id = $2 order by criada_em desc limit 100", [escopo.organizacaoId, escopo.unidadeId])).rows.map(linhaAutorizacao); },
+      async revogar(id, por) { return (await q("update mova.autorizacao_liberacao set revogada_em = now(), revogada_por = $2 where id = $1 and revogada_em is null and estado <> 'CONSUMIDA'", [id, por])).rowCount === 1; },
+      async reservar(id) { return (await q("update mova.autorizacao_liberacao set estado = 'EXECUTANDO' where id = $1 and estado = 'VIGENTE' and revogada_em is null", [id])).rowCount === 1; },
+      async devolver(id) { await q("update mova.autorizacao_liberacao set estado = 'VIGENTE' where id = $1 and estado = 'EXECUTANDO'", [id]); },
+      async concluir(id, resultado) { return (await q("update mova.autorizacao_liberacao set estado = 'CONSUMIDA', resultado = $2, consumida_em = now() where id = $1 and estado = 'EXECUTANDO'", [id, JSON.stringify(resultado)])).rowCount === 1; },
     }),
     membros: Object.freeze({
       async registrar({ grupoId, membros, verificadoEm = null, fonte = "GATEWAY" }) {

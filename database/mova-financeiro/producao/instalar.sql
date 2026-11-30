@@ -1,7 +1,7 @@
 -- MOVA — INSTALAÇÃO do schema PRÓPRIO `mova` no banco de PRODUÇÃO (gerado por backend/scripts/mova/pacoteProducao.mjs; NÃO editar à mão).
 -- Aplicar como `postgres` numa ÚNICA transação (psql -v ON_ERROR_STOP=1 -1 -f instalar.sql). Qualquer falha desfaz tudo.
 -- Aditivo: só cria o schema mova, o papel mova_app (sem login) e as tabelas do MOVA. Não toca em public nem no financeiro_v2.
--- Migrações: 0001_mova_fundacao.sql, 0002_mova_operacao.sql, 0003_mova_homologacao_privada.sql, 0004_mova_controle_orcamento.sql, 0005_mova_grupos_reais.sql, 0006_mova_politica_resposta.sql, 0007_mova_autonomia_operacoes.sql, 0008_mova_entregadores_automacoes.sql, 0009_mova_baixa_documental.sql, 0010_mova_despesa_documental.sql, 0011_mova_entregadores_rotina.sql, 0012_mova_juros_documental.sql, 0013_mova_entregadores_cadastro.sql, 0014_mova_unidade_sem_grupo.sql, 0015_mova_pagadores_multiunidade.sql, 0016_mova_avisos_entregadores.sql, 0017_mova_conversa_contexto.sql, 0018_mova_orcamento_renovavel.sql, 0019_mova_core_identidade_memoria.sql, 0020_mova_core_propostas.sql, 0021_mova_core_conhecimento.sql, 0022_mova_orcamento_uso.sql, 0023_mova_politica_sangria.sql, 0024_mova_grupo_multiempresa.sql, 0025_mova_contas_relatadas_intercompany_avisos.sql, 0026_mova_entregador_notificacoes_pagamento.sql, 0027_mova_correcao_de_conta.sql, 0028_mova_fila_prioridade_limites.sql, 0029_mova_identidade_fiscal.sql
+-- Migrações: 0001_mova_fundacao.sql, 0002_mova_operacao.sql, 0003_mova_homologacao_privada.sql, 0004_mova_controle_orcamento.sql, 0005_mova_grupos_reais.sql, 0006_mova_politica_resposta.sql, 0007_mova_autonomia_operacoes.sql, 0008_mova_entregadores_automacoes.sql, 0009_mova_baixa_documental.sql, 0010_mova_despesa_documental.sql, 0011_mova_entregadores_rotina.sql, 0012_mova_juros_documental.sql, 0013_mova_entregadores_cadastro.sql, 0014_mova_unidade_sem_grupo.sql, 0015_mova_pagadores_multiunidade.sql, 0016_mova_avisos_entregadores.sql, 0017_mova_conversa_contexto.sql, 0018_mova_orcamento_renovavel.sql, 0019_mova_core_identidade_memoria.sql, 0020_mova_core_propostas.sql, 0021_mova_core_conhecimento.sql, 0022_mova_orcamento_uso.sql, 0023_mova_politica_sangria.sql, 0024_mova_grupo_multiempresa.sql, 0025_mova_contas_relatadas_intercompany_avisos.sql, 0026_mova_entregador_notificacoes_pagamento.sql, 0027_mova_correcao_de_conta.sql, 0028_mova_fila_prioridade_limites.sql, 0029_mova_identidade_fiscal.sql, 0030_mova_autorizacao_liberacao_entregador.sql
 
 -- ===================================================================================== pré-condições (abortam)
 do $$ begin
@@ -1341,6 +1341,40 @@ grant update (razao_social, nome_fantasia, municipio, atualizada_em) on mova.ide
 grant update (identidade_id, situacao, motivo, origem, candidatos, atualizada_em) on mova.identidade_fiscal_vinculo to mova_app;
 grant update (documento, situacao, notas, entregadores, atualizada_em) on mova.identidade_fiscal_tomador to mova_app;
 
+-- ------------------------------------------------------------------------- 0030_mova_autorizacao_liberacao_entregador.sql (arquivo 7bc39aa48e71ecd9e99b581996f5a81a7150cba1a597b8578d9c92a69fb61daa)
+-- MOVA (30/11/2026): AUTORIZAÇÃO INDIVIDUAL do gestor para a conferência documental + liberação de pagamento de UMA obrigação de entregador.
+--
+-- A funcionalidade nasce DESLIGADA (flag no código) e sem nenhuma linha aqui. Cada linha autoriza UMA obrigação (organização + unidade +
+-- entregador + semana), por UMA vez, com teto de valor, validade e as notas (hash) autorizadas. Não há autonomia geral: sem linha vigente
+-- nada acontece. Revogável a qualquer momento (revogada_em). Nunca apaga (o app não tem DELETE). Aditiva e reversível
+-- (recuperacao/reverter-0030.sql). Não paga, não baixa, não gera Pix.
+
+create table mova.autorizacao_liberacao (
+  id                    uuid primary key default gen_random_uuid(),
+  organizacao_id        uuid not null,
+  unidade_id            uuid not null,
+  entregador            text not null check (length(entregador) between 1 and 120),
+  semana_inicio         date not null,
+  notas_sha256          text[] not null check (cardinality(notas_sha256) between 1 and 5),
+  valor_maximo_centavos bigint not null check (valor_maximo_centavos > 0),
+  autorizada_por        text not null check (length(autorizada_por) between 1 and 120),   -- o gestor que autorizou (quem, não "o sistema")
+  justificativa         text not null check (length(justificativa) between 10 and 500),
+  valida_ate            timestamptz not null,
+  criada_em             timestamptz not null default now(),
+  revogada_em           timestamptz,
+  revogada_por          text,
+  estado                text not null default 'VIGENTE' check (estado in ('VIGENTE', 'EXECUTANDO', 'CONSUMIDA')),
+  resultado             jsonb,
+  consumida_em          timestamptz,
+  check (revogada_em is null or revogada_por is not null)
+);
+-- uma única autorização vigente (não revogada, não consumida) por obrigação
+create unique index autorizacao_liberacao_vigente on mova.autorizacao_liberacao (unidade_id, entregador, semana_inicio)
+  where revogada_em is null and estado <> 'CONSUMIDA';
+
+grant select, insert on mova.autorizacao_liberacao to mova_app;
+grant update (revogada_em, revogada_por, estado, resultado, consumida_em) on mova.autorizacao_liberacao to mova_app;
+
 -- ================================================================================ registro, isolamento e conferência
 create table mova.mova_migracao (nome text primary key, sha256 text not null check (sha256 ~ '^[0-9a-f]{64}$'), aplicada_em timestamptz not null default now());
 insert into mova.mova_migracao (nome, sha256) values
@@ -1372,7 +1406,8 @@ insert into mova.mova_migracao (nome, sha256) values
   ('0026_mova_entregador_notificacoes_pagamento.sql', '287bd901d7f3fc90c826a9d1832b7091cd2d6ca22845b90184cda4802cac3fee'),
   ('0027_mova_correcao_de_conta.sql', '8ddbc8f660fc14f7753b1eb1bf45f4675e8cc35d1161109a5ffe109a074e7f35'),
   ('0028_mova_fila_prioridade_limites.sql', 'c397d9bae61f1c66eb69220371d349754f3e61bd6fef5688746064af7cf39eae'),
-  ('0029_mova_identidade_fiscal.sql', '0332e3af98d7c7cd48ae96936383fc1b31c67c728ab08caa3419386cb05323d5');
+  ('0029_mova_identidade_fiscal.sql', '0332e3af98d7c7cd48ae96936383fc1b31c67c728ab08caa3419386cb05323d5'),
+  ('0030_mova_autorizacao_liberacao_entregador.sql', '7bc39aa48e71ecd9e99b581996f5a81a7150cba1a597b8578d9c92a69fb61daa');
 grant select on mova.mova_migracao to mova_app;
 revoke all on schema mova from public;
 do $$ begin
