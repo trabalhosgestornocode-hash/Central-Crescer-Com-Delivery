@@ -28,7 +28,7 @@ function alertasSwf(d, ctx) {
   if (pend.length) lista.push({ nivel: "alerta", texto: `${pend.length} conferência(s) entre relatórios com diferença pendente de investigação. A causa não é presumida.`, aba: "conferencia", rotuloAcao: "Ver conferências" });
   const faltam45 = d.periodos.filter((p) => p.diasDo45 < p.diasNoPeriodo);
   for (const p of faltam45) lista.push({ nivel: "info", texto: `Relatório 45 cobre ${p.diasDo45} de ${p.diasNoPeriodo} dia(s) de ${periodo(p)}: o controle diário está incompleto.`, relatorio: REL[45], aba: "importacoes", rotuloAcao: "Ver cobertura" });
-  for (const p of d.periodos.filter((x) => !x.formas)) lista.push({ nivel: "info", texto: `Sem o ${REL[3]} de ${periodo(p)}: não há formas de pagamento para conferir o Balcão.`, relatorio: REL[3], aba: "importacoes", rotuloAcao: "Ver cobertura" });
+  for (const p of d.periodos.filter((x) => !x.formas && !x.formasEmPeriodoMaior)) lista.push({ nivel: "info", texto: `Sem o ${REL[3]} de ${periodo(p)}: não há formas de pagamento para conferir o Balcão.`, relatorio: REL[3], aba: "importacoes", rotuloAcao: "Ver cobertura" });
   const dias = (d.dias ?? []).filter((x) => !x.fecha);
   if (dias.length) lista.push({ nivel: "alerta", texto: `${dias.length} dia(s) do relatório 45 em que a composição não fecha com o faturamento (${faixas(dias.map((x) => x.data)).slice(0, 3).join(", ")}).`, aba: "caixa", rotuloAcao: "Ver dias" });
   return lista;
@@ -117,7 +117,12 @@ function caixa(d) {
 
 function conferencia(d) {
   if (!d.importado) return ausenciaDeCobertura("Nenhum relatório do SWF importado neste mês.", REL[76]);
-  return d.periodos.map((p) => `<section class="card"><h2>${esc(periodo(p))}</h2>${p.comparacoes.length ? tabela({
+  const agregados = (d.agregados ?? []).map((a) => `<section class="card"><h2>${esc(periodo(a))} · 03 contra as fatias do 76</h2><p class="nota">O 03 é total do período. Aqui ele é conferido contra a soma das fatias do 76 já aplicadas (${a.fatias.map((f) => esc(periodo(f))).join("; ")}), sem lacuna nem sobreposição.</p>${tabela({
+    legenda: `Conferência 76 × 03 de ${periodo(a)}`, linhas: a.comparacoes,
+    colunas: [{ t: "Conferência", f: (c) => esc(c.descricao) }, { t: "Valor A", num: true, f: (c) => valor(c.aCentavos) }, { t: "Valor B", num: true, f: (c) => valor(c.bCentavos) }, { t: "Diferença", num: true, f: (c) => valor(c.diferencaCentavos) },
+      { t: "Situação", f: (c) => { const [r, k] = COMPARACAO[c.situacao] ?? [c.situacao, "neutro"]; return selo(r, k); } }],
+  })}</section>`).join("");
+  return agregados + d.periodos.map((p) => `<section class="card"><h2>${esc(periodo(p))}</h2>${p.comparacoes.length ? tabela({
     legenda: `Conferência 76 × 03 × 45 de ${periodo(p)}`, linhas: p.comparacoes,
     colunas: [
       { t: "Conferência", f: (c) => `${esc(c.descricao)}${c.explicacao && c.situacao !== "CONFERE" ? `<br><span class="nota">${esc(c.explicacao)}</span>` : ""}` },

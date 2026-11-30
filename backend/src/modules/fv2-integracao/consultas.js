@@ -81,7 +81,7 @@ export const CONSULTAS = Object.freeze({
     const [ano, mes] = competencia(p).competencia.split("-").map(Number);
     const fimDoMes = `${ano}-${String(mes).padStart(2, "0")}-${String(new Date(Date.UTC(ano, mes, 0)).getUTCDate()).padStart(2, "0")}`;
     const sangriasPdv = typeof n.previaSangriasSwf === "function"
-      ? await n.previaSangriasSwf(c, { periodoInicio: `${ano}-${String(mes).padStart(2, "0")}-01`, periodoFim: fimDoMes }).then((r) => r.painelPdv ?? null).catch(() => null) : null;
+      ? await n.previaSangriasSwf(c, { periodoInicio: `${ano}-${String(mes).padStart(2, "0")}-01`, periodoFim: fimDoMes }).then((r) => (r.painelPdv?.registradasNoPdv?.quantidade ? r.painelPdv : null)).catch(() => null) : null;
     return { ...vg, financeiro: { ...(await n.consultarResumoFinanceiro(c, competencia(p))), sangriasPdv }, fechamento: { estado: situacao.estado, revisoes: situacao.revisoes } };
   },
   "/dre": async (n, c, p) => {

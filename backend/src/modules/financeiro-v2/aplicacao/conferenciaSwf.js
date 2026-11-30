@@ -80,7 +80,32 @@ export async function leituraDoSwf(tx, cx, { inicio, fim }) {
       formas, diasDo45: diasDoPeriodo.length, diasNoPeriodo: esperados, comparacoes,
     });
   }
-  return { importacoes: importacoes.map((i) => ({ id: i.id, tipoRelatorio: i.tipoRelatorio, periodoInicio: i.periodoInicio, periodoFim: i.periodoFim, estado: i.estado })), porDia, periodos };
+  // 03 de período MAIOR: um 03 que cobre o período do 76 (ex.: 03 de 01–29/11 e 76 em fatias 01–17, 18–23, 24–29) não deixa o 76 "sem 03".
+  // O 03 é total do período (sem valor por dia): a comparação é do 03 inteiro contra as fatias do 76 APLICADAS que o cobrem sem lacuna nem sobreposição.
+  const pagamentosImp = importacoes.filter((i) => i.tipoRelatorio === SWF_PAGAMENTOS);
+  for (const p of periodos.filter((x) => !x.formas)) {
+    const maior = pagamentosImp.find((i) => i.periodoInicio <= p.periodoInicio && i.periodoFim >= p.periodoFim);
+    if (maior) p.formasEmPeriodoMaior = { importacaoId: maior.id, periodoInicio: maior.periodoInicio, periodoFim: maior.periodoFim };
+  }
+  const proximoDia = (d) => new Date(Date.parse(`${d}T00:00:00Z`) + 86400000).toISOString().slice(0, 10);
+  const agregados = [];
+  for (const imp of pagamentosImp) {
+    const fatias = periodos.filter((p) => p.balcao.situacao === "APLICADO" && p.periodoInicio >= imp.periodoInicio && p.periodoFim <= imp.periodoFim).sort((a, b) => a.periodoInicio.localeCompare(b.periodoInicio));
+    let cursor = imp.periodoInicio; let fechaSemLacuna = fatias.length > 0;
+    for (const f of fatias) { if (f.periodoInicio !== cursor) { fechaSemLacuna = false; break; } cursor = proximoDia(f.periodoFim); }
+    if (!fechaSemLacuna || cursor !== proximoDia(imp.periodoFim)) continue;
+    const porCanal = Object.fromEntries(CANAIS.map((c) => [c, fatias.reduce((s, f) => somar(s, f.porCanal[c].valorCentavos), 0)]));
+    const total76 = fatias.reduce((s, f) => somar(s, f.totalCentavos), 0);
+    const porGrupo = {}; let totalFormas = 0;
+    for (const r of deImp(imp.id)) { porGrupo[r.dados.grupo] = somar(porGrupo[r.dados.grupo] ?? 0, r.valorCentavos); totalFormas = somar(totalFormas, r.valorCentavos); }
+    const comp = (codigo, descricao, a, b2) => ({ codigo, descricao, aCentavos: a, bCentavos: b2, diferencaCentavos: subtrair(a, b2), situacao: a === b2 ? "CONFERE" : "PENDENTE_DE_INVESTIGACAO" });
+    agregados.push({
+      importacaoId: imp.id, periodoInicio: imp.periodoInicio, periodoFim: imp.periodoFim, fatias: fatias.map((f) => ({ periodoInicio: f.periodoInicio, periodoFim: f.periodoFim, importacaoId: f.importacaoId })),
+      comparacoes: [comp("TOTAL_76_X_03", "Soma das fatias do 76 × total das formas de pagamento (03)", total76, totalFormas), comp("IFOOD_76_X_03", "iFood nas fatias do 76 × iFood pago no app (03)", porCanal.IFOOD, porGrupo.PLATAFORMA_IFOOD ?? 0),
+        comp("NOVENTA_E_NOVE_76_X_03", "99Food nas fatias do 76 × 99Food pago no app (03)", porCanal.NOVENTA_E_NOVE_FOOD, porGrupo.PLATAFORMA_99FOOD ?? 0), comp("RECEBIDO_PELA_LOJA_X_BALCAO", "Formas recebidas pela loja (03) × Balcão (soma das fatias do 76)", porGrupo.RECEBIDO_PELA_LOJA ?? 0, porCanal.BALCAO)],
+    });
+  }
+  return { importacoes: importacoes.map((i) => ({ id: i.id, tipoRelatorio: i.tipoRelatorio, periodoInicio: i.periodoInicio, periodoFim: i.periodoFim, estado: i.estado })), porDia, periodos, agregados };
 }
 
 /**
@@ -115,7 +140,7 @@ export function operacoesDaConferenciaSwf(b) {
         const leitura = fontes.sistemaDeLoja === "SWF" ? await leituraDoSwf(tx, cx, { inicio: primeiroDiaDe(mes), fim: ultimoDiaDe(mes) }) : null;
         return {
           mes, usaSwf: fontes.sistemaDeLoja === "SWF", fontes: fontes.fontes, importado: Boolean(leitura),
-          importacoes: leitura?.importacoes ?? [], periodos: (leitura?.periodos ?? []).map(enriquecerPeriodoSwf),
+          importacoes: leitura?.importacoes ?? [], periodos: (leitura?.periodos ?? []).map(enriquecerPeriodoSwf), agregados: leitura?.agregados ?? [],
           dias: leitura ? [...leitura.porDia.entries()].sort(([a], [c]) => a.localeCompare(c)).filter(([data]) => data.slice(0, 7) === mes).map(([data, d]) => ({ data, ...d })) : [],
           resumo: leitura ? resumirSwf(leitura.periodos, [...leitura.porDia.entries()].filter(([data]) => data.slice(0, 7) === mes).map(([, d]) => d)) : null,
           caixa: leitura ? await caixaDoSwf(tx, cx, { mes, config, periodos: leitura.periodos }) : null,
