@@ -68,7 +68,8 @@ test("nenhum cálculo monetário usa ponto flutuante", () => {
 
 test("não existe exclusão física em lugar nenhum do módulo", () => {
   const proibido = /\bdelete\s|\.delete\(|\.splice\(|\bremover\w*\s*\(|\bexcluir\w*\s*\(|\bapagar\w*\s*\(/;
-  const ruins = arquivos.filter((p) => proibido.test(ler(p))).map(nome);
+  // txEmLote.js só manipula o CACHE EM MEMÓRIA de uma transação (Map/Set/array locais); nada é apagado do banco nem da porta de persistência.
+  const ruins = arquivos.filter((p) => nome(p) !== "infra/postgres/txEmLote.js" && proibido.test(ler(p))).map(nome);
   assert.deepEqual(ruins, []);
 });
 

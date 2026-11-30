@@ -1,0 +1,77 @@
+// Aprovar e aplicar propostas EM LOTE (30/11/2026): mesmo resultado financeiro que o caminho individual, com falha isolada por proposta.
+// Dados 100% SINTÉTICOS; roda em memória e no PostgreSQL local (FV2_REPOSITORIO=postgres).
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { ACAO, CODIGO } from "../../src/modules/financeiro-v2/index.js";
+import { ORG_A, TODAS, UNI_A, ctx, montar, rejeita } from "./helpers/cenario.js";
+import { xlsx } from "./helpers/formatos.js";
+
+const c = ctx();
+const CAB = ["Pedido", "Código da loja", "Nome da loja", "Tipo do pedido", "Turno", "Canal de venda", "Id do pedido no parceiro", "Número do pedido no parceiro",
+  "Data da venda", "Consumidor", "Tem cupom", "Pagamento", "Está cancelado", "Motivo do cancelamento", "Itens", "Entrega", "Valor Entregador", "Entregador",
+  "Bairro", "CEP", "Acréscimo", "Motivo de acréscimo", "Desconto", "Motivo do desconto", "Total", "Total taxa de serviço"];
+const ficha = (quando, pagamento, itens) => ["Ficha", null, null, "F", "Dia", null, null, null, quando, "Consumidor não identificado", "N", pagamento, "N", null, itens, null, null, null, null, "", 0, "", 0, "", itens, 0];
+const FORMAS = ["Débito Master", "Dinheiro", "Crédito Visa", "Pix"];
+const LINHAS = Array.from({ length: 24 }, (_, i) => ficha(`0${1 + (i % 3)}/11/2026 12:${String(i).padStart(2, "0")}`, FORMAS[i % 4], 10 + (i % 7)));
+
+async function cenario() {
+  const m = montar({ relogio: () => new Date("2026-11-20T12:00:00Z") });
+  const caixa = await m.nucleo.configurarContaFinanceira(c, { tipo: "CAIXA_FISICO", nome: "Caixa" });
+  const r = await m.nucleo.receberArquivoParaImportacao(c, { fonte: "SAIPOS", tipoRelatorio: "SAIPOS_VENDAS", tipoMime: "application/octet-stream", conteudo: xlsx([{ nome: "Vendas por período", linhas: [CAB, ...LINHAS] }]), periodoInicio: "2026-11-01", periodoFim: "2026-11-03" });
+  const imp = (await m.nucleo.confirmarImportacao(c, { importacaoId: r.importacao.id, impressaoPrevia: r.importacao.impressaoPrevia, ...(r.previa.totalDivergencias ? { aceitarPendencias: true, justificativa: "Sintético." } : {}) })).importacao;
+  await m.nucleo.gerarPropostas(c, { importacaoId: imp.id, contaCaixaId: caixa.id });
+  const propostas = await m.nucleo.listarPropostas(c, { importacaoId: imp.id, estado: "PROPOSTA" });
+  return { ...m, imp, propostas };
+}
+
+/** Resumo financeiro normalizado (sem ids/instantes): serve para comparar caminhos diferentes. */
+async function resumo(m) {
+  const vendas = (await m.nucleo.consultarRegistros(c, { tipo: "VENDA" })).filter((v) => v.situacao === "ATIVA");
+  const props = await m.nucleo.listarPropostas(c, { importacaoId: m.imp.id });
+  const lancs = (await m.nucleo.consultarRegistros(c, { tipo: "LANCAMENTO" })).filter((l) => l.situacao === "ATIVO" || l.situacao === "ATIVA");
+  return {
+    vendas: vendas.map((v) => `${v.dataOperacao ?? v.data}|${v.brutoCentavos}`).sort(),
+    propostas: props.map((p) => p.estado).sort(),
+    lancamentos: lancs.map((l) => `${l.dataOperacao}|${l.valorCentavos}`).sort(),
+  };
+}
+
+test("o lote chega ao mesmo resultado financeiro que aplicar uma a uma", async () => {
+  const a = await cenario();
+  for (const p of a.propostas) await a.nucleo.aprovarEAplicarProposta(c, { propostaId: p.id, justificativa: "Individual." });
+  const b = await cenario();
+  const r = await b.nucleo.aprovarEAplicarPropostasEmLote(c, { propostaIds: b.propostas.map((p) => p.id), justificativa: "Lote." });
+  assert.equal(r.filter((x) => x.aplicada).length, b.propostas.length);
+  assert.deepEqual(await resumo(b), await resumo(a));
+});
+
+test("repetir o lote não duplica nada (idempotente) e o histórico de cada proposta tem aprovação e aplicação", async () => {
+  const m = await cenario();
+  const ids = m.propostas.map((p) => p.id);
+  await m.nucleo.aprovarEAplicarPropostasEmLote(c, { propostaIds: ids, justificativa: "Lote." });
+  const antes = await resumo(m);
+  const de_novo = await m.nucleo.aprovarEAplicarPropostasEmLote(c, { propostaIds: ids, justificativa: "Lote." });
+  assert.ok(de_novo.every((x) => x.repetido || x.aplicada === false || x.aplicada));
+  assert.deepEqual(await resumo(m), antes);
+  const hist = await m.nucleo.consultarHistorico(c, { registroTipo: "PROPOSTA", registroId: ids[0] });
+  assert.deepEqual(hist.filter((h) => h.evento === "MUDANCA_ESTADO").map((h) => h.depois.estado), ["APROVADA", "APLICADA"]);
+});
+
+test("uma proposta inexistente falha sozinha: as demais do lote são aplicadas", async () => {
+  const m = await cenario();
+  const ids = [m.propostas[0].id, "00000000-0000-4000-8000-00000000dead", ...m.propostas.slice(1).map((p) => p.id)];
+  const r = await m.nucleo.aprovarEAplicarPropostasEmLote(c, { propostaIds: ids, justificativa: "Lote." });
+  assert.equal(r.filter((x) => x.aplicada).length, m.propostas.length);
+  assert.equal(r.filter((x) => !x.aplicada).length, 1);
+  assert.equal((await m.nucleo.listarPropostas(c, { importacaoId: m.imp.id, estado: "PROPOSTA" })).length, 0);
+});
+
+test("exige APROVAR e APLICAR; limite de 500 propostas e lista vazia são recusados", async () => {
+  const m = await cenario();
+  const ids = [m.propostas[0].id];
+  for (const sem of [ACAO.APROVAR, ACAO.APLICAR]) {
+    await rejeita(m.nucleo.aprovarEAplicarPropostasEmLote(ctx(ORG_A, UNI_A, TODAS.filter((a) => a !== sem)), { propostaIds: ids }), CODIGO.PERMISSAO_INSUFICIENTE);
+  }
+  await rejeita(Promise.resolve().then(() => m.nucleo.aprovarEAplicarPropostasEmLote(c, { propostaIds: [] })), CODIGO.ENTRADA_INVALIDA);
+  assert.equal((await m.nucleo.listarPropostas(c, { importacaoId: m.imp.id, estado: "PROPOSTA" })).length, m.propostas.length);
+});

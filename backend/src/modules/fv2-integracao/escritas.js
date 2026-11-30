@@ -285,15 +285,34 @@ export const ESCRITAS = Object.freeze({
     let aplicadas = 0;
     let valorCentavos = 0;
     const falhas = [];
-    for (const p of prontas) {
+    const registrar = (p, e) => falhas.push({ propostaId: p.id, data: p.dataOperacao, mensagem: e?.message ?? "Falha ao aplicar." });
+    // Caminho individual (uma transação por proposta): usado como RESERVA quando o lote não pôde ser concluído.
+    const individual = async (p) => {
       try {
         // 17/11/2026: aprovar e aplicar numa só transação (mesmas regras; menos idas ao banco por proposta).
         if (p.estado === "PROPOSTA") await n.aprovarEAplicarProposta(c, { propostaId: p.id, justificativa: "Aprovada em lote (propostas prontas da importação)." });
         else await n.aplicarProposta(c, { propostaId: p.id });
         aplicadas += 1;
         valorCentavos += p.valorCentavos ?? 0;
-      } catch (e) {
-        falhas.push({ propostaId: p.id, data: p.dataOperacao, mensagem: e?.message ?? "Falha ao aplicar." });
+      } catch (e) { registrar(p, e); }
+    };
+    // 30/11/2026: lotes de até 200 propostas numa transação (leituras em cache, gravações agrupadas, falha isolada por proposta).
+    // Propostas já APROVADAS só precisam de aplicação: seguem pelo caminho individual (poucas, e sem a aprovação em lote).
+    const novas = prontas.filter((p) => p.estado === "PROPOSTA");
+    for (const p of prontas.filter((x) => x.estado !== "PROPOSTA")) await individual(p);
+    for (let i = 0; i < novas.length; i += 200) {
+      const parte = novas.slice(i, i + 200);
+      let resultados = null;
+      try {
+        resultados = await n.aprovarEAplicarPropostasEmLote(c, { propostaIds: parte.map((p) => p.id), justificativa: "Aprovada em lote (propostas prontas da importação)." });
+      } catch {
+        resultados = null; // nada foi gravado (a transação foi desfeita): refaz uma a uma, com o diagnóstico exato de cada falha
+      }
+      if (!resultados) { for (const p of parte) await individual(p); continue; }
+      const porId = new Map(parte.map((p) => [p.id, p]));
+      for (const r of resultados) {
+        const p = porId.get(r.propostaId);
+        if (r.aplicada) { aplicadas += 1; valorCentavos += p.valorCentavos ?? 0; } else registrar(p, r.erro);
       }
     }
     return { importacaoId, prontas: prontas.length, aplicadas, valorCentavos, falhas, restantes: todas.length - prontas.length };

@@ -55,6 +55,10 @@ function criarTx(estado, { somenteLeitura = false } = {}) {
       const r = tabela(tipo)[id];
       return r && mesmoEscopo(r, escopo) ? copia(r) : null;
     },
+    obterVarios(escopo, tipo, ids) {
+      return [...new Set(ids)].map((id) => this.obter(escopo, tipo, id)).filter(Boolean);
+    },
+    carregarPorChaves() {},
     listar(escopo, tipo, filtro) {
       const f = normalizarFiltro(filtro);
       return Object.values(tabela(tipo)).map((r, i) => [r, i]).filter(([r]) => mesmoEscopo(r, escopo) && atende(r, f)).map(([r, i]) => copiaOrdenada(r, i));
@@ -78,6 +82,10 @@ function criarTx(estado, { somenteLeitura = false } = {}) {
     anexarHistoricos(eventos) {
       for (const e of eventos) this.anexarHistorico(e);
     },
+    /** Marca de isolamento de falha (mesma porta da transação em lote do PostgreSQL): desfazer volta ao estado da marca. */
+    marca() { return { copia: structuredClone(estado) }; },
+    desfazerAte(marca) { estado.registros = structuredClone(marca.copia.registros); estado.historico = structuredClone(marca.copia.historico); },
+    liberarMarca() {},
     travar() {
       // Transações em memória já são serializadas: a trava é sempre concedida.
     },
