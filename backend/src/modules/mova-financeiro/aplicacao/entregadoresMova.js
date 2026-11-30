@@ -11,7 +11,7 @@
 //     Cada envio tem chave única (nunca repete); automação ausente ou pausada não envia nada. A saída passa pelo enviador de
 //     sempre (mova.controle, marco de envio, destinos permitidos).
 import { reais, dataBr } from "./respostas.js";
-import { relatorioSemanalNoGrupo, avisoDeDemonstrativo, avisoDeLiberacao, avisoDeNotaNoGrupo, mensagemNotaConferida, conferirNotaDoEntregador, escolherSemanaDaNota, perguntaDePeriodoDaNota, interpretarEscolhaDePeriodo, repeticaoDaPerguntaDePeriodo, EXTENSAO_DA_NOTA, MIMES_DA_NOTA, mensagemCobrancaNota, mensagemSemanal, pendenciaDeNota, perguntaDeEmpresaDaNota, precisaCobrarNota, relatorioDeQuarta, respostaDaConferencia } from "../dominio/entregadores.js";
+import { relatorioSemanalNoGrupo, avisoDeDemonstrativo, avisoDeLiberacao, avisoDeNotaNoGrupo, mensagemNotaConferida, mensagemCompetenciaDivergente, notaRecusadaPorCompetencia, conferirNotaDoEntregador, escolherSemanaDaNota, perguntaDePeriodoDaNota, interpretarEscolhaDePeriodo, repeticaoDaPerguntaDePeriodo, EXTENSAO_DA_NOTA, MIMES_DA_NOTA, mensagemCobrancaNota, mensagemSemanal, pendenciaDeNota, perguntaDeEmpresaDaNota, precisaCobrarNota, relatorioDeQuarta, respostaDaConferencia } from "../dominio/entregadores.js";
 import { ErroTransitorio } from "../gateway/fila.js";
 import { referenciaDoConteudo } from "../gateway/evidencias.js";
 import { criarAuxiliaresDeUnidade } from "./unidadesDoMova.js";
@@ -144,6 +144,13 @@ export function criarEntregadoresMova({ cfg, porta, armazenamento: a, operaciona
       for (const { ent: v, fechamentos } of porVinculo) {
         const ja = notasDe.get(v.unidadeId).find((n) => n.sha256 === evento.midia.sha256);
         if (!ja) continue;
+        // 30/11: o MESMO arquivo já recusado por competência: repete a orientação (texto puro), sem nova auditoria nem novo aviso ao grupo
+        if (notaRecusadaPorCompetencia(ja)) {
+          const [, lida, esperada] = String(ja.motivo).match(/^COMPETENCIA_DIVERGENTE:(\S+)!=(\S+)$/) ?? [];
+          const fr = fechamentos.find((x) => x.semanaInicio === ja.semanaInicio);
+          return { decisao: "DUPLICADO", motivo: "COMPETENCIA_DIVERGENTE_JA_AVISADA", escopo: escopoDe(v.unidadeId),
+            resposta: fr ? mensagemCompetenciaDivergente(fr, { lida, esperada: esperada?.split(","), empresa: rotuloDe(v.unidadeId).empresa ?? rotuloDe(v.unidadeId).unidade }) : RESPOSTA_ENTREGADOR.notaJaRecebida() };
+        }
         if (ja.estado !== "PENDENTE_ANEXO") return { decisao: "DUPLICADO", motivo: "NOTA_JA_RECEBIDA", resposta: RESPOSTA_ENTREGADOR.notaJaRecebida(), escopo: escopoDe(v.unidadeId) };
         const f = fechamentos.find((x) => x.semanaInicio === ja.semanaInicio);
         if (f) { retomada = { ent: v, fechamento: f }; break; }
@@ -209,6 +216,19 @@ export function criarEntregadoresMova({ cfg, porta, armazenamento: a, operaciona
     const conferencia = nota.conferencia ? { resultado: nota.conferencia, motivos: [] } : await lerEConferir(nota, alvo, evento, leituraPronta);
     // 29/11: UM aviso ao grupo por desfecho real da nota (sha + situação), depois que o desfecho existe: nunca "anexada" antes do anexo
     const noGrupo = (situacao) => avisarNoGrupo({ unidadeId: ent.unidadeId, tipo: "AVISO_NOTA_RECEBIDA", semanaInicio: alvo.semanaInicio, entregador: ent.chave, chave: `AVISO_NOTA|${ent.unidadeId}|${ent.chave}|${alvo.semanaInicio}|${evento.midia.sha256}|${situacao}`, texto: avisoDeNotaNoGrupo(alvo, situacao, rotuloDe(ent.unidadeId)) });
+    // 30/11: competência de outro mês ⇒ a nota NÃO é anexada (não conta como recebida, nada é aprovado/liberado no Financeiro) e fica
+    // RECUSADA com o motivo e a competência lida × esperada; a semana continua aguardando a nota correta (cobrança segue).
+    const motivosLidos = conferencia?.motivos?.length ? conferencia.motivos : (nota.leitura?.motivos ?? []);
+    if (motivosLidos.includes("COMPETENCIA_DIVERGENTE")) {
+      const lida = conferencia?.competencia?.lida ?? nota.leitura?.competencia ?? "-";
+      const esperada = conferencia?.competencia?.esperada ?? [...new Set([String(alvo.semanaInicio).slice(0, 7), String(alvo.semanaFim ?? alvo.semanaInicio).slice(0, 7)])];
+      await a.notasEntregador.concluir(nota.id, { estado: "RECUSADA", motivo: `COMPETENCIA_DIVERGENTE:${lida}!=${esperada.join(",")}`.slice(0, 120) });
+      await a.auditoria.registrar({ acao: "NOTA_ENTREGADOR_COMPETENCIA_DIVERGENTE", atorTipo: "SISTEMA", alvo: nota.id, dados: { semana: alvo.semanaInicio, competenciaLida: lida, competenciaEsperada: esperada, pagamentoLiberado: false } });
+      await noGrupo("COMPETENCIA_DIVERGENTE");
+      registrar({ tipo: "MOVA_NOTA_COMPETENCIA_DIVERGENTE" });
+      return { decisao: "BLOQUEADO", motivo: "COMPETENCIA_DIVERGENTE", escopo,
+        resposta: mensagemCompetenciaDivergente(alvo, { lida, esperada, empresa: rotuloDe(ent.unidadeId).empresa ?? rotuloDe(ent.unidadeId).unidade }) };
+    }
     const resultado = conferencia?.resultado ?? null;
     const respostaLida = conferencia ? respostaDaConferencia(alvo, conferencia) : null;
     if (!operacional || !(await operacional.pode("anexarDocumentoDoEntregador", esc))) {
@@ -457,7 +477,7 @@ export function criarEntregadoresMova({ cfg, porta, armazenamento: a, operaciona
     }
     return true;
   }
-  const notasDaUnidade = async (escopo) => new Map((await a.notasEntregador.listar(escopo)).map((n) => [`${n.entregador}|${n.semanaInicio}`, n]));
+  const notasDaUnidade = async (escopo) => new Map((await a.notasEntregador.listar(escopo)).filter((n) => !notaRecusadaPorCompetencia(n)).map((n) => [`${n.entregador}|${n.semanaInicio}`, n]));
   const fechamentosDaUnidade = async (unidadeId) => (await porta.ler("consultarEntregadoresProprios", escopoDe(unidadeId), {})).fechamentos ?? [];
 
   const ativa = (auto, hora) => auto && auto.ativa && !auto.pausadaEm && hora >= auto.horario;
