@@ -6,7 +6,7 @@ import { calendarioCanal } from "./telasCalendarioCanais.js";
 import { importacoesDoCanal } from "./telasImportacoesCanais.js";
 import { diasSemInformacao, faixas } from "./telasFontePlataforma.js";
 import {
-  abasFonte, alertas, ausenciaDeCobertura, cabecalhoFonte, composicao, faixaKpis, filtroDePeriodo, gaveta, graficoEvolucao, kpi, pc, selo, semDados, tabela, valor,
+  abasFonte, alertas, ausenciaDeCobertura, cabecalhoFonte, comparacaoFonte, composicao, faixaKpis, filtroDePeriodo, gaveta, graficoEvolucao, kpi, pc, selo, semDados, tabela, valor,
 } from "./telasFontes.js";
 
 export const ABAS_SAIPOS_NOVAS = Object.freeze([["visao", "Visão Geral"], ["diario", "Faturamento Diário"], ["canais", "Canais de Venda"], ["formas", "Formas de Pagamento"], ["operadoras", "Operadoras e Adquirentes"], ["sangrias", "Sangrias e Reforços"], ["conciliacao", "Conciliação"], ["importacoes", "Importações e Cobertura"], ["fechamento", "Fechamento manual"]]);
@@ -47,7 +47,7 @@ function visao(d, f, ctx) {
   if (!dias) return `${alertas(alertasSaipos(d, f, ctx, t))}${ausenciaDeCobertura("Nenhuma venda da SAIPOS no período. Sem relatório importado não há faturamento — ausência de dados não é zero confirmado.", RELATORIO)}`;
   const grafico = graficoEvolucao({ titulo: "Faturamento por dia", descricao: "Presencial + Anota Aí. Toque numa coluna para detalhar o dia.", serie: serie.map((x) => ({ data: x.data, valor: x.totalCentavos })), competencia: ctx.competencia, classe: "saipos", rotuloValor: "Bruto" });
   const comp = composicao({ titulo: "Faturamento por canal", base: t?.brutoCentavos, partes: CANAIS.map(([k, r], i) => ({ rotulo: r, centavos: c[k]?.brutoCentavos ?? null, centesimos: d.resumo?.canais?.[k]?.participacaoCentesimos, classe: i })), nota: "Percentuais sobre o faturamento SAIPOS do período." });
-  return `${alertas(alertasSaipos(d, f, ctx, t))}${kpis}<div class="grade-2">${grafico}${comp}</div>`;
+  return `${alertas(alertasSaipos(d, f, ctx, t))}${kpis}<div class="grade-2">${grafico}${comp}</div>${comparacaoFonte({ dados: ctx.comparacao, erro: ctx.comparacaoErro })}`;
 }
 
 function diario(d, f, ctx) {

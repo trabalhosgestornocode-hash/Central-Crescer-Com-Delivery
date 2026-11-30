@@ -59,6 +59,7 @@ const consultor = criarConsultor();
 const consultorPainel = criarConsultor();
 const consultorCalendario = criarConsultor();
 const consultorImportacoes = criarConsultor();
+const consultorComparacao = criarConsultor();
 // 23/11: Entregadores Próprios → Informações dos entregadores. UM consultor POR consulta: o consultor descarta a anterior
 // quando outra começa, e as duas são feitas ao mesmo tempo (contatos do MOVA + entregadores oficiais).
 const consultorCadastro = criarConsultor();
@@ -82,6 +83,8 @@ const estado = {
   calCanal: null, calDia: null,
   // Fase 11: importações do canal da tela (formatos, histórico, demonstrativos) — só quando a aba Importações está aberta.
   impCanal: null,
+  // 30/11: comparação da fonte (período anterior, mês anterior, ano anterior) — calculada no servidor, só na Visão Geral.
+  compFonte: null,
 };
 function filtrosIniciais() {
   return { saipos: { aba: "visao" }, swf: { aba: "visao" }, ifood: { aba: "resumo" }, "noventa-e-nove-food": { aba: "resumo" }, "contas-a-pagar": {}, "contas-a-receber": {}, "caixa-e-bancos": {}, "fluxo-de-caixa": { preset: "competencia", granularidade: "SEMANA" }, "vendas-e-recebimentos": { aba: "vendas" }, conferencias: { secao: "resumo" }, configuracoes: { secao: "unidade" }, documentos: {}, "entregadores-proprios": { aba: "resumo" } };
@@ -183,10 +186,10 @@ function aplicarFontes(fontes) {
 /** Sessão vencida: some tudo que era financeiro (dados, unidade, painel, cache) e a tela passa a dizer só o que fazer. */
 function sessaoExpirada(r) {
   numeroDoCarregamento += 1;
-  for (const c of [consultor, consultorPainel, consultorCalendario, consultorImportacoes, consultorAdiantado, consultorFontes]) c.cancelar();
+  for (const c of [consultor, consultorPainel, consultorCalendario, consultorImportacoes, consultorComparacao, consultorAdiantado, consultorFontes]) c.cancelar();
   invalidarCache();
   definirFontesDaUnidade(null);
-  Object.assign(estado, { unidades: [], unidade: null, fontesDaUnidade: null, calendario: null, calCanal: null, calDia: null, impCanal: null, pessoas: null, configuracoes: null, pessoasDemo: [], csrf: null, diaSelecionado: null, dataBase: null });
+  Object.assign(estado, { unidades: [], unidade: null, fontesDaUnidade: null, calendario: null, calCanal: null, calDia: null, impCanal: null, compFonte: null, pessoas: null, configuracoes: null, pessoasDemo: [], csrf: null, diaSelecionado: null, dataBase: null });
   recarregarAoFechar = false; revisarAoCarregar = null;
   fecharPainel(false);
   const alvo = $("#painel .painel-conteudo");
@@ -211,6 +214,15 @@ function consultaDoCalendario() {
   const canal = estado.rota === "saipos" ? (estado.filtros.saipos?.aba === "importacoes" ? "BALCAO" : null) : estado.rota === "swf" && ["presencial", "importacoes"].includes(estado.filtros.swf?.aba) ? "BALCAO" : estado.rota === "ifood" && estado.filtros.ifood?.aba === "importacoes" ? "IFOOD" : estado.rota === "noventa-e-nove-food" && estado.filtros["noventa-e-nove-food"]?.aba === "importacoes" ? "NOVENTA_E_NOVE_FOOD" : null;
   return canal ? `/api/fv2/calendario-faturamento?${qs({ competencia: undefined, canal, mes: estado.competencia })}` : null;
 }
+/** 30/11 — comparação com outros períodos: só na Visão Geral de uma fonte; o servidor calcula (dias pareados) e a tela só mostra. */
+function consultaDaComparacao() {
+  const fonte = { saipos: "SAIPOS", swf: "SWF", ifood: "IFOOD", "noventa-e-nove-food": "NOVENTA_E_NOVE_FOOD" }[estado.rota];
+  const f = estado.filtros[estado.rota] ?? {};
+  if (!fonte || (f.aba ?? "visao") !== "visao") return null;
+  const dentro = (x) => (typeof x === "string" && x.slice(0, 7) === estado.competencia ? x : undefined);
+  const inicio = dentro(f.inicio) ?? inicioDoMes(estado.competencia), fim = dentro(f.fim) ?? fimDoMes(estado.competencia);
+  return `/api/fv2/comparacao-fonte?${qs({ competencia: undefined, fonte, periodoInicio: inicio, periodoFim: fim })}`;
+}
 /** 23/11 — Informações dos entregadores: só com a aba aberta. Mesma fonte de contatos do MOVA (duas leituras). */
 function consultasDoCadastro() {
   if (estado.rota !== "entregadores-proprios" || estado.filtros["entregadores-proprios"]?.aba !== "informacoes") return null;
@@ -222,11 +234,13 @@ function consultaDasImportacoes() {
     "noventa-e-nove-food": estado.filtros["noventa-e-nove-food"]?.aba === "importacoes" ? "NOVENTA_E_NOVE_FOOD" : null }[estado.rota] ?? null;
   return canal ? `/api/fv2/importacoes-canal?${qs({ competencia: undefined, canal })}` : null;
 }
+const contextoDaComparacao = () => ({ comparacao: estado.compFonte?.dados ?? null, comparacaoErro: estado.compFonte?.erro ?? null });
 const contextoDasImportacoes = () => ({ importacoes: estado.impCanal?.dados ?? null, importacoesErro: estado.impCanal?.erro ?? null });
 /** Contexto do calendário que as telas de canal recebem (só dados do servidor e o dia escolhido). */
 const contextoDoCalendario = () => ({
   calendario: estado.calCanal?.dados ?? null, calendarioErro: estado.calCanal?.erro ?? null,
   calDia: estado.calDia && estado.calDia.startsWith(estado.competencia) ? estado.calDia : null,
+  ...contextoDaComparacao(),
 });
 
 /** Contexto da casca de uma central de fonte (cabeçalho, abas e filtro): só estado da tela, nenhuma consulta. */
@@ -386,6 +400,8 @@ async function carregar() {
   if (estado.rota === "mova") { await abrirMova(meuCarregamento, conteudo); return; }
   const urlDoCalendario = consultaDoCalendario();
   const doCalendario = urlDoCalendario ? consultorCalendario.consultar(urlDoCalendario, cabecalhos()) : null;
+  const urlDaComparacao = consultaDaComparacao();
+  const daComparacao = urlDaComparacao ? consultorComparacao.consultar(urlDaComparacao, cabecalhos()) : null;
   const urlDasImportacoes = consultaDasImportacoes();
   const dasImportacoes = urlDasImportacoes ? consultorImportacoes.consultar(urlDasImportacoes, cabecalhos()) : null;
   const urlsDoCadastro = consultasDoCadastro();
@@ -408,7 +424,8 @@ async function carregar() {
     await modulosDaTela.catch(() => {}); // a casca precisa do módulo das telas (pode ainda estar chegando)
     if (can?.ehFonteDeFaturamento(estado.rota) && erroIsolavel(r)) {
       // Falha isolada: cabeçalho, filtros e abas continuam; o que as outras consultas trouxeram é preservado; só esta aba mostra o erro.
-      estado.calCanal = null; estado.impCanal = null;
+      estado.calCanal = null; estado.impCanal = null; estado.compFonte = null;
+      if (daComparacao) { const rp = await daComparacao; if (rp === null) return; estado.compFonte = rp.ok ? { dados: rp.dados } : { erro: rp.mensagem || "Não foi possível calcular a comparação com outros períodos." }; }
       if (dasImportacoes) { const ri = await dasImportacoes; if (ri === null) return; estado.impCanal = ri.ok ? { dados: ri.dados } : { erro: ri.mensagem || "Não foi possível carregar as importações deste canal." }; }
       if (doCalendario) { const rc = await doCalendario; if (rc === null) return; estado.calCanal = rc.ok ? { dados: rc.dados } : { erro: rc.mensagem || "Não foi possível carregar o calendário deste canal." }; }
       if (meuCarregamento !== numeroDoCarregamento) return;
@@ -420,7 +437,9 @@ async function carregar() {
   }
   estado.calCanal = null;
   estado.impCanal = null;
+  estado.compFonte = null;
   estado.cadEnt = null;
+  if (daComparacao) { const rp = await daComparacao; if (rp === null) return; estado.compFonte = rp.ok ? { dados: rp.dados } : { erro: rp.mensagem || "Não foi possível calcular a comparação com outros períodos." }; }
   if (doCadastro) {
     const [rc, ro, rn] = await doCadastro;
     if (rc === null || ro === null || rn === null) return;

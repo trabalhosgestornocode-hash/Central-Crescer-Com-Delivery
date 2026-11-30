@@ -1115,3 +1115,11 @@ html[data-modo="plataforma"] .faixa-demo { display: none; }
 .estado--vazio h3, .estado--cobertura h3 { margin: 0 0 4px; font-size: var(--t-medio); } .estado--vazio p, .estado--cobertura p { margin: 0; font-size: var(--t-base); color: var(--suave); }
 .estado--cobertura { border-style: dashed; }
 .gaveta-ficha { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px var(--e4); margin-top: var(--e3); } .gaveta-ficha dt { color: var(--suave); } .gaveta-ficha dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+
+/* 30/11 — comparação entre períodos (cartão da Visão Geral das fontes): 3 colunas na tela larga, 1 no celular */
+.card--comparacao h2 { margin-bottom: var(--e2, 8px); }
+.grade-comparacao { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--e4, 16px); align-items: start; margin-top: var(--e3, 12px); }
+.comp-periodo h3 { font-size: 0.95rem; margin: 0 0 4px; }
+.comp-periodo .tabela-rolavel { margin-top: 6px; }
+.comp-periodo--nao { padding: var(--e3, 12px); border: 1px dashed var(--borda, #d8dde3); border-radius: 8px; }
+@media (max-width: 1100px) { .grade-comparacao { grid-template-columns: minmax(0, 1fr); } }

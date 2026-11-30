@@ -6,7 +6,7 @@ import { calendarioCanal } from "./telasCalendarioCanais.js";
 import { importacoesDoCanal } from "./telasImportacoesCanais.js";
 import { faixas } from "./telasFontePlataforma.js";
 import {
-  abasFonte, alertas, ausenciaDeCobertura, cabecalhoFonte, composicao, faixaKpis, graficoEvolucao, kpi, pc, selo, tabela, valor,
+  abasFonte, alertas, ausenciaDeCobertura, cabecalhoFonte, comparacaoFonte, composicao, faixaKpis, graficoEvolucao, kpi, pc, selo, tabela, valor,
 } from "./telasFontes.js";
 
 export const ABAS_SWF = Object.freeze([["visao", "Visão Geral"], ["presencial", "Faturamento Presencial"], ["formas", "Formas de Pagamento"], ["sangrias", "Sangrias e Reforços"], ["caixa", "Controle de Caixa"], ["conferencia", "Conferência de Canais"], ["importacoes", "Importações e Cobertura"]]);
@@ -54,7 +54,7 @@ function visao(d, ctx) {
       { rotulo: "iFood no SWF (só conferência)", centavos: cc.IFOOD ?? null, centesimos: ct.IFOOD, classe: 1 }, { rotulo: "99Food no SWF (só conferência)", centavos: cc.NOVENTA_E_NOVE_FOOD ?? null, centesimos: ct.NOVENTA_E_NOVE_FOOD, classe: 3 }],
     nota: ap.length ? "Períodos aplicados." : "Nenhum período aplicado ainda: números do que foi importado.",
   });
-  return `${alertas(alertasSwf(d, ctx))}${kpis}<div class="grade-2">${grafico}${comp}</div>`;
+  return `${alertas(alertasSwf(d, ctx))}${kpis}<div class="grade-2">${grafico}${comp}</div>${comparacaoFonte({ dados: ctx.comparacao, erro: ctx.comparacaoErro })}`;
 }
 
 function presencial(d, ctx) {
