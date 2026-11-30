@@ -229,6 +229,14 @@ const contextoDoCalendario = () => ({
   calDia: estado.calDia && estado.calDia.startsWith(estado.competencia) ? estado.calDia : null,
 });
 
+/** Contexto da casca de uma central de fonte (cabeçalho, abas e filtro): só estado da tela, nenhuma consulta. */
+const ctxDaFonte = (comExtras = false) => {
+  const f = estado.filtros[estado.rota] ?? {};
+  return { aba: f.aba, periodo: { inicio: f.inicio, fim: f.fim }, competencia: estado.competencia, ...(comExtras ? { ...contextoDoCalendario(), ...contextoDasImportacoes() } : {}) };
+};
+/** Falha de uma consulta de fonte que NÃO é de sessão/permissão: fica contida na aba (a casca continua utilizável). */
+const erroIsolavel = (r) => r.status !== 401 && r.status !== 403 && !(MODO_PLATAFORMA && ["sem-sessao", "sem-contexto", "negado"].includes(estadoDoErro(r).tipo));
+
 /** Consulta de cada rota: caminho + parâmetros, montados SÓ a partir do estado da tela. */
 function consultaDaRota() {
   const f = estado.filtros[estado.rota] ?? {};
@@ -327,6 +335,8 @@ async function carregar() {
   conteudo.setAttribute("aria-busy", "true");
   fecharPainel(false);
   definirDados("carregando");
+  // Centrais de fonte: a casca (cabeçalho, abas, filtro) fica de pé enquanto a aba carrega; só o corpo mostra "carregando".
+  if (can?.ehFonteDeFaturamento(estado.rota) && estado.unidade && estado.fontesDaUnidade?.unidade === estado.unidade) conteudo.innerHTML = can.cascaCarregando(estado.rota, ctxDaFonte());
   // Etapa da entrada: sem unidade conhecida = identificando; unidade conhecida mas sem as fontes dela = configurando. Nada de menu antes disso.
   if (!estado.unidade) definirBoot(BOOT.IDENTIFICANDO);
   else if (estado.fontesDaUnidade?.unidade !== estado.unidade) definirBoot(BOOT.CONFIGURANDO);
@@ -392,6 +402,16 @@ async function carregar() {
   if (!r.ok) {
     if (ehSessaoExpirada(r)) { sessaoExpirada(r); return; }
     definirBoot(BOOT.PRONTO); definirDados("erro"); // a unidade e o menu estão certos; só esta consulta falhou
+    await modulosDaTela.catch(() => {}); // a casca precisa do módulo das telas (pode ainda estar chegando)
+    if (can?.ehFonteDeFaturamento(estado.rota) && erroIsolavel(r)) {
+      // Falha isolada: cabeçalho, filtros e abas continuam; o que as outras consultas trouxeram é preservado; só esta aba mostra o erro.
+      estado.calCanal = null; estado.impCanal = null;
+      if (dasImportacoes) { const ri = await dasImportacoes; if (ri === null) return; estado.impCanal = ri.ok ? { dados: ri.dados } : { erro: ri.mensagem || "Não foi possível carregar as importações deste canal." }; }
+      if (doCalendario) { const rc = await doCalendario; if (rc === null) return; estado.calCanal = rc.ok ? { dados: rc.dados } : { erro: rc.mensagem || "Não foi possível carregar o calendário deste canal." }; }
+      if (meuCarregamento !== numeroDoCarregamento) return;
+      conteudo.innerHTML = can.cascaDaFonte(estado.rota, ctxDaFonte(true), mensagemDeErro(r, { compacto: true }));
+      return;
+    }
     conteudo.innerHTML = mensagemDeErro(r);
     return;
   }
@@ -854,6 +874,8 @@ function aplicarFiltroLocal(form) {
 
 document.addEventListener("click", (e) => {
   // "Tentar novamente" (erro de LEITURA) e "Atualizar dados": relê só a tela atual, na mesma unidade, competência e filtros. Nunca reenvia gravação.
+  // Em central de fonte, "Tentar novamente" refaz só a consulta que falhou (erro nunca entra no cache: o que já carregou é reaproveitado).
+  if (e.target.closest("[data-tentar-novamente]") && !e.target.closest("#atualizar-dados") && can?.ehFonteDeFaturamento(estado.rota)) { carregar(); return; }
   if (e.target.closest("[data-tentar-novamente], #atualizar-dados")) { invalidarCache(); carregar(); return; }
   const alternar = e.target.closest("[data-alternar]");
   if (alternar) {
