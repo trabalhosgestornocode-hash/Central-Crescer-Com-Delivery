@@ -468,6 +468,7 @@ async function carregar() {
   definirDados("disponivel");
   definirBoot(BOOT.PRONTO);
   aplicarPesos(conteudo);
+  montarCentroDeImportacao();
   if (revisarAoCarregar && estado.rota === "conferencias") {
     // Ligação de outra tela (ex.: Caixa e Bancos → crédito não identificado): abre a pendência; se não existir, o painel diz.
     const chave = revisarAoCarregar;
@@ -688,6 +689,19 @@ function fecharPainel(restaurarFoco = true) {
  * Executa uma AÇÃO da demonstração (formulário `data-acao`): exige a caixa de confirmação, envia o token CSRF e mostra o
  * resultado real. Botão desabilitado durante o envio (sem confirmação duplicada por clique repetido).
  */
+/** 30/11 — Centro de Importação compartilhado (SAIPOS, SWF, iFood, 99Food): módulo baixado só quando a aba de importações está na tela. */
+async function montarCentroDeImportacao() {
+  const dados = estado.impCanal?.dados;
+  if (!dados || !conteudo.querySelector("[data-centro-importacao]")) return;
+  try {
+    const m = await import("./centroImportacao.js");
+    m.montarCentro(conteudo, {
+      dados, competencia: estado.competencia, unidade: () => estado.unidade, cabecalhos, csrf: () => estado.csrf, enviar, lerJson,
+      urlConsulta: (caminho, params = {}) => `${caminho}?${qs({ ...params })}`, arquivoEmBase64, ehSessaoExpirada, sessaoExpirada,
+      recarregar: () => { invalidarCache(); carregar(); }, armazenamento: window.sessionStorage,
+    });
+  } catch { const a = conteudo.querySelector("[data-centro-importacao] [data-resultado]"); if (a) a.textContent = "Não foi possível carregar o Centro de Importação agora. Confira a conexão e recarregue a tela; nada foi enviado."; }
+}
 /** 08D: arquivo → base64 (o servidor decodifica; o núcleo confere formato, tamanho e conteúdo). */
 const LIMITE_DE_EVIDENCIA = 10 * 1024 * 1024;
 async function arquivoEmBase64(arquivo) {
