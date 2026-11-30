@@ -250,3 +250,41 @@ test("plano SUBWAY traz as categorias de decisão do iFood; o plano da açaiteri
   const acai = MODELO_DE_PLANO.ACAITERIA.map((x) => x.codigo);
   assert.ok(!acai.includes("RESSARCIMENTOS") && !acai.includes("AJUSTES_DE_CANCELAMENTOS_E_ESTORNOS"));
 });
+
+test("promoção custeada pela INDÚSTRIA: compõe a cesta como a da rede/iFood (sem receita extra, sem pendência, sem entrega negativa); líquido fecha", async () => {
+  // Espelha os pedidos reais 6305 (cesta 35) e 2805 (entrega do iFood: o cliente paga a taxa de entrega e a indústria cobre 12).
+  const P4 = "a4a4a4a4-0000-4000-8000-000000000004";
+  const P5 = "a5a5a5a5-0000-4000-8000-000000000005";
+  const a = (desc, valor, extra = {}) => linha({ pedido: P4, tipo: extra.tipo ?? "Subsídio", desc, valor, cesta: 35, saldo: 29.57, ...extra });
+  const b = (desc, valor, extra = {}) => linha({ pedido: P5, tipo: extra.tipo ?? "Subsídio", desc, valor, cesta: 28, saldo: 22.26, ...extra });
+  const n = novo();
+  const { imp } = await importar(n, [
+    a("Entrada Financeira", 15.99, { tipo: "Entrada Financeira" }), a("Promoção custeada pelo iFood", 6.99), a("Promoção custeada pela loja", -8, { impacto: "NÃO" }), a("Promoção custeada pela Indústria", 12),
+    a("Taxa de serviço iFood cobrada do cliente", -0.99, { tipo: "Retenção" }), a("Comissão do iFood", -3.4, { tipo: "Cobrança" }), a("Taxa de transação", -1.02, { tipo: "Cobrança" }),
+    b("Entrada Financeira", 33.98, { tipo: "Entrada Financeira" }), b("Promoção custeada pela Indústria", 12), b("Taxa entrega iFood", -16.99, { tipo: "Retenção" }),
+    b("Taxa de serviço iFood cobrada do cliente", -0.99, { tipo: "Retenção" }), b("Comissão do iFood (entrega iFood)", -4.9, { tipo: "Cobrança" }), b("Taxa de transação", -0.84, { tipo: "Cobrança" }),
+  ]);
+  const p = await n.previaDaConciliacaoIfood(c, { importacaoId: imp.id });
+  assert.ok(!p.bloqueios.some((x) => x.codigo === "LINHA_NAO_FECHA"), "nenhuma entrega negativa");
+  assert.ok(!p.bloqueios.some((x) => x.codigo === "VALOR_A_CLASSIFICAR"), "a indústria não vira lançamento a classificar");
+  assert.deepEqual(p.pendenciasDeClassificacao, []);
+  assert.equal(p.valores.produtosCentavos, 6300);
+  assert.equal(p.valores.entregasCentavos, 699 + 0, "6305: 15,99−35+8+6,99+12−0,99 = 6,99; 2805: 33,98−28+12−17,98 = 0");
+  assert.equal(p.valores.promocoesIndustriaCentavos, 2400, "subsídio da indústria visível à parte, informativo");
+  assert.equal(p.valores.semClassificacaoCentavos, 0);
+  assert.equal(p.valores.liquidoCentavos, 2957 + 2226, "líquido = o que o iFood repassa (nada é somado duas vezes)");
+  assert.equal(p.valores.liquidoCentavos, p.valores.repassePrevistoCentavos);
+});
+
+test("registro já importado como NÃO_RECONHECIDO é relido pela regra atual (indústria) sem reimportar; reconhecidos não mudam", async () => {
+  const { consolidarConciliacaoIfood } = await import("../../src/modules/financeiro-v2/importacao/fontes/ifoodConciliacao.js");
+  const dados = (componente, descricaoOriginal, extra = {}) => ({ componente, descricaoOriginal, fatoGerador: "Venda", tipoLancamento: "Subsídio", competenciaInformada: NOV, pedido: "p-x", pedidoCurto: "1", dataPedido: "2026-11-03", cestaCentavos: 2800, baseCalculoCentavos: 0, impactaRepasse: true, idSaldo: "S", apuracaoInicio: "2026-11-01", apuracaoFim: "2026-11-07", repasseEsperado: "2026-12-02", estabelecimento: "L", ...extra });
+  const reg = (linhaN, d, valor) => ({ linha: linhaN, data: "2026-11-03", competencia: NOV, valorCentavos: valor, dados: d, original: { valor_transacao: "0" } });
+  const r = consolidarConciliacaoIfood([
+    reg(1, dados("ENTRADA", "Entrada Financeira"), 1599), reg(2, dados("NAO_RECONHECIDO", "Promoção custeada pela Indústria"), 1200), reg(3, dados("PROMOCAO_IFOOD", "Promoção custeada pelo iFood"), 699),
+  ], { conferirSaldos: false });
+  assert.ok(!r.divergencias.some((d) => d.codigo === "LINHA_NAO_FECHA" || d.codigo === "VALOR_A_CLASSIFICAR"), JSON.stringify(r.divergencias));
+  assert.equal(r.resumo.total.promocaoIndustriaCentavos, 1200);
+  assert.equal(r.resumo.total.entregaLojaCentavos, 698, "1599 − 2800 + 699 + 1200");
+  assert.equal(r.resumo.pendenciasDeClassificacao.length, 0);
+});
