@@ -129,14 +129,14 @@ export function resumirPlataforma(canal, serie, { inicio, fim, hoje }) {
     const custos = somaCompleta(totais.comissoesCentavos, totais.taxasCentavos, totais.entregaSobDemandaCentavos, totais.anunciosCentavos);
     return { ...base,
       derivados: { ticketCentavos: ticketMedio(bruto, totais.pedidos), deducoesCentavos: deducoes, custosPlataformaCentavos: custos },
-      razoes: { deducaoEfetivaCentesimos: razao(deducoes, bruto), custosPlataformaCentesimos: razao(custos, bruto), comissoesCentesimos: razao(totais.comissoesCentavos, bruto), taxasCentesimos: razao(totais.taxasCentavos, bruto), promocoesLojaCentesimos: razao(totais.promocoesLojaCentavos, bruto), entregaSobDemandaCentesimos: razao(totais.entregaSobDemandaCentavos, bruto), anunciosCentesimos: razao(totais.anunciosCentavos, bruto) } };
+      razoes: { deducaoEfetivaCentesimos: razao(deducoes, bruto), custosPlataformaCentesimos: razao(custos, bruto), comissoesCentesimos: razao(totais.comissoesCentavos, bruto), taxasCentesimos: razao(totais.taxasCentavos, bruto), promocoesLojaCentesimos: razao(totais.promocoesLojaCentavos, bruto), entregaSobDemandaCentesimos: razao(totais.entregaSobDemandaCentavos, bruto), anunciosCentesimos: razao(totais.anunciosCentavos, bruto), classificadosCentesimos: razao(totais.classificadosCentavos, bruto), liquidoCentesimos: razao(totais.liquidoCentavos, bruto) } };
   }
   const deducoes = somaCompleta(totais.taxasCentavos, totais.comissoesCentavos, totais.marketingCentavos);
   const custos = somaCompleta(totais.comissoesCentavos, totais.taxasCentavos);
   const absDif = aplic.every((x) => Number.isSafeInteger(x.diferencaRepasseCentavos)) ? somar(...aplic.map((x) => Math.abs(x.diferencaRepasseCentavos))) : null;
   return { ...base,
     derivados: { ticketCentavos: ticketMedio(bruto, totais.pedidos), deducoesCentavos: deducoes, custosPlataformaCentavos: custos, diferencaAbsolutaCentavos: absDif, diasComDiferenca: aplic.filter((x) => x.diferencaRepasseCentavos).length },
-    razoes: { deducaoEfetivaCentesimos: razao(deducoes, bruto), custosPlataformaCentesimos: razao(custos, bruto), comissoesCentesimos: razao(totais.comissoesCentavos, bruto), taxasCentesimos: razao(totais.taxasCentavos, bruto) } };
+    razoes: { deducaoEfetivaCentesimos: razao(deducoes, bruto), custosPlataformaCentesimos: razao(custos, bruto), comissoesCentesimos: razao(totais.comissoesCentavos, bruto), taxasCentesimos: razao(totais.taxasCentavos, bruto), marketingCentesimos: razao(totais.marketingCentavos, bruto), resultadoCentesimos: razao(totais.resultadoPreliminarCentavos, bruto) } };
 }
 
 /** Resumo do período da SAIPOS: série diária total (Presencial + Anota Aí) e participação dos canais. */
@@ -170,4 +170,33 @@ export function resumirSwf(periodos, dias) {
     controleDiarioCentavos: soma(dias, (x) => x.faturamentoTodosCanaisCentavos), diasComControle: dias.length,
     composicao: { baseAplicada: ap.length > 0, porCanalCentavos: porCanal, porCanalCentesimos: Object.fromEntries(Object.entries(porCanal).map(([k, v]) => [k, razao(v, totalBase)])) },
   };
+}
+
+/** Cada dia da plataforma com os percentuais que a tabela mostra (centésimos de ponto) já calculados: a tela só formata. */
+export function enriquecerDiaPlataforma(canal, x) {
+  const bruto = x.brutoCentavos;
+  const custos = canal === "IFOOD" ? somaCompleta(x.comissoesCentavos, x.taxasCentavos, x.entregaSobDemandaCentavos, x.anunciosCentavos) : somaCompleta(x.comissoesCentavos, x.taxasCentavos);
+  return { ...x, custosPlataformaCentesimos: razao(custos, bruto), promocoesLojaCentesimos: canal === "IFOOD" ? razao(x.promocoesLojaCentavos, bruto) : null };
+}
+
+/** Complementos do resumo da SAIPOS: pendências do período, ticket e participação de cada canal, e a série com total/ticket por dia. */
+export function complementarSaipos(resp) {
+  const c = resp.canais ?? {};
+  const canais = Object.keys(c);
+  const soma = (f) => somar(...canais.map((k) => f(c[k]) ?? 0));
+  const r = resp.resumo ?? {};
+  const bruto = r.totais?.brutoCentavos ?? null;
+  const resumo = { ...r,
+    totais: r.totais ? { ...r.totais, semPagamentoVendas: soma((x) => x.semPagamento?.vendas), semPagamentoValorCentavos: soma((x) => x.semPagamento?.valorCentavos), provisoriasVendas: soma((x) => x.provisorias?.vendas), provisoriasValorCentavos: soma((x) => x.provisorias?.valorCentavos) } : null,
+    canais: Object.fromEntries(canais.map((k) => [k, { ticketCentavos: ticketMedio(c[k].brutoCentavos, c[k].vendas), participacaoCentesimos: razao(c[k].brutoCentavos, bruto) }])) };
+  const serieDiaria = (resp.serieDiaria ?? []).map((x) => { const vendas = x.BALCAO.vendas + x.ANOTA_AI.vendas; const total = somar(x.BALCAO.brutoCentavos, x.ANOTA_AI.brutoCentavos); return { ...x, totalCentavos: total, descontosTotalCentavos: somar(x.BALCAO.descontosCentavos, x.ANOTA_AI.descontosCentavos), vendasTotal: vendas, ticketCentavos: ticketMedio(total, vendas) }; });
+  return { ...resp, resumo, serieDiaria };
+}
+
+/** Formas de pagamento da SAIPOS somadas entre os canais, com a participação de cada uma (centésimos de ponto). */
+export function resumirFormasSaipos(cards) {
+  const porModalidade = new Map();
+  for (const canal of Object.values(cards ?? {})) for (const m of canal?.modalidades ?? []) porModalidade.set(m.modalidade, somar(porModalidade.get(m.modalidade) ?? 0, m.brutoCentavos ?? 0));
+  const total = porModalidade.size ? somar(...porModalidade.values()) : null;
+  return { totalCentavos: total, porModalidade: [...porModalidade].map(([modalidade, brutoCentavos]) => ({ modalidade, brutoCentavos, centesimos: razao(brutoCentavos, total) })) };
 }

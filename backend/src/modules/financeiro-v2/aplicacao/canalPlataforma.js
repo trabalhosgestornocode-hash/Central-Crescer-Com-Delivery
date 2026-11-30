@@ -8,7 +8,7 @@
 import { CODIGO, falhar } from "../dominio/erros.js";
 import { SITUACAO_REGISTRO_FONTE, TIPO } from "../dominio/catalogos.js";
 import { exigirCompetencia, exigirData, primeiroDiaDe, ultimoDiaDe } from "../dominio/tempo.js";
-import { resumirPlataforma } from "./analiseFontes.js";
+import { enriquecerDiaPlataforma, resumirPlataforma } from "./analiseFontes.js";
 import { semCamposDesconhecidos } from "../dominio/validacao.js";
 import { leituraDaConciliacaoIfood } from "./conciliacaoIfood.js";
 import { leituraDoRelatorio99Food } from "./relatorio99Food.js";
@@ -140,7 +140,7 @@ export function operacoesDoCanalPlataforma(b) {
         };
       });
       // Resumo do período (somas, razões e cobertura) calculado AQUI: a tela só apresenta.
-      return base.then((resp) => ({ ...resp, periodo: resumirPlataforma(canal, resp.serieDiaria ?? [], { inicio, fim, hoje: b.hoje() }) }));
+      return base.then((resp) => ({ ...resp, serieDiaria: (resp.serieDiaria ?? []).map((x) => enriquecerDiaPlataforma(canal, x)), periodo: resumirPlataforma(canal, resp.serieDiaria ?? [], { inicio, fim, hoje: b.hoje() }) }));
     },
   };
 }
