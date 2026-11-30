@@ -5,7 +5,7 @@ import { ETAPA, ROTULO_ETAPA, APLICACAO_PROPRIA, consolidarPrevias, duracao, ehF
 
 const NOME = Object.freeze({ SAIPOS: "SAIPOS", SWF: "SWF", IFOOD: "iFood", NOVENTA_E_NOVE_FOOD: "99Food" });
 const ACEITA = Object.freeze({ SAIPOS: ".xlsx,.pdf,.csv", SWF: ".xlsx", IFOOD: ".xlsx,.pdf,.csv", NOVENTA_E_NOVE_FOOD: ".xlsx,.zip" });
-const CLASSE = Object.freeze({ PREVIA: "info", REJEITADO: "erro", ERRO: "erro", CONFIRMADO: "ok", CONCLUIDO: "ok", CONCLUIDO_COM_FALHAS: "alerta", PENDENTE_DE_DECISAO: "alerta", ESCOLHIDO: "neutro" });
+const CLASSE = Object.freeze({ PREVIA: "info", REJEITADO: "erro", ERRO: "erro", CONFIRMADO: "ok", CONCLUIDO: "ok", CONCLUIDO_COM_FALHAS: "alerta", INCOMPLETO: "alerta", PENDENTE_DE_DECISAO: "alerta", ESCOLHIDO: "neutro" });
 const selo = (rotulo, classe) => `<span class="selo selo--${classe}">${esc(rotulo)}</span>`;
 const kb = (n) => (n ? `${Math.max(1, Math.round(n / 1024))} KB` : "—");
 
@@ -40,11 +40,11 @@ function celulaPeriodo(it, travado) {
 }
 function celulaSituacao(it, resultado) {
   const barra = (() => {
-    if (![ETAPA.APLICANDO, ETAPA.GERANDO].includes(it.etapa) && ![ETAPA.CONCLUIDO, ETAPA.CONCLUIDO_COM_FALHAS].includes(it.etapa)) return "";
+    if (![ETAPA.APLICANDO, ETAPA.GERANDO].includes(it.etapa) && ![ETAPA.CONCLUIDO, ETAPA.CONCLUIDO_COM_FALHAS, ETAPA.INCOMPLETO].includes(it.etapa)) return "";
     const p = progressoDoItem(it);
     return `<div class="centro-prog" role="progressbar" aria-label="Aplicação de ${esc(it.nome)}"${p === null ? "" : ` aria-valuemin="0" aria-valuemax="100" aria-valuenow="${p}"`}><span class="centro-prog-barra${p === null ? " centro-prog-barra--indef" : ""}" data-peso="${p === null ? 100 : Math.max(p, 1)}"></span><span class="centro-prog-resto" data-peso="${p === null ? 0 : 100 - p}"></span></div><span class="nota">${it.aplicadas} aplicada(s)${it.restantes === null ? "" : ` · ${it.restantes} restante(s)`}${it.falhas.length ? ` · ${it.falhas.length} falha(s)` : ""}</span>`;
   })();
-  const res = resultado && resultado.importacaoId === it.importacaoId ? `<span class="nota">Aplicado ao Financeiro: <strong>${esc(moeda(resultado.aplicadasCentavos))}</strong>${resultado.pendentes ? ` · ${resultado.pendentes} proposta(s) ainda não aplicada(s)` : ""}</span>` : "";
+  const res = resultado && resultado.importacaoId === it.importacaoId ? `<br><span class="nota">Aplicado ao Financeiro: <strong>${esc(moeda(resultado.aplicadasCentavos))}</strong>${resultado.pendentes ? ` · ${resultado.pendentes} proposta(s) ainda não aplicada(s)` : ""}</span>` : "";
   return `${selo(ROTULO_ETAPA[it.etapa] ?? it.etapa, CLASSE[it.etapa] ?? "info")}${barra}${it.mensagem ? `<span class="nota">${esc(it.mensagem)}</span>` : ""}${res}`;
 }
 function celulaPrevia(it) {
@@ -98,7 +98,7 @@ export function acoes(itens, { dados, competencia, executando, tempo = null }) {
   const c = consolidarPrevias(itens);
   const paraConfirmar = itens.filter((i) => i.etapa === ETAPA.PREVIA && i.importacaoId && !(i.previa?.totalErros > 0));
   const comPendencia = paraConfirmar.some((i) => (i.previa?.totalDivergencias ?? 0) > 0 || (i.previa?.contagens?.conflitos ?? 0) > 0);
-  const paraAplicar = itens.filter((i) => i.etapa === ETAPA.CONFIRMADO && !APLICACAO_PROPRIA[i.tipoRelatorio]);
+  const paraAplicar = itens.filter((i) => (i.etapa === ETAPA.CONFIRMADO || i.etapa === ETAPA.INCOMPLETO) && !APLICACAO_PROPRIA[i.tipoRelatorio]);
   const partes = [];
   if (novos.length) partes.push(`<button type="button" class="botao botao--primario" data-enviar-fila${executando || !pode || !validos.length ? " disabled" : ""}>Enviar e gerar prévia${validos.length ? ` (${validos.length})` : ""}</button>`);
   if (paraConfirmar.length) {
