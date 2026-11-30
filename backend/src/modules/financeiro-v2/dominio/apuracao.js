@@ -307,9 +307,13 @@ export function apurar(d, p) {
     const porNatureza = {};
     for (const l of despesasC) porNatureza[l.classificacao] = somar(porNatureza[l.classificacao] ?? 0, l.valorCentavos);
     const totalDespesas = despesasC.reduce((s, l) => somar(s, l.valorCentavos), 0);
+    // Receitas do canal FORA do bruto (ressarcimentos e outros efeitos gerenciais, resultado financeiro): estão na DRE e pertencem ao canal por
+    // vínculo documental; sem esta parcela a decomposição por canal ficava abaixo da DRE (ex.: ressarcimentos do iFood). As despesas desse tipo já
+    // entram em `despesasC` (natureza DESPESA).
+    const outrasReceitasC = doCanal.filter((l) => l.natureza === N.RECEITA && [K.OUTROS_EFEITOS_GERENCIAIS, K.DESPESAS_FINANCEIRAS].includes(l.classificacao)).reduce((s, l) => somar(s, l.valorCentavos), 0);
     return {
-      canal, brutoCentavos: brutoC, deducoesCentavos: deducoesC, despesasAtribuidasCentavos: totalDespesas, despesasPorClassificacao: porNatureza,
-      liquidoGerencialCentavos: temRegistros ? subtrair(subtrair(brutoC, deducoesC), totalDespesas) : null,
+      canal, brutoCentavos: brutoC, deducoesCentavos: deducoesC, despesasAtribuidasCentavos: totalDespesas, despesasPorClassificacao: porNatureza, outrasReceitasDoCanalCentavos: outrasReceitasC,
+      liquidoGerencialCentavos: temRegistros ? somar(subtrair(subtrair(brutoC, deducoesC), totalDespesas), outrasReceitasC) : null,
       registros: doCanal.map((l) => l.id).sort(),
     };
   });
