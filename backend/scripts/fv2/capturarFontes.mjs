@@ -49,10 +49,11 @@ for (const rota of FONTES) {
   }
 }
 // gaveta do dia (iFood)
-await page.evaluate(() => { location.hash = "#/ifood"; });
+await page.evaluate((r) => { location.hash = `#/${r}`; }, FONTES[0] === "swf" ? "swf" : "saipos");
 await esperar();
+await page.click('nav.abas--fonte [data-aba-canal="visao"]').catch(() => {}); await esperar();
 const coluna = await page.$("[data-gaveta-dia]");
-if (coluna) { await coluna.click(); await page.waitForTimeout(300); await page.screenshot({ path: join(saida, `${prefixo}ifood-gaveta.png`) }); } else problemas.push("ifood: nenhuma coluna de gráfico com gaveta");
+if (coluna) { await coluna.click(); await page.waitForTimeout(300); await page.screenshot({ path: join(saida, `${prefixo}${FONTES[0]}-gaveta.png`) }); } else problemas.push(`${FONTES[0]}: nenhuma coluna de gráfico com gaveta`);
 await browser.close();
 await srv.fechar();
 console.log(problemas.length ? `PROBLEMAS:\n${[...new Set(problemas)].join("\n")}` : "sem problemas de console/rede/rolagem");
