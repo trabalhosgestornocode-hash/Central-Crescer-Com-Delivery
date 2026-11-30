@@ -108,9 +108,10 @@ export function montarCentro(raiz, deps) {
 
   async function aplicarFila() {
     iniciarTempo(); saida("Gerando e aplicando as propostas…");
-    for (const it of s.itens.filter((i) => i.etapa === ETAPA.CONFIRMADO && !APLICACAO_PROPRIA[i.tipoRelatorio])) {
+    for (const it of s.itens.filter((i) => (i.etapa === ETAPA.CONFIRMADO || i.etapa === ETAPA.INCOMPLETO) && !APLICACAO_PROPRIA[i.tipoRelatorio])) {
+      const retomando = it.etapa === ETAPA.INCOMPLETO; // propostas já existem no servidor: só continua a aplicar (gerar é idempotente, mas não é preciso)
       it.etapa = ETAPA.GERANDO; it.mensagem = ""; desenhar();
-      const g = await post("/propostas/gerar", { importacao: it.importacaoId });
+      const g = retomando ? { ok: true } : await post("/propostas/gerar", { importacao: it.importacaoId });
       if (expirou(g)) return;
       if (!g.ok) { it.etapa = ETAPA.ERRO; it.mensagem = `${g.mensagem || "Não foi possível gerar as propostas."} Nada foi aplicado.`; desenhar(); continue; }
       it.etapa = ETAPA.APLICANDO; desenhar();
@@ -118,7 +119,7 @@ export function montarCentro(raiz, deps) {
       for (let volta = 0; volta < MAX_LOTES; volta += 1) {
         const r = await post("/propostas/aprovar-e-aplicar-prontas", { importacao: it.importacaoId });
         if (expirou(r)) return;
-        if (!r.ok) { it.etapa = ETAPA.ERRO; it.mensagem = `${r.mensagem || "A aplicação parou."} O que já foi aplicado continua aplicado; você pode tentar de novo.`; break; }
+        if (!r.ok) { it.etapa = ETAPA.INCOMPLETO; it.mensagem = `${r.mensagem || "A aplicação parou."} O que já foi aplicado continua aplicado; você pode tentar de novo.`; break; }
         const x = r.dados ?? {};
         it.aplicadas += x.aplicadas ?? 0; it.restantes = x.restantes ?? 0; it.falhas.push(...(x.falhas ?? []).slice(0, 50 - it.falhas.length));
         if (x.modo === "reserva-individual") modoReserva = true;
@@ -129,8 +130,10 @@ export function montarCentro(raiz, deps) {
         const res = await deps.lerJson(deps.urlConsulta("/api/fv2/importacao-resultado", { importacao: it.importacaoId }), cab());
         if (res.ok) s.resultados[it.importacaoId] = res.dados;
         const pendentes = res.ok ? res.dados.pendentes : it.restantes;
-        it.etapa = it.falhas.length || pendentes > 0 ? ETAPA.CONCLUIDO_COM_FALHAS : ETAPA.CONCLUIDO;
-        it.mensagem = [modoReserva ? "Parte do lote caiu para o processamento individual (mais lento, mesmo resultado)." : "", it.falhas.length ? "Há propostas que o servidor não aplicou: veja a Central de Conferências." : "", pendentes > 0 && !it.falhas.length ? "Há propostas em revisão: ficam para a Central de Conferências." : ""].filter(Boolean).join(" ");
+        // só é "Aplicado" quando o SERVIDOR confirma que não resta proposta aguardando; qualquer pendência mantém a importação retomável
+        it.etapa = res.ok && !(pendentes > 0) && !it.falhas.length ? ETAPA.CONCLUIDO : ETAPA.INCOMPLETO;
+        it.restantes = pendentes ?? it.restantes;
+        it.mensagem = [modoReserva ? "Parte do lote caiu para o processamento individual (mais lento, mesmo resultado)." : "", it.falhas.length ? "Há propostas que o servidor não aplicou: veja a Central de Conferências." : "", pendentes > 0 ? `${pendentes} proposta(s) ainda aguardando aplicação (revisão ou falha): a importação NÃO está concluída. Revise na Central de Conferências e use Gerar e aplicar de novo.` : "", !res.ok ? "Não foi possível conferir o resultado no servidor: tratada como incompleta." : ""].filter(Boolean).join(" ");
       }
       desenhar();
     }
@@ -174,8 +177,24 @@ export function montarCentro(raiz, deps) {
     const novo = e.target.closest("[data-retomar-item]");
     if (novo) { const it = s.itens.find((x) => x.id === novo.dataset.retomarItem); if (it) { it.etapa = ETAPA.CONFIRMADO; it.mensagem = ""; it.falhas = []; desenhar(); } }
   });
+  // RETOMADA PELO SERVIDOR (não só pelo navegador): importações já confirmadas desta fonte cujas propostas ainda aguardam aplicação
+  // voltam à fila como "Aplicação incompleta", mesmo em outro navegador, aba ou depois de fechar a página.
+  async function recuperarDoServidor() {
+    if (s.recuperado) return; s.recuperado = true;
+    const candidatas = (dados.historico ?? []).filter((h) => ["IMPORTADO", "IMPORTADO_COM_PENDENCIAS"].includes(h.estado) && !APLICACAO_PROPRIA[h.tipoRelatorio] && !s.itens.some((i) => i.importacaoId === h.id)).slice(0, 15);
+    let mudou = false;
+    for (const h of candidatas) {
+      const res = await deps.lerJson(deps.urlConsulta("/api/fv2/importacao-resultado", { importacao: h.id }), cab());
+      if (!res.ok || !(res.dados.propostas?.total > 0) || !(res.dados.pendentes > 0)) continue;
+      const aplicadas = res.dados.propostas.porEstado?.APLICADA ?? 0;
+      s.itens.push({ ...restaurarFila(JSON.stringify([{ importacaoId: h.id, nome: h.relatorio, tipoRelatorio: h.tipoRelatorio, periodoInicio: h.periodoInicio, periodoFim: h.periodoFim, etapa: ETAPA.INCOMPLETO, aplicadas, restantes: res.dados.pendentes }]), canal)[0], mensagem: `Recuperada do servidor: ${res.dados.pendentes} proposta(s) ainda aguardando aplicação. Use Gerar e aplicar para continuar.` });
+      s.resultados[h.id] = res.dados; mudou = true;
+    }
+    if (mudou) desenhar();
+  }
   desenhar();
-  return { itens: () => s.itens, adicionar, enviarFila, confirmarFila, aplicarFila };
+  recuperarDoServidor();
+  return { itens: () => s.itens, recuperado: () => recuperarDoServidor(), adicionar, enviarFila, confirmarFila, aplicarFila };
 }
 
 /** Só para testes: descarta as sessões guardadas em memória. */

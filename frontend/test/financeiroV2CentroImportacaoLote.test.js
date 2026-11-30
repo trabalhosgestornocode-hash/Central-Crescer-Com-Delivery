@@ -95,3 +95,11 @@ test("o tratador global de abas só reage a BOTÕES: o corpo da fonte (data-aba)
   const app = readFileSync(new URL("../financeiro-v2/app.js", import.meta.url), "utf8");
   assert.match(app, /const aba = e\.target\.closest\("button\[data-aba\]"\);/);
 });
+
+test("aplicação incompleta: não é final, é retomável, volta do servidor e nunca chega a 100%", () => {
+  assert.equal(ehFinal(ETAPA.INCOMPLETO), false, "propostas aguardando aplicação: a importação não está concluída");
+  const fila = [{ importacaoId: "imp-9", nome: "v.xlsx", tipoRelatorio: "SAIPOS_VENDAS", periodoInicio: "2026-11-01", periodoFim: "2026-11-05", etapa: ETAPA.INCOMPLETO, aplicadas: 400, restantes: 50 }];
+  const r = restaurarFila(serializarFila(fila), "SAIPOS");
+  assert.equal(r.length, 1); assert.equal(r[0].etapa, ETAPA.INCOMPLETO); assert.equal(r[0].restantes, 50);
+  assert.equal(progressoDoItem(r[0]), 88, "400 de 450");
+});

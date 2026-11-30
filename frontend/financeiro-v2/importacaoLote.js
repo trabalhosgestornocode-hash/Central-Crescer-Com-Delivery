@@ -6,11 +6,11 @@
 export const LIMITE_ARQUIVO = 10 * 1024 * 1024; // mesmo limite do envio individual (10 MiB)
 export const ETAPA = Object.freeze({
   ESCOLHIDO: "ESCOLHIDO", ENVIANDO: "ENVIANDO", PREVIA: "PREVIA", REJEITADO: "REJEITADO", ERRO: "ERRO",
-  CONFIRMANDO: "CONFIRMANDO", CONFIRMADO: "CONFIRMADO", GERANDO: "GERANDO", APLICANDO: "APLICANDO", CONCLUIDO: "CONCLUIDO", CONCLUIDO_COM_FALHAS: "CONCLUIDO_COM_FALHAS", PENDENTE_DE_DECISAO: "PENDENTE_DE_DECISAO",
+  CONFIRMANDO: "CONFIRMANDO", CONFIRMADO: "CONFIRMADO", GERANDO: "GERANDO", APLICANDO: "APLICANDO", CONCLUIDO: "CONCLUIDO", CONCLUIDO_COM_FALHAS: "CONCLUIDO_COM_FALHAS", INCOMPLETO: "INCOMPLETO", PENDENTE_DE_DECISAO: "PENDENTE_DE_DECISAO",
 });
 export const ROTULO_ETAPA = Object.freeze({
   ESCOLHIDO: "Na fila", ENVIANDO: "Enviando e lendo…", PREVIA: "Prévia pronta", REJEITADO: "Recusado pelo servidor", ERRO: "Falhou", CONFIRMANDO: "Confirmando…", CONFIRMADO: "Confirmado",
-  GERANDO: "Gerando propostas…", APLICANDO: "Aplicando…", CONCLUIDO: "Aplicado", CONCLUIDO_COM_FALHAS: "Aplicado com falhas", PENDENTE_DE_DECISAO: "Aguardando decisão humana",
+  GERANDO: "Gerando propostas…", APLICANDO: "Aplicando…", CONCLUIDO: "Aplicado", CONCLUIDO_COM_FALHAS: "Aplicado com falhas", INCOMPLETO: "Aplicação incompleta", PENDENTE_DE_DECISAO: "Aguardando decisão humana",
 });
 const FINAIS = new Set([ETAPA.CONCLUIDO, ETAPA.CONCLUIDO_COM_FALHAS, ETAPA.REJEITADO, ETAPA.PENDENTE_DE_DECISAO]);
 export const ehFinal = (etapa) => FINAIS.has(etapa);
@@ -100,7 +100,7 @@ export function consolidarPrevias(itens) {
 
 /** Progresso real da aplicação (propostas já aplicadas ÷ total conhecido). `restantes` vem do servidor a cada chamada. */
 export function progressoDoItem(item) {
-  if (item.etapa === ETAPA.CONCLUIDO || item.etapa === ETAPA.CONCLUIDO_COM_FALHAS) return 100;
+  if (item.etapa === ETAPA.CONCLUIDO || item.etapa === ETAPA.CONCLUIDO_COM_FALHAS) return 100; // INCOMPLETO nunca chega a 100: ainda há propostas aguardando
   if (item.restantes === null || item.restantes === undefined) return null; // total ainda desconhecido: barra indeterminada, nunca um número inventado
   const total = item.aplicadas + item.restantes + (item.falhas?.length ?? 0);
   return total > 0 ? Math.floor((100 * (item.aplicadas + (item.falhas?.length ?? 0))) / total) : 100;
