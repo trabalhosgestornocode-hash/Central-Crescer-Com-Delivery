@@ -32,3 +32,21 @@ test("PL1 uma vigente por obrigação; reserva atômica (só uma ganha); devolve
   assert.equal(await a.reservar(y.id), false, "revogada não reserva");
   assert.equal((await a.listar({ organizacaoId: ORG, unidadeId: ALFA })).length, 2);
 });
+
+test("PL2 fase LIBERANDO preservada; reserva presa é recuperada só se antiga; concluir grava o resultado", async () => {
+  const banco = await criarBancoMova();
+  criados.push(banco);
+  const a = criarArmazenamentoPostgres({ pool: banco.pool }).autorizacoesLiberacao;
+  const x = await a.criar(AUT);
+  assert.equal(await a.registrarFase(x.id, "LIBERANDO"), false, "só registra fase com a autorização reservada");
+  assert.equal(await a.reservar(x.id), true);
+  assert.equal(await a.registrarFase(x.id, "LIBERANDO"), true);
+  assert.equal((await a.obter(x.id)).resultado.fase, "LIBERANDO");
+  assert.deepEqual(await a.recuperarPresas(new Date(Date.now() - 3600_000).toISOString()), [], "reserva recente não é tocada");
+  assert.deepEqual(await a.recuperarPresas(new Date(Date.now() + 3600_000).toISOString()), [x.id]);
+  const depois = await a.obter(x.id);
+  assert.equal(depois.estado, "VIGENTE");
+  assert.equal(depois.resultado.fase, "LIBERANDO", "a fase sobrevive à recuperação (a retomada reconcilia)");
+  assert.equal(await a.reservar(x.id), true);
+  assert.equal(await a.concluir(x.id, { ok: true }), true);
+});

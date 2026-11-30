@@ -10,6 +10,7 @@ export const BLOQUEIO = Object.freeze({
   JA_LIBERADO: "PAGAMENTO_JA_LIBERADO", PAGO: "PAGAMENTO_JA_REALIZADO", DUPLICIDADE: "SEMANA_COM_DUPLICIDADE", SITUACAO: "SITUACAO_DOCUMENTAL_NAO_PERMITE",
   SEM_NOTA: "SEM_NOTA_VIGENTE", NOTA_NAO_AUTORIZADA: "NOTA_NAO_AUTORIZADA", MAIS_DE_UMA_NOTA: "MAIS_DE_UMA_NOTA_VIGENTE", NAO_CONFERE: "NOTA_NAO_CONFERE",
   VALOR_NOTA: "VALOR_DA_NOTA_DIFERENTE_DO_FECHAMENTO", TETO: "VALOR_ACIMA_DO_LIMITE_AUTORIZADO",
+  NOTA_FINANCEIRO_NAO_VERIFICAVEL: "NOTA_VIGENTE_NO_FINANCEIRO_NAO_VERIFICAVEL", NOTA_FINANCEIRO_DIFERENTE: "NOTA_VIGENTE_NO_FINANCEIRO_DIFERENTE_DA_CONFERIDA", VALOR_NOTA_FINANCEIRO: "VALOR_DA_NOTA_NO_FINANCEIRO_DIFERENTE_DO_FECHAMENTO",
 });
 
 const SITUACOES_QUE_ACEITAM = ["NF_RECEBIDA", "NF_EM_CONFERENCIA", "NF_APROVADA"]; // NF_APROVADA: retomada após falha entre conferir e liberar
@@ -43,6 +44,15 @@ export function avaliarLiberacao({ autorizacao, fechamento, notas, agora }) {
     if (!autorizacao.notasSha256.includes(nota.sha256)) b.push(BLOQUEIO.NOTA_NAO_AUTORIZADA);
     if (nota.conferencia !== "CONFERE") b.push(BLOQUEIO.NAO_CONFERE);
     if (fechamento && nota.leitura?.valorCentavos !== fechamento.valorCentavos) b.push(BLOQUEIO.VALOR_NOTA);
+    // o documento EFETIVAMENTE vigente no Financeiro precisa ser o mesmo que o MOVA leu e conferiu (não basta o registro do MOVA)
+    const v = fechamento?.notaVigente;
+    if (fechamento) {
+      if (!v || !v.documentoId || !nota.documentoId) b.push(BLOQUEIO.NOTA_FINANCEIRO_NAO_VERIFICAVEL);
+      else {
+        if (v.documentoId !== nota.documentoId) b.push(BLOQUEIO.NOTA_FINANCEIRO_DIFERENTE);
+        if (v.valorCentavos !== fechamento.valorCentavos) b.push(BLOQUEIO.VALOR_NOTA_FINANCEIRO);
+      }
+    }
   }
   return Object.freeze({ ok: b.length === 0, bloqueios: Object.freeze(b), nota });
 }

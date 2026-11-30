@@ -20,6 +20,7 @@ create table mova.autorizacao_liberacao (
   revogada_em           timestamptz,
   revogada_por          text,
   estado                text not null default 'VIGENTE' check (estado in ('VIGENTE', 'EXECUTANDO', 'CONSUMIDA')),
+  reservada_em          timestamptz,
   resultado             jsonb,
   consumida_em          timestamptz,
   check (revogada_em is null or revogada_por is not null)
@@ -29,4 +30,4 @@ create unique index autorizacao_liberacao_vigente on mova.autorizacao_liberacao 
   where revogada_em is null and estado <> 'CONSUMIDA';
 
 grant select, insert on mova.autorizacao_liberacao to mova_app;
-grant update (revogada_em, revogada_por, estado, resultado, consumida_em) on mova.autorizacao_liberacao to mova_app;
+grant update (revogada_em, revogada_por, estado, resultado, consumida_em, reservada_em) on mova.autorizacao_liberacao to mova_app;

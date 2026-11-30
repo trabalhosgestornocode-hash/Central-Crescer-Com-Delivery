@@ -68,7 +68,7 @@ const linhaNota = (r) => r && Object.freeze({ id: r.id, organizacaoId: r.organiz
   eventoId: r.evento_id, estado: r.estado, motivo: r.motivo, documentoId: r.documento_id, situacaoDocumental: r.situacao_documental, conferencia: r.conferencia ?? null, leitura: r.leitura ?? null, criadaEm: r.criada_em.toISOString() });
 const linhaAutorizacao = (r) => (r ? Object.freeze({ id: r.id, organizacaoId: r.organizacao_id, unidadeId: r.unidade_id, entregador: r.entregador, semanaInicio: dia(r.semana_inicio), notasSha256: [...r.notas_sha256],
   valorMaximoCentavos: Number(r.valor_maximo_centavos), autorizadaPor: r.autorizada_por, justificativa: r.justificativa, validaAte: r.valida_ate.toISOString(), criadaEm: r.criada_em.toISOString(),
-  revogadaEm: r.revogada_em ? r.revogada_em.toISOString() : null, revogadaPor: r.revogada_por, estado: r.estado, resultado: r.resultado ?? null, consumidaEm: r.consumida_em ? r.consumida_em.toISOString() : null }) : null);
+  revogadaEm: r.revogada_em ? r.revogada_em.toISOString() : null, revogadaPor: r.revogada_por, estado: r.estado, reservadaEm: r.reservada_em ? r.reservada_em.toISOString() : null, resultado: r.resultado ?? null, consumidaEm: r.consumida_em ? r.consumida_em.toISOString() : null }) : null);
 const linhaNotificacao = (r) => r && Object.freeze({ id: r.id, chave: r.chave, organizacaoId: r.organizacao_id, unidadeId: r.unidade_id, entregador: r.entregador, destino: r.destino, tipo: r.tipo,
   estado: r.estado, eventoPaiId: r.evento_pai_id ?? null, dados: r.dados, respostaId: r.resposta_id ?? null, tentativasEnvio: r.tentativas_envio, reenvios: r.reenvios, ultimoErro: r.ultimo_erro ?? null,
   enviadoEm: r.enviado_em?.toISOString() ?? null, criadoEm: r.criado_em.toISOString(), atualizadoEm: r.atualizado_em.toISOString() });
@@ -689,7 +689,9 @@ export function criarArmazenamentoPostgres({ pool, gerarId = randomUUID }) {
       async obter(id) { return linhaAutorizacao((await q("select * from mova.autorizacao_liberacao where id = $1", [id])).rows[0]); },
       async listar(escopo) { return (await q("select * from mova.autorizacao_liberacao where organizacao_id = $1 and unidade_id = $2 order by criada_em desc limit 100", [escopo.organizacaoId, escopo.unidadeId])).rows.map(linhaAutorizacao); },
       async revogar(id, por) { return (await q("update mova.autorizacao_liberacao set revogada_em = now(), revogada_por = $2 where id = $1 and revogada_em is null and estado <> 'CONSUMIDA'", [id, por])).rowCount === 1; },
-      async reservar(id) { return (await q("update mova.autorizacao_liberacao set estado = 'EXECUTANDO' where id = $1 and estado = 'VIGENTE' and revogada_em is null", [id])).rowCount === 1; },
+      async reservar(id) { return (await q("update mova.autorizacao_liberacao set estado = 'EXECUTANDO', reservada_em = now() where id = $1 and estado = 'VIGENTE' and revogada_em is null", [id])).rowCount === 1; },
+      async registrarFase(id, fase) { return (await q("update mova.autorizacao_liberacao set resultado = coalesce(resultado, '{}'::jsonb) || jsonb_build_object('fase', $2::text) where id = $1 and estado = 'EXECUTANDO'", [id, fase])).rowCount === 1; },
+      async recuperarPresas(antesDe) { return (await q("update mova.autorizacao_liberacao set estado = 'VIGENTE' where estado = 'EXECUTANDO' and reservada_em < $1 returning id", [antesDe])).rows.map((r) => r.id); },
       async devolver(id) { await q("update mova.autorizacao_liberacao set estado = 'VIGENTE' where id = $1 and estado = 'EXECUTANDO'", [id]); },
       async concluir(id, resultado) { return (await q("update mova.autorizacao_liberacao set estado = 'CONSUMIDA', resultado = $2, consumida_em = now() where id = $1 and estado = 'EXECUTANDO'", [id, JSON.stringify(resultado)])).rowCount === 1; },
     }),

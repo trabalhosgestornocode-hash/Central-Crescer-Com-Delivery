@@ -1341,7 +1341,7 @@ grant update (razao_social, nome_fantasia, municipio, atualizada_em) on mova.ide
 grant update (identidade_id, situacao, motivo, origem, candidatos, atualizada_em) on mova.identidade_fiscal_vinculo to mova_app;
 grant update (documento, situacao, notas, entregadores, atualizada_em) on mova.identidade_fiscal_tomador to mova_app;
 
--- ------------------------------------------------------------------------- 0030_mova_autorizacao_liberacao_entregador.sql (arquivo 7bc39aa48e71ecd9e99b581996f5a81a7150cba1a597b8578d9c92a69fb61daa)
+-- ------------------------------------------------------------------------- 0030_mova_autorizacao_liberacao_entregador.sql (arquivo 731d7f26352febb7f7631a77fabec8189b3af5871751c88b9bd051fb83867eee)
 -- MOVA (30/11/2026): AUTORIZAÇÃO INDIVIDUAL do gestor para a conferência documental + liberação de pagamento de UMA obrigação de entregador.
 --
 -- A funcionalidade nasce DESLIGADA (flag no código) e sem nenhuma linha aqui. Cada linha autoriza UMA obrigação (organização + unidade +
@@ -1364,6 +1364,7 @@ create table mova.autorizacao_liberacao (
   revogada_em           timestamptz,
   revogada_por          text,
   estado                text not null default 'VIGENTE' check (estado in ('VIGENTE', 'EXECUTANDO', 'CONSUMIDA')),
+  reservada_em          timestamptz,
   resultado             jsonb,
   consumida_em          timestamptz,
   check (revogada_em is null or revogada_por is not null)
@@ -1373,7 +1374,7 @@ create unique index autorizacao_liberacao_vigente on mova.autorizacao_liberacao 
   where revogada_em is null and estado <> 'CONSUMIDA';
 
 grant select, insert on mova.autorizacao_liberacao to mova_app;
-grant update (revogada_em, revogada_por, estado, resultado, consumida_em) on mova.autorizacao_liberacao to mova_app;
+grant update (revogada_em, revogada_por, estado, resultado, consumida_em, reservada_em) on mova.autorizacao_liberacao to mova_app;
 
 -- ================================================================================ registro, isolamento e conferência
 create table mova.mova_migracao (nome text primary key, sha256 text not null check (sha256 ~ '^[0-9a-f]{64}$'), aplicada_em timestamptz not null default now());
@@ -1407,7 +1408,7 @@ insert into mova.mova_migracao (nome, sha256) values
   ('0027_mova_correcao_de_conta.sql', '8ddbc8f660fc14f7753b1eb1bf45f4675e8cc35d1161109a5ffe109a074e7f35'),
   ('0028_mova_fila_prioridade_limites.sql', 'c397d9bae61f1c66eb69220371d349754f3e61bd6fef5688746064af7cf39eae'),
   ('0029_mova_identidade_fiscal.sql', '0332e3af98d7c7cd48ae96936383fc1b31c67c728ab08caa3419386cb05323d5'),
-  ('0030_mova_autorizacao_liberacao_entregador.sql', '7bc39aa48e71ecd9e99b581996f5a81a7150cba1a597b8578d9c92a69fb61daa');
+  ('0030_mova_autorizacao_liberacao_entregador.sql', '731d7f26352febb7f7631a77fabec8189b3af5871751c88b9bd051fb83867eee');
 grant select on mova.mova_migracao to mova_app;
 revoke all on schema mova from public;
 do $$ begin

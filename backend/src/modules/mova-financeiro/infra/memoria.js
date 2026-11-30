@@ -330,7 +330,11 @@ export function criarArmazenamentoMemoria({ gerarId = randomUUID, relogio = () =
         async obter(id) { return copia(lista.get(id)); },
         async listar(escopo) { return [...lista.values()].filter((x) => x.organizacaoId === escopo.organizacaoId && x.unidadeId === escopo.unidadeId).map(copia); },
         async revogar(id, por) { const x = lista.get(id); if (!x || x.revogadaEm || x.estado === "CONSUMIDA") return false; Object.assign(x, { revogadaEm: relogio().toISOString(), revogadaPor: por }); return true; },
-        async reservar(id) { const x = lista.get(id); if (!x || x.revogadaEm || x.estado !== "VIGENTE") return false; x.estado = "EXECUTANDO"; return true; },
+        async reservar(id) { const x = lista.get(id); if (!x || x.revogadaEm || x.estado !== "VIGENTE") return false; Object.assign(x, { estado: "EXECUTANDO", reservadaEm: relogio().toISOString() }); return true; },
+        /** Registra a fase da execução (ex.: LIBERANDO) enquanto reservada: base da reconciliação após queda. */
+        async registrarFase(id, fase) { const x = lista.get(id); if (!x || x.estado !== "EXECUTANDO") return false; x.resultado = { ...(x.resultado ?? {}), fase }; return true; },
+        /** Autorizações presas em EXECUTANDO desde antes de `antesDe` (queda/reinício) voltam a VIGENTE; devolve os ids. */
+        async recuperarPresas(antesDe) { const ids = []; for (const x of lista.values()) if (x.estado === "EXECUTANDO" && x.reservadaEm < antesDe) { x.estado = "VIGENTE"; ids.push(x.id); } return ids; },
         async devolver(id) { const x = lista.get(id); if (x?.estado === "EXECUTANDO") x.estado = "VIGENTE"; },
         async concluir(id, resultado) { const x = lista.get(id); if (!x || x.estado !== "EXECUTANDO") return false; Object.assign(x, { estado: "CONSUMIDA", resultado, consumidaEm: relogio().toISOString() }); return true; },
       });

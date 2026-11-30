@@ -285,7 +285,7 @@ grant update (identidade_id, situacao, motivo, origem, candidatos, atualizada_em
 grant update (documento, situacao, notas, entregadores, atualizada_em) on mova.identidade_fiscal_tomador to mova_app;
 insert into mova.mova_migracao (nome, sha256) values ('0029_mova_identidade_fiscal.sql', '0332e3af98d7c7cd48ae96936383fc1b31c67c728ab08caa3419386cb05323d5');
 
--- ------------------------------------------------------------------------- 0030_mova_autorizacao_liberacao_entregador.sql (arquivo 7bc39aa48e71ecd9e99b581996f5a81a7150cba1a597b8578d9c92a69fb61daa)
+-- ------------------------------------------------------------------------- 0030_mova_autorizacao_liberacao_entregador.sql (arquivo 731d7f26352febb7f7631a77fabec8189b3af5871751c88b9bd051fb83867eee)
 -- MOVA (30/11/2026): AUTORIZAÇÃO INDIVIDUAL do gestor para a conferência documental + liberação de pagamento de UMA obrigação de entregador.
 --
 -- A funcionalidade nasce DESLIGADA (flag no código) e sem nenhuma linha aqui. Cada linha autoriza UMA obrigação (organização + unidade +
@@ -308,6 +308,7 @@ create table mova.autorizacao_liberacao (
   revogada_em           timestamptz,
   revogada_por          text,
   estado                text not null default 'VIGENTE' check (estado in ('VIGENTE', 'EXECUTANDO', 'CONSUMIDA')),
+  reservada_em          timestamptz,
   resultado             jsonb,
   consumida_em          timestamptz,
   check (revogada_em is null or revogada_por is not null)
@@ -317,5 +318,5 @@ create unique index autorizacao_liberacao_vigente on mova.autorizacao_liberacao 
   where revogada_em is null and estado <> 'CONSUMIDA';
 
 grant select, insert on mova.autorizacao_liberacao to mova_app;
-grant update (revogada_em, revogada_por, estado, resultado, consumida_em) on mova.autorizacao_liberacao to mova_app;
-insert into mova.mova_migracao (nome, sha256) values ('0030_mova_autorizacao_liberacao_entregador.sql', '7bc39aa48e71ecd9e99b581996f5a81a7150cba1a597b8578d9c92a69fb61daa');
+grant update (revogada_em, revogada_por, estado, resultado, consumida_em, reservada_em) on mova.autorizacao_liberacao to mova_app;
+insert into mova.mova_migracao (nome, sha256) values ('0030_mova_autorizacao_liberacao_entregador.sql', '731d7f26352febb7f7631a77fabec8189b3af5871751c88b9bd051fb83867eee');
