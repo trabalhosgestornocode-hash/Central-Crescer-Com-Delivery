@@ -16,7 +16,7 @@ test("cards: taxa pendente nunca aparece como zero; recebido não confirmado é 
   const voucher = { modalidade: "VOUCHER", ...grupo({ taxaCentavos: 0, brutoCalculadoCentavos: 0, liquidoEsperadoCentavos: 0, percentualEfetivoCentesimos: null, brutoSemCalculoCentavos: 2500, situacao: "PENDENTE", situacaoConferencia: "PENDENTE" }), bandeiras: [{ bandeira: "—", ...grupo({ situacao: "PENDENTE" }) }] };
   const pix = { modalidade: "PIX", ...grupo(), bandeiras: [{ bandeira: "MAQUININHA_IFOOD", ...grupo() }] };
   const total = grupo({ brutoCentavos: 22500 });
-  const html = can.saipos({ cards: { BALCAO: { modalidades: [debito, voucher, pix], total } } }, PERIODO);
+  const html = can.saipos({ cards: { BALCAO: { modalidades: [debito, voucher, pix], total } } }, { ...PERIODO, aba: "formas" });
   const cardVoucher = html.slice(html.indexOf('data-modalidade="VOUCHER"'));
   assert.match(cardVoucher, /Taxa não configurada/);
   assert.match(cardVoucher, /nunca considerado zero/);
