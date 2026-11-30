@@ -5,9 +5,30 @@ import { dataBR, esc, moeda, oSistemaDeLoja, percentual, sistemaDeLoja } from ".
 import { calendarioCanal } from "./telasCalendarioCanais.js";
 import { conferenciaDoDinheiro, movimentosDoDia } from "./telasMovimentosCaixa.js";
 import { importacoesDoCanal } from "./telasImportacoesCanais.js";
-import { gavetaDiaPlataforma, plataformaNova } from "./telasFontePlataforma.js";
-import { gavetaDiaSaipos, saiposNova } from "./telasFonteSaipos.js";
-import { gavetaDiaSwf, swfNovo } from "./telasFonteSwf.js";
+import { ABAS_99FOOD, ABAS_IFOOD, gavetaDiaPlataforma, plataformaNova } from "./telasFontePlataforma.js";
+import { abasFonte, cabecalhoFonte, carregando as carregandoFonte, filtroDePeriodo } from "./telasFontes.js";
+import { ABAS_SAIPOS_NOVAS, gavetaDiaSaipos, saiposNova } from "./telasFonteSaipos.js";
+import { ABAS_SWF, gavetaDiaSwf, swfNovo } from "./telasFonteSwf.js";
+
+// ------------------------------------------------------------------------------------------------- casca das fontes (falha isolada)
+const FONTES_CASCA = Object.freeze({ saipos: ["SAIPOS", ABAS_SAIPOS_NOVAS], swf: ["SWF", ABAS_SWF], ifood: ["iFood", ABAS_IFOOD], "noventa-e-nove-food": ["99Food", ABAS_99FOOD] });
+export const ehFonteDeFaturamento = (rota) => Object.hasOwn(FONTES_CASCA, rota);
+/**
+ * Casca fixa de uma central de fonte: cabeçalho, abas e filtro de período SEMPRE disponíveis. `corpo` é o que a aba mostra (carregando,
+ * erro contextual ou o resultado). Em "Importações e Cobertura", o calendário e as importações que carregaram continuam aparecendo
+ * mesmo que a consulta principal tenha falhado: cada componente falha sozinho.
+ */
+export function cascaDaFonte(rota, ctx, corpo) {
+  const [titulo, abas] = FONTES_CASCA[rota];
+  const aba = abas.some(([k]) => k === ctx.aba) ? ctx.aba : "visao";
+  const f = ctx.periodo ?? {};
+  const semFiltro = aba === "importacoes" || aba === "conciliacao" || (rota === "swf");
+  const filtro = semFiltro ? "" : filtroDePeriodo(rota, aba, f, rota === "saipos" ? null : ctx.competencia);
+  const extra = aba === "importacoes" && (ctx.calendario || ctx.calendarioErro || ctx.importacoes || ctx.importacoesErro)
+    ? `${calendarioCanal(ctx.calendario, { selecionado: ctx.calDia ?? null, erro: ctx.calendarioErro ?? null })}${importacoesDoCanal(ctx.importacoes, { erro: ctx.importacoesErro ?? null })}` : "";
+  return `${cabecalhoFonte({ titulo, subtitulo: "" })}${abasFonte(abas, aba, titulo)}${filtro}<div class="fonte-corpo" data-fonte="${esc(rota)}" data-aba="${esc(aba)}">${corpo}${extra}</div>`;
+}
+export const cascaCarregando = (rota, ctx) => cascaDaFonte(rota, ctx, carregandoFonte("Carregando…"));
 
 const valor = (c) => `<span class="${c === null || c === undefined ? "valor valor--desconhecido" : c < 0 ? "valor valor--negativo" : "valor"}">${esc(moeda(c))}</span>`;
 const selo = (rotulo, classe, titulo = "") => `<span class="selo selo--${classe}"${titulo ? ` title="${esc(titulo)}"` : ""}>${esc(rotulo)}</span>`;
