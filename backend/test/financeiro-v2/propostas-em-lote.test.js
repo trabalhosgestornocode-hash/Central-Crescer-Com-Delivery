@@ -132,3 +132,34 @@ test("resposta AMBÍGUA do lote (gravou e depois falhou): a reserva individual n
     assert.deepEqual(hist.filter((h) => h.evento === "MUDANCA_ESTADO").map((h) => h.depois.estado), ["APROVADA", "APLICADA"], "uma aprovação e uma aplicação apenas");
   } finally { console.warn = original; }
 });
+
+// Fechamento TARDIO: a competência estava aberta quando as propostas foram geradas e foi homologada antes da aplicação. O produto
+// impede esse estado pelo caminho normal (homologar exige nenhuma operação importada pendente); aqui o fechamento é gravado direto
+// no repositório em memória para provar que a GUARDA de escrita do lote recusa como a do caminho individual. Só em memória
+// (no PostgreSQL a mudança de estado direto é barrada pelos gatilhos, e a trava COMPARTILHADA já impede a corrida real).
+const EM_PG = process.env.FV2_REPOSITORIO === "postgres";
+async function fecharTardiamente(m) {
+  await m.nucleo.alterarEstadoDaCompetencia(c, { competencia: "2026-11", novoEstado: "FECHAMENTO_PRELIMINAR" });
+  await m.repositorio.transacao(async (tx) => {
+    const [comp] = await tx.listar(c, "COMPETENCIA", { onde: { competencia: "2026-11" } });
+    await tx.atualizar("COMPETENCIA", { ...comp, estado: "FECHAMENTO_HOMOLOGADO", versao: comp.versao + 1 }, comp.versao);
+  }, { escopo: c });
+}
+
+test("competência fechada DEPOIS de gerar as propostas: o lote recusa cada uma como o caminho individual — nada gravado", { skip: EM_PG && "fechamento direto só em memória" }, async () => {
+  const lote = await cenario();
+  const indiv = await cenario();
+  assert.ok(lote.propostas.length > 0, "propostas geradas com a competência aberta");
+  await fecharTardiamente(lote); await fecharTardiamente(indiv);
+  const antes = await resumo(lote);
+  const r = await lote.nucleo.aprovarEAplicarPropostasEmLote(c, { propostaIds: lote.propostas.map((p) => p.id), justificativa: "Lote." });
+  assert.equal(r.filter((x) => x.aplicada).length, 0, "nenhuma aplicada em competência homologada");
+  assert.deepEqual([...new Set(r.map((x) => x.erro?.codigo))], [CODIGO.COMPETENCIA_HOMOLOGADA]);
+  await rejeita(indiv.nucleo.aprovarEAplicarProposta(c, { propostaId: indiv.propostas[0].id, justificativa: "Individual." }), CODIGO.COMPETENCIA_HOMOLOGADA);
+  assert.deepEqual(await resumo(lote), antes, "nenhuma venda, lançamento ou mudança de estado ficou gravado");
+  // pela rota (o que o usuário aciona): falha por proposta, nenhuma aplicada, e nada vira "aplicado" sem ter sido
+  const rota = await ESCRITAS["/propostas/aprovar-e-aplicar-prontas"].fazer(lote.nucleo, c, { importacao: lote.imp.id });
+  assert.equal(rota.aplicadas, 0);
+  assert.equal(rota.falhas.length, lote.propostas.length);
+  assert.equal(rota.modo, "lote", "recusa de domínio não aciona a reserva lenta");
+});

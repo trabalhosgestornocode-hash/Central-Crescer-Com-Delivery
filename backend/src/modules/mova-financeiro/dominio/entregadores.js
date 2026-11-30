@@ -174,7 +174,8 @@ export function conferirNotaDoEntregador({ leitura, fechamento, unidade = null, 
   if (!Number.isSafeInteger(leitura.valorCentavos)) incertos.push("VALOR_NAO_LIDO");
   else if (leitura.valorCentavos !== fechamento.valorCentavos) motivos.push("VALOR_DIFERENTE_DO_FECHAMENTO");
   const mesDaSemana = String(fechamento.semanaInicio).slice(0, 7), mesDoFim = String(fechamento.semanaFim ?? fechamento.semanaInicio).slice(0, 7);
-  if (leitura.competencia) { if (![mesDaSemana, mesDoFim].includes(leitura.competencia)) motivos.push("PERIODO_DIFERENTE"); }
+  // 30/11: competência de OUTRO mês (ex.: nota de outubro para pagamento de novembro) tem motivo próprio: a nota é recusada (não anexada) e o entregador é avisado.
+  if (leitura.competencia) { if (![mesDaSemana, mesDoFim].includes(leitura.competencia)) motivos.push("COMPETENCIA_DIVERGENTE"); }
   else if (leitura.dataEmissao) { if (leitura.dataEmissao < fechamento.semanaInicio) motivos.push("EMITIDA_ANTES_DA_SEMANA"); }
   else incertos.push("PERIODO_NAO_LIDO");
   // 28/11: com identidade fiscal, o CPF/CNPJ do prestador é a evidência principal; razão social/fantasia diferentes do nome operacional NÃO divergem.
@@ -193,11 +194,42 @@ export function conferirNotaDoEntregador({ leitura, fechamento, unidade = null, 
   else if (!tomador) incertos.push("TOMADOR_NAO_LIDO");
   else if (!nomesConferem(tomador, empresa) && !nomesConferem(tomador, unidade)) incertos.push("TOMADOR_NAO_CONFIRMADO");
   const resultado = motivos.length ? "DIVERGENTE" : incertos.length ? "INCONCLUSIVA" : "CONFERE";
-  return Object.freeze({ resultado, motivos: Object.freeze([...motivos, ...incertos]), situacaoFiscal: "NAO_CONSULTADA" });
+  const divergeCompetencia = motivos.includes("COMPETENCIA_DIVERGENTE");
+  return Object.freeze({ resultado, motivos: Object.freeze([...motivos, ...incertos]), situacaoFiscal: "NAO_CONSULTADA",
+    ...(divergeCompetencia ? { competencia: Object.freeze({ lida: leitura.competencia, esperada: Object.freeze([...new Set([mesDaSemana, mesDoFim])]) }) } : {}) });
+}
+
+const MESES = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"];
+/** "2026-10" → "outubro/2026". */
+export const mesPorExtenso = (aaaamm) => (/^\d{4}-(0[1-9]|1[0-2])$/.test(aaaamm ?? "") ? `${MESES[Number(aaaamm.slice(5, 7)) - 1]}/${aaaamm.slice(0, 4)}` : String(aaaamm ?? "—"));
+/** A nota foi recusada por competência diferente da do período a pagar (motivo gravado na nota, com a competência lida). */
+export const notaRecusadaPorCompetencia = (n) => n?.estado === "RECUSADA" && String(n?.motivo ?? "").startsWith("COMPETENCIA_DIVERGENTE");
+/**
+ * 30/11: a semana aceita uma nota SUBSTITUTIVA? Só se já recebeu nota, ainda não foi liberada nem paga, não tem duplicidade e a nota
+ * mais recente que o MOVA anexou foi lida com divergência de competência/período (nunca pagamento liberado/pago nem nota que conferia).
+ */
+export function substituivelPorCompetencia(fechamento, notasDaSemana, shaNovo = null) {
+  if (!["NF_RECEBIDA", "NF_EM_CONFERENCIA", "NF_APROVADA"].includes(fechamento?.situacaoDocumental) || fechamento.situacaoPagamento === "PAGO" || fechamento.duplicidade) return false;
+  if (notasDaSemana.some((n) => n.sha256 !== shaNovo && n.estado === "PENDENTE_ANEXO")) return false;
+  const ultima = notasDaSemana.filter((n) => n.estado === "ANEXADA" && n.sha256 !== shaNovo).sort((x, y) => String(y.criadaEm).localeCompare(String(x.criadaEm)))[0];
+  return Boolean(ultima && ultima.conferencia === "DIVERGENTE" && (ultima.leitura?.motivos ?? []).some((m) => ["COMPETENCIA_DIVERGENTE", "PERIODO_DIFERENTE"].includes(m)));
+}
+
+/**
+ * 30/11: texto ao entregador (WhatsApp privado) quando a NFS-e veio com competência diferente da do período a pagar.
+ * Diz o que foi lido × esperado, que a nota NÃO foi aceita, que o pagamento NÃO está liberado e o que enviar.
+ */
+export function mensagemCompetenciaDivergente(f, { lida, esperada, empresa = null, nome = null } = {}) {
+  const n = primeiroNome(nome ?? f.entregador?.nome);
+  const esp = (esperada ?? []).map(mesPorExtenso).join(" ou ");
+  return [`Olá${n ? `, ${n}` : ""}! Recebi sua nota fiscal, mas a competência dela é ${mesPorExtenso(lida)} e o pagamento que estamos fazendo é de ${esp || "outro mês"}.`,
+    `${empresa ? `🏢 ${empresa} — ` : ""}📅 Semana ${dataBr(f.semanaInicio)} a ${dataBr(f.semanaFim)} · 💰 ${reais(f.valorCentavos)}`,
+    "Por isso essa nota NÃO foi aceita e o pagamento não está liberado.",
+    `Envie por aqui uma nova NFS-e com a competência de ${esp || "o mês do pagamento"}. ${FRASE_NOTA_FISCAL}`].join(String.fromCharCode(10));
 }
 
 const MOTIVO_NOTA = Object.freeze({
-  VALOR_DIFERENTE_DO_FECHAMENTO: "valor diferente do fechamento", PERIODO_DIFERENTE: "período diferente da semana", EMITIDA_ANTES_DA_SEMANA: "emitida antes da semana",
+  COMPETENCIA_DIVERGENTE: "competência diferente da do período a pagar", VALOR_DIFERENTE_DO_FECHAMENTO: "valor diferente do fechamento", PERIODO_DIFERENTE: "período diferente da semana", EMITIDA_ANTES_DA_SEMANA: "emitida antes da semana",
   EMITENTE_NAO_E_O_ENTREGADOR: "o emitente não é você", PRESTADOR_DIFERENTE_DO_HISTORICO: "o CPF/CNPJ do emitente é diferente do que consta no seu histórico de notas", NOTA_FISCAL_JA_RECEBIDA: "essa nota fiscal já foi recebida antes", TOMADOR_DIFERENTE: "o tomador não é a empresa", NAO_E_NOTA_FISCAL_LEGIVEL: "não deu para ler como nota fiscal",
 });
 /** Resposta ao entregador depois da leitura da nota (a liberação continua sendo do financeiro). */
@@ -475,6 +507,7 @@ const SITUACAO_DA_NOTA = Object.freeze({
   AGUARDANDO_REVISAO: "Recebida; aguardando revisão do financeiro.",
   AGUARDANDO_REVISAO_ANEXADA: "Anexada ao Financeiro; aguardando revisão do financeiro.",
   FALHA: "Falha ao processar ou anexar; o financeiro vai conferir.",
+  COMPETENCIA_DIVERGENTE: "Recusada: competência diferente da do período a pagar. Pagamento NÃO liberado; aguardando nova nota do entregador.",
   DUPLICADA: "Nota já recebida antes (duplicada); nada novo foi registrado.",
 });
 export const SITUACOES_DA_NOTA = Object.freeze(Object.keys(SITUACAO_DA_NOTA));
