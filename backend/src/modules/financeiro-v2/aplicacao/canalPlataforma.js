@@ -7,7 +7,8 @@
 //   - PRELIMINAR × CONFIRMADO: valor do demonstrativo = confirmado pela fonte; repasse = previsto até haver liquidação registrada.
 import { CODIGO, falhar } from "../dominio/erros.js";
 import { SITUACAO_REGISTRO_FONTE, TIPO } from "../dominio/catalogos.js";
-import { exigirCompetencia, primeiroDiaDe, ultimoDiaDe } from "../dominio/tempo.js";
+import { exigirCompetencia, exigirData, primeiroDiaDe, ultimoDiaDe } from "../dominio/tempo.js";
+import { resumirPlataforma } from "./analiseFontes.js";
 import { semCamposDesconhecidos } from "../dominio/validacao.js";
 import { leituraDaConciliacaoIfood } from "./conciliacaoIfood.js";
 import { leituraDoRelatorio99Food } from "./relatorio99Food.js";
@@ -44,11 +45,15 @@ export async function demonstrativosDoIfood(tx, cx, hoje) {
 export function operacoesDoCanalPlataforma(b) {
   return {
     consultarCanalPlataforma(ctx, entrada = {}) {
-      semCamposDesconhecidos(entrada, ["canal", "competencia"], "consulta");
+      semCamposDesconhecidos(entrada, ["canal", "competencia", "periodoInicio", "periodoFim"], "consulta");
       const canal = String(entrada.canal ?? "").toUpperCase();
       if (!["IFOOD", "NOVENTA_E_NOVE_FOOD"].includes(canal)) falhar(CODIGO.ENTRADA_INVALIDA, "canal: IFOOD ou NOVENTA_E_NOVE_FOOD.", { campo: "canal" });
       const competencia = exigirCompetencia(entrada.competencia);
-      return b.consultar(ctx, async (cx, tx) => {
+      const inicio = entrada.periodoInicio ? exigirData(entrada.periodoInicio, "periodoInicio") : primeiroDiaDe(competencia);
+      const fim = entrada.periodoFim ? exigirData(entrada.periodoFim, "periodoFim") : ultimoDiaDe(competencia);
+      if (fim < inicio) falhar(CODIGO.ENTRADA_INVALIDA, "Período invertido.");
+      if (inicio.slice(0, 7) !== competencia || fim.slice(0, 7) !== competencia) falhar(CODIGO.ENTRADA_INVALIDA, "O período precisa estar dentro da competência.", { campo: "periodoInicio" });
+      const base = b.consultar(ctx, async (cx, tx) => {
         const hoje = b.hoje();
         // Pedidos das plataformas no relatório SAIPOS: só conferência (nunca faturamento).
         const pedidosSaipos = (await tx.listar(cx, TIPO.REGISTRO_FONTE, { onde: { fonte: "SAIPOS", tipoRegistro: "PEDIDO", competencia } }))
@@ -134,6 +139,8 @@ export function operacoesDoCanalPlataforma(b) {
           dependeDeRelatorioOficial: false, totais, demonstrativos: daCompetencia, historico: todos, conferenciaSaipos, outrasOrigens, pendencias,
         };
       });
+      // Resumo do período (somas, razões e cobertura) calculado AQUI: a tela só apresenta.
+      return base.then((resp) => ({ ...resp, periodo: resumirPlataforma(canal, resp.serieDiaria ?? [], { inicio, fim, hoje: b.hoje() }) }));
     },
   };
 }

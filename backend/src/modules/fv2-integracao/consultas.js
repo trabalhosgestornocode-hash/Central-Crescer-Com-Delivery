@@ -154,7 +154,9 @@ export const CONSULTAS = Object.freeze({
     return { ...(await n.consultarCanalSaipos(c, periodo)), cards: Object.fromEntries(await Promise.all(["BALCAO", "ANOTA_AI"].map(async (canal) => { const r = await n.consultarLiquidoEsperado(c, { ...periodo, canal }); return [canal, { modalidades: r.modalidades, total: r.total }]; }))) };
   },
   // Fase 07 (doc 44): iFood e 99Food só pela fonte oficial (demonstrativo iFood; 99Food aguarda o relatório real).
-  "/canal-plataforma": (n, c, p) => n.consultarCanalPlataforma(c, { canal: p.canal, competencia: p.competencia }),
+  // 30/11: comparação entre períodos (anterior, mês anterior, ano anterior) calculada no servidor por dias pareados.
+  "/comparacao-fonte": (n, c, p) => n.consultarComparacaoDeFonte(c, { fonte: p.fonte, periodoInicio: p.periodoInicio, periodoFim: p.periodoFim }),
+  "/canal-plataforma": (n, c, p) => n.consultarCanalPlataforma(c, { canal: p.canal, competencia: p.competencia, periodoInicio: p.periodoInicio, periodoFim: p.periodoFim }),
   // Fase 10 (doc 47): calendário de controle de faturamento — UMA consulta mensal consolidada por canal.
   "/calendario-faturamento": (n, c, p) => n.consultarCalendarioDeFaturamento(c, { canal: p.canal, mes: p.mes }),
   // Sangrias, reforços e transferências em dinheiro importados da SAIPOS (nunca faturamento): totais por dia e a lista que os compõe.
