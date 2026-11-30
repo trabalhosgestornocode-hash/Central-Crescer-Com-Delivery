@@ -42,14 +42,17 @@ export const PERFIS_OPERACIONAIS = Object.freeze({
 export const ACOES_PERMITIDAS_AO_MOVA = Object.freeze([...new Set(Object.values(PERFIS_OPERACIONAIS).flat())]);
 
 /**
- * @param {{repositorio:object, rodar:(fn:Function)=>Promise<any>, criarNucleoFinanceiro:Function, criarConcessoesDoRepositorio:Function, relogio?:Function}} deps
+ * @param {{repositorio:object, rodar:(fn:Function)=>Promise<any>, criarNucleoFinanceiro:Function, criarConcessoesDoRepositorio:Function, relogio?:Function, cofreDeNotas?:object|null}} deps
  * @returns {(p:{identidade:string, escopos:{organizacaoId:string, unidadeId:string}[]}) => Promise<{nucleo:object, concessoes:{listar:Function}}>}
  */
-export function criarOperacionalMova({ repositorio, rodar, criarNucleoFinanceiro, criarConcessoesDoRepositorio, relogio }) {
+export function criarOperacionalMova({ repositorio, rodar, criarNucleoFinanceiro, criarConcessoesDoRepositorio, relogio, cofreDeNotas = null }) {
   if (!repositorio || typeof rodar !== "function") throw new TypeError("operacional do MOVA exige repositório e contexto de automação");
   return async ({ identidade, escopos }) => {
     if (!Array.isArray(escopos) || escopos.length === 0) throw Object.assign(new Error("sem escopos"), { codigo: "SEM_ESCOPO" });
-    const base = criarNucleoFinanceiro({ repositorio, exigirConcessaoPersistida: true, escoposAutorizados: escopos, ...(relogio ? { relogio } : {}) });
+    const base = criarNucleoFinanceiro({ repositorio, exigirConcessaoPersistida: true, escoposAutorizados: escopos, ...(relogio ? { relogio } : {}),
+      // Notas dos entregadores recebidas pelo MOVA vão para o MESMO cofre privado do agendador. Só o cofre: sem fonte nem data de início, o núcleo do MOVA
+      // não apura nem fecha semanas (isso continua exclusivo do agendador). Sem cofre configurado, a nota é recusada como antes.
+      ...(cofreDeNotas ? { entregadores: { cofreDeNotas } } : {}) });
     const nucleo = Object.freeze(Object.fromEntries(Object.entries(base).map(([k, f]) => [k, typeof f === "function" ? (...a) => rodar(() => f(...a)) : f])));
     const lista = criarConcessoesDoRepositorio({ repositorio, escopos });
     const concessoes = Object.freeze({
