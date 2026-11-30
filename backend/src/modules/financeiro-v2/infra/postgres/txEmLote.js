@@ -300,6 +300,9 @@ export function criarTxEmLote(base, { limiteDaFila = 4000 } = {}) {
       if (atual === "EXCLUSIVA" || (atual === "COMPARTILHADA" && modo === "COMPARTILHADA")) return;
       await base.travar(escopo, recurso, modo);
       travas.set(recurso, modo);
+      // Trava pedida DENTRO de uma operação isolada: se a operação falhar, o ROLLBACK TO SAVEPOINT a libera no banco; o registro
+      // local precisa acompanhar (senão a próxima operação acharia que a trava ainda está tomada e seguiria sem ela).
+      marcaAtiva?.travas.push(recurso);
       // Trava nova: o que se leu antes dela pode ter sido alterado por quem a segurava. As leituras seguintes refazem.
       invalidar();
     },
@@ -308,7 +311,7 @@ export function criarTxEmLote(base, { limiteDaFila = 4000 } = {}) {
     /** Abre uma marca. Só uma por vez (as operações do lote não se aninham). */
     async marca() {
       if (marcaAtiva) falhar(CODIGO.REPOSITORIO_INVALIDO, "Marca já aberta nesta transação.");
-      marcaAtiva = { posicaoDaFila: fila.length, posicaoDoHistorico: historicos.length, pontoAberto: false };
+      marcaAtiva = { posicaoDaFila: fila.length, posicaoDoHistorico: historicos.length, pontoAberto: false, travas: [] };
       return marcaAtiva;
     },
     /** Desfaz TUDO o que foi gravado desde a marca (fila e, se já enviado, o SAVEPOINT) e esquece o cache. */
@@ -320,6 +323,7 @@ export function criarTxEmLote(base, { limiteDaFila = 4000 } = {}) {
       sujos.clear();
       for (const it of fila) { mapa(sujos, it.tipo).set(it.registro.id, it.registro); }
       chaveSuja.clear();
+      for (const recurso of marca.travas) travas.delete(recurso); // refeitas (ou confirmadas como tomadas) na próxima vez que forem pedidas
       invalidar();
       marcaAtiva = null;
     },
