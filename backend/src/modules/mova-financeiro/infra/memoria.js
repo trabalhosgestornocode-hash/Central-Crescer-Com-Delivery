@@ -212,6 +212,8 @@ export function criarArmazenamentoMemoria({ gerarId = randomUUID, relogio = () =
         const nota = { id: randomUUID(), ...n, estado: "PENDENTE_ANEXO", motivo: null, documentoId: null, situacaoDocumental: null, criadaEm: relogio().toISOString() };
         notas.set(k, nota); return { nota: Object.freeze({ ...nota }), nova: true };
       },
+      /** 30/11: a nota ANEXADA foi substituída por outra (histórico preservado; atômico e idempotente: só vale se ainda estiver ANEXADA). */
+      async substituir(id, porId) { const n = [...notas.values()].find((x) => x.id === id); if (!n || n.estado !== "ANEXADA") return false; Object.assign(n, { estado: "RECUSADA", motivo: `SUBSTITUIDA_POR:${porId}`.slice(0, 120) }); return true; },
       async concluir(id, { estado, motivo = null, documentoId = null, situacaoDocumental = null }) {
         const n = [...notas.values()].find((x) => x.id === id); if (!n || n.estado !== "PENDENTE_ANEXO") return false;
         Object.assign(n, { estado, motivo, documentoId, situacaoDocumental }); return true;

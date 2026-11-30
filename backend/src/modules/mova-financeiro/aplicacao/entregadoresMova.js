@@ -11,7 +11,7 @@
 //     Cada envio tem chave única (nunca repete); automação ausente ou pausada não envia nada. A saída passa pelo enviador de
 //     sempre (mova.controle, marco de envio, destinos permitidos).
 import { reais, dataBr } from "./respostas.js";
-import { relatorioSemanalNoGrupo, avisoDeDemonstrativo, avisoDeLiberacao, avisoDeNotaNoGrupo, mensagemNotaConferida, mensagemCompetenciaDivergente, notaRecusadaPorCompetencia, conferirNotaDoEntregador, escolherSemanaDaNota, perguntaDePeriodoDaNota, interpretarEscolhaDePeriodo, repeticaoDaPerguntaDePeriodo, EXTENSAO_DA_NOTA, MIMES_DA_NOTA, mensagemCobrancaNota, mensagemSemanal, pendenciaDeNota, perguntaDeEmpresaDaNota, precisaCobrarNota, relatorioDeQuarta, respostaDaConferencia } from "../dominio/entregadores.js";
+import { relatorioSemanalNoGrupo, avisoDeDemonstrativo, avisoDeLiberacao, avisoDeNotaNoGrupo, mensagemNotaConferida, mensagemCompetenciaDivergente, notaRecusadaPorCompetencia, substituivelPorCompetencia, conferirNotaDoEntregador, escolherSemanaDaNota, perguntaDePeriodoDaNota, interpretarEscolhaDePeriodo, repeticaoDaPerguntaDePeriodo, EXTENSAO_DA_NOTA, MIMES_DA_NOTA, mensagemCobrancaNota, mensagemSemanal, pendenciaDeNota, perguntaDeEmpresaDaNota, precisaCobrarNota, relatorioDeQuarta, respostaDaConferencia } from "../dominio/entregadores.js";
 import { ErroTransitorio } from "../gateway/fila.js";
 import { referenciaDoConteudo } from "../gateway/evidencias.js";
 import { criarAuxiliaresDeUnidade } from "./unidadesDoMova.js";
@@ -160,9 +160,12 @@ export function criarEntregadoresMova({ cfg, porta, armazenamento: a, operaciona
     else {
       // 28/11 (PR #254): TODAS as semanas que aguardam nota, em todas as empresas do entregador (nunca presumida a mais antiga), menos as
       // que já têm outra nota recebida pelo MOVA. A semana é a que a nota comprova; ambígua ⇒ pergunta numerada (memória da conversa).
+      // 30/11: NOTA SUBSTITUTIVA — semana que já recebeu (ou até aprovou) uma nota que o MOVA leu com divergência de competência/período,
+      // ainda sem liberação nem pagamento, volta a ser candidata: a nota nova só entra se CONFERIR (ver abaixo); nunca depois de liberada/paga.
       const temOutraNota = (unidadeId, semana) => notasDe.get(unidadeId).some((n) => n.semanaInicio === semana && n.sha256 !== evento.midia.sha256 && ["PENDENTE_ANEXO", "ANEXADA"].includes(n.estado));
+      const substituivel = (unidadeId, f) => substituivelPorCompetencia(f, notasDe.get(unidadeId).filter((n) => n.semanaInicio === f.semanaInicio), evento.midia.sha256);
       const candidatos = porVinculo.flatMap(({ ent: v, fechamentos }) => fechamentos
-        .filter((f) => AGUARDANDO.includes(f.situacaoDocumental) && !f.duplicidade && !temOutraNota(v.unidadeId, f.semanaInicio))
+        .filter((f) => !f.duplicidade && ((AGUARDANDO.includes(f.situacaoDocumental) && !temOutraNota(v.unidadeId, f.semanaInicio)) || substituivel(v.unidadeId, f)))
         .map((f) => ({ ent: v, fechamento: f, unidade: { ...unidadeDe(v.unidadeId) }, cnpj: cnpjDe(v.unidadeId) })));
       if (forcar) {
         const c = candidatos.find((x) => x.ent.unidadeId === forcar.unidadeId && x.fechamento.semanaInicio === forcar.semanaInicio);
@@ -176,7 +179,7 @@ export function criarEntregadoresMova({ cfg, porta, armazenamento: a, operaciona
           return { decisao: "BLOQUEADO", motivo, resposta: RESPOSTA_ENTREGADOR.notaRecusada(motivo), escopo: escopoDe(ent.unidadeId) };
         }
       } else {
-        const outras = porVinculo.flatMap(({ fechamentos }) => fechamentos.filter((f) => !AGUARDANDO.includes(f.situacaoDocumental)));
+        const outras = porVinculo.flatMap(({ ent: v, fechamentos }) => fechamentos.filter((f) => !AGUARDANDO.includes(f.situacaoDocumental) && !substituivel(v.unidadeId, f)));
         let escolha = escolherSemanaDaNota({ candidatos, legenda: evento.texto ?? "", outras });
         if (escolha.precisaLeitura && (extrator || leitorDeNota || evento.midia.mime === "application/xml")) {
           leituraPronta = await lerNota(evento, [...new Set(candidatos.map((c) => c.unidade.nome))]);
@@ -208,6 +211,11 @@ export function criarEntregadoresMova({ cfg, porta, armazenamento: a, operaciona
     const escopo = escopoDe(ent.unidadeId);
     const pend = pendenciaDeNota({ entregador: { chave: ent.chave, unidadeId: ent.unidadeId }, fechamento: alvo, midia: evento.midia, recebidoEm: relogio().toISOString() });
     if (!pend.ok) return { decisao: "BLOQUEADO", motivo: pend.motivo, resposta: RESPOSTA_ENTREGADOR.notaRecusada(pend.motivo), escopo };
+    // 30/11: semana que não aguarda nota só recebe uma SUBSTITUTIVA (nota anterior com divergência de competência/período, sem liberação nem pagamento)
+    if (!AGUARDANDO.includes(alvo.situacaoDocumental) && !substituivelPorCompetencia(alvo, (await a.notasEntregador.listar(escopo)).filter((n) => n.entregador === ent.chave && n.semanaInicio === alvo.semanaInicio), evento.midia.sha256)) {
+      const motivo = alvo.situacaoPagamento === "PAGO" ? "PAGAMENTO_JA_LIBERADO" : "SEMANA_JA_TEM_NOTA";
+      return { decisao: "BLOQUEADO", motivo, resposta: RESPOSTA_ENTREGADOR.notaRecusada(motivo), escopo };
+    }
     if (!/^[0-9a-f]{64}$/.test(evento.midia.sha256 ?? "")) return { decisao: "BLOQUEADO", motivo: "NOTA_SEM_INTEGRIDADE", resposta: RESPOSTA_ENTREGADOR.notaRecusadaNoFinanceiro(), escopo };
     const { nota, nova } = await a.notasEntregador.registrar({ organizacaoId: escopo.organizacaoId, unidadeId: ent.unidadeId, entregador: ent.chave, semanaInicio: alvo.semanaInicio, sha256: evento.midia.sha256, eventoId: evento.eventoId });
     if (!nova && nota.estado !== "PENDENTE_ANEXO") return { decisao: "DUPLICADO", motivo: "NOTA_JA_RECEBIDA", resposta: RESPOSTA_ENTREGADOR.notaJaRecebida(), escopo };
@@ -229,6 +237,14 @@ export function criarEntregadoresMova({ cfg, porta, armazenamento: a, operaciona
       return { decisao: "BLOQUEADO", motivo: "COMPETENCIA_DIVERGENTE", escopo,
         resposta: mensagemCompetenciaDivergente(alvo, { lida, esperada, empresa: rotuloDe(ent.unidadeId).empresa ?? rotuloDe(ent.unidadeId).unidade }) };
     }
+    // 30/11: a nota nova é SUBSTITUTIVA (a semana não estava aguardando nota): só é anexada se CONFERE; senão nada muda e a anterior segue.
+    const substitutiva = !AGUARDANDO.includes(alvo.situacaoDocumental);
+    if (substitutiva && conferencia?.resultado !== "CONFERE") {
+      await a.notasEntregador.concluir(nota.id, { estado: "RECUSADA", motivo: "SUBSTITUTIVA_NAO_CONFERE" });
+      await a.auditoria.registrar({ acao: "NOTA_ENTREGADOR_SUBSTITUTIVA_RECUSADA", atorTipo: "SISTEMA", alvo: nota.id, dados: { semana: alvo.semanaInicio, resultado: conferencia?.resultado ?? null, motivos: conferencia?.motivos ?? [] } });
+      return { decisao: "BLOQUEADO", motivo: "SUBSTITUTIVA_NAO_CONFERE", escopo, resposta: conferencia ? respostaDaConferencia(alvo, conferencia) : RESPOSTA_ENTREGADOR.notaRecusadaNoFinanceiro() };
+    }
+    if (substitutiva) await a.auditoria.registrar({ acao: "NOTA_ENTREGADOR_SUBSTITUTIVA", atorTipo: "SISTEMA", alvo: nota.id, dados: { semana: alvo.semanaInicio, situacaoAnterior: alvo.situacaoDocumental, anteriores: (notasDe.get(ent.unidadeId) ?? []).filter((n) => n.semanaInicio === alvo.semanaInicio && n.estado === "ANEXADA" && n.sha256 !== evento.midia.sha256).map((n) => n.id) } });
     const resultado = conferencia?.resultado ?? null;
     const respostaLida = conferencia ? respostaDaConferencia(alvo, conferencia) : null;
     if (!operacional || !(await operacional.pode("anexarDocumentoDoEntregador", esc))) {
@@ -246,6 +262,12 @@ export function criarEntregadoresMova({ cfg, porta, armazenamento: a, operaciona
       const situacao = r.situacaoDocumental ?? r.fechamento?.situacaoDocumental ?? null;
       await a.notasEntregador.concluir(nota.id, { estado: "ANEXADA", documentoId: r.documento?.id ?? null, situacaoDocumental: situacao });
       await a.auditoria.registrar({ acao: "NOTA_ENTREGADOR_ANEXADA", atorTipo: "SISTEMA", atorRef: operacional.identidade, alvo: nota.id, dados: { semana: alvo.semanaInicio, situacao } });
+      // 30/11: substitutiva anexada ⇒ a(s) nota(s) anterior(es) deixam de ser vigentes (histórico preservado): uma só nota vigente por obrigação
+      if (substitutiva && typeof a.notasEntregador.substituir === "function") {
+        for (const n of (notasDe.get(ent.unidadeId) ?? []).filter((x) => x.semanaInicio === alvo.semanaInicio && x.estado === "ANEXADA" && x.id !== nota.id)) {
+          if (await a.notasEntregador.substituir(n.id, nota.id)) await a.auditoria.registrar({ acao: "NOTA_ENTREGADOR_SUBSTITUIDA", atorTipo: "SISTEMA", alvo: n.id, dados: { semana: alvo.semanaInicio, substitutiva: nota.id } }).catch(() => {});
+        }
+      }
       await noGrupo(resultado === "CONFERE" ? "CONFERIDA_ANEXADA" : resultado === "DIVERGENTE" ? "DIVERGENTE_ANEXADA" : "AGUARDANDO_REVISAO_ANEXADA");
       return { decisao: "EXECUTADO", motivo: "NOTA_ANEXADA", resposta: conferencia?.resultado === "CONFERE" ? mensagemNotaConferida({ ...alvo, vencimento: alvo.vencimento ?? null }, { empresa: rotuloDe(ent.unidadeId).empresa ?? rotuloDe(ent.unidadeId).unidade }) : conferencia?.resultado === "DIVERGENTE" && situacao !== "LIBERADO_PAGAMENTO" ? respostaLida : RESPOSTA_ENTREGADOR.notaAnexada(alvo, situacao), escopo };
     } catch (e) {

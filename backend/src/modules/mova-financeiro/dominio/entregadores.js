@@ -205,6 +205,17 @@ export const mesPorExtenso = (aaaamm) => (/^\d{4}-(0[1-9]|1[0-2])$/.test(aaaamm 
 /** A nota foi recusada por competência diferente da do período a pagar (motivo gravado na nota, com a competência lida). */
 export const notaRecusadaPorCompetencia = (n) => n?.estado === "RECUSADA" && String(n?.motivo ?? "").startsWith("COMPETENCIA_DIVERGENTE");
 /**
+ * 30/11: a semana aceita uma nota SUBSTITUTIVA? Só se já recebeu nota, ainda não foi liberada nem paga, não tem duplicidade e a nota
+ * mais recente que o MOVA anexou foi lida com divergência de competência/período (nunca pagamento liberado/pago nem nota que conferia).
+ */
+export function substituivelPorCompetencia(fechamento, notasDaSemana, shaNovo = null) {
+  if (!["NF_RECEBIDA", "NF_EM_CONFERENCIA", "NF_APROVADA"].includes(fechamento?.situacaoDocumental) || fechamento.situacaoPagamento === "PAGO" || fechamento.duplicidade) return false;
+  if (notasDaSemana.some((n) => n.sha256 !== shaNovo && n.estado === "PENDENTE_ANEXO")) return false;
+  const ultima = notasDaSemana.filter((n) => n.estado === "ANEXADA" && n.sha256 !== shaNovo).sort((x, y) => String(y.criadaEm).localeCompare(String(x.criadaEm)))[0];
+  return Boolean(ultima && ultima.conferencia === "DIVERGENTE" && (ultima.leitura?.motivos ?? []).some((m) => ["COMPETENCIA_DIVERGENTE", "PERIODO_DIFERENTE"].includes(m)));
+}
+
+/**
  * 30/11: texto ao entregador (WhatsApp privado) quando a NFS-e veio com competência diferente da do período a pagar.
  * Diz o que foi lido × esperado, que a nota NÃO foi aceita, que o pagamento NÃO está liberado e o que enviar.
  */

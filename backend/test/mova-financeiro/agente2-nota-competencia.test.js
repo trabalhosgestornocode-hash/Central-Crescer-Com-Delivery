@@ -29,11 +29,11 @@ const NOTA = (x = {}) => base({ tipoDocumento: "NOTA_FISCAL", intencao: "OUTRA",
 const evento = (sha) => ({ eventoId: `ev-${sha}`, texto: "nota", tipo: "documento", midia: { mime: "application/pdf", referencia: "mova/evidencias/sint", sha256: sha.repeat(64) } });
 const grupo = CFG.gruposAutorizados[1];
 
-function montar(leituras) {
+function montar(leituras, fx = {}) {
   const a = criarArmazenamentoMemoria({ relogio: () => new Date("2026-11-23T13:00:00Z") });
   const enviados = []; // gateway simulado: nada sai de verdade
   const armazenamento = { ...a, saida: { ...a.saida, async enfileirar(r) { enviados.push(r); return a.saida.enfileirar(r); } } };
-  const fechamentos = [{ ...F }];
+  const fechamentos = [{ ...F, ...fx }];
   const porta = { async ler(nome, escopo, args) {
     if (nome === "detalharFechamentoDoEntregador") { const f = fechamentos.find((x) => x.semanaInicio === args.inicio && x.entregador.chave === args.entregador); if (!f) throw Object.assign(new Error("x"), { codigo: "FV2_NAO_ENCONTRADO" }); return f; }
     if (nome === "consultarEntregador") return { fechamentos: fechamentos.filter((x) => x.entregador.chave === args.entregador) };
@@ -110,4 +110,51 @@ test("C5 domínio: competência de outro mês tem motivo próprio com lida × es
   const virada = { ...F, semanaInicio: "2026-11-30", semanaFim: "2026-12-06" };
   for (const m of ["2026-11", "2026-12"]) assert.ok(!conferirNotaDoEntregador({ leitura: NOTA({ competencia: m }), fechamento: virada, empresa: "Empresa Alfa Sintética", cnpjTomador: "11222333000181" }).motivos.includes("COMPETENCIA_DIVERGENTE"));
   assert.equal(mesPorExtenso("2026-10"), "outubro/2026");
+});
+
+// ---- Nota SUBSTITUTIVA (caso real de 30/11: semana já APROVADA com a nota de outubro; a nota correta chegou depois) ----
+async function semearNotaDeOutubro(s, sha = "9") {
+  const { nota } = await s.a.notasEntregador.registrar({ organizacaoId: ORG, unidadeId: ALFA, entregador: ENT.chave, semanaInicio: F.semanaInicio, sha256: sha.repeat(64), eventoId: "ev-antigo" });
+  await s.a.notasEntregador.registrarLeitura(nota.id, { leitura: { competencia: "2026-10", motivos: ["PERIODO_DIFERENTE"] }, conferencia: "DIVERGENTE" });
+  await s.a.notasEntregador.concluir(nota.id, { estado: "ANEXADA", situacaoDocumental: "NF_APROVADA" });
+}
+
+test("C6 semana APROVADA com a nota de outubro: a nota nova de novembro que CONFERE entra como substitutiva (auditada), sem intervenção no banco", async () => {
+  const s = montar([async () => NOTA()], { situacaoDocumental: "NF_APROVADA" });
+  await semearNotaDeOutubro(s);
+  const r = await s.e.atender(evento("a"), grupo);
+  assert.equal(r.decisao, "EXECUTADO");
+  assert.equal(s.anexos.length, 1, "anexada pelo fluxo oficial (o Financeiro volta a conferir)");
+  assert.deepEqual((await notas(s)).map((n) => n.estado).sort(), ["ANEXADA", "RECUSADA"], "só UMA nota vigente por obrigação; a antiga fica no histórico como substituída");
+  assert.equal((await notas(s)).filter((n) => n.estado === "RECUSADA")[0].motivo.startsWith("SUBSTITUIDA_POR:"), true);
+  const trilha = (await s.a.auditoria.listar?.()) ?? null;
+  if (trilha) assert.ok(trilha.some((x) => x.acao === "NOTA_ENTREGADOR_SUBSTITUTIVA"));
+});
+
+test("C7 pagamento JÁ LIBERADO ou PAGO: nota nova nunca substitui", async () => {
+  for (const fx of [{ situacaoDocumental: "LIBERADO_PAGAMENTO" }, { situacaoDocumental: "NF_APROVADA", situacaoPagamento: "PAGO" }]) {
+    const s = montar([async () => NOTA()], fx);
+    await semearNotaDeOutubro(s);
+    const r = await s.e.atender(evento("a"), grupo);
+    assert.notEqual(r.decisao, "EXECUTADO");
+    assert.equal(s.anexos.length, 0);
+  }
+});
+
+test("C8 substitutiva que NÃO confere (valor diferente): recusada, nada anexado, a nota anterior segue", async () => {
+  const s = montar([async () => NOTA({ valorCentavos: 40000 })], { situacaoDocumental: "NF_APROVADA" });
+  await semearNotaDeOutubro(s);
+  const r = await s.e.atender(evento("a"), grupo);
+  assert.equal(r.motivo, "SUBSTITUTIVA_NAO_CONFERE");
+  assert.equal(s.anexos.length, 0);
+});
+
+test("C9 semana aprovada cuja nota anterior CONFERIA (sem divergência): não aceita substituta", async () => {
+  const s = montar([async () => NOTA()], { situacaoDocumental: "NF_APROVADA" });
+  const { nota } = await s.a.notasEntregador.registrar({ organizacaoId: ORG, unidadeId: ALFA, entregador: ENT.chave, semanaInicio: F.semanaInicio, sha256: "8".repeat(64), eventoId: "ev-ok" });
+  await s.a.notasEntregador.registrarLeitura(nota.id, { leitura: { competencia: "2026-11", motivos: [] }, conferencia: "CONFERE" });
+  await s.a.notasEntregador.concluir(nota.id, { estado: "ANEXADA" });
+  const r = await s.e.atender(evento("a"), grupo);
+  assert.notEqual(r.decisao, "EXECUTADO");
+  assert.equal(s.anexos.length, 0);
 });
