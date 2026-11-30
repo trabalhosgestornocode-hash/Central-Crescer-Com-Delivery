@@ -376,7 +376,7 @@ export function operacoesDaConciliacaoIfood(b) {
           });
         }
         return { importacaoId, ...resumoDoPlano(p), repetido: !p.criar.length && !p.cancelar.length && !p.repasses.criar.length && !p.repasses.cancelar.length };
-      });
+      }, { lote: true });
     },
 
     /**
