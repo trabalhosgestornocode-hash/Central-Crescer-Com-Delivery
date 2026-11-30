@@ -69,7 +69,7 @@ export function graficoEvolucao({ titulo, descricao, serie, competencia, classe 
   const fmtEixo = unidade === "inteiro" ? (v) => String(v) : compacto;
   const [ano, mes] = competencia.split("-").map(Number);
   const dias = new Date(ano, mes, 0).getDate();
-  const W = 720, H = 220, mE = 52, mD = 8, mT = 10, mB = 26;
+  const W = 720, H = 220, mE = 88, mD = 8, mT = 10, mB = 26;
   const comValor = serie.filter((x) => x.valor !== null && x.valor !== undefined);
   if (!comValor.length) return semDados("Sem dados diários neste período", "Nenhum dia aplicado no período. Ausência de dado não significa faturamento zero.");
   const max = Math.max(...comValor.map((x) => x.valor), 1);

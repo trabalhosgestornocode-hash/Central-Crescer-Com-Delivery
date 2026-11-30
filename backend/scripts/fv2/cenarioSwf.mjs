@@ -75,4 +75,15 @@ export default async ({ nucleo, contexto, unidades }) => {
     await nucleo.aprovarProposta(c, { propostaId: p.id, justificativa: JUST });
     await nucleo.aplicarProposta(c, { propostaId: p.id });
   }
+  // Fundo fixo do caixa (R$ 106,00) e sangrias importadas (só leitura: importar não lança nada). Layout sintético imita o arquivo impresso do SWF.
+  await nucleo.configurarUnidade(c, { nomeExibicao: "Unidade Demonstração 2", fundoFixoCaixaCentavos: 10600, justificativa: JUST });
+  const CAB = ["", "  Data/Hora", "", "    Motivo", "", "", "", "    Operador", "", "Valor "];
+  const mov = (dh, motivo, valor) => ["", "", dh, motivo, "", "", "", " OPERADORA SINTETICA", "", valor];
+  const sub = (n, v) => ["", "", ` (${n})`, "", "", "", "", "", "", `R$ ${v}`];
+  await receber("SWF_SANGRIAS", xlsx([{ nome: "sangrias", linhas: [
+    ["", "", "", "", "SANGRIAS"], ["", "", "", "", LOJA], ["", "  02/11/2026 a 03/11/2026"], CAB,
+    ["", "  Seg, 02/11/2026"], mov("02/11/2026 16:28:15", "SEGURANCA", "60,00"), mov("02/11/2026 23:26:12", "DIARIA PESSOA A", "140,00"), sub(2, "200,00"),
+    ["", "  Ter, 03/11/2026"], mov("03/11/2026 17:30:57", "COPO DESC.", "18,50"), mov("03/11/2026 23:37:56", "VR PESSOA B", "70,00"), mov("03/11/2026 23:38:11", "VT PESSOA B", "77,00"), sub(3, "165,50"),
+    ["", " (5)", "", "", "", "", "", "", "", "R$ 365,50"],
+  ] }]), dia(2), dia(3));
 };
