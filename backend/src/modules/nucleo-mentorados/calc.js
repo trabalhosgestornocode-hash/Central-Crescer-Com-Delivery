@@ -1,5 +1,9 @@
 // NÚCLEO MENTORADOS — motor de cálculo PURO (sem banco, sem rede).
 //
+// ESTE ARQUIVO TEM UMA CÓPIA IDÊNTICA NO NAVEGADOR (frontend/src/nucleoCalc.js): o Histórico, o Comparativo e as
+// apresentações usam exatamente as mesmas funções do servidor. Edite SÓ este arquivo e copie; o teste
+// `frontend/test/nucleoCalcParidade.test.js` reprova se as duas versões divergirem.
+//
 // Regras que este arquivo garante (e os testes cobram):
 //   * dinheiro em CENTAVOS inteiros; nunca soma float de reais;
 //   * ausência de dado = null, nunca 0; um mês sem o indicador fica FORA do numerador E do denominador;
@@ -517,6 +521,238 @@ function marcarMetasComMudanca(metas, mudancas, ciclo) {
 export function resumoAgregado(a) {
   const { meses: _m, ...resto } = a;
   return resto;
+}
+
+// ---------------------------------------------------------------------------
+// Núcleo 2.0 — visões de calendário, ranking, comparação de períodos livres e composição de custos
+// ---------------------------------------------------------------------------
+const par2 = (n) => String(n).padStart(2, "0");
+
+export const AGRUPAMENTOS = Object.freeze({ mes: "Mês", trimestre: "Trimestre", semestre: "Semestre", ano: "Ano" });
+const TAM_GRUPO = { mes: 1, trimestre: 3, semestre: 6, ano: 12 };
+
+function rotuloGrupo(tipo, ano, mesInicial) {
+  if (tipo === "mes") return rotuloMes(`${ano}-${par2(mesInicial)}`);
+  if (tipo === "trimestre") return `${Math.floor((mesInicial - 1) / 3) + 1}º tri/${String(ano).slice(2)}`;
+  if (tipo === "semestre") return `${mesInicial === 1 ? 1 : 2}º sem/${String(ano).slice(2)}`;
+  return String(ano);
+}
+
+/**
+ * Grupos de calendário (mês, trimestre, semestre, ano) que cobrem [inicio, fim]. A primeira e a última janela são
+ * recortadas ao intervalo; `parcial` marca o grupo que não cobre o período de calendário inteiro.
+ */
+export function gruposCalendario(inicio, fim, tipo) {
+  const t = TAM_GRUPO[tipo];
+  if (!t) throw new RangeError(`agrupamento inválido: ${tipo}`);
+  const ini = ymDe(inicio), ult = ymDe(fim);
+  const grupos = [];
+  for (let ym = ini; ym <= ult;) {
+    const [a, m] = ym.split("-").map(Number);
+    const mesInicial = Math.floor((m - 1) / t) * t + 1;
+    const gIni = `${a}-${par2(mesInicial)}`, gFim = somarMeses(gIni, t - 1);
+    const i = gIni < ini ? ini : gIni, f = gFim > ult ? ult : gFim;
+    grupos.push({ id: `${tipo}:${gIni}`, tipo, rotulo: rotuloGrupo(tipo, a, mesInicial), inicio: i, fim: f, meses: distanciaMeses(i, f), parcial: i !== gIni || f !== gFim });
+    ym = somarMeses(gFim, 1);
+  }
+  return grupos;
+}
+
+/** Grupos de calendário já agregados (mesmas regras de `agregar`). */
+export function agruparSerie(serie, { inicio, fim, tipo }) {
+  return gruposCalendario(inicio, fim, tipo).map((g) => ({ ...g, agregado: resumoAgregado(agregar(serie, g.inicio, g.fim)) }));
+}
+
+/** Métricas mensais que podem ser comparadas e ranqueadas. `melhor` = sentido que representa melhora. */
+export const METRICAS = Object.freeze({
+  valorVendas: { rotulo: "Vendas no iFood", tipo: "reais", melhor: "maior" },
+  taxasComissoes: { rotulo: "Taxas e comissões", tipo: "reais", melhor: "neutro" },
+  servicosPromocoes: { rotulo: "Serviços e promoções", tipo: "reais", melhor: "neutro" },
+  taxasEntregadores: { rotulo: "Taxas dos entregadores", tipo: "reais", melhor: "neutro" },
+  qtdPedidos: { rotulo: "Pedidos", tipo: "quantidade", melhor: "maior" },
+  ticketMedio: { rotulo: "Ticket médio", tipo: "reais", melhor: "maior" },
+  novosClientes: { rotulo: "Novos clientes", tipo: "quantidade", melhor: "maior" },
+  pctTaxasComissoes: { rotulo: "Taxas e comissões / vendas", tipo: "percentual", melhor: "menor" },
+  pctServicosPromocoes: { rotulo: "Serviços e promoções / vendas", tipo: "percentual", melhor: "menor" },
+  pctTaxasMaisServicos: { rotulo: "Taxas, comissões, serviços e promoções / vendas", tipo: "percentual", melhor: "menor" },
+  pctTaxasEntregadores: { rotulo: "Entregadores / vendas", tipo: "percentual", melhor: "menor" },
+  pctCustosIfoodTotal: { rotulo: "Custos iFood + entregadores / vendas", tipo: "percentual", melhor: "menor" },
+});
+
+/** Valor de uma métrica num mês canônico (centavos | inteiro | % com 4 casas | null). Ausência nunca vira zero. */
+export function valorDoMes(m, chave) {
+  if (!m) return null;
+  switch (chave) {
+    case "valorVendas": case "taxasComissoes": case "servicosPromocoes": case "taxasEntregadores": case "qtdPedidos": case "novosClientes":
+      return m[chave] ?? null;
+    case "ticketMedio": return m.qtdPedidos && m.valorVendasDesempenho != null ? Math.round(m.valorVendasDesempenho / m.qtdPedidos) : null;
+    case "pctTaxasComissoes": return pct(m.taxasComissoes, m.valorVendas);
+    case "pctServicosPromocoes": return pct(m.servicosPromocoes, m.valorVendas);
+    case "pctTaxasEntregadores": return pct(m.taxasEntregadores, m.valorVendas);
+    case "pctTaxasMaisServicos": return m.taxasComissoes != null && m.servicosPromocoes != null ? pct(m.taxasComissoes + m.servicosPromocoes, m.valorVendas) : null;
+    case "pctCustosIfoodTotal": return m.taxasComissoes != null && m.servicosPromocoes != null && m.taxasEntregadores != null ? pct(m.taxasComissoes + m.servicosPromocoes + m.taxasEntregadores, m.valorVendas) : null;
+    default: return null;
+  }
+}
+
+/** Melhor e pior mês de cada métrica no intervalo (só meses com dado; sem dados = null). */
+export function rankingMeses(serie, inicio, fim, chave) {
+  const meta = METRICAS[chave];
+  const lista = listaMeses(inicio, fim).map((ym) => ({ mes: ym, valor: valorDoMes(serie.find((m) => m.mes === ym), chave) })).filter((x) => x.valor != null);
+  if (!lista.length) return { melhor: null, pior: null, mesesComDado: 0 };
+  const maior = lista.reduce((a, b) => (b.valor > a.valor ? b : a));
+  const menor = lista.reduce((a, b) => (b.valor < a.valor ? b : a));
+  const [melhor, pior] = meta?.melhor === "menor" ? [menor, maior] : [maior, menor];
+  return { melhor, pior, mesesComDado: lista.length };
+}
+
+/** Quantos meses do intervalo vieram de cada fonte (a fonte do grupo financeiro). */
+export function fontesDoIntervalo(serie, inicio, fim) {
+  const por = new Map(serie.map((m) => [m.mes, m]));
+  const r = { importacao: 0, dashboard_ifood: 0, semDado: 0 };
+  for (const ym of listaMeses(inicio, fim)) {
+    const f = por.get(ym)?.fontes?.financeiro ?? por.get(ym)?.fonte ?? null;
+    if (f === "importacao") r.importacao++; else if (f === "dashboard_ifood") r.dashboard_ifood++; else r.semDado++;
+  }
+  return r;
+}
+
+/** Período equivalente imediatamente anterior, com o MESMO número de meses (anual ou menos: 12 meses antes). */
+export function referenciaEquivalente({ inicio, fim }) {
+  const n = distanciaMeses(inicio, fim);
+  const salto = Math.max(12, n);
+  const i = somarMeses(inicio, -salto);
+  return { inicio: i, fim: somarMeses(i, n - 1), meses: n };
+}
+
+/** Fórmulas em linguagem simples, por indicador (exibidas no detalhamento de fontes e fórmulas). */
+export const FORMULAS = Object.freeze({
+  valorVendas: "Σ valor das vendas no extrato financeiro do iFood nos meses do período (não é o faturamento total da empresa).",
+  mediaMensalVendas: "Σ vendas ÷ número de meses com vendas informadas.",
+  taxasComissoes: "Σ taxas e comissões do extrato financeiro do iFood.",
+  servicosPromocoes: "Σ serviços e promoções do extrato financeiro do iFood.",
+  taxasEntregadores: "Σ taxas de entregadores do extrato financeiro do iFood (só existe no modelo Marketplace).",
+  pctTaxasComissoes: "Σ taxas e comissões ÷ Σ vendas, nos meses em que os dois existem (ponderado; não é média de percentuais).",
+  pctServicosPromocoes: "Σ serviços e promoções ÷ Σ vendas, nos meses em que os dois existem (ponderado).",
+  pctTaxasMaisServicos: "(Σ taxas e comissões + Σ serviços e promoções) ÷ Σ vendas, nos meses com os três valores (ponderado).",
+  pctTaxasEntregadores: "Σ taxas de entregadores ÷ Σ vendas, nos meses em que os dois existem (ponderado).",
+  pctCustosIfoodTotal: "(Σ taxas + Σ serviços e promoções + Σ entregadores) ÷ Σ vendas, nos meses com os quatro valores.",
+  qtdPedidos: "Σ pedidos da aba Desempenho do iFood.",
+  ticketMedio: "Σ valor (aba Desempenho) ÷ Σ pedidos, só nos meses com os dois.",
+  novosClientes: "Σ novos clientes informados na aba Desempenho do iFood.",
+});
+
+const PAR_PCT = { taxasComissoes: "pctTaxasComissoes", servicosPromocoes: "pctServicosPromocoes", taxasEntregadores: "pctTaxasEntregadores" };
+const COM_MEDIA = new Set(["valorVendas", "taxasComissoes", "servicosPromocoes", "taxasEntregadores", "qtdPedidos", "novosClientes"]);
+const METRICA_DO_INDICADOR = { mediaMensalVendas: "valorVendas" };
+
+/** Como o custo em reais se comporta frente à sua proporção sobre as vendas. */
+export function contrasteAbsolutoProporcional(variacaoAbsoluta, pontos) {
+  if (variacaoAbsoluta == null || pontos == null) return null;
+  if (variacaoAbsoluta > 0 && pontos < 0) return "cresce_em_reais_cai_proporcao";
+  if (variacaoAbsoluta > 0 && pontos > 0) return "cresce_em_reais_e_proporcao";
+  if (variacaoAbsoluta < 0 && pontos < 0) return "cai_em_reais_e_proporcao";
+  if (variacaoAbsoluta < 0 && pontos > 0) return "cai_em_reais_sobe_proporcao";
+  return "estavel";
+}
+
+/**
+ * Comparação aprofundada entre dois intervalos livres de MESMO tamanho. Para cada indicador devolve valores, diferenças,
+ * variação % e p.p., média mensal, relação absoluto × proporcional (custos), equivalente monetário da variação
+ * proporcional (referência, nunca "economia comprovada"), série mensal alinhada, fontes e cobertura.
+ */
+export function compararIntervalos(serie, atualIv, referenciaIv, mudancas = []) {
+  const atual = agregar(serie, atualIv.inicio, atualIv.fim);
+  const ref = agregar(serie, referenciaIv.inicio, referenciaIv.fim);
+  const muds = normalizarMudancas(mudancas);
+  const base = protegerEstruturaDeCustos(comparar(atual, ref), muds, referenciaIv.inicio, atualIv.fim);
+  const porChave = new Map(base.map((i) => [i.chave, i]));
+  const vendasAtual = atual.totais.valorVendas;
+  const mesesAtual = listaMeses(atualIv.inicio, atualIv.fim), mesesRef = listaMeses(referenciaIv.inicio, referenciaIv.fim);
+  const por = new Map(serie.map((m) => [m.mes, m]));
+  const indicadores = base.map((i) => {
+    const media = COM_MEDIA.has(i.chave) ? {
+      referencia: ref.totais[i.chave]?.mesesComDado ? Math.round(ref.totais[i.chave].total / ref.totais[i.chave].mesesComDado) : null,
+      atual: atual.totais[i.chave]?.mesesComDado ? Math.round(atual.totais[i.chave].total / atual.totais[i.chave].mesesComDado) : null,
+    } : i.chave === "mediaMensalVendas" ? { referencia: i.referencia, atual: i.atual } : null;
+    const par = PAR_PCT[i.chave] ? porChave.get(PAR_PCT[i.chave]) : null;
+    const proporcional = par ? { chave: par.chave, referencia: par.referencia, atual: par.atual, pontosPercentuais: par.comparavel ? par.pontosPercentuais : null, comparavel: par.comparavel,
+      contraste: i.comparavel && par.comparavel ? contrasteAbsolutoProporcional(i.variacaoAbsoluta, par.pontosPercentuais) : null } : null;
+    // Variação proporcional traduzida em reais sobre as vendas do período atual: "quanto isso pesaria nas vendas atuais".
+    const efeitoProporcionalCentavos = i.tipo === "percentual" && i.comparavel && i.pontosPercentuais != null && vendasAtual.completo && vendasAtual.total != null
+      ? Math.round((i.pontosPercentuais / 100) * vendasAtual.total) : null;
+    const metrica = METRICA_DO_INDICADOR[i.chave] ?? i.chave;
+    const serieAlinhada = METRICAS[metrica] ? mesesAtual.map((ym, k) => ({
+      pos: k + 1, mesAtual: ym, mesReferencia: mesesRef[k],
+      atual: valorDoMes(por.get(ym), metrica), referencia: valorDoMes(por.get(mesesRef[k]), metrica),
+    })) : [];
+    return {
+      ...i,
+      mediaMensal: media, diferencaMedia: media && media.atual != null && media.referencia != null ? media.atual - media.referencia : null,
+      proporcional, efeitoProporcionalCentavos, serieAlinhada,
+      formula: FORMULAS[i.chave] ?? null,
+      fontes: { referencia: fontesDoIntervalo(serie, referenciaIv.inicio, referenciaIv.fim), atual: fontesDoIntervalo(serie, atualIv.inicio, atualIv.fim) },
+    };
+  });
+  return {
+    atual: { ...resumoAgregado(atual), rotulo: rotuloIntervalo(atualIv.inicio, atualIv.fim) },
+    referencia: { ...resumoAgregado(ref), rotulo: rotuloIntervalo(referenciaIv.inicio, referenciaIv.fim) },
+    meses: atual.mesesEsperados,
+    indicadores,
+    mudancasNoPeriodo: muds.filter((m) => m.mes > referenciaIv.inicio && m.mes <= atualIv.fim),
+  };
+}
+
+/**
+ * Composição dos custos conhecidos do iFood sobre as vendas, nos meses em que vendas, taxas e serviços existem.
+ * `restante` = vendas − taxas − serviços: NÃO é lucro (faltam insumos, folha, aluguel, impostos, entregadores etc.).
+ */
+export function composicaoCustos(agregado) {
+  const meses = (agregado.meses ?? []).filter((m) => m.valorVendas != null && m.taxasComissoes != null && m.servicosPromocoes != null);
+  if (!meses.length) return null;
+  const vendas = meses.reduce((s, m) => s + m.valorVendas, 0);
+  const taxas = meses.reduce((s, m) => s + m.taxasComissoes, 0);
+  const servicos = meses.reduce((s, m) => s + m.servicosPromocoes, 0);
+  const total = taxas + servicos;
+  const comEntregadores = meses.filter((m) => m.taxasEntregadores != null);
+  return {
+    meses: meses.length, mesesEsperados: agregado.mesesEsperados, completo: meses.length === agregado.mesesEsperados,
+    vendas, taxas, servicos, total, restante: vendas - total,
+    pctTaxas: pct(taxas, vendas), pctServicos: pct(servicos, vendas), pctTotal: pct(total, vendas), pctRestante: pct(vendas - total, vendas),
+    // Para cada R$ 100 vendidos (em reais, 2 casas) — a tradução mais direta da proporção.
+    por100: { taxas: Math.round((taxas / vendas) * 1e4) / 100, servicos: Math.round((servicos / vendas) * 1e4) / 100, total: Math.round((total / vendas) * 1e4) / 100 },
+    entregadores: comEntregadores.length === meses.length ? (() => { const v = comEntregadores.reduce((s, m) => s + m.taxasEntregadores, 0); return { valor: v, pct: pct(v, vendas) }; })() : null,
+  };
+}
+
+/**
+ * Períodos de referência oferecidos nas telas: 12 meses antes da entrada, ano-calendário de entrada, cada ano de mentoria
+ * (último pode ser parcial), anos-calendário com dados e os últimos 12 meses fechados. Cada item diz quantos meses têm dado.
+ */
+export function periodosPredefinidos({ dataEntrada, ultimoMesFechado, serie }) {
+  const por = new Map(serie.map((m) => [m.mes, m]));
+  const conta = (i, f) => listaMeses(i, f).filter((ym) => por.get(ym)?.valorVendas != null).length;
+  const item = (id, rotulo, inicio, fim, extra = {}) => ({ id, rotulo, inicio, fim, meses: distanciaMeses(inicio, fim), mesesComDado: conta(inicio, fim), ...extra });
+  const lista = [];
+  const fechado = ultimoMesFechado ? ymDe(ultimoMesFechado) : null;
+  if (dataEntrada) {
+    const p = periodosDaMentoria({ dataEntrada, ultimoMesFechado: fechado });
+    lista.push(item("antes", "12 meses antes da mentoria", p.antes.inicio, p.antes.fim));
+    const ano = p.entrada.slice(0, 4);
+    const fimAno = `${ano}-12` > fechado ? fechado : `${ano}-12`;
+    if (fechado && fimAno >= `${ano}-01`) lista.push(item("anoEntrada", `Ano-calendário de entrada (${ano})`, `${ano}-01`, fimAno, { parcial: fimAno !== `${ano}-12` }));
+    for (const c of p.ciclos) lista.push(item(c.id, c.rotulo, c.inicio, c.fim, { parcial: c.parcial, referencia: c.referencia }));
+  }
+  const primeiro = serie.filter((m) => m.valorVendas != null).map((m) => m.mes).sort()[0];
+  if (primeiro && fechado) {
+    for (let a = Number(primeiro.slice(0, 4)); a <= Number(fechado.slice(0, 4)); a++) {
+      const fim = `${a}-12` > fechado ? fechado : `${a}-12`;
+      lista.push(item(`ano${a}`, `Ano ${a}${fim !== `${a}-12` ? " (parcial)" : ""}`, `${a}-01`, fim, { parcial: fim !== `${a}-12` }));
+    }
+    const ini12 = somarMeses(fechado, -11);
+    lista.push(item("ultimos12", `Últimos 12 meses (${rotuloIntervalo(ini12, fechado)})`, ini12, fechado));
+  }
+  return lista;
 }
 
 export { CAMPOS_REAIS };

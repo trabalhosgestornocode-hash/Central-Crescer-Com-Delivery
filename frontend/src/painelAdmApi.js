@@ -114,6 +114,7 @@ export const painelAdmApi = {
   nucleoPreviaImportacao: (org, corpo) => chamar(`/nucleo-mentorados/${encodeURIComponent(org)}/importacoes/previa`, { method: "POST", json: corpo }),
   nucleoConfirmarImportacao: (org, corpo) => chamar(`/nucleo-mentorados/${encodeURIComponent(org)}/importacoes`, { method: "POST", json: corpo }),
   nucleoGerarApresentacao: (org, corpo) => chamar(`/nucleo-mentorados/${encodeURIComponent(org)}/apresentacoes`, { method: "POST", json: corpo }),
+  nucleoExportarHistorico: (org, corpo) => chamar(`/nucleo-mentorados/${encodeURIComponent(org)}/historico/exportacao`, { method: "POST", json: corpo }),
   nucleoApresentacao: (org, id) => chamar(`/nucleo-mentorados/${encodeURIComponent(org)}/apresentacoes/${encodeURIComponent(id)}`),
   nucleoRegistrarExportacao: (org, id, formato) => chamar(`/nucleo-mentorados/${encodeURIComponent(org)}/apresentacoes/${encodeURIComponent(id)}/exportacoes`, { method: "POST", json: { formato } }),
 
