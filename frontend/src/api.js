@@ -673,6 +673,7 @@ async function putJson(url, body) {
 const PC = "/api/v1/produtos/cmv";
 const dd = async (p) => (await p)?.data;
 export const cmv2Saude = () => dd(getJson(`${PC}/saude`));
+export const cmv2Catalogo = () => dd(getJson(`${PC}/catalogo`));
 export const cmv2Pendencias = () => dd(getJson(`${PC}/pendencias`));
 export const cmv2PreviaRendimentos = (sobrescritas = {}) => dd(postJson(`${PC}/rendimentos/previa`, { sobrescritas }));
 export const cmv2AplicarRendimentos = (itens) => dd(postJson(`${PC}/rendimentos/aplicar`, { itens }));
