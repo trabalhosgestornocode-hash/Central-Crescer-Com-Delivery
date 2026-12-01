@@ -396,6 +396,14 @@ export function criarMotor({ cfg, porta, extrator, armazenamento: a, relogio = (
           }
         }
       }
+      // 5-fala. 01/12 — fala curta SEM citação sobre a operação em aberto ("Já foi pago", "Esse valor está errado", "Pode cancelar essa
+      // proposta", "Confirmo o lançamento e baixa"...): só com UMA operação compatível (mesma conversa, empresa e permissão, dentro da
+      // validade); com várias, pergunta qual; sem nenhuma, o fluxo normal segue. Antes da correção de contas (que leria "cancelar essa
+      // proposta" como pedido sobre uma conta) e depois da retomada das perguntas do MOVA (a resposta a uma pergunta pendente prevalece).
+      if (!evento.respostaA && evento.tipo === "TEXTO" && !evento.midia && interpretarFala(evento.texto, { hoje: hoje() })) {
+        const fala = await tratarFalaContextual(evento, { grupo, participante, daPessoa });
+        if (fala) return fala;
+      }
       // 5b. 15A — MEMÓRIA CURTA: esclarecimento SEM citar a pergunta ("Sanduíches Centro" logo depois de "de qual unidade?").
       // Só quando TODAS valem: mesma conversa e MESMO participante; pendência dos últimos 10 min (só a mais recente);
       // texto curto, sem números, que identifica exatamente UMA unidade da conversa. Retomada atômica (nunca duas vezes).
@@ -451,12 +459,6 @@ export function criarMotor({ cfg, porta, extrator, armazenamento: a, relogio = (
           const r = await responderConfirmacaoDeProposta(evento, abertas, { grupo, participante, daPessoa, podeConfirmar: () => true, recusarOutro: () => null });
           if (r) return r;
         }
-      }
-      // 5b'''. 01/12 — fala curta SEM citação sobre a operação em aberto: só com UMA compatível (mesma conversa, empresa e permissão, dentro
-      // da validade); com várias, pergunta qual; sem nenhuma, o fluxo normal segue. Confirmação ambígua nunca aprova proposta arbitrária.
-      if (!evento.respostaA && evento.tipo === "TEXTO" && !evento.midia && interpretarFala(evento.texto, { hoje: hoje() })) {
-        const fala = await tratarFalaContextual(evento, { grupo, participante, daPessoa });
-        if (fala) return fala;
       }
       // 5c. 24/11 — resposta LIVRE a uma pergunta de divergência ou de descrição ("comprei brownies e já paguei", "brownies"): a
       // pendência DESTA pessoa (mesma conversa, 10 min) é só LIDA. Descrição curta responde sozinha (sem IA); o resto segue para a
@@ -1034,7 +1036,7 @@ O identificador da transação está cortado na imagem: envie o comprovante comp
    */
   async function operacoesEmAberto(evento, daPessoa) {
     const out = [];
-    const agora = relogio().getTime();
+    const agora = Date.now(); // criadaEm das propostas vem do relógio do banco (parede), como nas confirmações naturais existentes
     for (const u of cfg.unidades.filter((x) => daPessoa.unidades.includes(x.unidadeId))) {
       for (const p of await a.propostas.listar(escopoDe(u))) {
         if (!["DESPESA_PAGA", "NOVA_OBRIGACAO"].includes(p.tipo) || p.estado !== "AGUARDANDO_REVISAO") continue;
@@ -1061,7 +1063,9 @@ O identificador da transação está cortado na imagem: envie o comprovante comp
     const fala = interpretarFala(evento.texto, { hoje: hoje() });
     if (!fala) return null;
     const candidatas = await operacoesEmAberto(evento, ctxp.daPessoa);
-    const sel = escolherOperacaoAlvo({ candidatas, citadaEventoId, agora: relogio().getTime(), unidadesDaPessoa: ctxp.daPessoa.unidades });
+    // uma PERGUNTA do MOVA aguardando resposta desta conversa: a fala sem citação é, em regra, a resposta a ela (fluxo de sempre)
+    if (!citadaEventoId && candidatas.some((c) => c.origem === "PENDENCIA") && ![FALA.CANCELAR_PROPOSTA, FALA.CORRIGIR_NOTA_COM_EMISSOR, FALA.PERGUNTA_REENVIO].includes(fala.tipo)) return null;
+    const sel = escolherOperacaoAlvo({ candidatas, citadaEventoId, agora: Date.now(), unidadesDaPessoa: ctxp.daPessoa.unidades });
     if (sel.resultado === "NENHUMA") return null;
     const nomeDe = (id) => cfg.unidades.find((x) => x.unidadeId === id)?.nome ?? null;
     const unico = (arr) => (arr.length === 1 ? arr[0] : null);
@@ -1089,7 +1093,8 @@ O identificador da transação está cortado na imagem: envie o comprovante comp
       const l = citacoesDoTexto(fala.empresaTexto, cfg.unidades, cfg.unidadesNaoHabilitadas ?? []);
       if (l.naoHab.size) return concluir(evento, { decisao: DECISAO.BLOQUEADO, motivo: RESULTADO_UNIDADE.NAO_HABILITADA, ...base, resposta: RESPOSTA.unidadeNaoHabilitada([...l.naoHab.values()].map((x) => x.nome).join(", "), { documento: false }) });
       empresaCitada = unico([...l.fortes.values()]) ?? unico(cfg.unidades.filter((x) => unidadesCitadas(fala.empresaTexto, cfg.unidades).includes(x)));
-      if (!empresaCitada) return null; // marca ambígua/desconhecida: segue o fluxo normal (que pergunta com as travas de sempre)
+      // marca ambígua/desconhecida ou empresa de FORA da conversa: segue o fluxo normal (que pergunta/bloqueia com as travas de sempre)
+      if (!empresaCitada || !ctxp.daPessoa.unidades.includes(empresaCitada.unidadeId)) return null;
     }
     const resposta = respostaDaFala(fala, alvo, { nomeDaUnidade: nomeDe(alvo.unidadeId), empresaCitada, exigeCentro: alvo.origem === "PROPOSTA", competenciaAtual: alvo.proposta?.datas?.competencia ?? null, temDocumento: Boolean(alvo.proposta?.evidencia || alvo.proposta?.evidencias?.length || alvo.proposta?.documento) });
     return concluir(evento, { decisao: DECISAO.ORIENTACAO, motivo: `FALA_${fala.tipo}`, ...base, propostaId: alvo.origem === "PROPOSTA" ? alvo.id : undefined, resposta });
