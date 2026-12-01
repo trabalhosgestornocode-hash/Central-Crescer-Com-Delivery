@@ -23,6 +23,7 @@ import { CANAIS_SO_PELA_PLATAFORMA, fontesOficiais } from "../dominio/fontesDeRe
 import { ehSaudacaoOuAjuda, mascararDadosSensiveis, pedidoForaDoEscopo, pedidoRestrito } from "../dominio/privacidade.js";
 import { INTENCOES_BLOQUEADAS, INTENCOES_DE_REVISAO, SAIDA_VAZIA, sinaisDeInjecao, validarSaidaDaIa } from "../ia/contratos.js";
 import { RESPOSTA, reais } from "./respostas.js";
+import { VEREDITO as VEREDITO_DUP, avaliarDuplicidade, enriquecerComIdentificadores } from "../dominio/duplicidade.js";
 import { TIPO_CORRECAO, criarCorrecaoNaConversa, ehPendenciaDeCorrecao } from "./correcaoNaConversa.js";
 import { criarFerramentas, periodoDaConsulta } from "./ferramentas.js";
 import { ErroTransitorio } from "../gateway/fila.js";
@@ -733,6 +734,18 @@ export function criarMotor({ cfg, porta, extrator, armazenamento: a, relogio = (
       leitura: leitura ? { ...leitura, chaveDocumento: chaveDoDocumento(leitura) } : leitura });
   }
 
+  /** 01/12 (Frente A): consulta ÚNICA de duplicidade (obrigações de qualquer situação + propostas pendentes de OUTRO evento). */
+  async function consultarDuplicidade({ escopo, evento, saida, valor, competencia, vencimento, descricao }) {
+    const daUnidade = await a.propostas.listar(escopo);
+    const todas = enriquecerComIdentificadores((await porta.contasAPagarTodas(escopo)).filter((t) => t.situacao !== "CANCELADO"), daUnidade);
+    const pendentes = daUnidade.filter((p) => p.estado === "AGUARDANDO_REVISAO" && p.eventoId !== evento.eventoId && ["DESPESA_PAGA", "NOVA_OBRIGACAO"].includes(p.tipo));
+    return avaliarDuplicidade({
+      candidato: { valorCentavos: valor, favorecido: saida.favorecido, competencia, vencimento, descricao, dataPagamento: saida.dataPagamento ?? null, idTransacao: idTransacaoDaLeitura(saida) ?? null,
+        codigoBarras: saida.codigoBarras ?? saida.linhaDigitavel ?? null, numeroDocumento: saida.numeroDocumento ?? null, hashDocumento: evento.midia?.sha256 ?? null },
+      todas, propostasPendentes: pendentes, compativel: (t) => Boolean(saida.favorecido) && fornecedorCompativel(saida.favorecido, t),
+    });
+  }
+
   async function competenciaAberta({ evento, escopo, injecao }, competencia) {
     const estado = await porta.estadoDaCompetencia(escopo, competencia);
     if (estado === "ABERTA") return null;
@@ -1334,6 +1347,18 @@ O identificador da transação está cortado na imagem: envie o comprovante comp
     // sozinha, prova de compra nova: antes, procura o mesmo pagamento já registrado e conta aberta de outro fornecedor com o mesmo valor.
     // 24/11: com "compra nova" DECLARADA, ainda se confere o pagamento IGUAL já registrado (mesmo favorecido, mesmo valor, data
     // próxima — possível reenvio do mesmo comprovante); conta aberta de outro fornecedor com o mesmo valor não é perguntada.
+    // 01/12 (Frente A): evidência FORTE de que a obrigação JÁ EXISTE E ESTÁ PAGA (identificador, código de barras, documento, ou
+    // favorecido+valor+competência+vencimento) vale mais que a pergunta "é o mesmo pagamento?": nada novo, nem com "compra nova" na legenda.
+    // Só a resposta explícita da PESSOA a uma pergunta de divergência (semelhante/várias/maior/menor) pode afastar a consulta.
+    const respondeuDivergencia = Boolean(esclarecimento?.divergencia) && ![TIPO_DIVERGENCIA.DESCRICAO, TIPO_DIVERGENCIA.COMPETENCIA].includes(esclarecimento.divergencia.tipo);
+    if (!respondeuDivergencia) {
+      const dup0 = await consultarDuplicidade({ escopo, evento, saida, valor: composicao ? composicao.principalCentavos : valor, vencimento: saida.vencimento ?? null,
+        competencia: competenciaInformada ?? periodo?.competencia ?? saida.competencia ?? mes(saida.dataEmissao) ?? null });
+      if (dup0.veredito === VEREDITO_DUP.JA_PAGA) {
+        await marcarDocumento(evento, escopo, null, saida);
+        return concluir(evento, { decisao: DECISAO.DUPLICADO, motivo: "DUPLICIDADE_OBRIGACAO_JA_PAGA", escopo, resposta: RESPOSTA.pagamentoJaRegistrado(dup0.contas[0]), injecao, extra: { obrigacaoId: dup0.contas[0].id, evidencias: dup0.motivos } });
+      }
+    }
     if (!esclarecimento?.divergencia && (!forcarNova || novaDeclarada)) {
       const achados = buscarSemelhantes({ todas: (await porta.contasAPagarTodas(escopo)).filter(noPeriodo), valorCentavos: valor, favorecido: saida.favorecido, legenda, dataPagamento: saida.dataPagamento, compativel: (t) => fornecedorCompativel(saida.favorecido, t) });
       const semelhantes = novaDeclarada ? achados.filter((x) => x.situacao === "PAGA") : achados;
@@ -1392,6 +1417,25 @@ O identificador da transação está cortado na imagem: envie o comprovante comp
     const vencimentoDaConta = composicao && saida.vencimento ? saida.vencimento : saida.dataPagamento;
     const comando = comandoDeObrigacao(composicao ? { ...saida, valorCentavos: composicao.principalCentavos } : saida, { competencia, vencimento: vencimentoDaConta, descricao: descricao ? mascararDadosSensiveis(descricao).slice(0, 120) : null, categoria, observacao: observacaoDoPagamento });
     if (!comando.ok) return concluir(evento, { decisao: DECISAO.PEDIR_INFORMACAO, motivo: `COMANDO_INVALIDO:${comando.campo}`, escopo, resposta: RESPOSTA.faltaInformacao([comando.campo]), injecao });
+    // 01/12 (Frente A) — MOTOR CENTRAL DE DUPLICIDADE, ANTES de criar a despesa: obrigação equivalente (identificador de transação,
+    // código de barras, documento, ou favorecido+valor+competência/vencimento) já paga ⇒ nada novo; aberta/várias/proposta pendente
+    // ⇒ pergunta ou nada novo. Valor isolado não prova nada (segue o fluxo de "semelhantes"). Respostas já dadas à pergunta valem.
+    if (!respondeuDivergencia) {
+      const dup = await consultarDuplicidade({ escopo, evento, saida, valor: composicao ? composicao.principalCentavos : valor, competencia, vencimento: saida.vencimento ?? null, descricao });
+      if (dup.veredito === VEREDITO_DUP.JA_PAGA) {
+        await marcarDocumento(evento, escopo, null, saida);
+        return concluir(evento, { decisao: DECISAO.DUPLICADO, motivo: "DUPLICIDADE_OBRIGACAO_JA_PAGA", escopo, resposta: RESPOSTA.pagamentoJaRegistrado(dup.contas[0]), injecao, extra: { obrigacaoId: dup.contas[0].id, evidencias: dup.motivos } });
+      }
+      if (dup.veredito === VEREDITO_DUP.ABERTA && dup.propostas.length) {
+        return concluir(evento, { decisao: DECISAO.DUPLICADO, motivo: "PROPOSTA_PENDENTE_EQUIVALENTE", escopo, propostaId: dup.propostas[0].id, resposta: RESPOSTA.duplicado(dup.propostas[0].id), injecao });
+      }
+      if (dup.veredito === VEREDITO_DUP.ABERTA || dup.veredito === VEREDITO_DUP.VARIAS) {
+        const proximas = dup.contas.slice(0, MAX_CANDIDATAS_NA_PERGUNTA);
+        const tipo = proximas.length > 1 ? TIPO_DIVERGENCIA.VARIAS : TIPO_DIVERGENCIA.SEMELHANTE;
+        return perguntar(ctx, { tipo, valorCentavos: valor, candidatas: proximas.map((t) => ({ id: t.id, situacao: "ABERTA", saldoCentavos: t.saldoCentavos, versao: versaoDaConta(t, escopo.unidadeId) })) },
+          proximas.length > 1 ? RESPOSTA.perguntaVariasContas(proximas) : RESPOSTA.perguntaSemelhanteAberta(proximas[0]), "DUPLICIDADE_CONTA_EQUIVALENTE_ABERTA", proximas);
+      }
+    }
     // 28/11 (0035, revisão): pagamento de EMPRÉSTIMO — composição "só principal" comprovada no documento ou declarada na conversa
     const composicaoEmprestimo = patrimonialDoPagamento === "EMPRESTIMOS_E_FINANCIAMENTOS" && !composicao
       ? composicaoSoPrincipal(saida, [legenda, esclarecimento?.texto, ...(esclarecimento?.observacoes ?? [])].filter(Boolean).join(". ")) : null;
