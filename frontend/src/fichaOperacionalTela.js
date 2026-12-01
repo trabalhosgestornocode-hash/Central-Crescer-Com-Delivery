@@ -26,6 +26,9 @@ export async function carregarOperacional(produtoId) {
 }
 
 /** Faixa de completudes (financeira x operacional), sempre separadas. */
+/** Dados da parte operacional já carregados (completudes e foto oficial) para o cabeçalho da ficha. */
+export const dadosOperacionais = () => F?.d ?? null;
+
 export function faixaCompletudes() {
   const { completude_financeira: fin, completude_operacional: op } = F.d;
   // Sem cmv.ver (cozinha) a API nem envia a completude financeira: só a operacional aparece.
@@ -130,7 +133,7 @@ export async function htmlProducao(produtoId, { voltar = "Voltar à ficha", etiq
   const p = await cmv2Producao(produtoId);
   return `<article class="c2-prod">
     <header class="c2-prod-cab">${p.foto ? `<img src="${E(p.foto)}" alt="" class="c2-prod-foto" />` : ""}<div><p class="c2-ficha-nat">Ficha de produção</p><h1 class="c2-h1">${E(p.nome)}</h1>
-      <p class="c2-dado">Rende ${num(p.rendimento)} ${E(p.unidade_rendimento ?? "porção(ões)")} · preparo ${minTxt(p.tempos.preparo_ativo_min)} · descanso ${minTxt(p.tempos.descanso_min)} · cocção ${minTxt(p.tempos.coccao_min)}${p.dificuldade ? ` · ${DIF[p.dificuldade]}` : ""}</p></div>
+      <ul class="c2-prod-meta"><li><span>Rende</span><strong>${num(p.rendimento)} ${E(p.unidade_rendimento ?? (Number(p.rendimento) === 1 ? "porção" : "porções"))}</strong></li>${[["Preparo", p.tempos.preparo_ativo_min], ["Descanso", p.tempos.descanso_min], ["Cocção", p.tempos.coccao_min]].filter(([, v]) => v != null).map(([r, v]) => `<li><span>${r}</span><strong>${minTxt(v)}</strong></li>`).join("")}${p.dificuldade ? `<li><span>Dificuldade</span><strong>${DIF[p.dificuldade]}</strong></li>` : ""}</ul></div>
       <div class="c2-prod-acoes"><button type="button" class="c2-btn c2-btn-sec" data-op="imprimir">Imprimir</button>${etiqueta ? `<button type="button" class="c2-btn c2-btn-sec" data-op="etiqueta" data-ficha="${E(produtoId)}" data-nome="${E(p.nome)}">Etiqueta com QR</button>` : ""}<button type="button" class="c2-btn c2-btn-sec" data-op="fechar-producao">${E(voltar)}</button></div></header>
     <section><h2 class="c2-h2">Ingredientes</h2><table class="c2-tabela c2-prod-tab"><tbody>${p.composicao.map((c) => `<tr><td>${E(c.nome)}</td><td>${num(c.quantidade)} ${E(c.unidade)}${c.peso_liquido ? `<small> (líquido ${num(c.peso_liquido)})</small>` : ""}</td></tr>`).join("")}</tbody></table></section>
     ${p.equipamentos.length || p.parametros.length ? `<section><h2 class="c2-h2">Equipamentos e parâmetros</h2><p>${E(p.equipamentos.join(" · "))}</p>${p.parametros.length ? `<ul class="c2-mini">${p.parametros.map((x) => `<li><strong>${E(x.nome)}</strong> ${E(x.valor)} ${E(x.unidade ?? "")}</li>`).join("")}</ul>` : ""}</section>` : ""}

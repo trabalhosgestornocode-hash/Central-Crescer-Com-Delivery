@@ -221,7 +221,7 @@ describe("Produtos / CMV 2.0 — navegador real", { skip: PULAR, timeout: 600_00
       assert.match(await pagina.textContent(".c2-nota"), /Sem pendências não significa homologada/);
       assert.match(await pagina.textContent("#c2-conteudo"), /AGUA/);
       // página da ficha: régua com o erro de rendimento destacado
-      await area(pagina, "preparacoes"); await pagina.click('.c2-linha[data-id="cb"]'); await pagina.waitForSelector(".c2-abas");
+      await area(pagina, "preparacoes"); await pagina.click('[data-acao="abrir-ficha"][data-id="cb"]'); await pagina.waitForSelector(".c2-abas");
       await pagina.click('.c2-aba[data-aba="custos"]'); await pagina.waitForSelector(".c2-regua");
       assert.ok(await pagina.$(".c2-regua-alerta"), "rendimento suspeito destacado na régua");
       assert.match(await pagina.textContent(".c2-regua"), /20,00/);
@@ -271,8 +271,10 @@ describe("Produtos / CMV 2.0 — navegador real", { skip: PULAR, timeout: 600_00
     const { pagina, contexto, erros } = await abrirApp();
     try {
       await abrirProdutos(pagina); await area(pagina, "preparacoes");
-      await pagina.click('.c2-linha[data-id="cb"]'); await pagina.waitForSelector(".c2-abas");
-      assert.match(await pagina.textContent(".c2-compl"), /Custo.*Com pendências.*Operação.*0 de 5/s, "completudes separadas");
+      await pagina.click('[data-acao="abrir-ficha"][data-id="cb"]'); await pagina.waitForSelector(".c2-abas");
+      // Completudes separadas: custo (números da ficha) × operação (preparo), no cabeçalho.
+      assert.match(await pagina.textContent(".c2-numeros"), /Custo por .*Indisponível.*custo com pendência/s, "custo com pendência não vira número");
+      assert.match(await pagina.textContent(".c2-ficha-status"), /preparo 0 de 5/, "completude operacional à parte");
       await pagina.click('.c2-aba[data-aba="preparo"]'); await pagina.waitForSelector(".c2-adicionar");
       assert.match(await pagina.textContent(".c2-salvar"), /Tudo salvo · versão 0/);
       for (const t of ["Aquecer o leite", "Misturar os demais"]) {
@@ -309,14 +311,14 @@ describe("Produtos / CMV 2.0 — navegador real", { skip: PULAR, timeout: 600_00
     usar(sintetico(), "Loja Doces"); OPS.clear(); api.papel = "cozinha";
     let { pagina, contexto, erros } = await abrirApp();
     try {
-      await abrirProdutos(pagina); await area(pagina, "preparacoes"); await pagina.click('.c2-linha[data-id="cb"]'); await pagina.waitForSelector(".c2-abas");
+      await abrirProdutos(pagina); await area(pagina, "preparacoes"); await pagina.click('[data-acao="abrir-ficha"][data-id="cb"]'); await pagina.waitForSelector(".c2-abas");
       assert.equal(await pagina.$('.c2-aba[data-aba="custos"]'), null);
       assert.ok(!/R\$/.test(await pagina.textContent(".c2-aba-painel")), "composição sem R$");
       assert.deepEqual(erros, []);
     } finally { await contexto.close(); }
     api.papel = "consulta"; ({ pagina, contexto } = await abrirApp());
     try {
-      await abrirProdutos(pagina); await area(pagina, "preparacoes"); await pagina.click('.c2-linha[data-id="cb"]'); await pagina.waitForSelector(".c2-abas");
+      await abrirProdutos(pagina); await area(pagina, "preparacoes"); await pagina.click('[data-acao="abrir-ficha"][data-id="cb"]'); await pagina.waitForSelector(".c2-abas");
       await pagina.click('.c2-aba[data-aba="preparo"]'); await pagina.waitForSelector(".c2-op");
       assert.equal(await pagina.$('[data-op="adicionar-etapa"]'), null); assert.equal(await pagina.$(".c2-salvar"), null);
     } finally { api.papel = "admin"; await contexto.close(); }
@@ -332,7 +334,7 @@ describe("Produtos / CMV 2.0 — navegador real", { skip: PULAR, timeout: 600_00
       const { pagina, contexto } = await abrirApp();
       try {
         await abrirProdutos(pagina); await pagina.setViewportSize({ width: w, height: h });
-        await area(pagina, "preparacoes"); await pagina.click('.c2-linha[data-id="cb"]'); await pagina.waitForSelector(".c2-abas");
+        await area(pagina, "preparacoes"); await pagina.click('[data-acao="abrir-ficha"][data-id="cb"]'); await pagina.waitForSelector(".c2-abas");
         for (const aba of ["composicao", "preparo", "producao", "custos", "apresentacao"]) {
           await pagina.click(`.c2-aba[data-aba="${aba}"]`); await pagina.waitForTimeout(250);
           if (aba === "producao") { await pagina.fill('#op-escalar [name="valor"]', "1,5"); await pagina.click("#op-escalar button"); await pagina.waitForSelector("#op-escalar-res table"); }
@@ -357,7 +359,7 @@ describe("Produtos / CMV 2.0 — navegador real", { skip: PULAR, timeout: 600_00
     try {
       await abrirProdutos(pagina); await pagina.setViewportSize({ width: 390, height: 844 }); // o menu lateral do app vira gaveta no celular
       for (const a of ["visao", "produtos", "pendencias", "precificacao"]) { await area(pagina, a); assert.ok(await semRolagemHorizontal(pagina), `sem rolagem horizontal em ${a}`); }
-      await area(pagina, "preparacoes"); await pagina.click('.c2-linha[data-id="cb"]'); await pagina.waitForSelector(".c2-abas");
+      await area(pagina, "preparacoes"); await pagina.click('[data-acao="abrir-ficha"][data-id="cb"]'); await pagina.waitForSelector(".c2-abas");
       await pagina.click('.c2-aba[data-aba="custos"]'); await pagina.waitForSelector(".c2-regua");
       assert.ok(await semRolagemHorizontal(pagina), "ficha sem rolagem horizontal");
     } finally { await contexto.close(); }
@@ -383,7 +385,7 @@ describe("Produtos / CMV 2.0 — navegador real", { skip: PULAR, timeout: 600_00
             if (alvo) {
               await pagina.evaluate(() => 0); const id = alvo;
               await area(pagina, RETRATO[org].pend.produtos.find((p) => p.id === id)?.tipo === "submontagem" ? "preparacoes" : "produtos");
-              await pagina.click(`.c2-linha[data-id="${id}"]`); await pagina.waitForSelector(".c2-regua"); await foto(pagina, `${nome}-${vp.s}-06-ficha`);
+              await pagina.click(`[data-acao="abrir-ficha"][data-id="${id}"]`); await pagina.waitForSelector(".c2-regua"); await foto(pagina, `${nome}-${vp.s}-06-ficha`);
               if (await pagina.$('[data-acao="recuperar"]')) { await pagina.click('[data-acao="recuperar"]'); await pagina.waitForSelector(".c2-assist"); await foto(pagina, `${nome}-${vp.s}-07-recuperacao`); }
             }
             if (RETRATO[org].rend.itens.length) { await area(pagina, "pendencias"); await pagina.click('[data-acao="rendimentos"]'); await pagina.waitForSelector("#c2-rend-form"); await foto(pagina, `${nome}-${vp.s}-08-rendimentos`); }
