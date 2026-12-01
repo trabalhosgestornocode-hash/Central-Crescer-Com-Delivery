@@ -463,6 +463,15 @@ describe("Produtos / CMV 2.0 — navegador real", { skip: PULAR, timeout: 600_00
       await pagina.click('.c2-modo-btn[data-modo="gestao"]');
       await pagina.waitForFunction(() => document.querySelector('.c2-nav-item[aria-current="page"]')?.dataset.area === "produtos" && document.querySelector(".c2-mat-compacta"));
       assert.match(await pagina.textContent("#c2-conteudo h1"), /Catálogo/);
+      // Faixa de maturidade: resumo de uma linha; as cinco dimensões abrem e fecham sem repintar o catálogo.
+      assert.ok(await pagina.$(".c2-faixa .c2-faixa-txt strong"), "resumo da maturidade no catálogo");
+      const tog = '[data-acao="faixa-maturidade"]';
+      const aberta = async () => pagina.evaluate(() => !document.querySelector("#c2-faixa-det").hidden);
+      const antes = await aberta(); await pagina.click(tog);
+      assert.equal(await aberta(), !antes, "a faixa alterna");
+      if (!(await aberta())) await pagina.click(tog);
+      assert.equal(await pagina.$$eval("#c2-faixa-det .c2-mat li", (x) => x.length), 5);
+      assert.ok(await pagina.$(".c2-cards-vitrine .c2-vitrine"), "cards da vitrine no Modo Gestão");
       await area(pagina, "rentabilidade"); await area(pagina, "aprender");
       assert.equal(await pagina.$$eval(".c2-mat li", (x) => x.length), 5);
       await pagina.reload(); await pagina.waitForSelector("#menu li[data-rota]"); await abrirProdutosQualquer(pagina);

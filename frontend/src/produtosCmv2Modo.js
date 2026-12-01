@@ -6,7 +6,7 @@
 //   uma ficha homologada não tem, por isso, preço ou margem calculável.
 // - O que não se sabe é null ("—" na tela), nunca zero.
 
-import { CATEGORIA, ORDEM_CATEGORIA } from "./produtosCmv2Catalogo.js";
+import { categoriaDe, ORDEM_CATEGORIA } from "./produtosCmv2Catalogo.js";
 
 export const MODOS = {
   aprendizado: { rotulo: "Aprendizado", descricao: "Orientações, diagnóstico e assistentes para organizar as fichas." },
@@ -69,6 +69,9 @@ export function modoRecomendado(mat) {
   if (!mat.fichas) return { modo: "aprendizado", motivo: "Ainda não há fichas técnicas nesta unidade." };
   const tec = dim("tecnica").pct; const prec = dim("precos").pct;
   if (tec != null && tec >= 70 && prec != null && prec >= 50) return { modo: "gestao", motivo: `${Math.round(tec)}% das fichas com custo confiável e ${Math.round(prec)}% dos produtos com preço.` };
+  // Cardápio já precificado = empresa em gestão do dia a dia. Uma pendência nova (insumo sem custo, rendimento em
+  // revisão) derruba o custo confiável, mas não devolve ao Aprendizado quem abre num aparelho sem preferência salva.
+  if (prec != null && prec >= 80) return { modo: "gestao", motivo: `${Math.round(prec)}% dos produtos com preço; as pendências aparecem no catálogo e na Central.` };
   if (tec != null && tec >= 70) return { modo: "aprendizado", motivo: "Os custos já estão confiáveis; faltam os preços de venda para comparar CMV e margens." };
   return { modo: "aprendizado", motivo: "Boa parte das fichas ainda depende de correções para fechar o custo." };
 }
@@ -103,8 +106,9 @@ export function indicadoresCategoria(itens = [], meta = null) {
     g.set(i.tipo, x);
   }
   const ordem = (t) => { const k = ORDEM_CATEGORIA.indexOf(t); return k < 0 ? 50 : k; };
-  return [...g.values()].map((x) => ({ tipo: x.tipo, rotulo: CATEGORIA[x.tipo] ?? x.tipo, produtos: x.produtos, com_custo: x.com_custo, com_preco: x.com_preco,
-    cmv_medio: media(x.cmv), amostra_cmv: x.cmv.length, contribuicao_media: media(x.contrib), margem_bruta_media: media(x.bruta),
+  return [...g.values()].map((x) => ({ tipo: x.tipo, rotulo: categoriaDe(x.tipo), produtos: x.produtos, com_custo: x.com_custo, com_preco: x.com_preco,
+    cmv_medio: media(x.cmv), amostra_cmv: x.cmv.length, contribuicao_media: media(x.contrib), amostra_contribuicao: x.contrib.length,
+    margem_bruta_media: media(x.bruta), amostra_margem_bruta: x.bruta.length,
     acima_meta: meta != null ? x.acima_meta : null, margem_negativa: x.margem_negativa }))
     .sort((a, b) => ordem(a.tipo) - ordem(b.tipo) || a.rotulo.localeCompare(b.rotulo, "pt-BR"));
 }
@@ -121,3 +125,56 @@ export function alertasGestao(itens = [], meta = null) {
 
 /** Fichas com pendência técnica (o contador do menu). Preço ausente não é pendência técnica. */
 export const fichasComPendencia = (saude) => { const s = saude?.resumo?.por_situacao ?? {}; return (s.inconsistente ?? 0) + (s.incompleta ?? 0) + (s.necessita_revisao ?? 0); };
+
+/**
+ * Resumo da maturidade para a faixa recolhível do Modo Gestão.
+ * - "organizado": toda dimensão conhecida em 100% e nenhuma ficha com pendência — a faixa nasce recolhida.
+ * - "pendencias": a maior parte do custo já é confiável, mas algo falta (ou surgiu uma pendência nova).
+ * - "organizando": o cadastro ainda está no começo.
+ * Dimensão sem leitura (null) não conta como completa nem como zero: aparece como "sem leitura".
+ * Pendências NUNCA ficam escondidas: o número vai no próprio resumo, visível com a faixa recolhida.
+ */
+export function resumoMaturidade(mat, pendencias = 0) {
+  const dims = mat?.dims ?? [];
+  const tec = dims.find((d) => d.chave === "tecnica");
+  const semLeitura = dims.filter((d) => d.pct == null).map((d) => d.rotulo.toLowerCase());
+  const incompletas = dims.filter((d) => d.pct != null && d.pct < 100);
+  const nPend = pendencias > 0 ? `${pendencias} ficha${pendencias === 1 ? "" : "s"} com pendência` : null;
+  const extra = semLeitura.length ? `sem leitura: ${semLeitura.join(", ")}` : null;
+  if (!mat?.fichas) return { estado: "organizando", titulo: "Continue organizando suas fichas", detalhe: "Ainda não há fichas técnicas nesta unidade.", pendencias, recolhida: false };
+  if (!pendencias && !incompletas.length) {
+    return { estado: "organizado", titulo: "Cadastro organizado", pendencias, recolhida: true,
+      detalhe: [`${mat.fichas} ficha${mat.fichas === 1 ? "" : "s"} com custo confiável, homologação, preço e condições do canal`, extra].filter(Boolean).join(" · ") };
+  }
+  const faltam = incompletas.map((d) => (d.booleana ? `${d.rotulo.toLowerCase()} não configuradas` : `${d.rotulo.toLowerCase()} ${d.n} de ${d.de}`));
+  if (tec?.pct != null && tec.pct >= 70) {
+    return { estado: "pendencias", titulo: "Cadastro com pendências", pendencias, recolhida: false, detalhe: [nPend, ...faltam, extra].filter(Boolean).join(" · ") };
+  }
+  return { estado: "organizando", titulo: "Continue organizando suas fichas", pendencias, recolhida: false, detalhe: [nPend, ...faltam, extra].filter(Boolean).join(" · ") };
+}
+
+/**
+ * Cobertura dos indicadores de rentabilidade: cada média informa quantos produtos têm dado suficiente.
+ * - CMV médio SIMPLES (entre produtos, canal principal) — não é o CMV da empresa; o ponderado pelas vendas exige
+ *   vendas por item ligadas às fichas e fica null até existir.
+ * - Margem de contribuição só existe com as condições do canal configuradas; sem elas, margem negativa é null.
+ * - Custo desconhecido e sem preço são contagens próprias, nunca zeros escondidos nas médias.
+ */
+export function coberturaRentabilidade(itens = [], { condicoesConfiguradas = null, cmvPonderado = null } = {}) {
+  const v = itens.filter(vendavel);
+  const amostra = (f) => { const xs = v.map(f).filter((x) => x != null); return { media: media(xs), n: xs.length }; };
+  const comCusto = v.filter((i) => i.custo != null).length;
+  const comPreco = v.filter((i) => i.principal?.preco != null).length;
+  const contrib = amostra((i) => i.principal?.margem_contribuicao ?? null);
+  return {
+    produtos: v.length,
+    com_custo: comCusto, custo_desconhecido: v.length - comCusto,
+    com_preco: comPreco, sem_preco: v.length - comPreco,
+    cmv_simples: amostra((i) => i.principal?.cmv_pct ?? null),
+    cmv_ponderado: cmvPonderado ?? null,
+    margem_bruta: amostra((i) => i.principal?.margem_bruta ?? null),
+    contribuicao: contrib,
+    condicoes_configuradas: condicoesConfiguradas,
+    margem_negativa: condicoesConfiguradas ? v.filter((i) => (i.canais ?? []).some((c) => c.margem_contribuicao != null && c.margem_contribuicao < 0)).length : null,
+  };
+}
