@@ -7,6 +7,7 @@
 import { randomUUID } from "node:crypto";
 import express from "express";
 import makeWASocket, { DisconnectReason, downloadMediaMessage } from "baileys";
+import { comVersaoWa } from "./waVersao.js";
 import { config, validarConfig } from "./config.js";
 import { exigirHmac } from "./hmac.js";
 import { criarRotas, health } from "./routes.js";
@@ -195,7 +196,7 @@ const sessao = criarSessaoBaileys({
   authAdapter,
   backendClient,
   config,
-  fabricaSocket: makeWASocket,
+  fabricaSocket: comVersaoWa(makeWASocket, config.waVersao), // 01/12: versão explícita do WhatsApp Web (405 com a embutida)
   inbound,
   rastreadorOrigem,
   DisconnectReasonLoggedOut: DisconnectReason.loggedOut,
@@ -266,7 +267,7 @@ app.use((err, req, res, _next) => {
 });
 
 const servidor = app.listen(config.porta, () => {
-  log("info", "gateway.iniciado", { porta: config.porta, gatewayVersion: config.gatewayVersion, gatewayProcessId });
+  log("info", "gateway.iniciado", { porta: config.porta, gatewayVersion: config.gatewayVersion, waVersao: config.waVersao.join("."), gatewayProcessId });
 });
 
 servidor.headersTimeout = 65_000;
