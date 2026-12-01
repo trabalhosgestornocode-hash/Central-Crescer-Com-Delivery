@@ -13,6 +13,7 @@
 import { reais, dataBr } from "./respostas.js";
 import { relatorioSemanalNoGrupo, avisoDeDemonstrativo, avisoDeLiberacao, avisoDeNotaNoGrupo, mensagemNotaConferida, mensagemCompetenciaDivergente, notaRecusadaPorCompetencia, substituivelPorCompetencia, conferirNotaDoEntregador, escolherSemanaDaNota, perguntaDePeriodoDaNota, interpretarEscolhaDePeriodo, repeticaoDaPerguntaDePeriodo, EXTENSAO_DA_NOTA, MIMES_DA_NOTA, mensagemCobrancaNota, mensagemSemanal, pendenciaDeNota, perguntaDeEmpresaDaNota, precisaCobrarNota, relatorioDeQuarta, respostaDaConferencia } from "../dominio/entregadores.js";
 import { ErroTransitorio } from "../gateway/fila.js";
+import { ESTADOS_RECUPERAVEIS, ESTADOS_VIVOS, TEXTO_NOTA, classificarFalhaDeAnexo, podeComunicarLiberacao, proximaTentativa } from "../dominio/recuperacaoNota.js";
 import { referenciaDoConteudo } from "../gateway/evidencias.js";
 import { criarAuxiliaresDeUnidade } from "./unidadesDoMova.js";
 import { enfileiramentoDoTipo } from "../dominio/politicaEnvio.js";
@@ -151,6 +152,11 @@ export function criarEntregadoresMova({ cfg, porta, armazenamento: a, operaciona
           return { decisao: "DUPLICADO", motivo: "COMPETENCIA_DIVERGENTE_JA_AVISADA", escopo: escopoDe(v.unidadeId),
             resposta: fr ? mensagemCompetenciaDivergente(fr, { lida, esperada: esperada?.split(","), empresa: rotuloDe(v.unidadeId).empresa ?? rotuloDe(v.unidadeId).unidade }) : RESPOSTA_ENTREGADOR.notaJaRecebida() };
         }
+        // 01/12: nota guardada que o MOVA está recuperando (falha técnica): o entregador NÃO reenvia e não recebe texto contraditório
+        if (ESTADOS_RECUPERAVEIS.includes(ja.estado)) {
+          const fr = fechamentos.find((x) => x.semanaInicio === ja.semanaInicio);
+          return { decisao: "DUPLICADO", motivo: "NOTA_EM_RECUPERACAO", escopo: escopoDe(v.unidadeId), resposta: fr ? TEXTO_NOTA.emProcessamento(fr, { empresa: rotuloDe(v.unidadeId).empresa ?? rotuloDe(v.unidadeId).unidade }) : RESPOSTA_ENTREGADOR.notaJaRecebida() };
+        }
         if (ja.estado !== "PENDENTE_ANEXO") return { decisao: "DUPLICADO", motivo: "NOTA_JA_RECEBIDA", resposta: RESPOSTA_ENTREGADOR.notaJaRecebida(), escopo: escopoDe(v.unidadeId) };
         const f = fechamentos.find((x) => x.semanaInicio === ja.semanaInicio);
         if (f) { retomada = { ent: v, fechamento: f }; break; }
@@ -162,7 +168,7 @@ export function criarEntregadoresMova({ cfg, porta, armazenamento: a, operaciona
       // que já têm outra nota recebida pelo MOVA. A semana é a que a nota comprova; ambígua ⇒ pergunta numerada (memória da conversa).
       // 30/11: NOTA SUBSTITUTIVA — semana que já recebeu (ou até aprovou) uma nota que o MOVA leu com divergência de competência/período,
       // ainda sem liberação nem pagamento, volta a ser candidata: a nota nova só entra se CONFERIR (ver abaixo); nunca depois de liberada/paga.
-      const temOutraNota = (unidadeId, semana) => notasDe.get(unidadeId).some((n) => n.semanaInicio === semana && n.sha256 !== evento.midia.sha256 && ["PENDENTE_ANEXO", "ANEXADA"].includes(n.estado));
+      const temOutraNota = (unidadeId, semana) => notasDe.get(unidadeId).some((n) => n.semanaInicio === semana && n.sha256 !== evento.midia.sha256 && ESTADOS_VIVOS.includes(n.estado));
       const substituivel = (unidadeId, f) => substituivelPorCompetencia(f, notasDe.get(unidadeId).filter((n) => n.semanaInicio === f.semanaInicio), evento.midia.sha256);
       const candidatos = porVinculo.flatMap(({ ent: v, fechamentos }) => fechamentos
         .filter((f) => !f.duplicidade && ((AGUARDANDO.includes(f.situacaoDocumental) && !temOutraNota(v.unidadeId, f.semanaInicio)) || substituivel(v.unidadeId, f)))
@@ -271,7 +277,16 @@ export function criarEntregadoresMova({ cfg, porta, armazenamento: a, operaciona
       await noGrupo(resultado === "CONFERE" ? "CONFERIDA_ANEXADA" : resultado === "DIVERGENTE" ? "DIVERGENTE_ANEXADA" : "AGUARDANDO_REVISAO_ANEXADA");
       return { decisao: "EXECUTADO", motivo: "NOTA_ANEXADA", resposta: conferencia?.resultado === "CONFERE" ? mensagemNotaConferida({ ...alvo, vencimento: alvo.vencimento ?? null }, { empresa: rotuloDe(ent.unidadeId).empresa ?? rotuloDe(ent.unidadeId).unidade }) : conferencia?.resultado === "DIVERGENTE" && situacao !== "LIBERADO_PAGAMENTO" ? respostaLida : RESPOSTA_ENTREGADOR.notaAnexada(alvo, situacao), escopo };
     } catch (e) {
-      if (e instanceof ErroTransitorio) throw e; // fica PENDENTE_ANEXO; a nova tentativa da fila anexa
+      // 01/12: falha TÉCNICA (cofre indisponível, 5xx, rede, fila) NUNCA recusa a nota: ela fica guardada (FALHA_TECNICA_TEMPORARIA) e o MOVA
+      // tenta de novo sozinho (backoff). Só recusa definitiva quando o Financeiro rejeita o conteúdo. 30/11: COFRE_INDISPONIVEL virava RECUSADA.
+      if (classificarFalhaDeAnexo(e) === "TECNICA") {
+        const tentativas = (nota.tentativas ?? 0) + 1;
+        await a.notasEntregador.marcarFalhaTecnica(nota.id, { tentativas, proximaEm: proximaTentativa(tentativas, relogio()), erro: e?.codigo ?? e?.code ?? e?.name });
+        await a.auditoria.registrar({ acao: "NOTA_ENTREGADOR_FALHA_TECNICA", atorTipo: "SISTEMA", alvo: nota.id, dados: { semana: alvo.semanaInicio, codigo: String(e?.codigo ?? e?.code ?? e?.name ?? "ERRO").slice(0, 60), tentativas } }).catch(() => {});
+        registrar({ tipo: "MOVA_NOTA_ENTREGADOR_FALHA_TECNICA", codigo: e?.codigo ?? "ERRO" });
+        await noGrupo("FALHA");
+        return { decisao: "PROPOSTA", motivo: "NOTA_EM_RECUPERACAO", escopo, resposta: TEXTO_NOTA.emProcessamento(alvo, { empresa: rotuloDe(ent.unidadeId).empresa ?? rotuloDe(ent.unidadeId).unidade }) };
+      }
       await a.notasEntregador.concluir(nota.id, { estado: "RECUSADA", motivo: String(e?.detalhes?.motivo ?? e?.codigo ?? "RECUSADA").slice(0, 120) });
       registrar({ tipo: "MOVA_NOTA_ENTREGADOR_RECUSADA", codigo: e?.codigo ?? "ERRO" });
       await noGrupo("FALHA");
@@ -504,6 +519,104 @@ export function criarEntregadoresMova({ cfg, porta, armazenamento: a, operaciona
 
   const ativa = (auto, hora) => auto && auto.ativa && !auto.pausadaEm && hora >= auto.horario;
 
+  const tipoDoArquivo = (b) => (b[0] === 0x25 && b[1] === 0x50 ? "application/pdf" : b[0] === 0x89 && b[1] === 0x50 ? "image/png" : b[0] === 0xff && b[1] === 0xd8 ? "image/jpeg" : b[0] === 0x3c ? "application/xml" : null);
+
+  /**
+   * 01/12 — RECUPERAÇÃO das notas guardadas após falha técnica. Idempotente e segura em duas instâncias (reserva atômica por nota, nova
+   * tentativa só vencida a data do backoff; `forcar` = reprocessamento manual pela equipe). O arquivo vem do MESMO armazenamento de evidências
+   * da recepção (referência derivada do sha256): se ainda existe, o entregador NÃO precisa reenviar. Sem concessão operacional não gasta tentativa.
+   */
+  async function reprocessarNotas({ resumo = {}, forcar = false } = {}) {
+    Object.assign(resumo, { notasTentadas: 0, notasRecuperadas: 0, notasEmEspera: 0, notasEsgotadas: 0 });
+    if (typeof a.notasEntregador.recuperaveis !== "function" || !operacional) return resumo;
+    for (const u of cfg.unidades) {
+      const escopo = escopoDe(u.unidadeId);
+      const ent = (chave) => (cfg.entregadores ?? []).find((e) => e.ativo && e.unidadeId === u.unidadeId && e.chave === chave) ?? null;
+      for (const n of await a.notasEntregador.recuperaveis(escopo)) {
+        const e = ent(n.entregador);
+        if (!e || !(await operacional.pode("anexarDocumentoDoEntregador", { organizacaoId: escopo.organizacaoId, unidadeId: u.unidadeId }))) { resumo.notasEmEspera += 1; continue; }
+        if (!(await a.notasEntregador.reservarReprocessamento(n.id, { agora: relogio(), forcar }))) continue; // ainda não venceu / outra instância pegou
+        resumo.notasTentadas += 1;
+        const tentativas = (n.tentativas ?? 0) + 1;
+        const rot = rotuloDe(u.unidadeId); const empresa = rot.empresa ?? rot.unidade;
+        const chaveMsg = (t) => `${t}|${u.unidadeId}|${e.chave}|${n.semanaInicio}|${n.sha256}`;
+        const falhaTecnica = async (codigo) => {
+          const proximaEm = proximaTentativa(tentativas, relogio());
+          await a.notasEntregador.marcarFalhaTecnica(n.id, { tentativas, proximaEm, erro: codigo });
+          await a.auditoria.registrar({ acao: "NOTA_ENTREGADOR_REPROCESSAMENTO_FALHOU", atorTipo: "SISTEMA", alvo: n.id, dados: { semana: n.semanaInicio, codigo: String(codigo).slice(0, 60), tentativas, proximaEm } }).catch(() => {});
+          if (!proximaEm) { resumo.notasEsgotadas += 1; await enviarUmaVez({ ent: e, tipo: "NOTA_PROCESSAMENTO_ESGOTADO", semanaInicio: n.semanaInicio, chave: chaveMsg("NOTA_ESGOTADA"), texto: TEXTO_NOTA.esgotadas({ semanaInicio: n.semanaInicio, semanaFim: somarDias(n.semanaInicio, 6) }) }).catch(() => {}); }
+        };
+        let f;
+        try { f = await porta.ler("detalharFechamentoDoEntregador", escopo, { inicio: n.semanaInicio, entregador: n.entregador }); }
+        catch (erro) { if (naoEncontrado(erro)) { await a.notasEntregador.concluir(n.id, { estado: "RECUSADA", motivo: "FECHAMENTO_NAO_ENCONTRADO" }); continue; } await falhaTecnica(erro?.codigo ?? "LEITURA_FALHOU"); continue; }
+        if (!AGUARDANDO.includes(f.situacaoDocumental)) {
+          // a semana já foi resolvida por outro caminho (ex.: anexo manual): esta nota não é mais necessária; nada é dito ao entregador
+          await a.notasEntregador.concluir(n.id, { estado: "RECUSADA", motivo: "SEMANA_JA_RESOLVIDA" });
+          await a.auditoria.registrar({ acao: "NOTA_ENTREGADOR_REPROCESSAMENTO_DISPENSADO", atorTipo: "SISTEMA", alvo: n.id, dados: { semana: n.semanaInicio, situacao: f.situacaoDocumental } }).catch(() => {});
+          continue;
+        }
+        const bytes = await obterEvidencia(referenciaDoConteudo(n.sha256)).catch(() => null);
+        const mime = bytes ? tipoDoArquivo(bytes) : null;
+        if (!bytes || !mime) {
+          // único caso em que se pede o reenvio: o arquivo realmente não está mais recuperável
+          await a.notasEntregador.marcarFalhaTecnica(n.id, { tentativas, proximaEm: null, erro: "ARQUIVO_INDISPONIVEL" });
+          await a.auditoria.registrar({ acao: "NOTA_ENTREGADOR_ARQUIVO_PERDIDO", atorTipo: "SISTEMA", alvo: n.id, dados: { semana: n.semanaInicio } }).catch(() => {});
+          await enviarUmaVez({ ent: e, tipo: "NOTA_ARQUIVO_PERDIDO", semanaInicio: n.semanaInicio, chave: chaveMsg("NOTA_ARQUIVO_PERDIDO"), texto: TEXTO_NOTA.arquivoPerdido(f) }).catch(() => {});
+          resumo.notasEsgotadas += 1; continue;
+        }
+        try {
+          const r = await operacional.chamar("anexarDocumentoDoEntregador", { organizacaoId: escopo.organizacaoId, unidadeId: u.unidadeId }, {
+            inicio: n.semanaInicio, entregador: n.entregador, tipoAnexo: "NOTA_FISCAL",
+            arquivo: { conteudo: bytes, nome: `nfse-${n.semanaInicio}.${EXTENSAO_DA_NOTA[mime] ?? "pdf"}`, tipoMime: mime },
+          });
+          const situacao = r.situacaoDocumental ?? r.fechamento?.situacaoDocumental ?? null;
+          await a.notasEntregador.concluir(n.id, { estado: "ANEXADA", documentoId: r.documento?.id ?? null, situacaoDocumental: situacao });
+          await a.auditoria.registrar({ acao: "NOTA_ENTREGADOR_ANEXADA", atorTipo: "SISTEMA", atorRef: operacional.identidade, alvo: n.id, dados: { semana: n.semanaInicio, situacao, recuperada: true, tentativas } });
+          resumo.notasRecuperadas += 1;
+          await enviarUmaVez({ ent: e, tipo: "NOTA_RECUPERADA", semanaInicio: n.semanaInicio, chave: chaveMsg("NOTA_RECUPERADA"), texto: TEXTO_NOTA.processadaAposRecuperacao(f, { empresa }) });
+        } catch (erro) {
+          if (classificarFalhaDeAnexo(erro) === "TECNICA") { await falhaTecnica(erro?.codigo ?? erro?.code ?? erro?.name ?? "ERRO"); continue; }
+          await a.notasEntregador.concluir(n.id, { estado: "RECUSADA", motivo: String(erro?.detalhes?.motivo ?? erro?.codigo ?? "RECUSADA").slice(0, 120) });
+          await a.auditoria.registrar({ acao: "NOTA_ENTREGADOR_RECUSADA_NO_REPROCESSAMENTO", atorTipo: "SISTEMA", alvo: n.id, dados: { semana: n.semanaInicio, codigo: String(erro?.codigo ?? "ERRO").slice(0, 60) } }).catch(() => {});
+          await enviarUmaVez({ ent: e, tipo: "NOTA_PROCESSAMENTO_ESGOTADO", semanaInicio: n.semanaInicio, chave: chaveMsg("NOTA_RECUSADA_NO_REPROCESSAMENTO"), texto: RESPOSTA_ENTREGADOR.notaRecusadaNoFinanceiro() }).catch(() => {});
+        }
+      }
+    }
+    return resumo;
+  }
+
+  /**
+   * 01/12 — "Pagamento LIBERADO" ao entregador. Fonte OFICIAL: a situação documental LIBERADO_PAGAMENTO do fechamento no Financeiro v2
+   * (relida na hora do envio). Liberado ≠ pago (o "pago" é o aviso de pagamento realizado, vindo da baixa). Nunca para duplicidade, semana
+   * já paga ou nota com competência divergente. Só ao contato autorizado (privado cadastrado do entregador); uma vez por semana (chave).
+   * Mesma automação do aviso de liberação à gerência; a 1ª passada só marca a base (nada retroativo).
+   */
+  async function avisarLiberacoes({ resumo }) {
+    resumo.liberacoesAoEntregador = 0;
+    const comConversa = new Set(cfg.gruposAutorizados.filter((g) => g.entregador).map((g) => g.grupoId));
+    for (const u of cfg.unidades) {
+      const aviso = await a.automacoes.obter(AUTOMACAO.AVISO_GRUPO, u.unidadeId);
+      if (!aviso || !aviso.ativa || aviso.pausadaEm) continue;
+      const base = !aviso.ultimaExecucao;
+      let fechamentos;
+      try { fechamentos = await fechamentosDaUnidade(u.unidadeId); } catch { continue; }
+      const notas = await a.notasEntregador.listar(escopoDe(u.unidadeId));
+      const rot = rotuloDe(u.unidadeId); const empresa = rot.empresa ?? rot.unidade;
+      for (const f of fechamentos) {
+        const ent = (cfg.entregadores ?? []).find((e) => e.ativo && e.unidadeId === u.unidadeId && e.chave === f.entregador?.chave);
+        if (!ent || !comConversa.has(ent.privado)) continue;
+        const daSemana = (x) => notas.filter((n) => n.entregador === ent.chave && n.semanaInicio === x.semanaInicio);
+        if (!podeComunicarLiberacao(f, daSemana(f))) continue;
+        const chave = `PAGAMENTO_LIBERADO|${u.unidadeId}|${ent.chave}|${f.semanaInicio}`;
+        if (base) { await enviarUmaVez({ ent, tipo: "PAGAMENTO_LIBERADO", semanaInicio: f.semanaInicio, chave, texto: null }); continue; }
+        let fresco;
+        try { fresco = await porta.ler("detalharFechamentoDoEntregador", escopoDe(u.unidadeId), { inicio: f.semanaInicio, entregador: ent.chave }); } catch { continue; }
+        if (fresco?.entregador?.chave !== ent.chave || !podeComunicarLiberacao(fresco, daSemana(f))) continue;
+        if (await enviarUmaVez({ ent, tipo: "PAGAMENTO_LIBERADO", semanaInicio: f.semanaInicio, chave, texto: TEXTO_NOTA.liberado(fresco, { empresa, nome: ent.nome }) })) resumo.liberacoesAoEntregador += 1;
+      }
+    }
+  }
+
   /**
    * Um passo da rotina (chamado periodicamente). Idempotente: pode rodar quantas vezes for; cada mensagem sai no máximo uma vez.
    * @returns {Promise<{semanais:number, cobrancas:number, pulados:string[]}>}
@@ -529,6 +642,8 @@ export function criarEntregadoresMova({ cfg, porta, armazenamento: a, operaciona
       const rotulo = rotuloDe(unidadeId);
       const inicioFechado = somarDias(dia, -7 - ((semana + 6) % 7)); // segunda-feira da semana anterior
       const jaRecebeu = fazSemanal ? new Set((await a.enviosEntregador.listar(escopoDe(unidadeId))).filter((e) => e.tipo === "SEMANAL" && e.semanaInicio === inicioFechado).map((e) => e.entregador)) : new Set();
+      // 01/12: nota guardada em recuperação (falha técnica nossa) NUNCA é cobrada: seria mensagem contraditória
+      const recuperando = fazCobranca ? new Set((await a.notasEntregador.listar(escopoDe(unidadeId))).filter((n) => ESTADOS_RECUPERAVEIS.includes(n.estado)).map((n) => `${n.entregador}|${n.semanaInicio}`)) : new Set();
       for (const ent of lista) {
         if (!comConversa.has(ent.privado)) { resumo.pulados.push("SEM_CONVERSA"); continue; }
         try {
@@ -544,7 +659,7 @@ export function criarEntregadoresMova({ cfg, porta, armazenamento: a, operaciona
               // 23/11: só a semana do ciclo atual (a encerrada mais recente). Ligar a automação depois NÃO cobra semanas
               // antigas de uma vez: as pendências anteriores ficam para a equipe, na Central.
               if (f.semanaInicio < inicioFechado) { if (precisaCobrarNota(f, dia)) resumo.pulados.push("COBRANCA_DE_SEMANA_ANTIGA"); continue; }
-              if (!precisaCobrarNota(f, dia)) continue;
+              if (!precisaCobrarNota(f, dia) || recuperando.has(`${ent.chave}|${f.semanaInicio}`)) continue;
               if (await enviarUmaVez({ ent, tipo: "COBRANCA_NOTA", semanaInicio: f.semanaInicio, chave: `COBRANCA|${unidadeId}|${ent.chave}|${f.semanaInicio}|${dia}`, texto: mensagemCobrancaNota(f, dia) })) resumo.cobrancas += 1;
             }
           }
@@ -556,6 +671,8 @@ export function criarEntregadoresMova({ cfg, porta, armazenamento: a, operaciona
       if (fazSemanal) await a.automacoes.marcarExecucao(AUTOMACAO.SEMANAL, unidadeId, agora.toISOString());
       if (fazCobranca) await a.automacoes.marcarExecucao(AUTOMACAO.COBRANCA, unidadeId, agora.toISOString());
     }
+    await reprocessarNotas({ resumo }).catch((e) => { resumo.pulados.push("REPROCESSAMENTO_FALHOU"); registrar({ tipo: "MOVA_REPROCESSAMENTO_NOTAS_FALHOU", codigo: e?.codigo ?? "ERRO" }); });
+    await avisarLiberacoes({ resumo }).catch((e) => { resumo.pulados.push("AVISO_LIBERACAO_ENTREGADOR_FALHOU"); registrar({ tipo: "MOVA_LIBERACAO_ENTREGADOR_FALHOU", codigo: e?.codigo ?? "ERRO" }); });
     await confirmarEnvios({ dia, semana, resumo });
     await relatorioDaSemana({ dia, semana, resumo });
     await rotinaDoGrupo({ agora, dia, hora, semana, resumo });
@@ -679,5 +796,5 @@ export function criarEntregadoresMova({ cfg, porta, armazenamento: a, operaciona
     }
   }
 
-  return Object.freeze({ atender, rotina, aprenderIdentidadesFiscais: (o) => identidadeFiscal.aprender(o) });
+  return Object.freeze({ atender, rotina, reprocessarNotas, aprenderIdentidadesFiscais: (o) => identidadeFiscal.aprender(o) });
 }
