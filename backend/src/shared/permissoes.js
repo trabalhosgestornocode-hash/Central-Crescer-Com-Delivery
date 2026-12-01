@@ -103,6 +103,11 @@ export const PERMISSOES = {
   // finance só vê. Nenhum papel confirma consentimento pelo titular — isso não é permissão de ninguém.
   NOTIFICACOES_VER: "notificacoes.ver",
   NOTIFICACOES_GERENCIAR: "notificacoes.gerenciar",
+  // Ficha técnica OPERACIONAL (Produtos / CMV 2.1): editar modo de preparo, tempos, equipamentos, armazenamento,
+  // validade/alérgenos e fotos — SEM nada de custo, preço, rendimento ou composição. Quem tem `produtos.editar` já
+  // edita a ficha operacional; esta permissão existe para o papel "Cozinha com edição" (kitchen_editor), que NÃO
+  // recebe `produtos.editar` nem `cmv.ver`. A edição da cozinha depende dessa concessão explícita (papel próprio).
+  FICHA_OPERACIONAL_EDITAR: "ficha_operacional.editar",
 };
 
 const P = PERMISSOES;
@@ -135,13 +140,35 @@ const POR_PAPEL = {
   // Deliberadamente fora de LEITURA e sem nenhum item dela (nem integracoes.ver). Só existe como vínculo de
   // UNIDADE (nunca de empresa, nunca consolidado) — ver PAPEIS_UNIDADE/PAPEIS_VINCULO abaixo.
   display_operator: [P.CHECKLIST_VISUALIZAR],
+
+  // Perfil COZINHA (tablet/funcionário da produção): consulta, impressão e escalonamento das fichas de PRODUÇÃO
+  // (sem custo, preço ou margem). Sem `cmv.ver`, sem financeiro, sem dashboard. Como o de exibição, é conta DEDICADA
+  // de UMA unidade (nunca vínculo de empresa) e tem uma lista própria de rotas no backend (middlewares/perfilCozinha.js).
+  kitchen: [P.PRODUTOS_VER],
+  // Cozinha COM edição da ficha operacional — concessão explícita (o papel padrão da cozinha não edita).
+  kitchen_editor: [P.PRODUTOS_VER, P.FICHA_OPERACIONAL_EDITAR],
 };
 
 /** O perfil de exibição (Operador de Exibição). Valor do enum `papel_acesso` (migration 112). */
 export const PAPEL_EXIBICAO = "display_operator";
 
-/** Papéis de vínculo de EMPRESA (usuarios_organizacoes). O de exibição NÃO entra: ele é só de unidade. `platform_superadmin` NÃO está aqui: é global. */
-export const PAPEIS_VINCULO = Object.keys(POR_PAPEL).filter((p) => p !== PAPEL_EXIBICAO);
+/** Papéis da COZINHA (migration 165). */
+export const PAPEL_COZINHA = "kitchen";
+export const PAPEL_COZINHA_EDITOR = "kitchen_editor";
+export const PAPEIS_COZINHA = Object.freeze([PAPEL_COZINHA, PAPEL_COZINHA_EDITOR]);
+
+/**
+ * Papéis de conta DEDICADA: só existem como vínculo direto de UMA unidade, numa conta sem vínculo de empresa e sem
+ * outro papel (exibição da TV e cozinha). Nunca valem no modo consolidado nem são herdados da empresa.
+ */
+export const PAPEIS_DEDICADOS = Object.freeze([PAPEL_EXIBICAO, ...PAPEIS_COZINHA]);
+/** @param {string|null|undefined} papel */
+export const ehPapelDedicado = (papel) => PAPEIS_DEDICADOS.includes(papel);
+/** @param {string|null|undefined} papel */
+export const ehPapelCozinha = (papel) => PAPEIS_COZINHA.includes(papel);
+
+/** Papéis de vínculo de EMPRESA (usuarios_organizacoes). Os dedicados NÃO entram: são só de unidade. `platform_superadmin` NÃO está aqui: é global. */
+export const PAPEIS_VINCULO = Object.keys(POR_PAPEL).filter((p) => !ehPapelDedicado(p));
 
 /** Papéis atribuíveis a um vínculo de UNIDADE (usuarios_unidades): os de empresa + o de exibição. */
 export const PAPEIS_UNIDADE = Object.keys(POR_PAPEL);
@@ -155,6 +182,8 @@ export const PAPEIS_ROTULO = {
   operations: "Operação",
   viewer: "Consulta",
   display_operator: "Operador de Exibição",
+  kitchen: "Cozinha",
+  kitchen_editor: "Cozinha (edita ficha operacional)",
 };
 
 /**

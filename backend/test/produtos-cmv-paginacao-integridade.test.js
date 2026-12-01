@@ -206,7 +206,10 @@ const P = id(3); const I = id(901);
 const ROTAS = [["GET", "/produtos/cmv/saude"], ["GET", "/produtos/cmv/pendencias"], ["GET", "/produtos/cmv/mentoria"], ["POST", "/produtos/cmv/rendimentos/previa", {}],
   ["POST", "/produtos/cmv/rendimentos/aplicar", { itens: [] }], ["GET", `/produtos/cmv/custo-zero/${I}/previa`], ["POST", `/produtos/cmv/custo-zero/${I}`, { motivo: "x" }],
   ["GET", "/produtos/cmv/rascunhos"], ["POST", "/produtos/cmv/rascunhos", { natureza: "preparacao" }], ["GET", "/produtos/cmv/homologacao/previa"], ["POST", "/produtos/cmv/homologacao/lote", { ids: [P] }],
-  ["POST", "/produtos/cmv/fichas", { nome: "x", natureza: "produto_final" }], ["GET", `/produtos/cmv/fichas/${P}/recuperacao`], ["POST", `/produtos/cmv/fichas/${P}/simular`, {}], ["PUT", `/produtos/cmv/fichas/${P}/preco`, { canal: "ifood", preco: 1 }]];
+  ["POST", "/produtos/cmv/fichas", { nome: "x", natureza: "produto_final" }], ["GET", `/produtos/cmv/fichas/${P}/recuperacao`], ["POST", `/produtos/cmv/fichas/${P}/simular`, {}], ["PUT", `/produtos/cmv/fichas/${P}/preco`, { canal: "ifood", preco: 1 }],
+  // 2.1 — ficha operacional
+  ["GET", `/produtos/cmv/fichas/${P}/operacional`], ["PUT", `/produtos/cmv/fichas/${P}/operacional`, { versao: 0 }], ["POST", `/produtos/cmv/fichas/${P}/fotos`, { mime: "image/jpeg", base64: "" }],
+  ["GET", `/produtos/cmv/fichas/${P}/producao`], ["POST", `/produtos/cmv/fichas/${P}/escalar`, { tipo: "fator", valor: 2 }]];
 
 test("SEM products_cmv_v2 todas as rotas novas respondem 403, mesmo para administrador (chamada direta)", async () => {
   cenarioIntegridade();
@@ -218,7 +221,8 @@ test("COM o módulo: escritas críticas só para administrador; edição para qu
   for (const [m, c, b] of [["POST", "/produtos/cmv/rendimentos/aplicar", { itens: [] }], ["POST", `/produtos/cmv/custo-zero/${I}`, { motivo: "x" }], ["POST", "/produtos/cmv/homologacao/lote", { ids: [P] }]]) {
     for (const papel of ["viewer", "finance", "operations"]) assert.equal(await chamar(papel, MOD, m, c, b), 403, `${papel} ${c}`);
   }
-  for (const [m, c, b] of [["POST", "/produtos/cmv/rascunhos", { natureza: "preparacao" }], ["PUT", `/produtos/cmv/fichas/${P}/preco`, { canal: "ifood", preco: 1 }], ["POST", "/produtos/cmv/fichas", { nome: "x", natureza: "produto_final" }]]) {
+  for (const [m, c, b] of [["POST", "/produtos/cmv/rascunhos", { natureza: "preparacao" }], ["PUT", `/produtos/cmv/fichas/${P}/preco`, { canal: "ifood", preco: 1 }], ["POST", "/produtos/cmv/fichas", { nome: "x", natureza: "produto_final" }],
+    ["PUT", `/produtos/cmv/fichas/${P}/operacional`, { versao: 0 }], ["POST", `/produtos/cmv/fichas/${P}/fotos`, { mime: "image/jpeg", base64: "" }]]) {
     for (const papel of ["viewer", "finance"]) assert.equal(await chamar(papel, MOD, m, c, b), 403, `${papel} ${c}`);
   }
   for (const [m, c] of [["GET", "/produtos/cmv/saude"], ["GET", "/produtos/cmv/pendencias"], ["GET", "/produtos/cmv/mentoria"]]) assert.equal(await chamar("viewer", MOD, m, c), 200, c);
