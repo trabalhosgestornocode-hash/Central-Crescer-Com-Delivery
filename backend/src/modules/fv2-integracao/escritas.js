@@ -346,6 +346,10 @@ export const ESCRITAS = Object.freeze({
     obrigacaoIds: String(b.obrigacoes ?? "").split(",").filter(Boolean).slice(0, 50).map(id), movimentacaoId: id(b.movimentacao), versaoMovimentacao: inteiro(b.versao),
     ...(b.documento ? { documentoId: id(b.documento) } : {}), justificativa: b.justificativa, confirmar: true,
   }) },
+  // Baixa AGRUPADA por pagamento NOVO (banco ou dinheiro): uma saída da conta escolhida (valor = soma dos saldos) quita todas as contas, numa só transação.
+  "/obrigacoes/pagar-agrupado": { campos: ["obrigacoes", "conta", "dataEfetiva"], fazer: (n, c, b) => n.pagarContasAgrupadas(c, {
+    obrigacaoIds: String(b.obrigacoes ?? "").split(",").filter(Boolean).slice(0, 50).map(id), contaId: id(b.conta), dataEfetiva: b.dataEfetiva,
+  }) },
   // Reversão controlada: estorna TODAS as baixas da saída numa só transação (cada estorno fica auditado).
   "/obrigacoes/reverter-baixa-agrupada": { campos: ["movimentacao", "versao", "justificativa"], fazer: (n, c, b) => n.reverterPagamentoAgrupado(c, { movimentacaoId: id(b.movimentacao), versaoMovimentacao: inteiro(b.versao), justificativa: b.justificativa, confirmar: true }) },
   // Cancelar uma conta a pagar (o grupo inteiro e o lançamento, nada é apagado). O núcleo recusa se houver pagamento vinculado.

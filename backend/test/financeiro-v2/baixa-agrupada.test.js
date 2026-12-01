@@ -95,3 +95,67 @@ test("reversão controlada: estorna o grupo inteiro numa transação, contas vol
   const r2 = await vincular({ ...s, mov: { ...s.mov, versao: nova.versao } });
   assert.equal(r2.liquidacoes?.length ?? r2.composicao.length, 8);
 });
+
+// ---------------------------------------------------------------------------------------------------------------------
+// 03/12/2026 — baixa agrupada pelas MESMAS formas da baixa individual: paguei pelo banco / paguei em dinheiro.
+// Uma saída nova (soma dos saldos) da conta escolhida quita todas as contas, na mesma transação.
+const pagar = (s, extra = {}) => s.n.pagarContasAgrupadas(s.c, { obrigacaoIds: s.ids, contaId: s.banco.id, dataEfetiva: "2026-10-06", ...extra });
+
+test("pagar juntas pelo banco: UMA saída com a soma, as 8 contas quitadas pelo saldo, nenhuma despesa nova, e idempotente", async () => {
+  const s = await cenario();
+  const antes = { mov: await contar(s.n, s.c, "MOVIMENTACAO"), lanc: await contar(s.n, s.c, "LANCAMENTO") };
+  const r = await pagar(s);
+  assert.equal(r.repetido, false);
+  assert.equal(r.liquidacoes.length, 8);
+  assert.equal(r.movimentacao.valorCentavos, 103500);
+  assert.equal(r.movimentacao.alocadoCentavos, 103500);
+  assert.equal(r.composicao.length, 8);
+  for (const t of r.titulos) assert.equal(t.saldoCentavos, 0);
+  assert.deepEqual({ mov: await contar(s.n, s.c, "MOVIMENTACAO"), lanc: await contar(s.n, s.c, "LANCAMENTO") }, { mov: antes.mov + 1, lanc: antes.lanc });
+  // O pagamento agrupado aparece como qualquer outro (composição da saída), e a prévia deixa de aceitar as mesmas contas.
+  assert.equal((await s.n.consultarPagamentoAgrupado(s.c, { movimentacaoId: r.movimentacao.id })).contas.length, 8);
+  // Mesmo envio de novo: devolve o pagamento existente, sem outra saída.
+  const de_novo = await pagar(s).catch((e) => e);
+  assert.ok(de_novo.repetido === true || de_novo.codigo === CODIGO.LIQUIDACAO_INCOMPATIVEL, "reenvio não pode duplicar a saída");
+  assert.equal(await contar(s.n, s.c, "MOVIMENTACAO"), antes.mov + 1);
+});
+
+test("pagar juntas em dinheiro: sai do caixa da loja com a mesma regra", async () => {
+  const s = await cenario();
+  const r = await pagar(s, { contaId: s.caixa.id });
+  assert.equal(r.liquidacoes.length, 8);
+  assert.equal(r.movimentacao.contaId, s.caixa.id);
+  assert.equal(r.movimentacao.valorCentavos, 103500);
+});
+
+test("pagar juntas: tudo ou nada, mínimo de 2 contas, sem repetição e com permissão de registrar", async () => {
+  const s = await cenario();
+  await s.n.cancelarObrigacao(s.c, { obrigacaoId: s.ids[7], justificativa: "Cancelada no teste." });
+  await rejeita(pagar(s), CODIGO.LIQUIDACAO_INCOMPATIVEL);
+  assert.equal(await contar(s.n, s.c, "MOVIMENTACAO"), 1, "nenhuma saída nova sobra se o grupo falha");
+  await rejeita(pagar(s, { obrigacaoIds: [s.ids[0]] }), CODIGO.ENTRADA_INVALIDA);
+  await rejeita(pagar(s, { obrigacaoIds: [s.ids[0], s.ids[0]] }), CODIGO.ENTRADA_INVALIDA);
+  const semRegistrar = ctx(undefined, undefined, TODAS.filter((a) => a !== ACAO.REGISTRAR));
+  await assert.rejects(pagar({ ...s, c: semRegistrar, ids: s.ids.slice(0, 7) }));
+  // Outra unidade não enxerga as contas.
+  await rejeita(s.n.pagarContasAgrupadas(ctx(ORG_A, UNI_A2), { obrigacaoIds: s.ids.slice(0, 7), contaId: s.banco.id, dataEfetiva: "2026-10-06" }), CODIGO.NAO_ENCONTRADO);
+});
+
+test("prévia: devolve as contas para pagar (banco e caixa) e se a pessoa pode registrar pagamento", async () => {
+  const s = await cenario();
+  const p = await s.n.previaDaBaixaAgrupada(s.c, { obrigacaoIds: s.ids });
+  assert.deepEqual(p.contasParaPagar.map((x) => x.tipo).sort(), ["BANCARIA", "CAIXA_FISICO"]);
+  assert.equal(p.voceTemPermissaoDePagar, true);
+  const sem = await s.n.previaDaBaixaAgrupada(ctx(undefined, undefined, TODAS.filter((a) => a !== ACAO.REGISTRAR)), { obrigacaoIds: s.ids });
+  assert.equal(sem.voceTemPermissaoDePagar, false);
+});
+
+test("rota /obrigacoes/pagar-agrupado: converte o corpo da tela (ids separados por vírgula, conta, data) e grava a saída única", async () => {
+  const { ESCRITAS } = await import("../../src/modules/fv2-integracao/escritas.js");
+  const rota = ESCRITAS["/obrigacoes/pagar-agrupado"];
+  assert.deepEqual(rota.campos, ["obrigacoes", "conta", "dataEfetiva"]);
+  const s = await cenario();
+  const r = await rota.fazer(s.n, s.c, { obrigacoes: s.ids.join(","), conta: s.banco.id, dataEfetiva: "2026-10-06" });
+  assert.equal(r.movimentacao.valorCentavos, 103500);
+  assert.equal(r.liquidacoes.length, 8);
+});
