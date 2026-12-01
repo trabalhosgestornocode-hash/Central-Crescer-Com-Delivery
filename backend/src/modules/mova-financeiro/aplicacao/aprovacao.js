@@ -20,7 +20,7 @@ import { exigirContratoFinanceiro } from "./portaFinanceira.js";
 import { executorDaPessoa } from "./portaOperacional.js";
 import { NIVEL, validarPolitica } from "../dominio/autonomia.js";
 import { revalidarUnidadeDaProposta } from "../dominio/unidade.js";
-import { revalidarProposta } from "../dominio/duplicidade.js";
+import { enriquecerComIdentificadores, revalidarProposta } from "../dominio/duplicidade.js";
 
 export class ErroDeAprovacao extends Error {
   constructor(codigo, detalhes = {}) { super(codigo); this.name = "ErroDeAprovacao"; this.codigo = codigo; this.detalhes = detalhes; }
@@ -78,7 +78,7 @@ export function criarAprovador({ cfg, armazenamento: a, nucleo: nucleoPadrao, fi
    * (nenhuma conta, baixa ou saída é criada) e o erro PROPOSTA_JA_RESOLVIDA volta para quem aprovou.
    */
   async function recusarSeJaResolvida(nucleo, ctx, p) {
-    const r = revalidarProposta({ proposta: p, todas: await todasAsContas(nucleo, ctx), compativel: compativelCom(p) });
+    const r = revalidarProposta({ proposta: p, todas: enriquecerComIdentificadores(await todasAsContas(nucleo, ctx), await a.propostas.listar(escopo(ctx))), compativel: compativelCom(p) });
     if (r.ok) return;
     const resultado = { obsoleta: true, motivo: r.motivo, detalhe: r.detalhe, obrigacaoId: r.obrigacaoId };
     const marcada = await a.propostas.transicionar(escopo(ctx), p.id, "AGUARDANDO_REVISAO", "REJEITADA", resultado);

@@ -23,7 +23,7 @@ import { CANAIS_SO_PELA_PLATAFORMA, fontesOficiais } from "../dominio/fontesDeRe
 import { ehSaudacaoOuAjuda, mascararDadosSensiveis, pedidoForaDoEscopo, pedidoRestrito } from "../dominio/privacidade.js";
 import { INTENCOES_BLOQUEADAS, INTENCOES_DE_REVISAO, SAIDA_VAZIA, sinaisDeInjecao, validarSaidaDaIa } from "../ia/contratos.js";
 import { RESPOSTA, reais } from "./respostas.js";
-import { VEREDITO as VEREDITO_DUP, avaliarDuplicidade } from "../dominio/duplicidade.js";
+import { VEREDITO as VEREDITO_DUP, avaliarDuplicidade, enriquecerComIdentificadores } from "../dominio/duplicidade.js";
 import { TIPO_CORRECAO, criarCorrecaoNaConversa, ehPendenciaDeCorrecao } from "./correcaoNaConversa.js";
 import { criarFerramentas, periodoDaConsulta } from "./ferramentas.js";
 import { ErroTransitorio } from "../gateway/fila.js";
@@ -736,8 +736,9 @@ export function criarMotor({ cfg, porta, extrator, armazenamento: a, relogio = (
 
   /** 01/12 (Frente A): consulta ÚNICA de duplicidade (obrigações de qualquer situação + propostas pendentes de OUTRO evento). */
   async function consultarDuplicidade({ escopo, evento, saida, valor, competencia, vencimento, descricao }) {
-    const todas = (await porta.contasAPagarTodas(escopo)).filter((t) => t.situacao !== "CANCELADO");
-    const pendentes = (await a.propostas.listar(escopo)).filter((p) => p.estado === "AGUARDANDO_REVISAO" && p.eventoId !== evento.eventoId && ["DESPESA_PAGA", "NOVA_OBRIGACAO"].includes(p.tipo));
+    const daUnidade = await a.propostas.listar(escopo);
+    const todas = enriquecerComIdentificadores((await porta.contasAPagarTodas(escopo)).filter((t) => t.situacao !== "CANCELADO"), daUnidade);
+    const pendentes = daUnidade.filter((p) => p.estado === "AGUARDANDO_REVISAO" && p.eventoId !== evento.eventoId && ["DESPESA_PAGA", "NOVA_OBRIGACAO"].includes(p.tipo));
     return avaliarDuplicidade({
       candidato: { valorCentavos: valor, favorecido: saida.favorecido, competencia, vencimento, descricao, dataPagamento: saida.dataPagamento ?? null, idTransacao: idTransacaoDaLeitura(saida) ?? null,
         codigoBarras: saida.codigoBarras ?? saida.linhaDigitavel ?? null, numeroDocumento: saida.numeroDocumento ?? null, hashDocumento: evento.midia?.sha256 ?? null },

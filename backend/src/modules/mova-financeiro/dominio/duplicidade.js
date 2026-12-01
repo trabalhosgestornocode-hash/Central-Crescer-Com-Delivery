@@ -141,3 +141,18 @@ export function revalidarProposta({ proposta, todas = [], compativel = null }) {
   }
   return { ok: true };
 }
+
+/**
+ * O título do Financeiro não expõe o identificador da transação (ele fica na liquidação). Para as obrigações que o PRÓPRIO MOVA
+ * aplicou, o identificador vem da proposta aplicada (resultado.obrigacaoId ⇒ leitura.idTransacao): dois comprovantes com
+ * identificadores DIFERENTES são pagamentos distintos (contra-evidência); obrigações de outra origem (boleto, lançamento manual)
+ * seguem comparadas por favorecido+valor+competência+vencimento.
+ */
+export function enriquecerComIdentificadores(todas, propostas) {
+  const porObrigacao = new Map();
+  for (const p of propostas ?? []) {
+    const id = p.leitura?.idTransacao; const ob = p.resultado?.obrigacaoId;
+    if (p.estado === "APLICADA" && id && ob) porObrigacao.set(ob, id);
+  }
+  return (todas ?? []).map((t) => (porObrigacao.has(t.id) && !t.idTransacao ? { ...t, idTransacao: porObrigacao.get(t.id) } : t));
+}
