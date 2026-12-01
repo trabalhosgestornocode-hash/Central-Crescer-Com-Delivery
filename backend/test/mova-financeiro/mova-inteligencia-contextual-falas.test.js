@@ -23,6 +23,7 @@ t("FA-1 com UMA proposta em revisão, as falas curtas (sem citação) se referem
   const { s, h, abertas } = await comPropostaEmRevisao();
   assert.ok(abertas.length >= 1, `precisa haver proposta em revisão: ${JSON.stringify(h)}`);
   const id = String(abertas[0].id).slice(0, 8);
+  const chamadasDeIa = s.cliente.pedidos.length;
   for (const [frase, motivo, rx] of [
     ["Esse valor está errado", "FALA_VALOR_ERRADO", /Não altero o valor/], ["Já foi pago", "FALA_JA_PAGO", /preciso do comprovante/], ["Pode cancelar essa proposta", "FALA_CANCELAR_PROPOSTA", /Centro Financeiro/],
     ["Peça para ele corrigir a nota", "FALA_CORRIGIR_NOTA_COM_EMISSOR", /não entro em contato com fornecedores/], ["O pagamento foi parcial", "FALA_PAGAMENTO_PARCIAL", /baixo só o valor pago/],
@@ -36,6 +37,7 @@ t("FA-1 com UMA proposta em revisão, as falas curtas (sem citação) se referem
     assert.match(msg, new RegExp(id), `${frase}: identifica a proposta`);
   }
   assert.equal((await s.m.nucleo.consultarRegistros(s.c(ORG, ALFA), { tipo: "OBRIGACAO" })).length, 0, "nada lançado no Financeiro");
+  assert.equal(s.cliente.pedidos.length, chamadasDeIa, "regras determinísticas: nenhuma chamada de IA por fala");
   assert.deepEqual((await propostas(s)).filter((p) => p.estado === "AGUARDANDO_REVISAO").map((p) => p.id), abertas.map((p) => p.id), "as propostas seguem intactas");
 });
 

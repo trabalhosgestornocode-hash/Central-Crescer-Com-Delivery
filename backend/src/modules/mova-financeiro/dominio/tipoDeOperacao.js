@@ -57,6 +57,17 @@ export function ehCobrancaEmTexto(texto) {
   return /\b(cobranca|cobrando|cobrar|fatura|duplicata|boleto)\b/.test(t) && VALOR.test(bruto) && /\b(vence|vencimento|pagar|pague|pagamento|ate o dia|ate dia)\b/.test(t);
 }
 
+/**
+ * Relato de movimentação patrimonial COM valor ("recolhi R$ 500,00 ao cofre", "sangria do caixa R$ 500,00"): decidido só pelo texto,
+ * antes da IA — a resposta não depende de empresa nem de leitura, então nenhuma chamada paga é necessária.
+ * @returns {string|null} o tipo (SANGRIA | RECOLHIMENTO_AO_COFRE | DEPOSITO_BANCARIO) ou null
+ */
+export function movimentacaoPatrimonialRelatada(texto) {
+  if (!VALOR.test(String(texto ?? ""))) return null;
+  const c = classificarOperacao(texto);
+  return TIPOS_BLOQUEADOS_COMO_DESPESA.includes(c.tipo) ? c.tipo : null;
+}
+
 /** Pedido de dado restrito de verdade: o filtro de privacidade, salvo cobrança colada em texto (conteúdo, não pedido). */
 export const pedidoRestritoReal = (texto, pedidoRestrito) => pedidoRestrito(texto) && !ehCobrancaEmTexto(texto);
 
@@ -76,7 +87,8 @@ export function classificarOperacao(texto, { marcas = [], temDocumento = false }
   if ((/[?]/.test(bruto) || /^ (quanto|quantos|qual|quais|quando|como|quem|onde|tem|ha|existe|mostr\w+|me (diga|mostre|fale|passa)|lista\w*)\b/.test(t)) && !verboDeMovimento.test(t)) return r(T.CONSULTA, "PERGUNTA");
   if (ehCobrancaEmTexto(bruto) && /\b(cobranca|cobrando|cobrar)\b/.test(t)) return r(T.COBRANCA_EM_TEXTO, "COBRANCA_COM_VALOR_E_VENCIMENTO");
 
-  if (/\bsangria\b/.test(t)) return r(T.SANGRIA, "PALAVRA_SANGRIA");
+  // "sangrias pendentes", "prestação da sangria", "total de sangria" são CONSULTAS/rotina da prestação — não relato de uma sangria feita
+  if (/\bsangrias?\b/.test(t) && !/\b(pendent\w*|prestac\w*|prestar|quanto|quais|qual|lista\w*|total|resumo)\b/.test(t)) return r(T.SANGRIA, "PALAVRA_SANGRIA");
   if (/\bcofre\b/.test(t) && /\b(recolh\w*|guard\w*|levei|levamos|enviei|enviamos|mandei|deixei|coloquei|retirada|retirei|saque|sacar|do caixa|para o cofre|ao cofre|no cofre)\b/.test(t)) return r(T.RECOLHIMENTO_AO_COFRE, "DINHEIRO_VAI_AO_COFRE");
   // depósito do dinheiro da PRÓPRIA empresa no banco (1ª pessoa / "depósito do caixa"); "paguei por depósito ao fornecedor" não entra aqui
   if (/\b(depositei|depositamos|fiz (um )?deposito|deposito (bancario|do caixa|do dinheiro|da venda|em dinheiro|na conta))\b/.test(t) && /\b(banco|conta|itau|bradesco|santander|caixa economica|nubank|inter|sicoob|unicred|stone|bb|brasil)\b/.test(t)

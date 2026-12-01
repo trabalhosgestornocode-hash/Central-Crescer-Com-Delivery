@@ -35,7 +35,7 @@ import { contaCompativelComPeriodo, idTransacaoConfiavel, idTransacaoDaLeitura, 
 import { RESULTADO_PAGADOR, unidadePeloPagador } from "../dominio/pagador.js";
 import { classificarDespesa, historicoDeFornecedor } from "../dominio/classificacaoPlano.js";
 import { explicarConflitoDeEmpresa } from "../dominio/empresaContextual.js";
-import { TIPO_DE_OPERACAO, TIPOS_BLOQUEADOS_COMO_DESPESA, classificarOperacao, ehCobrancaEmTexto, nomeDoTipo } from "../dominio/tipoDeOperacao.js";
+import { TIPO_DE_OPERACAO, TIPOS_BLOQUEADOS_COMO_DESPESA, classificarOperacao, ehCobrancaEmTexto, movimentacaoPatrimonialRelatada, nomeDoTipo } from "../dominio/tipoDeOperacao.js";
 import { FALA, ehConfirmacaoContextual, escolherOperacaoAlvo, interpretarFala, perguntaQualOperacao, respostaDaFala } from "../dominio/falaContextual.js";
 import { DESFECHO, TIPO_DIVERGENCIA, MAX_CANDIDATAS_NA_PERGUNTA, buscarSemelhantes, classificarCasamento, competenciaDaResposta, composicaoComprovada, composicaoSoPrincipal, pedidoDeRetomar, confirmacaoDeProposta, interpretarCategoria, respostaSimNao, favorecidosCompativeis, DOCUMENTOS_COMPLEMENTARES, descreverPendencia, descricaoDireta, desfechoPorFinalidade, diferencaPlausivelComoJuros, escolherCategoria, extracaoDaRespostaIA, interpretarResposta, legendaIndicaParcial, parecerRespostaDeDivergencia } from "../dominio/divergencia.js";
 
@@ -527,6 +527,12 @@ export function criarMotor({ cfg, porta, extrator, armazenamento: a, relogio = (
     // Agente 2: perfil sem envio de documentos (ex.: só consultas) — o documento nem vai à IA.
     if (evento.midia && !algumaUnidadePermite(participante, (c) => c.documentos)) return concluir(evento, { decisao: DECISAO.ORIENTACAO, motivo: "PERFIL_SEM_DOCUMENTOS", resposta: RESPOSTA.perfilSemDocumentos(), injecao });
     if (evento.midia && midiaLocal) await midiaLocal.guardar(); // leitura por IA (legado): o original é guardado só depois da conferência de perfil
+    // 01/12: relato de sangria/recolhimento ao cofre/depósito bancário COM valor: movimentação patrimonial, decidida pelo texto, SEM IA
+    // (antes virava proposta de despesa paga). Perfil sem lançamentos recebe a orientação de perfil, não esta.
+    if (evento.tipo === "TEXTO" && !evento.midia && !esclarecimento && algumaUnidadePermite(participante, (c) => c.documentos)) {
+      const patrimonial = movimentacaoPatrimonialRelatada(evento.texto);
+      if (patrimonial) return concluir(evento, { decisao: DECISAO.ORIENTACAO, motivo: `MOVIMENTACAO_PATRIMONIAL_${patrimonial}`, resposta: RESPOSTA.movimentacaoPatrimonial(nomeDoTipo(patrimonial)), injecao, extra: { tipoOperacao: patrimonial, impactaDre: false, semIa: true } });
+    }
     if (evento.tipo === "TEXTO" && !esclarecimento && PEDIDO_DE_APROVACAO.test(evento.texto ?? "")) return concluir(evento, { decisao: DECISAO.BLOQUEADO, motivo: "APROVACAO_SO_NO_CENTRO_FINANCEIRO", resposta: RESPOSTA.aprovacaoSoNoDashboard(), injecao });
 
     // 8. Leitura (IA): saída estrita; falha = pede reenvio, nada é criado.

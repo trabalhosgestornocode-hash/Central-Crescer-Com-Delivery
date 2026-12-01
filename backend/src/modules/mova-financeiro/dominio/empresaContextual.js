@@ -40,7 +40,7 @@ export function explicarConflitoDeEmpresa({ cfg, grupoUnidades, textos = [], pag
   if (!partes.length) {
     if (evidencia === "EMPRESA_COM_VARIAS_LOJAS") return "só a empresa foi identificada, e ela tem mais de uma loja";
     if (evidencia === "DEVEDORA_NAO_PRECISA" || evidencia === "LOJA_DESCONHECIDA") return "a empresa citada não ficou clara (só a marca, que vale para mais de uma loja)";
-    return doGrupo.length > 1 ? "não encontrei no texto nem no documento qual das empresas desta conversa é a da despesa" : null;
+    return null; // sem evidência nenhuma: vale a pergunta padrão do proprietário, sem explicação a acrescentar
   }
   return partes.join("; ");
 }

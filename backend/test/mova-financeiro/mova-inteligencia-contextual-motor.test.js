@@ -17,6 +17,7 @@ t("MI-1 sangria, recolhimento ao cofre e depósito bancário NUNCA viram propost
   }
   assert.match((await s.saida()).at(-1).texto, /não uma despesa.*não entra no resultado/s);
   assert.equal((await propostas(s)).length, 0, "nenhuma proposta de despesa");
+  assert.equal(s.cliente.pedidos.length, 0, "decidido pelo texto: nenhuma chamada de IA");
   assert.equal((await s.m.nucleo.consultarRegistros(s.c(ORG, ALFA), { tipo: "OBRIGACAO" })).length, 0, "nada no Financeiro");
   await s.mova.armazenamento.historico.todos();
 });
