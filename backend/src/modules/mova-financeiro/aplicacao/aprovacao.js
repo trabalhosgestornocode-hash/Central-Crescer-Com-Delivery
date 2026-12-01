@@ -181,12 +181,21 @@ export function criarAprovador({ cfg, armazenamento: a, nucleo: nucleoPadrao, fi
     }
   }
 
-  return Object.freeze({
+  const self = Object.freeze({
     /**
      * @param {object} ctx contexto VERIFICADO do Financeiro v2 (sessão da plataforma)
      * @param {{propostaId:string, contaId?:string, categoria?:string}} e  contaId obrigatório para baixa/despesa paga
      */
-    async aplicar(ctx, { propostaId, contaId = null, categoria = null, obrigacaoId = null } = {}, { nucleo = nucleoPadrao, ctxContraparte = null, entreEmpresas = null } = {}) {
+    async aplicar(ctx, args = {}, opcoes = {}) {
+      // 01/12 (Frente A): revalidação + aplicação DENTRO da mesma trava por operação (empresa + unidade + valor) usada pelo motor —
+      // a aprovação concorrente de duas propostas do mesmo pagamento é serializada (a segunda vê o que a primeira criou).
+      const esc0 = escopo(ctx);
+      const p0 = UUID.test(args?.propostaId ?? "") && UUID.test(esc0.organizacaoId) && UUID.test(esc0.unidadeId) ? await a.propostas.obter(esc0, args.propostaId).catch(() => null) : null;
+      const rodar = () => self.aplicarSemTrava(ctx, args, opcoes);
+      return p0 && Number.isInteger(p0.valorCentavos) && typeof a.trava?.comChave === "function" ? a.trava.comChave(`${esc0.organizacaoId}:${esc0.unidadeId}:${p0.valorCentavos}`, rodar) : rodar();
+    },
+    /** A aplicação em si (sem a trava): a rota deve chamar `aplicar`. */
+    async aplicarSemTrava(ctx, { propostaId, contaId = null, categoria = null, obrigacaoId = null } = {}, { nucleo = nucleoPadrao, ctxContraparte = null, entreEmpresas = null } = {}) {
       await exigir(ctx, [ACAO.APROVAR, ACAO.APLICAR, ACAO.REGISTRAR]);
       const esc = escopo(ctx);
       const p = UUID.test(propostaId ?? "") ? await a.propostas.obter(esc, propostaId) : null;
@@ -364,4 +373,5 @@ export function criarAprovador({ cfg, armazenamento: a, nucleo: nucleoPadrao, fi
       return r;
     },
   });
+  return self;
 }

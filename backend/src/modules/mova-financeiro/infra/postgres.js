@@ -88,6 +88,23 @@ export function criarArmazenamentoPostgres({ pool, gerarId = randomUUID }) {
     ausente: (e) => { const sim = e?.code === "42703" && /contexto/.test(String(e?.message ?? "")); if (sim) ate = Date.now() + 60_000; return sim; },
   }; })();
   return Object.freeze({
+    trava: Object.freeze({
+      /**
+       * Frente A (01/12): serializa entre INSTÂNCIAS as operações com a MESMA chave (empresa + unidade + identidade da operação) com
+       * pg_advisory_lock numa conexão dedicada. A consulta de duplicidade e a execução rodam dentro da trava; operações de chaves
+       * diferentes (duas despesas legítimas diferentes) não esperam umas pelas outras. A trava cai sozinha se a conexão cair; se o
+       * desbloqueio falhar, a conexão é DESTRUÍDA (nunca devolvida ao pool com a trava presa).
+       */
+      async comChave(chave, fn) {
+        let cliente;
+        try { cliente = await pool.connect(); } catch (e) { if (ehFalhaDeConexao(e)) throw new ErroTransitorio("BANCO_INDISPONIVEL"); throw e; }
+        let destruir = false;
+        try {
+          try { await cliente.query("select pg_advisory_lock(hashtextextended($1, 0))", [`mova:${chave}`]); } catch (e) { destruir = true; if (ehFalhaDeConexao(e)) throw new ErroTransitorio("BANCO_INDISPONIVEL"); throw e; }
+          try { return await fn(); } finally { await cliente.query("select pg_advisory_unlock(hashtextextended($1, 0))", [`mova:${chave}`]).catch(() => { destruir = true; }); }
+        } finally { cliente.release(destruir || undefined); }
+      },
+    }),
     eventos: Object.freeze({
       /** @returns {Promise<{novo:boolean}>} */
       async registrar(e) {

@@ -19,6 +19,37 @@ export const VEREDITO = Object.freeze({
   SO_SINAL: "SO_SINAL",           // só sinais fracos (valor/data) ⇒ pergunta; nunca bloqueia nem cria calado
 });
 
+/** Classe do veredito (o que o motor FAZ com ele). Só DUPLICIDADE_CONFIRMADA (identificador documental inequívoco) é definitiva. */
+export const CLASSE = Object.freeze({
+  DUPLICIDADE_CONFIRMADA: "DUPLICIDADE_CONFIRMADA",   // identificador inequívoco + obrigação paga ⇒ vincula o documento, nada novo
+  POSSIVEL_DUPLICIDADE: "POSSIVEL_DUPLICIDADE",       // favorecido+valor+competência+vencimento SEM identificador ⇒ pergunta objetiva (nunca rejeita)
+  CONTA_EXISTENTE_ABERTA: "CONTA_EXISTENTE_ABERTA",   // baixar/vincular a ela, nunca criar outra ⇒ pergunta
+  CONTA_EXISTENTE_PAGA: "CONTA_EXISTENTE_PAGA",       // (nome da resposta ao usuário para POSSIVEL/CONFIRMADA com conta paga)
+  PROPOSTA_EXISTENTE: "PROPOSTA_EXISTENTE",           // já há proposta pendente equivalente
+  NOVA_OPERACAO_LEGITIMA: "NOVA_OPERACAO_LEGITIMA",   // nada equivalente (ou só sinal fraco): segue o fluxo
+  CONFLITO_DE_IDENTIDADE: "CONFLITO_DE_IDENTIDADE",   // identificador aponta várias obrigações ou uma que não confere ⇒ revisão humana
+});
+
+/**
+ * COBERTURA por tipo de operação do MOVA — proteção compatível com a natureza de cada uma (sem regra única indiscriminada).
+ * Documentada aqui e verificada por teste (todos os tipos têm entrada).
+ */
+export const PROTECAO_POR_OPERACAO = Object.freeze({
+  DESPESA_PAGA: "consulta de duplicidade (identificador/hash/favorecido+valor+competência+vencimento) + trava por operação + reserva idempotente + revalidação na aprovação",
+  NOVA_OBRIGACAO: "OBRIGACAO_JA_REGISTRADA (valor+vencimento+fornecedor) + trava por operação + revalidação (identificador/hash) + semDuplicata na aprovação",
+  BAIXA_DE_OBRIGACAO: "saldo da obrigação relido na aprovação (baixa manual no meio ⇒ JA_RESOLVIDA) + reserva idempotente da operação + vínculo do Financeiro por chave",
+  BAIXA_PARCIAL: "mesma da baixa: valor ≤ saldo relido; segunda baixa parcial igual só com identificador de transação distinto (TRANSACAO_JA_RECEBIDA)",
+  INTERCOMPANY: "chave MOVA:<evento> no Financeiro (idempotente) + obrigação-alvo quitada ⇒ JA_RESOLVIDA + exige as duas empresas",
+  CONTA_RELATADA: "parcelas valor+vencimento+fornecedor já registradas ⇒ OBRIGACAO_JA_REGISTRADA + trava por operação + confirmação com impressão dos dados",
+  VINCULO_DE_DOCUMENTO: "vínculo idempotente pelo conteúdo e pela obrigação (enviarEvidencia) — repetir não duplica nem anexa duas vezes",
+  CORRECAO_DE_CONTA: "versão da conta (campos) conferida na confirmação: conta alterada ⇒ pergunta desatualizada; execução com reserva idempotente",
+  PRESTACAO_DE_SANGRIA: "tratada no Financeiro v2 (sangriasSwf: duplicidade por data/valor/fonte) — fora do motor do MOVA",
+  SUBSTITUICAO_DE_DOCUMENTO: "hash do documento (documentos.marcar) e nota substituída (chave de acesso) — sem consulta de valor",
+  TRANSFERENCIA_ENTRE_CONTAS: "não vira despesa (decisão ORIENTACAO); nada é criado",
+  REEMBOLSO: "tratado como DESPESA_PAGA/CONTA_RELATADA (sem tipo próprio no MOVA)",
+  EMPRESTIMO: "CATEGORIA EMPRESTIMOS_E_FINANCIAMENTOS: DESPESA_PAGA com confirmação humana obrigatória + mesma consulta de duplicidade",
+});
+
 const norm = (s) => String(s ?? "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
 const digitos = (s) => String(s ?? "").replace(/\D+/g, "");
 const cancelada = (t) => t?.situacao === "CANCELADA" || t?.situacao === "CANCELADO";
@@ -86,13 +117,19 @@ export function avaliarDuplicidade({ candidato, todas = [], propostasPendentes =
   }
   const certas = fortes.length ? fortes : combinadas;
   if (certas.length) {
+    const nivel = fortes.length ? "FORTE" : "COMBINADA";
     const quitadas = certas.filter((x) => obrigacaoQuitada(x.conta)); const abertas = certas.filter((x) => !obrigacaoQuitada(x.conta));
     const contas = certas.map((x) => x.conta); const motivos = [...new Set(certas.flatMap((x) => x.motivos))];
-    if (certas.length > 1 && !(quitadas.length === 1 && abertas.length === 0)) {
-      // várias equivalentes: se TODAS já estão quitadas, nada novo mesmo assim (já existe pagamento); misto/abertas ⇒ pergunta
-      return { veredito: abertas.length ? VEREDITO.VARIAS : VEREDITO.JA_PAGA, contas, propostas: [], motivos };
+    // CONFLITO DE IDENTIDADE: o identificador documental aponta mais de uma obrigação, ou aponta uma obrigação cujo valor/favorecido não confere
+    if (nivel === "FORTE" && (certas.length > 1 || certas.some((x) => !(x.conta.valorOriginalCentavos === candidato.valorCentavos || x.conta.saldoCentavos === candidato.valorCentavos)))) {
+      return { veredito: VEREDITO.VARIAS, classe: CLASSE.CONFLITO_DE_IDENTIDADE, nivel, contas, propostas: [], motivos };
     }
-    return { veredito: quitadas.length ? VEREDITO.JA_PAGA : VEREDITO.ABERTA, contas, propostas: [], motivos };
+    if (certas.length > 1 && !(quitadas.length === 1 && abertas.length === 0)) {
+      return { veredito: abertas.length ? VEREDITO.VARIAS : VEREDITO.JA_PAGA, classe: abertas.length ? CLASSE.CONTA_EXISTENTE_ABERTA : CLASSE.POSSIVEL_DUPLICIDADE, nivel, contas, propostas: [], motivos };
+    }
+    // FORTE e paga ⇒ confirmada (vincula o documento); COMBINADA (sem identificador inequívoco) ⇒ só POSSÍVEL: pergunta/revisão, nunca rejeição definitiva
+    const classe = quitadas.length ? (nivel === "FORTE" ? CLASSE.DUPLICIDADE_CONFIRMADA : CLASSE.POSSIVEL_DUPLICIDADE) : CLASSE.CONTA_EXISTENTE_ABERTA;
+    return { veredito: quitadas.length ? VEREDITO.JA_PAGA : VEREDITO.ABERTA, classe, nivel, contas, propostas: [], motivos };
   }
   // proposta pendente equivalente (mesmo valor + competência/vencimento + mesmo favorecido) = reenvio/duplo caminho
   const props = (propostasPendentes ?? []).filter((p) => {
@@ -104,9 +141,9 @@ export function avaliarDuplicidade({ candidato, todas = [], propostasPendentes =
     if (pi && ci) return pi === ci;
     return Boolean(compativel?.({ fornecedor: { nome: p.leitura?.favorecido ?? "" } })) && Boolean(pc && cc && pc === cc);
   });
-  if (props.length) return { veredito: VEREDITO.ABERTA, contas: [], propostas: props, motivos: ["PROPOSTA_PENDENTE_EQUIVALENTE"] };
-  if (sinais.length) return { veredito: VEREDITO.SO_SINAL, contas: sinais.map((x) => x.conta), propostas: [], motivos: [...new Set(sinais.flatMap((x) => x.motivos))] };
-  return { veredito: VEREDITO.NENHUMA, contas: [], propostas: [], motivos: [] };
+  if (props.length) return { veredito: VEREDITO.ABERTA, classe: CLASSE.PROPOSTA_EXISTENTE, nivel: null, contas: [], propostas: props, motivos: ["PROPOSTA_PENDENTE_EQUIVALENTE"] };
+  if (sinais.length) return { veredito: VEREDITO.SO_SINAL, classe: CLASSE.NOVA_OPERACAO_LEGITIMA, nivel: "SINAL", contas: sinais.map((x) => x.conta), propostas: [], motivos: [...new Set(sinais.flatMap((x) => x.motivos))] };
+  return { veredito: VEREDITO.NENHUMA, classe: CLASSE.NOVA_OPERACAO_LEGITIMA, nivel: null, contas: [], propostas: [], motivos: [] };
 }
 
 /**
@@ -124,6 +161,11 @@ export function revalidarProposta({ proposta, todas = [], compativel = null }) {
     }
     return { ok: true };
   }
+  if (proposta?.tipo === "INTERCOMPANY") {
+    const alvo = todas.find((t) => t.id === (cmd.entrada?.obrigacaoId ?? null));
+    if (alvo && !cancelada(alvo) && obrigacaoQuitada(alvo)) return { ok: false, motivo: "JA_RESOLVIDA", detalhe: "OBRIGACAO_JA_PAGA", obrigacaoId: alvo.id };
+    return { ok: true };
+  }
   if (!["DESPESA_PAGA", "NOVA_OBRIGACAO", "CONTA_RELATADA"].includes(proposta?.tipo)) return { ok: true };
   const e = cmd.entrada ?? {};
   const parcelas = Array.isArray(e.parcelas) && e.parcelas.length ? e.parcelas : [{ valorCentavos: e.valorOriginalCentavos ?? proposta.valorCentavos, vencimento: e.vencimento }];
@@ -135,7 +177,8 @@ export function revalidarProposta({ proposta, todas = [], compativel = null }) {
         hashDocumento: proposta.evidencia?.sha256, dataPagamento: proposta.comando?.pagamento?.dataEfetiva ?? proposta.datas?.caixa ?? null },
       todas: todas.filter((t) => !proprias(t)), compativel,
     });
-    if (v.veredito === VEREDITO.JA_PAGA || v.veredito === VEREDITO.ABERTA || v.veredito === VEREDITO.VARIAS) {
+    // só identificador documental INEQUÍVOCO (FORTE) torna a proposta obsoleta; coincidência combinada fica para o humano que aprova
+    if (v.nivel === "FORTE" && (v.veredito === VEREDITO.JA_PAGA || v.veredito === VEREDITO.ABERTA || v.veredito === VEREDITO.VARIAS)) {
       return { ok: false, motivo: "JA_RESOLVIDA", detalhe: v.veredito === VEREDITO.JA_PAGA ? "OBRIGACAO_EQUIVALENTE_JA_PAGA" : "OBRIGACAO_EQUIVALENTE_JA_EXISTE", obrigacaoId: v.contas[0]?.id ?? null };
     }
   }

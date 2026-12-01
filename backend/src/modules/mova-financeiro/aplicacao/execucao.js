@@ -604,10 +604,12 @@ export function criarExecucao({ armazenamento: a, porta, identidadeLeitura, oper
     const bytes = proposta.evidencia?.referencia ? await obterEvidencia(proposta.evidencia.referencia) : null;
     if (!bytes) throw new ErroDeExecucao("SEM_EVIDENCIA_DO_DOCUMENTO");
     const mime = proposta.evidencia.mime;
-    const tipo = proposta.leitura?.tipoDocumento === "NOTA_FISCAL" ? "NOTA_FISCAL" : "BOLETO";
+    // 01/12 (Frente A): documento ÍNTEGRO — o arquivo guardado tem de ter o hash lido na recepção; senão nada é anexado
+    if (proposta.evidencia.sha256 && createHash("sha256").update(bytes).digest("hex") !== proposta.evidencia.sha256) throw new ErroDeExecucao("DOCUMENTO_NAO_CONFERE");
+    const tipo = proposta.leitura?.tipoDocumento === "NOTA_FISCAL" ? "NOTA_FISCAL" : proposta.leitura?.tipoDocumento === "COMPROVANTE_PAGAMENTO" ? "COMPROVANTE" : "BOLETO";
     return executor.chamar("enviarEvidencia", escopo, {
-      arquivo: { conteudo: bytes, nome: `${tipo === "NOTA_FISCAL" ? "nota" : "boleto"}-mova-${curto(proposta.id)}.${EXTENSAO[mime] ?? "bin"}`, tipoMime: mime }, tipo,
-      descricao: `${tipo === "NOTA_FISCAL" ? "Nota fiscal" : "Boleto"} recebido pelo MOVA (proposta ${curto(proposta.id)})`, competencia: proposta.datas?.competencia ?? null,
+      arquivo: { conteudo: bytes, nome: `${tipo === "NOTA_FISCAL" ? "nota" : tipo === "COMPROVANTE" ? "comprovante" : "boleto"}-mova-${curto(proposta.id)}.${EXTENSAO[mime] ?? "bin"}`, tipoMime: mime }, tipo,
+      descricao: `${tipo === "NOTA_FISCAL" ? "Nota fiscal" : tipo === "COMPROVANTE" ? "Comprovante" : "Boleto"} recebido pelo MOVA (proposta ${curto(proposta.id)})`, competencia: proposta.datas?.competencia ?? null,
       vinculo: { registroTipo: "OBRIGACAO", registroId: obrigacaoId },
     });
   }
