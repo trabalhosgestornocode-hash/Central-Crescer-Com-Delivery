@@ -8,7 +8,7 @@
 // A reversão estorna TODAS as liquidações do grupo numa só transação, com o estorno auditável de cada uma.
 import { createHash } from "node:crypto";
 import { CODIGO, falhar } from "../dominio/erros.js";
-import { NATUREZA_MOVIMENTACAO, SENTIDO, SITUACAO_LIQUIDACAO, SITUACAO_TITULO, TIPO } from "../dominio/catalogos.js";
+import { ALVO_LIQUIDACAO, NATUREZA_MOVIMENTACAO, SENTIDO, SITUACAO_LIQUIDACAO, SITUACAO_TITULO, TIPO } from "../dominio/catalogos.js";
 import { ACAO } from "../dominio/contexto.js";
 import { somarLista, subtrair } from "../dominio/dinheiro.js";
 import { aceitaEscrita } from "../dominio/fechamento.js";
@@ -17,6 +17,7 @@ import { exigirInteiro, exigirLista, exigirTexto, exigirUuid, semCamposDesconhec
 import { baseNaTransacao } from "./base.js";
 import { antecipacaoDe, baixarSaidaNaTransacao, motivoDeSaidaInelegivel } from "./baixaPorExtrato.js";
 import { operacoesDeCaixa } from "./caixa.js";
+import { operacoesEconomicas } from "./economico.js";
 
 export const MINIMO_DE_CONTAS = 2;
 export const MAXIMO_DE_CONTAS = 50;
@@ -174,6 +175,45 @@ export function operacoesDeBaixaAgrupada(b) {
         const m = await b.obterOuFalhar(tx, cx, TIPO.MOVIMENTACAO, movimentacaoId, "Saída bancária");
         const contas = await composicaoDaSaida(tx, cx, m.id);
         return { movimentacao: { id: m.id, versao: m.versao, data: m.dataEfetiva, descricao: m.descricao ?? null, valorCentavos: m.valorCentavos, alocadoCentavos: m.alocadoCentavos ?? 0, disponivelCentavos: subtrair(m.valorCentavos, m.alocadoCentavos ?? 0) }, agrupado: contas.length > 1, contas, totalCentavos: somarLista(contas, (c) => c.valorCentavos) };
+      });
+    },
+
+    /**
+     * ESTORNO DA BAIXA MANUAL de UMA conta (pagamento lançado pela tela "Pagar", sem extrato nem comprovante), numa só transação:
+     *  1. estorna a liquidação (a conta volta a ficar em aberto; o estorno fica auditado, nada é apagado);
+     *  2. opcionalmente (anularSaida) anula a saída de caixa que a pagou — quando o dinheiro voltou. Só saída MANUAL, sem outra conta
+     *     alocada, sem conciliação e fora de transferência/venda (as mesmas travas do estorno da movimentação);
+     *  3. opcionalmente (cancelarConta) cancela a conta e o lançamento (a recusa do cancelamento desfaz tudo).
+     * Baixa vinda do extrato ou de comprovante NÃO passa por aqui: tem reversão própria (a saída do banco é fato do banco).
+     */
+    estornarBaixaDaConta(ctx, e = {}) {
+      semCamposDesconhecidos(e, ["liquidacaoId", "anularSaida", "cancelarConta", "justificativa", "confirmar"], "estornoDaBaixa");
+      const liquidacaoId = exigirUuid(e.liquidacaoId, "liquidacaoId");
+      const justificativa = exigirTexto(e.justificativa, "justificativa", { max: 500 });
+      if (justificativa.trim().length < 10) falhar(CODIGO.ENTRADA_INVALIDA, "Explique o estorno (mínimo 10 caracteres).", { campo: "justificativa" });
+      const anularSaida = e.anularSaida === true;
+      const cancelarConta = e.cancelarConta === true;
+      return b.executar(ctx, ACAO.CANCELAR, async (cx, tx) => {
+        if (e.confirmar !== true) falhar(CODIGO.CONFIRMACAO_EXIGIDA, "Confira o pagamento e confirme o estorno.");
+        const previa = await b.obterOuFalhar(tx, cx, TIPO.LIQUIDACAO, liquidacaoId, "Pagamento");
+        if (previa.movimentacaoId) await tx.travar(cx, `movimentacao:${previa.movimentacaoId}`, "EXCLUSIVA");
+        await tx.travar(cx, `obrigacao:${previa.alvoId}`, "EXCLUSIVA");
+        const liq = await b.obterOuFalhar(tx, cx, TIPO.LIQUIDACAO, liquidacaoId, "Pagamento");
+        if (liq.alvoTipo !== ALVO_LIQUIDACAO.OBRIGACAO) falhar(CODIGO.OPERACAO_INVALIDA, "Este pagamento não é de uma conta a pagar.");
+        if (!ativa(liq)) falhar(CODIGO.OPERACAO_INVALIDA, "Este pagamento já foi estornado.");
+        if (liq.origemDoVinculo) falhar(CODIGO.OPERACAO_INVALIDA, "Esta baixa veio do extrato ou de comprovante: reverta pela tela própria do pagamento (a saída do banco é um fato do banco).");
+        if (!liq.movimentacaoId) falhar(CODIGO.OPERACAO_INVALIDA, "Este pagamento não tem saída de caixa registrada.");
+        const mov = await b.obterOuFalhar(tx, cx, TIPO.MOVIMENTACAO, liq.movimentacaoId, "Saída");
+        if (anularSaida && mov.fonte?.sistema !== "MANUAL") falhar(CODIGO.OPERACAO_INVALIDA, "Só se anula a saída lançada à mão. Esta saída veio de outra fonte (extrato/importação).");
+        const motivo = `[Estorno da baixa] ${justificativa}`.slice(0, 500);
+        const caixa = operacoesDeCaixa(baseNaTransacao(b, tx, cx));
+        const estorno = await caixa.estornarLiquidacao(cx, { liquidacaoId, justificativa: motivo });
+        const saida = anularSaida ? await caixa.estornarMovimentacao(cx, { movimentacaoId: mov.id, justificativa: motivo }) : null;
+        const conta = cancelarConta ? await operacoesEconomicas(baseNaTransacao(b, tx, cx)).cancelarObrigacao(cx, { obrigacaoId: liq.alvoId, justificativa: motivo }) : null;
+        return {
+          estornoId: estorno.estorno.id, obrigacaoId: liq.alvoId, valorCentavos: valido(liq), saidaAnulada: Boolean(saida), contaCancelada: Boolean(conta),
+          saldoCentavos: (await tx.obter(cx, TIPO.OBRIGACAO, liq.alvoId))?.saldoCentavos ?? null,
+        };
       });
     },
 
