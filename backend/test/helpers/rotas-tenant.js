@@ -19,6 +19,7 @@ const aqui = dirname(fileURLToPath(import.meta.url));
 
 const { produtosRouter } = await import("../../src/modules/produtos/produtos.routes.js");
 const { insumosRouter } = await import("../../src/modules/insumos/insumos.routes.js");
+const { estoqueRouter } = await import("../../src/modules/estoque/estoque.routes.js");
 const { cmvRouter } = await import("../../src/modules/cmv/cmv.routes.js");
 const { dashboardRouter } = await import("../../src/modules/dashboard/dashboard.routes.js");
 const { dashboardExecutivoRouter } = await import("../../src/modules/dashboard-executivo/dashboardExecutivo.routes.js");
@@ -43,7 +44,7 @@ const { foodySyncRouter } = await import("../../src/modules/foody-admin/foodyAdm
 
 /** Os routers montados dentro do `tenant` de routes.js (prefixo -> router). A trava de cobertura abaixo confere. */
 export const MONTAGENS_TENANT = [
-  ["/produtos", produtosRouter], ["/insumos", insumosRouter], ["/cmv", cmvRouter], ["/dashboard", dashboardRouter],
+  ["/produtos", produtosRouter], ["/insumos", insumosRouter], ["/estoque", estoqueRouter], ["/cmv", cmvRouter], ["/dashboard", dashboardRouter],
   ["/dashboard-executivo", dashboardExecutivoRouter], ["/bonificacao-mensal", bonificacaoMensalRouter],
   ["/usuarios", usuariosRouter], ["/unidade", unidadeRouter], ["/realtime", realtimeRouter], ["/notificacoes", notificacoesRouter], ["/vendas", vendasRouter],
   ["/integracoes/martin-brower", martinBrowerRouter], ["/integracoes/ifood", ifoodRouter],

@@ -1,0 +1,292 @@
+// Estoque 2.0 no APP REAL, em navegador real, com API FALSA e dados SINTÉTICOS (mesma técnica de produtosCmv2.browser).
+// Percorre o assistente: ativar → inventário inicial (cego) → contar / zero confirmado / não contado → revisão →
+// aprovar → saldos → entrada → movimentações → prévia de CMV real. Sem Playwright o teste é PULADO.
+//   CHECKLIST_PLAYWRIGHT_PATH=<...>/node_modules/playwright node --test frontend/test/estoque.browser.test.js
+//   EST_SHOTS=<pasta> grava capturas desktop e mobile.
+import { test, describe, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { resolve, sep, extname } from "node:path";
+import { fileURLToPath } from "node:url";
+
+let chromium;
+try { ({ chromium } = createRequire(import.meta.url)(process.env.CHECKLIST_PLAYWRIGHT_PATH || "playwright")); } catch { /* pulado */ }
+const PULAR = !chromium && "Configure CHECKLIST_PLAYWRIGHT_PATH (Playwright) para rodar no navegador";
+const RAIZ = resolve(fileURLToPath(new URL("..", import.meta.url)));
+const UND = { id: "00000000-0000-4000-8000-0000000000c1", nome: "Loja Piloto" };
+const CONTA = "00000000-0000-4000-8000-0000000000a1";
+const MIME = { ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png", ".html": "text/html; charset=utf-8", ".json": "application/json" };
+const EST = ["estoque.ver", "estoque.movimentar", "estoque.inventariar", "estoque.aprovar", "estoque.configurar"];
+const PAPEIS = {
+  gestor: { papelRotulo: "Gerente", permissoes: ["dashboard.ver", "produtos.ver", "insumos.ver", "cmv.ver", ...EST] },
+  viewer: { papelRotulo: "Consulta", permissoes: ["dashboard.ver", "produtos.ver", "insumos.ver", "estoque.ver"] },
+};
+const id = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+const INSUMOS = [
+  { id: id(101), nome: "Leite integral", unidade: "l" }, { id: id(102), nome: "Açúcar", unidade: "kg" },
+  { id: id(103), nome: "Copo 300 ml", unidade: "un" }, { id: id(104), nome: "Morango", unidade: "kg" },
+];
+const CUSTO = { [id(101)]: 5.2, [id(102)]: 4.8, [id(103)]: 0.35, [id(104)]: 18 };
+
+function estadoInicial() { return { cfg: null, locais: [], inv: null, invs: [], saldo: new Map(), movs: [], seq: 0, chaves: new Set() }; }
+const api = { chamadas: [], corpos: [], papel: "gestor", modulos: ["dashboard", "products_cmv", "ingredients", "inventory_v2"], e: estadoInicial() };
+let servidor; let base; let browser;
+const json = (res, status, corpo) => { res.writeHead(status, { "Content-Type": "application/json" }); res.end(JSON.stringify(corpo)); };
+const lerCorpo = (req) => new Promise((ok) => { let b = ""; req.on("data", (c) => (b += c)); req.on("end", () => { try { ok(b ? JSON.parse(b) : null); } catch { ok(null); } }); });
+
+function resumo(e) {
+  const etapa = !e.cfg ? 0 : e.cfg.saldo ? 7 : e.inv?.status === "em_revisao" ? 5 : e.inv ? 4 : 3;
+  const tit = ["Ativar o estoque na unidade", "Cadastrar os locais de armazenamento", "Conferir insumos e unidades de medida", "Abrir o inventário inicial", "Contar (zero confirmado ≠ não contado)", "Revisar e aprovar: o saldo passa a valer", "Registrar entradas, perdas e transferências"];
+  return { ativado: !!e.cfg, saldo_disponivel: !!e.cfg?.saldo, saldo_disponivel_desde: e.cfg?.saldo ?? null, permite_negativo: false, baixa_por_vendas: false, locais: e.locais,
+    inventario_aberto: e.inv && ["em_contagem", "em_revisao"].includes(e.inv.status) ? { id: e.inv.id, tipo: "inicial", status: e.inv.status, versao: e.inv.versao } : null,
+    onboarding: tit.map((t, i) => ({ n: i + 1, titulo: t, concluida: i + 1 <= etapa || (i === 6 && !!e.cfg?.saldo) })) };
+}
+function saldos(e, valores) {
+  const itens = INSUMOS.map((i) => {
+    const s = e.saldo.get(i.id);
+    const disp = !!e.cfg?.saldo;
+    const it = { insumo_id: i.id, nome: i.nome, unidade: i.unidade, tipo: i.unidade === "un" ? "embalagem" : "insumo", situacao: !disp ? "indisponivel" : s == null ? "nao_inventariado" : s <= 1 ? "abaixo_minimo" : "ok",
+      quantidade: disp ? (s ?? null) : null, minimo: 1, por_local: disp && s != null ? [{ local_id: e.locais[0].id, quantidade: s }] : [] };
+    if (valores) Object.assign(it, { custo_medio: s != null ? CUSTO[i.id] : null, custo_pendente: false, valor: disp && s != null ? Math.round(s * CUSTO[i.id] * 100) / 100 : null });
+    return it;
+  });
+  const t = { insumos: itens.length, inventariados: itens.filter((i) => ["ok", "abaixo_minimo"].includes(i.situacao)).length, abaixo_minimo: itens.filter((i) => i.situacao === "abaixo_minimo").length };
+  if (valores) Object.assign(t, { valor_estoque: itens.reduce((a, i) => a + (i.valor ?? 0), 0), valor_incompleto: false });
+  return { saldo_disponivel: !!e.cfg?.saldo, itens, totais: t };
+}
+function invResp(e, valores) {
+  const inv = e.inv; const oculto = inv.cega && inv.status === "em_contagem";
+  const itens = inv.itens.map((i) => ({ ...i, saldo_sistema: oculto ? null : 0, divergencia: oculto || i.quantidade_contada == null ? null : i.quantidade_contada, saldo_oculto: oculto, ...(valores ? { custo_unitario: null } : {}) }));
+  const r = { total: itens.length, contados: 0, zero_confirmado: 0, nao_contados: 0, recontagem: 0, com_divergencia: 0 };
+  for (const i of itens) { if (i.situacao === "contado") r.contados++; else if (i.situacao === "zero_confirmado") r.zero_confirmado++; else if (i.situacao === "recontagem") r.recontagem++; else r.nao_contados++; }
+  r.progresso_pct = Math.round(((r.contados + r.zero_confirmado) / r.total) * 100);
+  return { inventario: { id: inv.id, tipo: "inicial", status: inv.status, contagem_cega: inv.cega, versao: inv.versao, created_at: "2026-11-30T10:00:00Z" }, itens, resumo: r };
+}
+
+before(async () => {
+  if (PULAR) return;
+  servidor = createServer(async (req, res) => {
+    const u = new URL(req.url, "http://x"); const c = u.pathname; let m;
+    if (c === "/api/config") return json(res, 200, { supabaseUrl: "http://127.0.0.1:9", supabaseAnonKey: "x" });
+    if (c.startsWith("/api/v1/")) {
+      const corpo = req.method === "GET" ? null : await lerCorpo(req);
+      api.chamadas.push(`${req.method} ${c}`); if (corpo) api.corpos.push({ chamada: `${req.method} ${c}`, corpo });
+      const papel = PAPEIS[api.papel]; const e = api.e; const valores = papel.permissoes.includes("cmv.ver");
+      const ctx = () => ({ contextToken: "ctx", expiraEm: new Date(Date.now() + 8 * 3600e3).toISOString(), sessionId: "s", perfil: { id: CONTA, nome: "Conta" },
+        empresa: { id: "org", nome: "Empresa Sintética", logoUrl: null, status: "ativa" }, unidade: UND, papel: api.papel, papelRotulo: papel.papelRotulo, permissoes: papel.permissoes, modulos: api.modulos, impersonando: false });
+      if (c === "/api/v1/me") return json(res, 200, { data: { id: CONTA, email: "conta@exemplo.test", nome: "Gestor", superadmin: false, painelAdministrativo: false, senhaProvisoria: false } });
+      if (c === "/api/v1/sessao/perfis") return json(res, 200, { data: [{ id: CONTA, nome: "Gestor", ativo: true, temPin: false }] });
+      if (c === "/api/v1/sessao/acessos") return json(res, 200, { data: { superadmin: false, painelAdministrativo: false, opcoes: [{ organizacaoId: "org", unidadeId: UND.id, empresaNome: "Empresa Sintética", unidadeNome: UND.nome, papel: api.papel, papelRotulo: papel.papelRotulo, acessivel: true, empresaStatus: "ativa" }] } });
+      if (c === "/api/v1/sessao/selecionar") return json(res, 201, { data: ctx() });
+      if (c === "/api/v1/sessao/atual") return json(res, 200, { data: ctx() });
+      if (c === "/api/v1/sessao/unidades") return json(res, 200, { data: { unidades: [UND] } });
+      if (c === "/api/v1/realtime/credencial") return json(res, 200, { data: { topicos: [], expiraEm: new Date(Date.now() + 300e3).toISOString(), validadeS: 300 } });
+      // ---- estoque
+      if (c === "/api/v1/estoque/resumo") return json(res, 200, { data: resumo(e) });
+      if (c === "/api/v1/estoque/saldos") return json(res, 200, { data: saldos(e, valores) });
+      if (c === "/api/v1/estoque/ativar") {
+        e.cfg = { saldo: null }; e.locais = corpo.locais.map((l, i) => ({ id: id(201 + i), nome: l.nome, tipo: l.tipo, ativo: true, ordem: i }));
+        return json(res, 201, { data: { locais: e.locais.length } });
+      }
+      if (c === "/api/v1/estoque/inventarios" && req.method === "POST") {
+        if (e.inv && ["em_contagem", "em_revisao"].includes(e.inv.status)) return json(res, 409, { error: "Já há um inventário aberto nesta unidade. Retome-o ou cancele-o." });
+        e.inv = { id: id(301), status: "em_contagem", cega: corpo.contagem_cega !== false, versao: 1,
+          itens: INSUMOS.map((i, k) => ({ id: id(401 + k), insumo_id: i.id, local_id: e.locais[0].id, unidade_medida: i.unidade, situacao: "nao_contado", quantidade_contada: null, contagens: [] })) };
+        e.invs = [{ id: e.inv.id, tipo: "inicial", status: "em_contagem", contagem_cega: e.inv.cega, created_at: "2026-11-30T10:00:00Z", criado_por_nome: "Gestor", versao: 1 }];
+        return json(res, 201, { data: { id: e.inv.id, versao: 1 } });
+      }
+      if (c === "/api/v1/estoque/inventarios") return json(res, 200, { data: e.invs.map((i) => ({ ...i, status: e.inv?.id === i.id ? e.inv.status : i.status })) });
+      if ((m = c.match(/^\/api\/v1\/estoque\/inventarios\/([^/]+)$/))) return json(res, 200, { data: invResp(e, valores) });
+      if ((m = c.match(/^\/api\/v1\/estoque\/inventarios\/([^/]+)\/itens\/([^/]+)\/contagem$/))) {
+        const it = e.inv.itens.find((i) => i.id === m[2]);
+        const conv = corpo.unidade === "ml" && it.unidade_medida === "l" ? 0.001 : corpo.unidade === "g" && it.unidade_medida === "kg" ? 0.001 : 1;
+        it.situacao = corpo.zero_confirmado ? "zero_confirmado" : "contado";
+        it.quantidade_contada = corpo.zero_confirmado ? 0 : Number(String(corpo.quantidade).replace(",", ".")) * conv;
+        it.contagens.push({ q: it.quantidade_contada }); e.inv.versao++;
+        return json(res, 200, { data: { id: it.id, situacao: it.situacao, quantidade_contada: it.quantidade_contada } });
+      }
+      if ((m = c.match(/^\/api\/v1\/estoque\/inventarios\/([^/]+)\/revisao$/))) { e.inv.status = "em_revisao"; e.inv.versao++; return json(res, 200, { data: { status: "em_revisao", versao: e.inv.versao } }); }
+      if ((m = c.match(/^\/api\/v1\/estoque\/inventarios\/([^/]+)\/aprovar$/))) {
+        if (corpo.versao !== e.inv.versao) return json(res, 409, { error: "Alguém alterou este inventário. Recarregue para ver a versão atual." });
+        e.inv.status = "aprovado"; e.cfg.saldo = "2026-11-30T12:00:00Z";
+        for (const it of e.inv.itens) if (it.situacao !== "nao_contado") {
+          e.saldo.set(it.insumo_id, it.quantidade_contada);
+          e.movs.push({ id: id(500 + ++e.seq), seq: e.seq, tipo: "inventario_inicial", insumo_id: it.insumo_id, local_id: it.local_id, quantidade: it.quantidade_contada, unidade_medida: it.unidade_medida, saldo_apos: it.quantidade_contada, custo_total: null, responsavel_nome: "Gestor", data_evento: "2026-11-30T12:00:00Z", justificativa: null, estorno_de: null, estornada: false });
+        }
+        return json(res, 200, { data: { aplicados: e.movs.length } });
+      }
+      if (c === "/api/v1/estoque/movimentacoes" && req.method === "POST") {
+        if (e.chaves.has(corpo.chave)) return json(res, 201, { data: { id: "repetido", saldo_apos: e.saldo.get(corpo.insumo_id) } }); // idempotente
+        e.chaves.add(corpo.chave);
+        const ins = INSUMOS.find((i) => i.id === corpo.insumo_id);
+        const q = Number(String(corpo.quantidade).replace(",", "."));
+        const sinal = ["perda", "vencimento", "consumo_interno"].includes(corpo.tipo) ? -1 : 1;
+        const novo = (e.saldo.get(ins.id) ?? 0) + sinal * q;
+        if (novo < 0) return json(res, 422, { error: "O saldo ficaria negativo. Confira a quantidade ou registre a entrada antes.", details: { codigo: "ESTOQUE_NEGATIVO" } });
+        e.saldo.set(ins.id, novo);
+        e.movs.push({ id: id(500 + ++e.seq), seq: e.seq, tipo: corpo.tipo, insumo_id: ins.id, local_id: corpo.local_id, quantidade: sinal * q, unidade_medida: ins.unidade, saldo_apos: novo,
+          custo_total: corpo.custo_unitario ? q * Number(String(corpo.custo_unitario).replace(",", ".")) : null, responsavel_nome: "Gestor", data_evento: "2026-11-30T13:00:00Z", justificativa: corpo.justificativa ?? null, estorno_de: null, estornada: false });
+        return json(res, 201, { data: { id: id(500 + e.seq), saldo_apos: novo } });
+      }
+      if (c === "/api/v1/estoque/movimentacoes") return json(res, 200, { data: { itens: [...e.movs].reverse().map((x) => (valores ? x : (({ custo_total, ...r }) => r)(x))), pagina: 1, limite: 50 } });
+      if (c === "/api/v1/estoque/fornecedores") return json(res, 200, { data: [{ id: id(601), nome: "Laticínios Exemplo", tipo: "outros", cnpj: null, ativo: true }] });
+      if (c === "/api/v1/estoque/fechamentos" && req.method === "GET") return json(res, 200, { data: [] });
+      if (c === "/api/v1/estoque/cmv-real") return json(res, 200, { data: { periodo_inicio: u.searchParams.get("inicio"), periodo_fim: u.searchParams.get("fim"), estoque_inicial_valor: 120, compras_valor: 340.5, outras_entradas_valor: 0, consumo_valor: 0, perdas_valor: 12, ajustes_valor: 0, estoque_final_valor: 98.3, cmv_real: 362.2, diferenca_conferencia: 350.2, incompleto: true, motivos_incompleto: ["baixa por vendas desligada: consumo não registrado no razão"], itens: [] } });
+      if (c === "/api/v1/estoque/conciliacao") return json(res, 200, { data: { consistente: true, divergencias: [] } });
+      return json(res, 200, { data: [] });
+    }
+    const arq = resolve(RAIZ, "." + (c === "/" ? "/index.html" : c));
+    if (!arq.startsWith(RAIZ + sep)) { res.writeHead(403).end(); return; }
+    try { res.setHeader("Content-Type", MIME[extname(arq)] ?? "application/octet-stream"); res.end(readFileSync(arq)); } catch { res.writeHead(404).end(); }
+  });
+  await new Promise((r) => servidor.listen(0, "127.0.0.1", r));
+  base = `http://127.0.0.1:${servidor.address().port}`;
+  browser = await chromium.launch({ headless: true, ...(process.env.CHECKLIST_BROWSER_CHANNEL ? { channel: process.env.CHECKLIST_BROWSER_CHANNEL } : {}) });
+});
+after(async () => { await browser?.close(); if (servidor) await new Promise((r) => servidor.close(r)); });
+
+async function abrirApp(viewport = { width: 1440, height: 900 }) {
+  const contexto = await browser.newContext({ viewport, deviceScaleFactor: 1 });
+  await contexto.route((url) => url.origin !== base, (r) => r.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+  const pagina = await contexto.newPage();
+  const erros = []; pagina.on("pageerror", (e) => erros.push(e.message));
+  pagina.on("dialog", (d) => { erros.push("diálogo nativo: " + d.message()); d.dismiss(); });
+  await pagina.addInitScript(({ conta }) => {
+    window.__sessaoSupabase = { access_token: "jwt", user: { id: conta, email: "conta@exemplo.test" } };
+    const canal = { on() { return canal; }, subscribe(cb) { try { cb?.("SUBSCRIBED"); } catch { /* */ } return canal; }, unsubscribe() {}, send() {} };
+    window.supabase = { createClient: () => ({ auth: { getSession: async () => ({ data: { session: window.__sessaoSupabase } }), signOut: async () => ({ error: null }), onAuthStateChange: () => ({ data: { subscription: { unsubscribe() {} } } }), getUser: async () => ({ data: { user: window.__sessaoSupabase.user } }) }, realtime: { setAuth() {}, connect() {}, disconnect() {} }, channel: () => canal, removeChannel: async () => {} }) };
+  }, { conta: CONTA });
+  await pagina.goto(base + "/");
+  await pagina.waitForFunction(() => !document.querySelector("#app")?.hidden && document.querySelector("#menu li[data-rota]"));
+  return { pagina, contexto, erros };
+}
+const SHOTS = process.env.EST_SHOTS;
+const foto = async (pagina, nome) => { if (SHOTS) { await pagina.waitForTimeout(300); await pagina.screenshot({ path: resolve(SHOTS, nome + ".png"), fullPage: true }); } };
+const pronto = (pagina) => pagina.waitForFunction(() => { const c = document.querySelector("#est-conteudo"); return c && c.firstElementChild && !c.querySelector(".c2-esqueleto"); });
+const abrirEstoque = async (pagina) => { await pagina.click('#menu li[data-rota="estoque"]'); await pagina.waitForSelector("#est"); await pronto(pagina); };
+const aba = async (pagina, a) => { await pagina.click(`.c2-nav-item[data-aba="${a}"]`); await pronto(pagina); };
+const texto = (pagina) => pagina.evaluate(() => document.querySelector("#est-conteudo").innerText);
+
+describe("Estoque 2.0 no navegador (dados sintéticos)", { skip: PULAR }, () => {
+  test("sem o módulo inventory_v2: o item Estoque segue 'em construção' e nenhuma rota de estoque é chamada", async () => {
+    const antes = api.modulos; api.modulos = ["dashboard", "products_cmv", "ingredients", "inventory"]; api.chamadas = [];
+    const { pagina, contexto, erros } = await abrirApp();
+    try {
+      await pagina.click('#menu li[data-rota="estoque"]'); await pagina.waitForTimeout(400);
+      assert.equal(await pagina.$("#est"), null);
+      assert.equal(await pagina.locator('#menu li[data-rota="estoque"] .m-tag').count(), 1, "sem o piloto, segue 'em breve'");
+      assert.ok(!api.chamadas.some((x) => x.includes("/estoque")), api.chamadas.join("\n"));
+      assert.deepEqual(erros, []);
+    } finally { api.modulos = antes; await contexto.close(); }
+  });
+
+  test("assistente completo: ativar → inventário inicial cego → contar → revisão → aprovar → saldos → entrada → CMV real", async () => {
+    api.e = estadoInicial(); api.papel = "gestor"; api.chamadas = []; api.corpos = [];
+    const { pagina, contexto, erros } = await abrirApp();
+    try {
+      await abrirEstoque(pagina);
+      assert.equal(await pagina.locator('#menu li[data-rota="estoque"] .m-tag').count(), 0, "com o piloto, sem selo 'em breve'");
+      let t = await texto(pagina);
+      assert.match(t, /Saldo indisponível até o inventário inicial/i); assert.match(t, /Implantação em 7 etapas/);
+      assert.equal(await pagina.locator(".est-etapas li").count(), 7);
+      await foto(pagina, "01-assistente-inicio");
+      await pagina.click("[data-add-local]");
+      await pagina.locator('[name="local_nome"]').nth(3).fill("Prateleira de produção");
+      await pagina.click('form[data-form="ativar"] button[type=submit]'); await pronto(pagina);
+      assert.equal(api.corpos.find((x) => x.chamada === "POST /api/v1/estoque/ativar").corpo.locais.length, 4);
+      t = await texto(pagina); assert.match(t, /Conferir insumos/);
+      await foto(pagina, "02-assistente-ativado");
+      await pagina.click("[data-ir-inicial]"); await pagina.waitForSelector(".est-contagem"); await pronto(pagina);
+      t = await texto(pagina);
+      assert.match(t, /contagem cega/); assert.doesNotMatch(t, /Sistema:/, "contagem cega não mostra o saldo do sistema");
+      assert.match(t, /0 contado\(s\) · 0 zero confirmado · 4 não contado/);
+      // Leite: 2500 ml (converte para 2,5 l); Açúcar: 3,2; Copo: zero confirmado; Morango: não contado
+      const item = (n) => pagina.locator(".est-item").nth(n);
+      await item(0).locator('input[name=quantidade]').fill("2500"); await item(0).locator('select[name=unidade]').selectOption("ml");
+      await item(0).locator("button[type=submit]").click(); await pagina.waitForFunction(() => /1 contado/.test(document.querySelector("#est-conteudo").innerText));
+      await item(1).locator('input[name=quantidade]').fill("3,2"); await item(1).locator("button[type=submit]").click();
+      await pagina.waitForFunction(() => /2 contado/.test(document.querySelector("#est-conteudo").innerText));
+      await item(2).locator("[data-zero]").click(); await pagina.waitForFunction(() => /1 zero confirmado/.test(document.querySelector("#est-conteudo").innerText));
+      t = await texto(pagina);
+      assert.match(t, /2 contado\(s\) · 1 zero confirmado · 1 não contado/);
+      assert.equal(api.corpos.filter((x) => x.chamada.includes("/contagem"))[0].corpo.unidade, "ml");
+      assert.equal(api.corpos.filter((x) => x.chamada.includes("/contagem"))[2].corpo.zero_confirmado, true);
+      await foto(pagina, "03-contagem-cega");
+      await pagina.click("[data-revisao]"); await pronto(pagina); await pagina.waitForSelector("[data-aprovar]");
+      t = await texto(pagina);
+      assert.match(t, /Sistema:/, "na revisão, quem aprova vê o saldo do sistema");
+      assert.match(t, /1 item\(ns\) não contado\(s\) ficam fora do ajuste/); assert.match(t, /Não contado não vira zero/);
+      await foto(pagina, "04-revisao");
+      await pagina.click("[data-aprovar]"); await pronto(pagina);
+      await pagina.waitForFunction(() => /Valor em estoque/.test(document.querySelector("#est-conteudo").innerText));
+      t = await texto(pagina);
+      assert.match(t, /Insumos inventariados\s*3 de 4/); assert.match(t, /Baixa por vendas: desligada/);
+      await foto(pagina, "05-visao-geral");
+      await aba(pagina, "saldos"); t = await texto(pagina);
+      assert.match(t, /Morango\s+Não inventariado/); assert.match(t, /Copo 300 ml\s+0 un/); assert.match(t, /Leite integral\s+2,5 l/);
+      await foto(pagina, "06-saldos");
+      await aba(pagina, "entradas");
+      await pagina.selectOption('form[data-form="lancar"] select[name=insumo_id]', id(101));
+      await pagina.fill('form[data-form="lancar"] input[name=quantidade]', "12");
+      await pagina.fill('form[data-form="lancar"] input[name=custo_unitario]', "5,40");
+      await pagina.selectOption('form[data-form="lancar"] select[name=fornecedor_id]', id(601));
+      await foto(pagina, "07-entrada");
+      await pagina.click('form[data-form="lancar"] button[type=submit]'); await pagina.waitForTimeout(300);
+      const ent = api.corpos.filter((x) => x.chamada === "POST /api/v1/estoque/movimentacoes");
+      assert.equal(ent.length, 1); assert.match(ent[0].corpo.chave, /^lancar-entradas-/);
+      // perda maior que o saldo: recusada com mensagem clara (sem diálogo nativo)
+      await aba(pagina, "perdas");
+      await pagina.selectOption('form[data-form="lancar"] select[name=insumo_id]', id(102));
+      await pagina.fill('form[data-form="lancar"] input[name=quantidade]', "50"); await pagina.fill('form[data-form="lancar"] input[name=justificativa]', "Embalagem rasgada");
+      await pagina.click('form[data-form="lancar"] button[type=submit]');
+      await pagina.waitForFunction(() => /saldo ficaria negativo/i.test(document.body.innerText));
+      await foto(pagina, "08-perda-recusada");
+      await aba(pagina, "movimentacoes"); t = await texto(pagina);
+      assert.match(t, /Entrada de compra/); assert.match(t, /Inventário inicial/);
+      await foto(pagina, "09-movimentacoes");
+      await aba(pagina, "fechamento");
+      await pagina.click('form[data-form="cmv"] button[type=submit]'); await pagina.waitForSelector("[data-fechar]");
+      t = await texto(pagina); assert.match(t, /CMV real/); assert.match(t, /Prévia incompleta/); assert.match(t, /Não altera a DRE nem o Financeiro/);
+      await foto(pagina, "10-cmv-real");
+      // nunca chamou nada de vendas/baixa
+      assert.ok(!api.chamadas.some((x) => /venda|baixa/i.test(x)), api.chamadas.join("\n"));
+      assert.deepEqual(erros, []);
+    } finally { await contexto.close(); }
+  });
+
+  test("celular: contagem com campos grandes e abas roláveis", async () => {
+    // reaproveita o estado aprovado; abre um inventário NOVO (completo) para fotografar a contagem no celular
+    api.papel = "gestor";
+    const { pagina, contexto, erros } = await abrirApp({ width: 390, height: 844 });
+    try {
+      await pagina.evaluate(() => document.querySelector('#menu li[data-rota="estoque"]').click());
+      await pagina.waitForSelector("#est"); await pronto(pagina);
+      await foto(pagina, "11-mobile-visao");
+      api.e.invs = api.e.invs.map((i) => ({ ...i, status: "aprovado" })); api.e.inv = null;
+      await aba(pagina, "inventarios");
+      await pagina.click('form[data-form="novo-inv"] button[type=submit]'); await pagina.waitForSelector(".est-contagem"); await pronto(pagina);
+      const alt = await pagina.locator(".est-item input[name=quantidade]").first().evaluate((x) => x.getBoundingClientRect().height);
+      assert.ok(alt >= 44, `campo de contagem com ${alt}px`);
+      const larg = await pagina.evaluate(() => document.documentElement.scrollWidth);
+      assert.ok(larg <= 392, `sem rolagem horizontal (${larg}px)`);
+      await foto(pagina, "12-mobile-contagem");
+      assert.deepEqual(erros, []);
+    } finally { await contexto.close(); }
+  });
+
+  test("perfil só de consulta: sem Entradas/Perdas/Configurações e sem valores em R$", async () => {
+    api.papel = "viewer";
+    const { pagina, contexto, erros } = await abrirApp();
+    try {
+      await abrirEstoque(pagina);
+      const abas = await pagina.$$eval(".c2-nav-item", (b) => b.map((x) => x.dataset.aba));
+      assert.deepEqual(abas, ["visao", "saldos", "movimentacoes", "inventarios"]);
+      assert.doesNotMatch(await texto(pagina), /R\$|Valor em estoque/);
+      await aba(pagina, "saldos"); assert.doesNotMatch(await texto(pagina), /R\$|Custo médio/);
+      await foto(pagina, "13-consulta-saldos");
+      assert.deepEqual(erros, []);
+    } finally { api.papel = "gestor"; await contexto.close(); }
+  });
+});

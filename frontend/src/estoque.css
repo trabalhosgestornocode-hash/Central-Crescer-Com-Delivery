@@ -1,0 +1,56 @@
+/* Estoque 2.0 (piloto) — reaproveita a base .c2 de Produtos/CMV 2.0; aqui só o que é do estoque. */
+.est .c2-h2 { font-size: 1.1rem; font-weight: 700; margin: 26px 0 10px; }
+.est-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin: 0 0 18px; }
+.est-kpis > div { border: 1px solid var(--c2-linha); border-radius: 12px; padding: 14px 16px; }
+.est-kpis dt { color: var(--c2-sec); font-size: .82rem; font-weight: 600; }
+.est-kpis dd { margin: 4px 0 0; font-size: 1.25rem; font-weight: 800; font-variant-numeric: tabular-nums; }
+.est-alerta { color: var(--c2-bad); font-weight: 700; }
+.est-tag { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: .74rem; font-weight: 700; background: var(--c2-muted-bg); color: var(--c2-muted); }
+.est-tag-warn, .est-tag-recontagem { background: var(--c2-warn-bg); color: var(--c2-warn); }
+.est-tag-contado { background: var(--c2-ok-bg); color: var(--c2-ok); }
+.est-tag-zero_confirmado { background: var(--c2-info-bg); color: var(--c2-info); }
+.est-tag-nao_contado { background: var(--c2-muted-bg); color: var(--c2-muted); }
+.est-sit-indisponivel td:nth-child(2), .est-sit-nao_inventariado td:nth-child(2) { color: var(--c2-sec); font-style: italic; }
+.est-sit-abaixo_minimo td:nth-child(2) { color: var(--c2-bad); font-weight: 700; }
+.est-estornada td { text-decoration: line-through; color: var(--c2-sec); }
+.est-estornada td:last-child { text-decoration: none; }
+.est-form { margin: 0 0 20px; }
+.est-grade { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px 14px; align-items: end; }
+.est-grade .c2-campo { min-width: 0; }
+.est-acoes { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; }
+.est-rodape { padding: 14px 0; border-top: 1px solid var(--c2-linha); margin-top: 14px; }
+.est-filtros { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; margin: 0 0 16px; }
+.est-check { display: inline-flex; gap: 6px; align-items: center; font-size: .9rem; color: var(--c2-sec); font-weight: 600; min-height: 42px; }
+.est-inline { display: flex; gap: 6px; } .est-inline input { min-width: 160px; }
+.est-voltar { all: unset; cursor: pointer; color: var(--c2-info); font-weight: 600; }
+.est-wizard { border: 1px solid var(--c2-linha); border-radius: 14px; padding: 18px 20px; }
+.est-wizard .c2-h2 { margin-top: 0; }
+.est-etapas { list-style: none; padding: 0; margin: 0 0 18px; display: grid; gap: 6px; }
+.est-etapas li { display: flex; gap: 10px; align-items: center; color: var(--c2-sec); }
+.est-etapas li.ok { color: var(--c2-ok); } .est-etapas li.atual { color: var(--c2-tinta); font-weight: 700; }
+.est-etapa-n { width: 26px; height: 26px; border-radius: 50%; display: inline-grid; place-items: center; font-size: .8rem; font-weight: 800; background: var(--c2-fundo); border: 1px solid var(--c2-linha); }
+.est-etapas li.ok .est-etapa-n { background: var(--c2-ok-bg); border-color: transparent; }
+.est-etapas li.atual .est-etapa-n { background: var(--verde, #D81324); color: #fff; border-color: transparent; }
+.est-linha-local { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 10px; margin-bottom: 8px; }
+.est-locais { list-style: none; padding: 0; margin: 0 0 16px; display: grid; gap: 10px; }
+.est-contagem { list-style: none; padding: 0; margin: 14px 0 0; display: grid; gap: 10px; }
+.est-item { border: 1px solid var(--c2-linha); border-radius: 12px; padding: 12px 14px; }
+.est-item.est-sit-recontagem { border-color: #d9a21b; }
+.est-item-cab { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
+.est-item-nome { font-weight: 700; } .est-item-local { color: var(--c2-sec); font-size: .86rem; }
+.est-item-dados { display: flex; flex-wrap: wrap; gap: 4px 16px; color: var(--c2-sec); font-size: .88rem; margin: 6px 0 0; font-variant-numeric: tabular-nums; }
+.est-item-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; margin-top: 10px; }
+.est-item-form .c2-campo { min-width: 110px; flex: 1 1 110px; }
+@media (max-width: 760px) {
+  .c2.est { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .est .c2-nav { position: static; flex-direction: row; overflow-x: auto; border-left: 0; border-bottom: 1px solid var(--c2-linha); }
+  .est .c2-nav-item { white-space: nowrap; }
+  .est .c2-conteudo { padding: 18px 14px 24px; border-radius: 12px; }
+  .est-item-form input { font-size: 1.05rem; min-height: 48px; }
+  .est-item-form .c2-btn { min-height: 48px; }
+}
+@media print {
+  .est .c2-nav, .est .c2-btn, .est-item-form, .est-rodape, .est [data-busca], .est-filtros { display: none !important; }
+  .c2.est { display: block; } .est .c2-conteudo { border: 0; padding: 0; }
+  .est-item { break-inside: avoid; } .est-item::after { content: "Contado: ________"; display: block; margin-top: 8px; }
+}

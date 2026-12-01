@@ -141,7 +141,9 @@ export function renderRotaAtual() {
       renderIfood();
       break;
     case "construcao":
-      views.renderConstrucao(item.id, item.label);
+      // Estoque 2.0: só com o módulo piloto `inventory_v2` (nasce desligado; piloto Caramelle). Sem ele, segue "em construção".
+      if (item.id === "estoque" && temModulo("inventory_v2")) import("./estoque.js").then((m) => m.renderEstoque());
+      else views.renderConstrucao(item.id, item.label);
       break;
     default:
       views.renderDashboard();

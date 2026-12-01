@@ -32,12 +32,15 @@ const ANTES = {
 };
 
 /** Acréscimos DELIBERADOS posteriores, um por decisão aprovada (qualquer outro desvio continua falhando).
- * Configurações 2.0 / D-3: o gestor da unidade administra a Central da própria unidade; o financeiro só consulta. */
+ * Configurações 2.0 / D-3: o gestor da unidade administra a Central da própria unidade; o financeiro só consulta.
+ * Estoque 2.0 (167–170, módulo inventory_v2 desligado por padrão): gestão completa para o gestor; operações conta e
+ * movimenta; financeiro e consulta só veem. Sem o módulo, nenhuma dessas permissões abre rota alguma. */
+const ESTOQUE_GESTAO = ["estoque.ver", "estoque.movimentar", "estoque.inventariar", "estoque.aprovar", "estoque.configurar"];
 const ACRESCIMOS = {
-  unit_manager: ["notificacoes.ver", "notificacoes.gerenciar"],
-  finance: ["notificacoes.ver"],
-  operations: [],
-  viewer: [],
+  unit_manager: ["notificacoes.ver", "notificacoes.gerenciar", ...ESTOQUE_GESTAO],
+  finance: ["notificacoes.ver", "estoque.ver"],
+  operations: ["estoque.ver", "estoque.movimentar", "estoque.inventariar"],
+  viewer: ["estoque.ver"],
 };
 
 const ordenar = (a) => [...a].sort();
@@ -66,7 +69,7 @@ describe("perfil de exibição — permissões", () => {
   });
 
   test("papel desconhecido continua caindo em viewer (e NÃO no papel de exibição)", () => {
-    assert.deepEqual(ordenar(permissoesDoPapel("papel_que_nao_existe")), ordenar(ANTES.viewer.concat("checklist.visualizar")));
+    assert.deepEqual(ordenar(permissoesDoPapel("papel_que_nao_existe")), ordenar(ANTES.viewer.concat("checklist.visualizar", ...ACRESCIMOS.viewer)));
   });
 
   test("os papéis EXISTENTES não mudaram: exatamente o catálogo anterior + checklist.visualizar (+ acréscimos aprovados)", () => {
