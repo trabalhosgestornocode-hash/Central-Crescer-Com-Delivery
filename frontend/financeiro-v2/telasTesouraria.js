@@ -293,6 +293,24 @@ ${formAcao({ url: "/api/fv2/acoes/obrigacoes/cancelar", titulo: "Cancelar conta 
 <label>Motivo (obrigatório) <input name="justificativa" maxlength="500" required></label>` })}</details>`;
 }
 
+/**
+ * Estornar a baixa MANUAL de uma conta (pagamento lançado pela tela "Pagar"): a conta volta a ficar em aberto; se o dinheiro voltou,
+ * a saída de caixa também é anulada; e, se a conta foi lançada por engano, ela já pode ser cancelada no mesmo passo.
+ * Só com a permissão de cancelar. Baixa do extrato/comprovante tem reversão própria. O servidor confere tudo de novo.
+ */
+export function blocoEstornarBaixa(t, ctx = {}) {
+  const pode = (ctx?.permissoes ?? []).includes("financeiro_v2.cancelar") && t.situacao !== "CANCELADO";
+  const manuais = (t.pagamentos ?? []).filter((g) => g.baixaManual && g.liquidacaoId);
+  if (!pode || !manuais.length) return "";
+  return manuais.map((g) => `<details class="card cancelar-conta"><summary><h3 class="inline">Estornar a baixa de ${esc(moeda(g.valorCentavos))} (${esc(dataBR(g.data))})</h3></summary>
+${formAcao({ url: "/api/fv2/acoes/obrigacoes/estornar-baixa", titulo: "Estornar baixa", rotulo: "Estornar baixa", recarregar: `pagar:${t.id}`,
+    aviso: "Confirmo o estorno: a conta volta a ficar em aberto. Nada é apagado; o estorno e o motivo ficam no histórico.",
+    campos: `<input type="hidden" name="liquidacao" value="${esc(g.liquidacaoId)}">
+<label class="caixa-marcar"><input type="checkbox" name="anularSaida" checked> O dinheiro voltou para a conta: anular também a saída de ${esc(moeda(g.valorDaMovimentacaoCentavos ?? g.valorCentavos))} do caixa</label>
+<label class="caixa-marcar"><input type="checkbox" name="cancelarConta"> Cancelar também esta conta (foi lançada por engano): ela sai do calendário e da DRE</label>
+<label>Motivo (obrigatório, mínimo 10 letras) <input name="justificativa" maxlength="500" minlength="10" required></label>` })}</details>`).join("");
+}
+
 export function detalheAPagar(d, ctx = {}) {
   const t = d.titulo;
   const corrigir = (ctx?.permissoes ?? []).includes("financeiro_v2.corrigir") && t.situacao !== "CANCELADO";
@@ -316,6 +334,7 @@ ${heroDaConta(t)}
 ${comoDarBaixa(d, ctx)}
 <h3>Pagamentos</h3>
 ${t.pagamentos.length ? `<ul class="lista-simples">${t.pagamentos.map((g, i) => `<li><span>${esc(dataBR(g.data))} · ${esc(g.conta ?? "conta não identificada")}${g.titulosNaMesmaMovimentacao > 1 ? ` · saída agrupada com ${g.titulosNaMesmaMovimentacao - 1} outra(s) conta(s) <button type="button" class="botao-link" data-detalhe="pagamento:${esc(g.movimentacaoId)}">Ver o pagamento</button>` : ""}${d.vinculoExtrato?.obrigacao?.pagamentos?.[i]?.viaExtrato ? ' · <span class="selo selo--info">vinculado do extrato</span>' : ""}</span><span>${valor(g.valorCentavos)}</span></li>`).join("")}</ul>` : nenhum("Nenhum pagamento vinculado.")}
+${blocoEstornarBaixa(t, ctx)}
 <details class="card dados-conta"><summary><h3 class="inline">Todos os dados da conta</h3></summary>
 <dl class="ficha">
   <dt>Valor original</dt><dd>${valor(t.valorOriginalCentavos)}</dd>

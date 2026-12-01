@@ -352,6 +352,8 @@ export const ESCRITAS = Object.freeze({
   }) },
   // Reversão controlada: estorna TODAS as baixas da saída numa só transação (cada estorno fica auditado).
   "/obrigacoes/reverter-baixa-agrupada": { campos: ["movimentacao", "versao", "justificativa"], fazer: (n, c, b) => n.reverterPagamentoAgrupado(c, { movimentacaoId: id(b.movimentacao), versaoMovimentacao: inteiro(b.versao), justificativa: b.justificativa, confirmar: true }) },
+  // Estorno da baixa MANUAL de uma conta (a conta volta a ficar em aberto); opcionalmente anula a saída de caixa (o dinheiro voltou) e cancela a conta.
+  "/obrigacoes/estornar-baixa": { campos: ["liquidacao", "anularSaida", "cancelarConta", "justificativa"], fazer: (n, c, b) => n.estornarBaixaDaConta(c, { liquidacaoId: id(b.liquidacao), anularSaida: marcado(b.anularSaida), cancelarConta: marcado(b.cancelarConta), justificativa: b.justificativa, confirmar: true }) },
   // Cancelar uma conta a pagar (o grupo inteiro e o lançamento, nada é apagado). O núcleo recusa se houver pagamento vinculado.
   "/obrigacoes/cancelar": { campos: ["obrigacao", "justificativa"], fazer: (n, c, b) => n.cancelarObrigacao(c, { obrigacaoId: id(b.obrigacao), justificativa: b.justificativa }) },
   // Corrigir o VALOR de uma conta a pagar: o histórico é preservado — grava um ajuste (diferença) com motivo, na mesma categoria.

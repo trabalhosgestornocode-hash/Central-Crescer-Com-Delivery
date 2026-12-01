@@ -159,6 +159,8 @@ function pagamentosDoTitulo(p, tituloId) {
       origem: q.origemDoVinculo === "COMPROVANTE" ? "COMPROVANTE" : "MOVIMENTACAO",
       conciliacaoBancaria: q.movimentacaoId ? "CONCILIADO_COM_EXTRATO" : "CONCILIACAO_PENDENTE",
       idTransacao: q.idTransacao ?? null,
+      // Baixa lançada à mão pela tela "Pagar" (sem vínculo de extrato/comprovante): é a única que se estorna pela ficha da conta.
+      baixaManual: Boolean(q.movimentacaoId) && !q.origemDoVinculo,
     };
   }).sort((a, b) => (a.data < b.data ? -1 : a.data > b.data ? 1 : 0));
 }
