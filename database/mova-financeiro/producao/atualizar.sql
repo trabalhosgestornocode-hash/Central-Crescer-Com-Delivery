@@ -1,7 +1,7 @@
 -- MOVA — ATUALIZAÇÃO do schema `mova` em PRODUÇÃO (gerado por backend/scripts/mova/pacoteProducao.mjs; NÃO editar à mão).
 -- Aplicar como `postgres` numa ÚNICA transação, só com autorização específica. Qualquer falha desfaz tudo.
 -- Já instaladas (conferidas por nome e sha256): 0001_mova_fundacao.sql, 0002_mova_operacao.sql, 0003_mova_homologacao_privada.sql, 0004_mova_controle_orcamento.sql, 0005_mova_grupos_reais.sql, 0006_mova_politica_resposta.sql, 0007_mova_autonomia_operacoes.sql, 0008_mova_entregadores_automacoes.sql, 0009_mova_baixa_documental.sql, 0010_mova_despesa_documental.sql, 0011_mova_entregadores_rotina.sql, 0012_mova_juros_documental.sql, 0013_mova_entregadores_cadastro.sql, 0014_mova_unidade_sem_grupo.sql, 0015_mova_pagadores_multiunidade.sql, 0016_mova_avisos_entregadores.sql, 0017_mova_conversa_contexto.sql, 0018_mova_orcamento_renovavel.sql, 0020_mova_core_propostas.sql, 0022_mova_orcamento_uso.sql, 0023_mova_politica_sangria.sql, 0024_mova_grupo_multiempresa.sql, 0025_mova_contas_relatadas_intercompany_avisos.sql, 0027_mova_correcao_de_conta.sql
--- Novas: 0026_mova_entregador_notificacoes_pagamento.sql, 0028_mova_fila_prioridade_limites.sql, 0029_mova_identidade_fiscal.sql, 0030_mova_autorizacao_liberacao_entregador.sql
+-- Novas: 0026_mova_entregador_notificacoes_pagamento.sql, 0028_mova_fila_prioridade_limites.sql, 0029_mova_identidade_fiscal.sql, 0030_mova_autorizacao_liberacao_entregador.sql, 0031_mova_nota_entregador_recuperacao.sql
 
 do $$ begin
   if not exists (select 1 from pg_namespace where nspname = 'mova') then raise exception 'MOVA atualização: schema mova não existe — nada foi feito'; end if;
@@ -36,6 +36,7 @@ do $$ begin
   if exists (select 1 from mova.mova_migracao where nome = '0028_mova_fila_prioridade_limites.sql') then raise exception 'MOVA atualização: 0028_mova_fila_prioridade_limites.sql já aplicada — nada foi feito'; end if;
   if exists (select 1 from mova.mova_migracao where nome = '0029_mova_identidade_fiscal.sql') then raise exception 'MOVA atualização: 0029_mova_identidade_fiscal.sql já aplicada — nada foi feito'; end if;
   if exists (select 1 from mova.mova_migracao where nome = '0030_mova_autorizacao_liberacao_entregador.sql') then raise exception 'MOVA atualização: 0030_mova_autorizacao_liberacao_entregador.sql já aplicada — nada foi feito'; end if;
+  if exists (select 1 from mova.mova_migracao where nome = '0031_mova_nota_entregador_recuperacao.sql') then raise exception 'MOVA atualização: 0031_mova_nota_entregador_recuperacao.sql já aplicada — nada foi feito'; end if;
 end $$;
 
 -- ------------------------------------------------------------------------- 0026_mova_entregador_notificacoes_pagamento.sql (arquivo 287bd901d7f3fc90c826a9d1832b7091cd2d6ca22845b90184cda4802cac3fee)
@@ -320,3 +321,20 @@ create unique index autorizacao_liberacao_vigente on mova.autorizacao_liberacao 
 grant select, insert on mova.autorizacao_liberacao to mova_app;
 grant update (revogada_em, revogada_por, estado, resultado, consumida_em, reservada_em) on mova.autorizacao_liberacao to mova_app;
 insert into mova.mova_migracao (nome, sha256) values ('0030_mova_autorizacao_liberacao_entregador.sql', '731d7f26352febb7f7631a77fabec8189b3af5871751c88b9bd051fb83867eee');
+
+-- ------------------------------------------------------------------------- 0031_mova_nota_entregador_recuperacao.sql (arquivo 3111137caca1f9073e8c3109a3ddf2f24e42f79bf3eb17cd13ba9865ea8bacf8)
+-- MOVA (01/12/2026): RECUPERAÇÃO de nota de entregador após falha TÉCNICA (ex.: FV2_COFRE_INDISPONIVEL em 30/11) + novos tipos de aviso privado.
+-- Aditiva: não altera dados existentes. Sem DELETE. Não habilita nada (a recuperação só age sobre linhas nos novos estados).
+alter table mova.nota_entregador drop constraint nota_entregador_estado_check;
+alter table mova.nota_entregador add constraint nota_entregador_estado_check
+  check (estado in ('PENDENTE_ANEXO', 'ANEXADA', 'RECUSADA', 'FALHA_TECNICA_TEMPORARIA', 'AGUARDANDO_REPROCESSAMENTO'));
+alter table mova.nota_entregador add column tentativas integer not null default 0 check (tentativas between 0 and 50),
+  add column proxima_tentativa_em timestamptz,
+  add column ultimo_erro text check (ultimo_erro is null or length(ultimo_erro) <= 120);
+grant update (tentativas, proxima_tentativa_em, ultimo_erro) on mova.nota_entregador to mova_app;
+create index nota_entregador_recuperaveis on mova.nota_entregador (proxima_tentativa_em) where estado in ('FALHA_TECNICA_TEMPORARIA', 'AGUARDANDO_REPROCESSAMENTO');
+
+alter table mova.entregador_envio drop constraint entregador_envio_tipo_check;
+alter table mova.entregador_envio add constraint entregador_envio_tipo_check check (tipo in ('SEMANAL', 'COBRANCA_NOTA', 'NOTA_RECEBIDA', 'AVISO_LIBERACAO', 'RELATORIO_QUARTA', 'AVISO_DEMONSTRATIVO', 'AVISO_NOTA_RECEBIDA',
+  'NOTA_EM_PROCESSAMENTO', 'NOTA_RECUPERADA', 'NOTA_PROCESSAMENTO_ESGOTADO', 'NOTA_ARQUIVO_PERDIDO', 'PAGAMENTO_LIBERADO'));
+insert into mova.mova_migracao (nome, sha256) values ('0031_mova_nota_entregador_recuperacao.sql', '3111137caca1f9073e8c3109a3ddf2f24e42f79bf3eb17cd13ba9865ea8bacf8');

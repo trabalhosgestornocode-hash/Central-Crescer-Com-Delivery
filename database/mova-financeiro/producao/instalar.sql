@@ -1,7 +1,7 @@
 -- MOVA — INSTALAÇÃO do schema PRÓPRIO `mova` no banco de PRODUÇÃO (gerado por backend/scripts/mova/pacoteProducao.mjs; NÃO editar à mão).
 -- Aplicar como `postgres` numa ÚNICA transação (psql -v ON_ERROR_STOP=1 -1 -f instalar.sql). Qualquer falha desfaz tudo.
 -- Aditivo: só cria o schema mova, o papel mova_app (sem login) e as tabelas do MOVA. Não toca em public nem no financeiro_v2.
--- Migrações: 0001_mova_fundacao.sql, 0002_mova_operacao.sql, 0003_mova_homologacao_privada.sql, 0004_mova_controle_orcamento.sql, 0005_mova_grupos_reais.sql, 0006_mova_politica_resposta.sql, 0007_mova_autonomia_operacoes.sql, 0008_mova_entregadores_automacoes.sql, 0009_mova_baixa_documental.sql, 0010_mova_despesa_documental.sql, 0011_mova_entregadores_rotina.sql, 0012_mova_juros_documental.sql, 0013_mova_entregadores_cadastro.sql, 0014_mova_unidade_sem_grupo.sql, 0015_mova_pagadores_multiunidade.sql, 0016_mova_avisos_entregadores.sql, 0017_mova_conversa_contexto.sql, 0018_mova_orcamento_renovavel.sql, 0019_mova_core_identidade_memoria.sql, 0020_mova_core_propostas.sql, 0021_mova_core_conhecimento.sql, 0022_mova_orcamento_uso.sql, 0023_mova_politica_sangria.sql, 0024_mova_grupo_multiempresa.sql, 0025_mova_contas_relatadas_intercompany_avisos.sql, 0026_mova_entregador_notificacoes_pagamento.sql, 0027_mova_correcao_de_conta.sql, 0028_mova_fila_prioridade_limites.sql, 0029_mova_identidade_fiscal.sql, 0030_mova_autorizacao_liberacao_entregador.sql
+-- Migrações: 0001_mova_fundacao.sql, 0002_mova_operacao.sql, 0003_mova_homologacao_privada.sql, 0004_mova_controle_orcamento.sql, 0005_mova_grupos_reais.sql, 0006_mova_politica_resposta.sql, 0007_mova_autonomia_operacoes.sql, 0008_mova_entregadores_automacoes.sql, 0009_mova_baixa_documental.sql, 0010_mova_despesa_documental.sql, 0011_mova_entregadores_rotina.sql, 0012_mova_juros_documental.sql, 0013_mova_entregadores_cadastro.sql, 0014_mova_unidade_sem_grupo.sql, 0015_mova_pagadores_multiunidade.sql, 0016_mova_avisos_entregadores.sql, 0017_mova_conversa_contexto.sql, 0018_mova_orcamento_renovavel.sql, 0019_mova_core_identidade_memoria.sql, 0020_mova_core_propostas.sql, 0021_mova_core_conhecimento.sql, 0022_mova_orcamento_uso.sql, 0023_mova_politica_sangria.sql, 0024_mova_grupo_multiempresa.sql, 0025_mova_contas_relatadas_intercompany_avisos.sql, 0026_mova_entregador_notificacoes_pagamento.sql, 0027_mova_correcao_de_conta.sql, 0028_mova_fila_prioridade_limites.sql, 0029_mova_identidade_fiscal.sql, 0030_mova_autorizacao_liberacao_entregador.sql, 0031_mova_nota_entregador_recuperacao.sql
 
 -- ===================================================================================== pré-condições (abortam)
 do $$ begin
@@ -1376,6 +1376,22 @@ create unique index autorizacao_liberacao_vigente on mova.autorizacao_liberacao 
 grant select, insert on mova.autorizacao_liberacao to mova_app;
 grant update (revogada_em, revogada_por, estado, resultado, consumida_em, reservada_em) on mova.autorizacao_liberacao to mova_app;
 
+-- ------------------------------------------------------------------------- 0031_mova_nota_entregador_recuperacao.sql (arquivo 3111137caca1f9073e8c3109a3ddf2f24e42f79bf3eb17cd13ba9865ea8bacf8)
+-- MOVA (01/12/2026): RECUPERAÇÃO de nota de entregador após falha TÉCNICA (ex.: FV2_COFRE_INDISPONIVEL em 30/11) + novos tipos de aviso privado.
+-- Aditiva: não altera dados existentes. Sem DELETE. Não habilita nada (a recuperação só age sobre linhas nos novos estados).
+alter table mova.nota_entregador drop constraint nota_entregador_estado_check;
+alter table mova.nota_entregador add constraint nota_entregador_estado_check
+  check (estado in ('PENDENTE_ANEXO', 'ANEXADA', 'RECUSADA', 'FALHA_TECNICA_TEMPORARIA', 'AGUARDANDO_REPROCESSAMENTO'));
+alter table mova.nota_entregador add column tentativas integer not null default 0 check (tentativas between 0 and 50),
+  add column proxima_tentativa_em timestamptz,
+  add column ultimo_erro text check (ultimo_erro is null or length(ultimo_erro) <= 120);
+grant update (tentativas, proxima_tentativa_em, ultimo_erro) on mova.nota_entregador to mova_app;
+create index nota_entregador_recuperaveis on mova.nota_entregador (proxima_tentativa_em) where estado in ('FALHA_TECNICA_TEMPORARIA', 'AGUARDANDO_REPROCESSAMENTO');
+
+alter table mova.entregador_envio drop constraint entregador_envio_tipo_check;
+alter table mova.entregador_envio add constraint entregador_envio_tipo_check check (tipo in ('SEMANAL', 'COBRANCA_NOTA', 'NOTA_RECEBIDA', 'AVISO_LIBERACAO', 'RELATORIO_QUARTA', 'AVISO_DEMONSTRATIVO', 'AVISO_NOTA_RECEBIDA',
+  'NOTA_EM_PROCESSAMENTO', 'NOTA_RECUPERADA', 'NOTA_PROCESSAMENTO_ESGOTADO', 'NOTA_ARQUIVO_PERDIDO', 'PAGAMENTO_LIBERADO'));
+
 -- ================================================================================ registro, isolamento e conferência
 create table mova.mova_migracao (nome text primary key, sha256 text not null check (sha256 ~ '^[0-9a-f]{64}$'), aplicada_em timestamptz not null default now());
 insert into mova.mova_migracao (nome, sha256) values
@@ -1408,7 +1424,8 @@ insert into mova.mova_migracao (nome, sha256) values
   ('0027_mova_correcao_de_conta.sql', '8ddbc8f660fc14f7753b1eb1bf45f4675e8cc35d1161109a5ffe109a074e7f35'),
   ('0028_mova_fila_prioridade_limites.sql', 'c397d9bae61f1c66eb69220371d349754f3e61bd6fef5688746064af7cf39eae'),
   ('0029_mova_identidade_fiscal.sql', '0332e3af98d7c7cd48ae96936383fc1b31c67c728ab08caa3419386cb05323d5'),
-  ('0030_mova_autorizacao_liberacao_entregador.sql', '731d7f26352febb7f7631a77fabec8189b3af5871751c88b9bd051fb83867eee');
+  ('0030_mova_autorizacao_liberacao_entregador.sql', '731d7f26352febb7f7631a77fabec8189b3af5871751c88b9bd051fb83867eee'),
+  ('0031_mova_nota_entregador_recuperacao.sql', '3111137caca1f9073e8c3109a3ddf2f24e42f79bf3eb17cd13ba9865ea8bacf8');
 grant select on mova.mova_migracao to mova_app;
 revoke all on schema mova from public;
 do $$ begin
@@ -1417,7 +1434,7 @@ do $$ begin
   if exists (select 1 from pg_roles where rolname = 'authenticated') then execute 'revoke all on schema mova from authenticated'; execute 'revoke all on all tables in schema mova from authenticated'; end if;
 end $$;
 do $$ declare faltando text; begin
-  select string_agg(t, ', ') into faltando from unnest(array['aprovacao', 'auditoria', 'aviso_diario', 'core_conhecimento', 'core_conhecimento_evento', 'core_desafio_vinculo', 'core_memoria_conversa', 'core_proposta', 'core_tentativa_vinculo', 'core_vinculo', 'automacao', 'consumo_ia', 'controle', 'conversa_ativa', 'decisao', 'documento', 'entregador_autorizado', 'entregador_envio', 'evento', 'evidencia', 'fila', 'grupo_autorizado', 'grupo_membros', 'grupo_unidade', 'instancia_gateway', 'mensagem_pendente', 'nota_entregador', 'operacao_executada', 'orcamento_ia', 'orcamento_ia_alerta', 'orcamento_ia_politica', 'participante', 'participante_autorizado', 'politica_autonomia', 'proposta', 'resposta', 'unidade_sem_grupo', 'mova_migracao', 'pagamento_marco', 'notificacao_pagamento', 'notificacao_pagamento_item', 'atendimento_metrica', 'limite_envio', 'limite_envio_historico', 'alerta_envio', 'identidade_fiscal', 'identidade_fiscal_vinculo', 'identidade_fiscal_evidencia', 'identidade_fiscal_tomador', 'nota_leitura_fiscal']) t
+  select string_agg(t, ', ') into faltando from unnest(array['aprovacao', 'auditoria', 'aviso_diario', 'core_conhecimento', 'core_conhecimento_evento', 'core_desafio_vinculo', 'core_memoria_conversa', 'core_proposta', 'core_tentativa_vinculo', 'core_vinculo', 'automacao', 'consumo_ia', 'controle', 'conversa_ativa', 'decisao', 'documento', 'entregador_autorizado', 'entregador_envio', 'evento', 'evidencia', 'fila', 'grupo_autorizado', 'grupo_membros', 'grupo_unidade', 'instancia_gateway', 'mensagem_pendente', 'nota_entregador', 'operacao_executada', 'orcamento_ia', 'orcamento_ia_alerta', 'orcamento_ia_politica', 'participante', 'participante_autorizado', 'politica_autonomia', 'proposta', 'resposta', 'unidade_sem_grupo', 'mova_migracao', 'pagamento_marco', 'notificacao_pagamento', 'notificacao_pagamento_item', 'atendimento_metrica', 'limite_envio', 'limite_envio_historico', 'alerta_envio', 'autorizacao_liberacao', 'identidade_fiscal', 'identidade_fiscal_vinculo', 'identidade_fiscal_evidencia', 'identidade_fiscal_tomador', 'nota_leitura_fiscal']) t
    where not exists (select 1 from pg_tables where schemaname = 'mova' and tablename = t);
   if faltando is not null then raise exception 'MOVA instalação: tabelas ausentes: %', faltando; end if;
   -- Única exclusão permitida: mova.conversa_ativa (estado efêmero da conversa; 0005). Nada financeiro, nenhum histórico.
