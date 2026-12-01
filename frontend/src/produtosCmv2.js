@@ -5,6 +5,7 @@
 
 import { el, escapeHtml, toast, fmtDataHora } from "./utils.js";
 import { pode } from "./sessao.js";
+import { registrarResetDeContexto, geracaoContexto, contextoMudou } from "./contextoEscopo.js";
 import * as op from "./fichaOperacionalTela.js";
 import {
   cmv2Saude, cmv2Pendencias, cmv2PreviaRendimentos, cmv2AplicarRendimentos, cmv2PreviaCustoZero, cmv2DefinirCustoZero,
@@ -21,10 +22,16 @@ import {
 const E = escapeHtml;
 const guardado = (k, d) => { try { return localStorage.getItem(k) ?? d; } catch { return d; } };
 const guardar = (k, v) => { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch { /* modo privado */ } };
-const st = { area: "visao", saude: null, pend: null, cat: null, filtros: { busca: "", situacao: "todas", criticidade: "todas", codigo: "todos", categoria: "todas", ordem: "categoria" }, ficha: null, rascunhos: [],
+const filtrosIniciais = () => ({ busca: "", situacao: "todas", criticidade: "todas", codigo: "todos", categoria: "todas", ordem: "categoria" });
+const st = { area: "visao", saude: null, pend: null, cat: null, filtros: filtrosIniciais(), ficha: null, rascunhos: [],
   // Preferências do usuário (neste navegador): modo de visualização do catálogo e meta de CMV para destacar revisões.
   vis: guardado("c2.catalogo.visao", "cards"), meta: Number(guardado("c2.catalogo.meta", "")) || null, limite: 48, canalAnalise: null };
 const PASSO = 48;
+// Trocar de unidade não recarrega a página: sem isto, a Visão geral, o catálogo e a Central de pendências seguiam
+// mostrando as fichas da EMPRESA ANTERIOR (o cache só recarregava com "forcar"). Ver contextoEscopo.js.
+registrarResetDeContexto(() => {
+  Object.assign(st, { area: "visao", saude: null, pend: null, cat: null, rascunhos: [], ficha: null, assist: null, erro: null, filtros: filtrosIniciais(), limite: PASSO, canalAnalise: null });
+});
 const podeEditar = () => pode("produtos.editar");
 const podeHomologar = () => pode("configuracoes.gerenciar");
 
@@ -41,20 +48,25 @@ export async function renderProdutosCmv2() {
   </div>`;
   view.querySelector(".c2-nav").addEventListener("click", (ev) => { const b = ev.target.closest("[data-area]"); if (b) irArea(b.dataset.area); });
   view.querySelector("#c2").addEventListener("click", (ev) => aoClicar(ev).catch(falhaAcao)); // #c2 é recriado a cada abertura: sem listeners duplicados
+  const g = geracaoContexto();
   await carregarBase();
+  if (contextoMudou(g)) return; // trocou de unidade durante a carga: a tela nova faz a própria carga
   pintar();
 }
 
 async function carregarBase(forcar = false) {
   if (st.saude && st.pend && !forcar) return;
+  const g = geracaoContexto();
   try {
-    [st.saude, st.pend, st.rascunhos, st.cat] = await Promise.all([cmv2Saude(), cmv2Pendencias(), cmv2Rascunhos().catch(() => []),
+    const r = await Promise.all([cmv2Saude(), cmv2Pendencias(), cmv2Rascunhos().catch(() => []),
       // Custos, preços e margens do catálogo: só para quem vê CMV (sem isso o catálogo mostra só situação e pendências).
       pode("cmv.ver") ? cmv2Catalogo().catch(() => null) : null]);
+    if (contextoMudou(g)) return; // resposta da unidade anterior: descartada
+    [st.saude, st.pend, st.rascunhos, st.cat] = r;
     // Catálogo é complementar: resposta ausente ou fora do formato não derruba a tela (cai para situação e pendências).
     if (!Array.isArray(st.cat?.itens) || !st.cat?.indicadores) st.cat = null;
     st.erro = null;
-  } catch (e) { st.erro = e; }
+  } catch (e) { if (!contextoMudou(g)) st.erro = e; }
 }
 
 function irArea(area) {

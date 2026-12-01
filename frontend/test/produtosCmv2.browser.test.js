@@ -382,6 +382,26 @@ describe("Produtos / CMV 2.0 — navegador real", { skip: PULAR, timeout: 600_00
     }
   });
 
+  test("trocar de unidade não mantém as fichas da empresa anterior na tela (cache por contexto)", async () => {
+    usar(sintetico(), "Loja Doces");
+    const { pagina, contexto, erros } = await abrirApp();
+    try {
+      await abrirProdutos(pagina);
+      const antes = await pagina.textContent(".c2-hero-titulo");
+      // Outra empresa (vazia) e "Trocar unidade" pelo menu do usuário: a página não recarrega.
+      const d = sintetico(); d.saude = { ...d.saude, perfil: { modelo: "sem_catalogo", recursos: { assistente_receitas: true } }, resumo: { ...d.saude.resumo, produtos_finais: 0, preparacoes: 0, por_situacao: {} } };
+      d.pend = { ...d.pend, produtos: [], causas_raiz: [] };
+      usar(d, "Loja Nova");
+      await pagina.evaluate(() => document.querySelector("#um-trocar").click());
+      await pagina.waitForFunction(() => [...document.querySelectorAll("button")].some((b) => /Acessar/.test(b.textContent) && b.offsetParent) || (document.querySelector("#menu li[data-rota]") && document.querySelector("#app") && !document.querySelector("#app").hidden && !document.querySelector(".c2")), null, { timeout: 10000 });
+      const acessar = await pagina.$$("button"); for (const b of acessar) if (/Acessar/.test(await b.textContent()) && await b.isVisible()) { await b.click(); break; }
+      await pagina.waitForFunction(() => !document.querySelector("#app")?.hidden && document.querySelector("#menu li[data-rota]"));
+      await abrirProdutos(pagina);
+      assert.ok(await pagina.$(".c2-vazio"), `continuou mostrando a empresa anterior: "${antes}" → "${await pagina.evaluate(() => document.querySelector("#c2-conteudo")?.innerText.slice(0, 80))}"`);
+      assert.deepEqual(erros, []);
+    } finally { await contexto.close(); usar(sintetico(), "Loja Doces"); }
+  });
+
   test("unidade vazia: estado inicial educativo", async () => {
     const d = sintetico(); d.saude = { ...d.saude, perfil: { modelo: "sem_catalogo", recursos: { assistente_receitas: true } }, resumo: { ...d.saude.resumo, produtos_finais: 0, preparacoes: 0, por_situacao: {} } };
     usar(d, "Loja vazia");
