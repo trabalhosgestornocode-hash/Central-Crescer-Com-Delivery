@@ -20,6 +20,7 @@ import { exigirContratoFinanceiro } from "./portaFinanceira.js";
 import { executorDaPessoa } from "./portaOperacional.js";
 import { NIVEL, validarPolitica } from "../dominio/autonomia.js";
 import { revalidarUnidadeDaProposta } from "../dominio/unidade.js";
+import { enriquecerComIdentificadores, revalidarProposta } from "../dominio/duplicidade.js";
 
 export class ErroDeAprovacao extends Error {
   constructor(codigo, detalhes = {}) { super(codigo); this.name = "ErroDeAprovacao"; this.codigo = codigo; this.detalhes = detalhes; }
@@ -55,6 +56,37 @@ export function criarAprovador({ cfg, armazenamento: a, nucleo: nucleoPadrao, fi
       if (igual) throw new ErroDeAprovacao("OBRIGACAO_JA_EXISTE", { obrigacaoId: igual.id });
       if (!r.itens || r.itens.length < 100) break;
     }
+  }
+
+  /** 01/12 (Frente A): todas as obrigações da unidade (qualquer situação), para a revalidação do motor de duplicidade. */
+  async function todasAsContas(nucleo, ctx) {
+    const itens = [];
+    for (let pagina = 1; pagina <= 50; pagina++) {
+      const r = await nucleo.consultarContasAPagar(ctx, { pagina, tamanho: 100 });
+      itens.push(...(r.itens ?? []));
+      if (!r.itens || r.itens.length < 100) break;
+    }
+    return itens;
+  }
+  const compativelCom = (p) => {
+    const nome = String(p.comando?.entrada?.contraparteNova?.nome ?? p.leitura?.favorecido ?? "").toLowerCase().replace(/\s+/g, " ").trim();
+    return (t) => { const b = String(t.fornecedor?.nome ?? "").toLowerCase().replace(/\s+/g, " ").trim(); return Boolean(nome && b && (nome.includes(b) || b.includes(nome))); };
+  };
+  /**
+   * 01/12 (Frente A) — REVALIDAÇÃO ANTES de qualquer escrita: a proposta (ainda AGUARDANDO_REVISAO) pode estar obsoleta porque a conta
+   * foi baixada à mão, ou a obrigação equivalente já existe. Obsoleta ⇒ vira REJEITADA com resultado {obsoleta, motivo JA_RESOLVIDA}
+   * (nenhuma conta, baixa ou saída é criada) e o erro PROPOSTA_JA_RESOLVIDA volta para quem aprovou.
+   */
+  async function recusarSeJaResolvida(nucleo, ctx, p) {
+    const r = revalidarProposta({ proposta: p, todas: enriquecerComIdentificadores(await todasAsContas(nucleo, ctx), await a.propostas.listar(escopo(ctx))), compativel: compativelCom(p) });
+    if (r.ok) return;
+    const resultado = { obsoleta: true, motivo: r.motivo, detalhe: r.detalhe, obrigacaoId: r.obrigacaoId };
+    const marcada = await a.propostas.transicionar(escopo(ctx), p.id, "AGUARDANDO_REVISAO", "REJEITADA", resultado);
+    if (marcada) {
+      await a.aprovacoes.registrar({ propostaId: p.id, acao: "REJEITADA", usuarioId: ctx.usuarioId, motivo: `OBSOLETA:${r.motivo}:${r.detalhe}` });
+      await a.auditoria.registrar({ acao: "PROPOSTA_OBSOLETA", atorTipo: "USUARIO", atorRef: ctx.usuarioId, alvo: p.id, dados: { tipo: p.tipo, ...resultado } });
+    }
+    throw new ErroDeAprovacao("PROPOSTA_JA_RESOLVIDA", { motivo: r.detalhe, obrigacaoId: r.obrigacaoId });
   }
 
   async function executar(nucleo, ctx, p, { contaId, categoria, porComprovante = false }) {
@@ -149,12 +181,21 @@ export function criarAprovador({ cfg, armazenamento: a, nucleo: nucleoPadrao, fi
     }
   }
 
-  return Object.freeze({
+  const self = Object.freeze({
     /**
      * @param {object} ctx contexto VERIFICADO do Financeiro v2 (sessão da plataforma)
      * @param {{propostaId:string, contaId?:string, categoria?:string}} e  contaId obrigatório para baixa/despesa paga
      */
-    async aplicar(ctx, { propostaId, contaId = null, categoria = null, obrigacaoId = null } = {}, { nucleo = nucleoPadrao, ctxContraparte = null, entreEmpresas = null } = {}) {
+    async aplicar(ctx, args = {}, opcoes = {}) {
+      // 01/12 (Frente A): revalidação + aplicação DENTRO da mesma trava por operação (empresa + unidade + valor) usada pelo motor —
+      // a aprovação concorrente de duas propostas do mesmo pagamento é serializada (a segunda vê o que a primeira criou).
+      const esc0 = escopo(ctx);
+      const p0 = UUID.test(args?.propostaId ?? "") && UUID.test(esc0.organizacaoId) && UUID.test(esc0.unidadeId) ? await a.propostas.obter(esc0, args.propostaId).catch(() => null) : null;
+      const rodar = () => self.aplicarSemTrava(ctx, args, opcoes);
+      return p0 && Number.isInteger(p0.valorCentavos) && typeof a.trava?.comChave === "function" ? a.trava.comChave(`${esc0.organizacaoId}:${esc0.unidadeId}:${p0.valorCentavos}`, rodar) : rodar();
+    },
+    /** A aplicação em si (sem a trava): a rota deve chamar `aplicar`. */
+    async aplicarSemTrava(ctx, { propostaId, contaId = null, categoria = null, obrigacaoId = null } = {}, { nucleo = nucleoPadrao, ctxContraparte = null, entreEmpresas = null } = {}) {
       await exigir(ctx, [ACAO.APROVAR, ACAO.APLICAR, ACAO.REGISTRAR]);
       const esc = escopo(ctx);
       const p = UUID.test(propostaId ?? "") ? await a.propostas.obter(esc, propostaId) : null;
@@ -179,6 +220,8 @@ export function criarAprovador({ cfg, armazenamento: a, nucleo: nucleoPadrao, fi
         await a.aprovacoes.registrar({ propostaId: p.id, acao: "RECUSADA", usuarioId: ctx.usuarioId, motivo: "REQUISITOS_FINANCEIROS_INCOMPLETOS" });
         throw new ErroDeAprovacao("REQUISITOS_FINANCEIROS_INCOMPLETOS");
       }
+      // 01/12 (Frente A): proposta antiga × baixa manual/obrigação equivalente já existente ⇒ obsoleta (JA_RESOLVIDA), nada é escrito.
+      await recusarSeJaResolvida(nucleo, ctx, p);
       // Execução 17: com comprovante (arquivo da proposta), pagamento POR COMPROVANTE — nenhuma saída bancária nova.
       const porComprovante = ["BAIXA_DE_OBRIGACAO", "DESPESA_PAGA"].includes(p.tipo) && Boolean(p.evidencia?.referencia) && execucao?.pagamentoPorComprovante === true;
       if (porComprovante) await exigir(ctx, [ACAO.BAIXAR_POR_COMPROVANTE, ACAO.ENVIAR_DOCUMENTO]);
@@ -330,4 +373,5 @@ export function criarAprovador({ cfg, armazenamento: a, nucleo: nucleoPadrao, fi
       return r;
     },
   });
+  return self;
 }
