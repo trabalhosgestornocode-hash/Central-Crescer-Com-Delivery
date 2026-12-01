@@ -17,6 +17,7 @@ import { RATE_LIMIT } from "./config/limites.js";
 import { montarWhatsappGatewayRouter } from "./modules/comunicacao/gateway/whatsappGateway.bootstrap.js";
 import { criarRouterMovaIsolado, estadoMova } from "./modules/fv2-integracao/mova.js";
 import { lerEstadoEvents } from "./modules/ifood/ifoodEventsEstado.js";
+import { criarSitePublico } from "./modules/site-publico/sitePublico.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const frontendDir = path.resolve(__dirname, "../../frontend");
@@ -87,6 +88,10 @@ export function createApp() {
   app.use(morgan(emProducao ? "combined" : "dev", {
     skip: (req) => req.path === "/health",   // não polui o log com o probe
   }));
+
+  // Camada pública do site: "/" vira a landing e "/entrar" entrega o sistema (o mesmo index.html). Precisa vir ANTES do
+  // static, que serviria frontend/index.html em "/". Também marca as páginas privadas com X-Robots-Tag: noindex.
+  app.use(criarSitePublico({ frontendDir }));
 
   // Frontend estático (shell público — a proteção real está na API de dados).
   // `.js`/`.html` nunca ficam em cache sem revalidar: os módulos do frontend
