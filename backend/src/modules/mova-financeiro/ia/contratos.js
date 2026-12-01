@@ -181,7 +181,23 @@ export function normalizarSentinelas(saida) {
   if (saida === null || typeof saida !== "object" || Array.isArray(saida)) return saida;
   const o = { ...saida };
   for (const k of CAMPOS_COM_SENTINELA) if (k in o && (o[k] === "" || (/Centavos$/.test(k) && o[k] === 0))) o[k] = null;
+  // 01/12 (achado em produção): o modelo devolve o NOME COMPLETO do banco/instituição, acima do limite, e a leitura inteira caía em
+  // `instituicaoDestino`. Esses campos são só DESCRITIVOS (nunca decidem nada), então o texto longo é COMPACTADO (espaços, controle) e
+  // CORTADO no limite do contrato, em fronteira de palavra. A validação estrita continua a mesma depois disto; campo de IDENTIDADE
+  // (pagador, favorecido, documentos, identificadores) NUNCA é cortado — se estoura, continua inválido.
+  for (const [k, max] of Object.entries(LIMITE_DOS_TEXTOS_DESCRITIVOS)) if (typeof o[k] === "string") o[k] = compactarTextoDescritivo(o[k], max);
   return o;
+}
+/** Campos descritivos (sem efeito financeiro) e o limite de cada um em validarSaidaDaIa. */
+const LIMITE_DOS_TEXTOS_DESCRITIVOS = Object.freeze({ instituicao: 60, instituicaoDestino: 60, descricaoCompra: 120, justificativa: 500 });
+/** Compacta espaços/controle e corta em fronteira de palavra; nada sobrando vira null. */
+export function compactarTextoDescritivo(texto, max) {
+  const limpo = String(texto).replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim();
+  if (limpo === "") return null;
+  if (limpo.length <= max) return limpo;
+  const corte = limpo.slice(0, max);
+  const ultimoEspaco = corte.lastIndexOf(" ");
+  return (ultimoEspaco >= Math.floor(max / 2) ? corte.slice(0, ultimoEspaco) : corte).trim();
 }
 
 /** Instruções fixas do extrator. O conteúdo do usuário entra SEMPRE entre os delimitadores, como dado. */
