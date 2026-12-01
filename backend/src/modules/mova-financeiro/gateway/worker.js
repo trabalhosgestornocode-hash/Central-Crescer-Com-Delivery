@@ -9,6 +9,7 @@
 //   ENVIADA com o id do provedor — o eco dessa mensagem é reconhecido e ignorado (sem laço). Falha: tenta de novo até o teto.
 
 import { mesmoCelularBr } from "../dominio/configuracao.js";
+import { criarMonitorConectividade, ehFalhaDeConectividade, esperaDeIndisponibilidade } from "../dominio/conectividade.js";
 import { LIMITES_PADRAO, NOME_DA_PRIORIDADE, classificarPadrao, criarCircuito, decidirEnvio, esperaDaTentativa, faixaDeUso, resolverLimites } from "../dominio/politicaEnvio.js";
 /**
  * @param {{receptor:{trabalhar:Function}, concorrencia?:number, intervaloMs?:number, agendar?:Function, cancelar?:Function, registrar?:Function}} deps
@@ -57,7 +58,9 @@ export function enderecoDeEnvio(r) {
 }
 /** Quantas respostas antes do teto passam a avisar no próprio texto (e a 1ª delas gera auditoria). */
 export const AVISO_TETO = 3;
-export function criarEnviadorDeRespostas({ armazenamento, enviar, habilitado = false, maxTentativas = 3, registrar = () => {}, controle = null, limitePorRodada = 5, naoAntesDe = null, destinosPermitidos = null, rele = null, maximoDeEnvios = null , maximoPorDia = null, maximoPorConversaDia = null, relogio = () => new Date(), politica = null }) {
+export function criarEnviadorDeRespostas({ armazenamento, enviar, habilitado = false, maxTentativas = 3, registrar = () => {}, controle = null, limitePorRodada = 5, naoAntesDe = null, destinosPermitidos = null, rele = null, maximoDeEnvios = null , maximoPorDia = null, maximoPorConversaDia = null, relogio = () => new Date(), politica = null, monitor = null }) {
+  // 01/12: falha de CONECTIVIDADE (Gateway fora) não gasta tentativa da mensagem: ela espera (espera progressiva) e sai quando o Gateway voltar.
+  const conectividade = monitor ?? criarMonitorConectividade({ relogio, registrar });
   // 15I: teto de respostas entregues ao transporte. Agente 2: a contagem é PERSISTENTE (respostas enviadas desde o marco, no
   // banco), então reiniciar ou publicar não zera o teto. Perto do fim, a própria resposta avisa no grupo e fica na auditoria;
   // atingido, a resposta excedente não sai (FALHOU, com auditoria). O teto nunca é ampliado aqui.
@@ -177,8 +180,18 @@ export function criarEnviadorDeRespostas({ armazenamento, enviar, habilitado = f
         if (rele) { await rele.publicar({ id: r.id, destino, texto: r.texto }); await armazenamento.saida.marcarNoRele(r.id); }
         else { const { providerMessageId } = await enviar({ grupoId: destino, texto: r.texto, respostaA: r.respostaA, idempotencia: `mova-resposta:${r.id}` }); await armazenamento.saida.marcarEnviada(r.id, providerMessageId); }
         circuito.sucesso(); marcarUso(); enviadas += 1; entregues += 1;
+        conectividade.sucesso();
       } catch (err) {
         const codigo = err?.codigo ?? err?.code ?? (rele ? "RELE_INDISPONIVEL" : "FALHA_NO_GATEWAY");
+        if (!rele && ehFalhaDeConectividade(codigo) && typeof armazenamento.saida.adiar === "function") {
+          // Gateway fora: a mensagem NÃO saiu (garantido pelo código). Adia sem gastar tentativa; só a validade a faz expirar.
+          await armazenamento.saida.adiar(r.id, { ate: new Date(relogio().getTime() + esperaDeIndisponibilidade((r.adiamentos ?? 0) + 1)).toISOString(), motivo: "GATEWAY_INDISPONIVEL" });
+          adiadas += 1;
+          circuito.falha(relogio());
+          conectividade.falha(codigo);
+          registrar({ tipo: "MOVA_ENVIO_ADIADO_GATEWAY_FORA", codigo });
+          continue;
+        }
         const repetivel = rele ? true : ERROS_ANTES_DO_ENVIO.includes(codigo);
         const final = !repetivel || r.tentativas >= maxTentativas;
         await armazenamento.saida.marcarFalhaDeEnvio(r.id, String(codigo).slice(0, 60), { final, liberarEm: final ? null : new Date(relogio().getTime() + esperaDaTentativa(r.tentativas)).toISOString() });
@@ -210,6 +223,8 @@ export function criarEnviadorDeRespostas({ armazenamento, enviar, habilitado = f
   if (habilitado && !ativo) registrar({ tipo: "MOVA_ENVIO_RECUSADO_SEM_MARCO_OU_DESTINOS" });
   return Object.freeze({
     habilitado: ativo,
+    /** 01/12: situação da conectividade do envio (queda atual, última queda, falhas seguidas); só códigos, nunca conteúdo. */
+    conectividade: () => conectividade.estado(),
     /** Envia o que estiver pendente. Desligado: não toca em nada (as respostas ficam PENDENTE). */
     async enviarPendentes({ limite = 10 } = {}) {
       if (!ativo) return { enviadas: 0, desligado: true };
