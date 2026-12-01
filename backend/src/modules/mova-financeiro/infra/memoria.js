@@ -323,12 +323,34 @@ export function criarArmazenamentoMemoria({ gerarId = randomUUID, relogio = () =
     /** 26/11 — aviso diário (mesma regra do Postgres: uma linha por grupo + data + janela; reserva e mensagem juntas). */
     avisos: Object.freeze({
       async obter({ grupoId, data, janela }) { return avisosDiarios.get(`${grupoId}|${data}|${janela}`) ?? null; },
-      async registrarEEnfileirar({ grupoId, data, janela, resumo, texto }) {
+      async registrarEEnfileirar({ grupoId, data, janela, resumo, texto, validaAte = null }) {
         const k = `${grupoId}|${data}|${janela}`;
         if (avisosDiarios.has(k)) return { repetido: true, respostaId: null };
         const respostaId = `resposta-${saida.length + 1}`;
-        saida.push({ id: respostaId, estado: "PENDENTE", criadaEm: relogio().toISOString(), grupoId, respostaA: null, texto });
-        avisosDiarios.set(k, { situacao: "ENVIADO", resumo: structuredClone(resumo ?? {}), respostaId });
+        saida.push({ id: respostaId, estado: "PENDENTE", criadaEm: relogio().toISOString(), grupoId, respostaA: null, texto, validaAte });
+        avisosDiarios.set(k, { situacao: "ENVIADO", resumo: structuredClone(resumo ?? {}), respostaId, tentativas: 1 });
+        return { repetido: false, respostaId };
+      },
+      // 01/12 — mesma regra do PostgreSQL: aviso cuja mensagem não saiu volta a FALHOU e é REFEITO com consulta nova.
+      async invalidarNaoEntregues({ grupoId, data, agora = relogio() }) {
+        const reabertas = [];
+        for (const [k, v] of avisosDiarios) {
+          const [g, d, j] = k.split("|");
+          if (g !== grupoId || d !== data || v.situacao !== "ENVIADO") continue;
+          const r = saida.find((x) => x.id === v.respostaId);
+          if (r && (["EXPIRADA", "FALHOU", "SUPRIMIDA"].includes(r.estado) || (r.estado === "PENDENTE" && r.validaAte && Date.parse(r.validaAte) <= agora.getTime()))) {
+            avisosDiarios.set(k, { ...v, situacao: "FALHOU", respostaId: null }); reabertas.push(j);
+          }
+        }
+        return reabertas;
+      },
+      async refazerEEnfileirar({ grupoId, data, janela, resumo, texto, validaAte = null }) {
+        const k = `${grupoId}|${data}|${janela}`;
+        const v = avisosDiarios.get(k);
+        if (!v || v.situacao !== "FALHOU" || (v.tentativas ?? 1) >= 3) return { repetido: true, respostaId: null };
+        const respostaId = `resposta-${saida.length + 1}`;
+        saida.push({ id: respostaId, estado: "PENDENTE", criadaEm: relogio().toISOString(), grupoId, respostaA: null, texto, validaAte });
+        avisosDiarios.set(k, { situacao: "ENVIADO", resumo: structuredClone(resumo ?? {}), respostaId, tentativas: (v.tentativas ?? 1) + 1 });
         return { repetido: false, respostaId };
       },
       async registrarSemMensagem({ grupoId, data, janela, resumo }) {

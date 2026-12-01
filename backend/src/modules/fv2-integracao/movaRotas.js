@@ -38,6 +38,7 @@
 //   GET  /api/mova/linha-do-tempo?proposta=  etapas do documento: recebimento → … → pagamento → extrato → conciliação (ver)
 //   POST /acoes/mova/conciliar-comprovante  responsável liga a saída do extrato à MESMA baixa (vincular_pagamento; nunca 2ª baixa)
 import { ACAO, ErroFinanceiro } from "../financeiro-v2/index.js";
+import { consultarIndicadores } from "../mova-financeiro/aplicacao/indicadoresQualidade.js";
 import { faixaDeUso, resolverLimites, validarRegra } from "../mova-financeiro/dominio/politicaEnvio.js";
 import { mascararDocumento } from "../mova-financeiro/dominio/identidadeFiscal.js";
 import { AUTOMACAO, ErroDeAprovacao, ESTADO_CONFERENCIA, TIPOS_INFORMADOS, contasRelacionadas, linhaDoTempo, montarConferencia } from "../mova-financeiro/index.js";
@@ -294,6 +295,16 @@ export const CONSULTAS_MOVA = Object.freeze({
       podeConfigurar: geral, filaPrioritariaLigada: Boolean(mova.cfg?.filaPrioridade),
     };
   },
+  // 01/12 — indicadores de qualidade do MOVA (SOMENTE LEITURA; só contagens). Mesma permissão de ver da unidade; a visão GERAL (empresa toda,
+  // aprovações, fila, sem-entrega) só com a permissão de configurar — nenhuma permissão nova.
+  "/mova/indicadores": async ({ ctx, mova, params = {} }) => {
+    exigirVer(ctx);
+    const dias = /^[0-9]{1,2}$/.test(String(params?.dias ?? "")) && Number(params.dias) >= 1 && Number(params.dias) <= 90 ? Number(params.dias) : 7;
+    const agora = new Date();
+    const geral = params?.geral === "1" && Boolean(ctx.permissoes?.includes(ACAO.CONFIGURAR));
+    return consultarIndicadores({ armazenamento: mova.armazenamento, organizacaoId: ctx.organizacaoId, unidadeId: ctx.unidadeId, geral,
+      desde: new Date(agora.getTime() - dias * 86_400_000).toISOString(), ate: new Date(agora.getTime() + 60_000).toISOString() });
+  },
   "/mova/entregadores-oficiais": async ({ ctx, nucleo }) => {
     exigirVer(ctx);
     return { itens: await entregadoresConhecidos({ ctx, nucleo }) };
@@ -327,7 +338,7 @@ export const CONSULTAS_MOVA = Object.freeze({
   "/mova/historico": async ({ ctx, mova }) => { exigirVer(ctx); return { itens: await mova.consultas.historico(escopo(ctx)) }; },
   "/mova/estado": async ({ ctx, mova, worker, enviador, chaves, controle, orcamento }) => {
     exigirVer(ctx);
-    return { fila: await mova.fila.estatisticas(), respostas: await mova.armazenamento.saida.contagem(), worker: worker?.estado() ?? null, envioHabilitado: Boolean(enviador?.habilitado), chaves,
+    return { fila: await mova.fila.estatisticas(), respostas: await mova.armazenamento.saida.contagem(), worker: worker?.estado() ?? null, envioHabilitado: Boolean(enviador?.habilitado), conectividadeEnvio: enviador?.conectividade?.() ?? null, chaves,
       controle: controle ? await controle.estado() : null, orcamentoIa: orcamento ? await orcamento.resumo().catch(() => null) : null };
   },
   // Falhas da fila SÓ das conversas que atendem a unidade da sessão (H-1/isolamento).
