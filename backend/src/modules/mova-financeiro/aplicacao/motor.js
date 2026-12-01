@@ -659,7 +659,8 @@ export function criarMotor({ cfg, porta, extrator, armazenamento: a, relogio = (
           const aplicada = mesma.propostaId ? await a.propostas.obter(escopo, mesma.propostaId).catch(() => null) : null;
           const obrigacaoId = aplicada?.estado === "APLICADA" ? aplicada.resultado?.obrigacaoId ?? null : null;
           const conta = obrigacaoId ? (await porta.contasAPagarTodas(escopo)).find((t) => t.id === obrigacaoId) ?? null : null;
-          if (conta && obrigacaoQuitada(conta)) {
+          // o vínculo só roda com a automação de contas/documentos LIGADA (criarContas); desligada, o contrato anterior se mantém (informa o registro)
+          if (execucao?.criarContas && conta && obrigacaoQuitada(conta)) {
             return reagirADuplicidade({ evento, escopo, unidade, saida, injecao, esclarecimento, grupo, participante, interpretacao, evidenciaUnidade: u.evidencia }, { classe: CLASSE_DUP.DUPLICIDADE_CONFIRMADA, contas: [conta], propostas: [], motivos: ["IDENTIFICADOR_DE_TRANSACAO"] }, saida.valorCentavos);
           }
           await marcarDocumento(evento, escopo, null, saida);
