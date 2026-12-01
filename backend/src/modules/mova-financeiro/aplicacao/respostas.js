@@ -53,6 +53,8 @@ export const RESPOSTA = Object.freeze({
     if (!doc && !texto) return `Esse lançamento pertence à ${lista}?`;
     const sobre = doc ? `Sobre o documento de ${doc}${texto ? `, enviado com ${texto}` : ""}` : `Sobre a mensagem ${texto}`;
     const loja = c.lojaDesconhecida ? " A mensagem cita uma loja que não é desta conversa." : "";
+    // 01/12: diz O QUE diverge (texto × comprovante × documento), em vez de só repetir a pergunta
+    if (c.divergencia) return `${sobre}:${loja} não consegui decidir sozinho porque ${String(c.divergencia).slice(0, 260)}. Esse lançamento pertence à ${lista}? Responda citando esta mensagem. Se não for de nenhuma delas, nada será lançado.`;
     return `${sobre}:${loja} esse lançamento pertence à ${lista}? Responda citando esta mensagem. Se não for de nenhuma delas, nada será lançado.`;
   },
   pagadorNaoCadastrado: (pagador, unidade) => `Não lancei direto: o comprovante foi pago por ${pagador ? String(pagador).slice(0, 60) : "uma empresa"}, que não é pagadora cadastrada de nenhuma loja desta conversa. Se a despesa é mesmo do ${unidade}, um responsável confirma no Centro Financeiro; se for de outra loja, nada precisa ser feito aqui.`,
@@ -107,6 +109,10 @@ export const RESPOSTA = Object.freeze({
   esclarecimentoRecebido: (qtd) => `Anotei o esclarecimento (${qtd === 1 ? "a dúvida da leitura foi resolvida" : "as dúvidas da leitura foram resolvidas"}); a leitura original continua guardada na auditoria. Reavaliei a proposta pela política vigente.`,
   propostaNaoRetomavel: () => "Essa proposta não pode ser retomada por aqui (já decidida ou de outro tipo). Nada foi alterado.",
   pendenteUnidadeIncompleta: () => "Atenção: esta unidade ainda tem o cadastro financeiro incompleto; a proposta fica guardada e só poderá ser aplicada depois de completar o cadastro.",
+  // 01/12 — movimentação PATRIMONIAL (sangria, recolhimento ao cofre, depósito bancário): nunca vira despesa da DRE por aqui.
+  movimentacaoPatrimonial: (nome, fundoFixoReais = "106,00") => `Entendi isto como ${nome}: é movimentação de dinheiro da própria empresa, não uma despesa, e por isso não entra no resultado (DRE) nem vira proposta de despesa. ${/cofre|sangria/.test(nome) ? `Lembrete: o fundo fixo de R$ ${fundoFixoReais} por frente de caixa fica na gaveta; só o que passa disso é recolhido ao cofre. ` : ""}Registre-o no Centro Financeiro (Caixa e Bancos / prestação da sangria). Nada foi lançado.`,
+  // 01/12 — reembolso/adiantamento/cobrança em texto: o efeito depende de uma conta ou pessoa que o texto não identifica; vai para uma pessoa revisar.
+  operacaoParaRevisao: (nome) => `Entendi isto como ${nome}. O efeito financeiro depende da conta ou da pessoa envolvida, então não lancei despesa: deixei uma solicitação de revisão para o financeiro no Centro Financeiro. Nada foi lançado.`,
   unidadeConflitante: () => "Encontrei indicações de unidades diferentes neste documento. Confirme a unidade respondendo a esta mensagem. Nada foi registrado.",
   documentoDeOutraUnidade: () => "O documento parece ser de outra unidade (ou de uma unidade que este grupo não atende). Confira e reenvie no lugar certo. Nada foi registrado.",
   // 27/11: loja da mesma empresa que existe no cadastro e não está habilitada no MOVA (texto aprovado pelo proprietário).

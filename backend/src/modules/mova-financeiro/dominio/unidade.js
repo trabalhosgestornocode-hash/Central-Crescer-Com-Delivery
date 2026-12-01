@@ -190,7 +190,11 @@ export function resolverUnidade({ cfg, grupo, textos, documentoDestinatario = nu
   // A marca só resolve "de qual unidade?" quando o cadastro foi lido e nenhuma OUTRA loja conhecida tem a mesma marca.
   const marcaInequivoca = (u) => cadastro !== CADASTRO.INDISPONIVEL && marcasDe(u).filter((m) => marcasCitadas.has(m))
     .every((m) => todas.filter((x) => marcasDe(x).includes(m)).length === 1 && !naoHabilitadas.some((x) => contemPalavras(nomeCanonico(x.nome), m)));
-  const expressa = fortes.size > 0 || Boolean(citada && (somenteLeitura || (marcaBasta && marcaInequivoca(citada))));
+  // 01/12: a marca dita de forma EXPLÍCITA no texto basta quando é inequívoca — o cadastro foi CONSULTADO e nenhuma outra loja
+  // conhecida (habilitada ou não) tem a mesma marca ("compra de chocolates para o Açaí" não precisa de pergunta). Marca de rede com
+  // outra loja no cadastro (ex.: Subway × Subway North Shopping) continua pedindo o nome específico — a trava da 27/11 não muda.
+  const marcaExplicitaInequivoca = Boolean(citada) && cadastro === CADASTRO.CONSULTADO && marcaInequivoca(citada);
+  const expressa = fortes.size > 0 || Boolean(citada && (somenteLeitura || (marcaBasta && marcaInequivoca(citada)) || marcaExplicitaInequivoca));
   // Pagador/CNPJ/conversa de uma loja identificam a EMPRESA; a LOJA só quando o cadastro foi consultado e a empresa só tem ela.
   const lojaUnicaDaEmpresa = (u) => cadastro === null || (cadastro === CADASTRO.CONSULTADO && !naoHabilitadas.some((x) => x.organizacaoId === u.organizacaoId));
   const documentoDe = peloDocumento.length === 1 ? peloDocumento[0] : null;
