@@ -627,6 +627,10 @@ export function criarArmazenamentoPostgres({ pool, gerarId = randomUUID }) {
      * grupos da unidade); `geral` (permissão de configurar, decidida na rota) soma a empresa toda e inclui fila/aprovações/sem-entrega.
      */
     indicadores: Object.freeze({
+      /** Política de resposta GRAVADA dos grupos ativos (para conferir contra a configuração viva em memória, que só muda com reinício). */
+      async politicasGravadas() {
+        return (await q("select grupo_jid, politica_resposta from mova.grupo_autorizado where ativo and tipo = 'GRUPO'")).rows.map((r) => ({ grupoId: r.grupo_jid, politica: r.politica_resposta }));
+      },
       async coletar({ unidadeId = null, desde, ate, geral = false }) {
         const nova = await filaNova();
         const u = geral ? null : unidadeId;

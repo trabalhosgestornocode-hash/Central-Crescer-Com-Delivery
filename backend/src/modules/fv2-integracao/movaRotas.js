@@ -302,8 +302,16 @@ export const CONSULTAS_MOVA = Object.freeze({
     const dias = /^[0-9]{1,2}$/.test(String(params?.dias ?? "")) && Number(params.dias) >= 1 && Number(params.dias) <= 90 ? Number(params.dias) : 7;
     const agora = new Date();
     const geral = params?.geral === "1" && Boolean(ctx.permissoes?.includes(ACAO.CONFIGURAR));
-    return consultarIndicadores({ armazenamento: mova.armazenamento, organizacaoId: ctx.organizacaoId, unidadeId: ctx.unidadeId, geral,
+    const r = await consultarIndicadores({ armazenamento: mova.armazenamento, organizacaoId: ctx.organizacaoId, unidadeId: ctx.unidadeId, geral,
       desde: new Date(agora.getTime() - dias * 86_400_000).toISOString(), ate: new Date(agora.getTime() + 60_000).toISOString() });
+    // Política de resposta dos grupos: gravada no banco × viva em memória (só muda com reinício). Divergência = alteração ainda não aplicada.
+    if (geral && typeof mova.armazenamento.indicadores?.politicasGravadas === "function") {
+      const m = (j) => { const d = String(j ?? "").split("@")[0].replace(/\D/g, ""); return d ? `…${d.slice(-4)}` : "—"; };
+      const gravadas = await mova.armazenamento.indicadores.politicasGravadas();
+      r.politicasDosGrupos = gravadas.map((g) => { const viva = mova.cfg.gruposAutorizados.find((x) => x.grupoId === g.grupoId)?.politicaResposta ?? null;
+        return { grupo: m(g.grupoId), noBanco: g.politica, emMemoria: viva, divergente: viva !== g.politica }; });
+    }
+    return r;
   },
   "/mova/entregadores-oficiais": async ({ ctx, nucleo }) => {
     exigirVer(ctx);
