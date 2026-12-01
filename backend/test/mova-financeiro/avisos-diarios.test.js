@@ -38,7 +38,9 @@ async function cena({ membros = [FIN, SOCIO], indisponivel = null, janelas, atua
   const fornB = await s.m.nucleo.registrarContraparte(cxB, { tipo: "FORNECEDOR", nome: "Distribuidora Beta Sintética" });
   const bancoA = await s.m.nucleo.configurarContaFinanceira(cxA, { tipo: "BANCARIA", nome: "Banco Alfa", instituicao: "Banco Teste" });
   const pagar = (o, data = "2026-10-15") => s.m.nucleo.pagarContaAPagar(cxA, { obrigacaoId: o.id, contaId: bancoA.id, dataEfetiva: data, valorCentavos: o.saldoCentavos });
-  return { ...s, relogio, passo, passoSemConversa, textos, avisos, cxA, cxB, fornB, pagar };
+  // 01/12 (#280): aviso na fila que NÃO foi entregue expira (45 min) e é refeito; estes testes simulam o Gateway entregando a mensagem das 10h
+  const entregar = () => s.banco.pool.query("update mova.resposta set estado = 'ENVIADA' where estado = 'PENDENTE'");
+  return { ...s, relogio, passo, passoSemConversa, textos, avisos, cxA, cxB, fornB, pagar, entregar };
 }
 
 t("AD-0 regra pura: hora local de Fortaleza (virada do dia em UTC), janelas configuráveis e validadas", () => {
@@ -80,6 +82,7 @@ t("AD-2 15h: consulta NOVA — a conta paga depois das 10h some; só o que AINDA
   const a2 = (await s.conta("2026-10-15", 26000)).obrigacoes[0];
   await s.passo("10:00");
   assert.match((await s.textos())[0], /Total: R\$ 454,50 \(2 contas\)/);
+  await s.entregar();
   await s.pagar(a1);
   await s.passo("15:01");
   const t15 = (await s.textos())[1];
@@ -94,6 +97,7 @@ t("AD-2b todas as contas de hoje pagas entre 10h e 15h ⇒ às 15h a confirmaç�
   const a1 = (await s.conta("2026-10-15", 19450)).obrigacoes[0];
   const a2 = (await s.conta("2026-10-15", 26000)).obrigacoes[0];
   await s.passo("10:00");
+  await s.entregar();
   await s.pagar(a1); await s.pagar(a2);
   await s.passo("15:00");
   const textos = await s.textos();
@@ -105,6 +109,7 @@ t("AD-3 15h sem nenhuma conta no dia: nada é enviado (sem ruído), mas a janela
   const s = await cena();
   await s.passo("10:00");
   assert.match((await s.textos())[0], /Nenhuma conta vence hoje/);
+  await s.entregar();
   await s.passo("15:00");
   assert.equal((await s.textos()).length, 1);
   assert.deepEqual((await s.avisos()).map((a) => [a.janela, a.situacao]), [["10:00", "ENVIADO"], ["15:00", "SEM_MENSAGEM"]]);

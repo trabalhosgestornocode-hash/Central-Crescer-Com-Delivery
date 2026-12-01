@@ -130,19 +130,19 @@ t("AUT-S1 mesmo pagamento já REGISTRADO (conta paga, mesmo fornecedor/valor/dat
   await pagarAntes(s, 10800);
   const antes = [(await s.contas()).length, (await s.liquidacoes()).length, (await s.despesas()).length];
   await s.enviar(gw({ texto: "MOVA brownies para a alfa", doc: pdf("S1") }));
-  assert.equal((await s.ultima()).motivo, "POSSIVEL_COMPRA_JA_REGISTRADA");
-  assert.match(await s.resposta(), /Já existe um pagamento de R\$ 108,00 para .* registrado/);
-  assert.equal(s.escritas().length, 0, "nada foi gravado pelo MOVA");
-  await s.enviar(gw({ texto: "sim", grupo: FIN }));
+  // 01/12 (#282, integração): com evidência COMBINADA (favorecido + valor + competência + vencimento) de uma obrigação JÁ PAGA, o motor central
+  // de duplicidade decide ANTES da pergunta: nada novo, sem pergunta (antes: POSSIVEL_COMPRA_JA_REGISTRADA + "sim"/"outra compra").
   assert.equal((await s.ultima()).decisao, "DUPLICADO");
+  assert.equal((await s.ultima()).motivo, "DUPLICIDADE_OBRIGACAO_JA_PAGA");
   assert.match((await s.saida()).at(-1).texto, /Este pagamento já está registrado/);
+  assert.equal(s.escritas().length, 0, "nada foi gravado pelo MOVA");
   assert.deepEqual([(await s.contas()).length, (await s.liquidacoes()).length, (await s.despesas()).length], antes, "nenhuma despesa, baixa ou saída nova");
+  // RISCO REGISTRADO (docs/mova/lote-publicacao-01-12.md): uma 2ª compra legítima idêntica não tem mais a saída "outra compra" por essa via
   const s2 = await autonomo({ responder: () => PIX({ valorCentavos: 10800, idTransacao: "E0000000020261010AUTONSEM0000002" }) });
   await pagarAntes(s2, 10800);
   await s2.enviar(gw({ texto: "MOVA brownies para a alfa", doc: pdf("S1b") }));
-  await s2.enviar(gw({ texto: "outra compra", grupo: FIN }));
-  assert.equal((await s2.ultima()).decisao, "EXECUTADO");
-  assert.equal((await s2.contas()).length, 2);
+  assert.equal((await s2.ultima()).motivo, "DUPLICIDADE_OBRIGACAO_JA_PAGA");
+  assert.equal((await s2.contas()).length, 1);
 });
 
 t("AUT-S2 conta ABERTA de OUTRO fornecedor com o mesmo valor e data próxima: pergunta; 'sim' → baixa DESSA conta (proposta), sem despesa nova", async () => {

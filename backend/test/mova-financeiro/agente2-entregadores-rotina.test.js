@@ -109,7 +109,9 @@ test("E4 aviso no grupo: 1ª passada só registra o já liberado; nova liberaç�
   assert.equal(s.enviados.length, 0);
   s.dados.fechamentos[1] = F({ situacaoDocumental: "LIBERADO_PAGAMENTO" });
   assert.equal((await s.e.rotina()).avisos, 1);
-  const [m] = s.enviados;
+  // 01/12 (#279): além do aviso à gerência, o entregador recebe UMA mensagem privada de "pagamento liberado" (liberado ≠ pago)
+  assert.equal(s.enviados.filter((x) => x.grupoId !== GRUPO_ALFA).length, 1, "uma mensagem privada ao entregador");
+  const m = s.enviados.find((x) => x.grupoId === GRUPO_ALFA);
   assert.equal(m.grupoId, GRUPO_ALFA, "nunca no grupo de várias unidades");
   assert.match(m.texto, /Entregador Sintético Um — semana 16\/11\/2026 a 22\/11\/2026 — R\$ 450,00/);
   assert.match(m.texto, /Pagamento bancário ainda não registrado/);
