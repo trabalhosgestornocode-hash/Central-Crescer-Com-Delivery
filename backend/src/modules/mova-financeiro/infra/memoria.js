@@ -316,6 +316,29 @@ export function criarArmazenamentoMemoria({ gerarId = randomUUID, relogio = () =
       async retomar({ nome, unidadeId }) { const x = automacoes.get(`${nome}|${unidadeId}`); if (!x) return null; Object.assign(x, { pausadaEm: null, pausadaPor: null, motivo: null }); return Object.freeze({ ...x }); },
       async marcarExecucao(nome, unidadeId, em) { const x = automacoes.get(`${nome}|${unidadeId}`); if (x) x.ultimaExecucao = em; },
     }),
+    // 30/11: autorização individual de conferência + liberação (nasce sem nenhuma linha; ver dominio/autorizacaoLiberacao.js)
+    autorizacoesLiberacao: (() => {
+      const lista = new Map();
+      const copia = (x) => (x ? Object.freeze({ ...x, notasSha256: [...x.notasSha256] }) : null);
+      return Object.freeze({
+        async criar(n) {
+          const dup = [...lista.values()].find((x) => x.unidadeId === n.unidadeId && x.entregador === n.entregador && x.semanaInicio === n.semanaInicio && !x.revogadaEm && x.estado !== "CONSUMIDA");
+          if (dup) return null;
+          const x = { id: gerarId(), ...n, criadaEm: relogio().toISOString(), revogadaEm: null, revogadaPor: null, estado: "VIGENTE", resultado: null, consumidaEm: null };
+          lista.set(x.id, x); return copia(x);
+        },
+        async obter(id) { return copia(lista.get(id)); },
+        async listar(escopo) { return [...lista.values()].filter((x) => x.organizacaoId === escopo.organizacaoId && x.unidadeId === escopo.unidadeId).map(copia); },
+        async revogar(id, por) { const x = lista.get(id); if (!x || x.revogadaEm || x.estado === "CONSUMIDA") return false; Object.assign(x, { revogadaEm: relogio().toISOString(), revogadaPor: por }); return true; },
+        async reservar(id) { const x = lista.get(id); if (!x || x.revogadaEm || x.estado !== "VIGENTE") return false; Object.assign(x, { estado: "EXECUTANDO", reservadaEm: relogio().toISOString() }); return true; },
+        /** Registra a fase da execução (ex.: LIBERANDO) enquanto reservada: base da reconciliação após queda. */
+        async registrarFase(id, fase) { const x = lista.get(id); if (!x || x.estado !== "EXECUTANDO") return false; x.resultado = { ...(x.resultado ?? {}), fase }; return true; },
+        /** Autorizações presas em EXECUTANDO desde antes de `antesDe` (queda/reinício) voltam a VIGENTE; devolve os ids. */
+        async recuperarPresas(antesDe) { const ids = []; for (const x of lista.values()) if (x.estado === "EXECUTANDO" && x.reservadaEm < antesDe) { x.estado = "VIGENTE"; ids.push(x.id); } return ids; },
+        async devolver(id) { const x = lista.get(id); if (x?.estado === "EXECUTANDO") x.estado = "VIGENTE"; },
+        async concluir(id, resultado) { const x = lista.get(id); if (!x || x.estado !== "EXECUTANDO") return false; Object.assign(x, { estado: "CONSUMIDA", resultado, consumidaEm: relogio().toISOString() }); return true; },
+      });
+    })(),
     membros: Object.freeze({
       async registrar({ grupoId, membros, verificadoEm = null }) { retratos.set(grupoId, { membros: [...membros], verificadoEm: verificadoEm ?? relogio().toISOString() }); },
       async obter(grupoId) { return retratos.get(grupoId) ?? null; },
