@@ -65,7 +65,7 @@ const linhaProposta = (r) => r && Object.freeze({
 });
 
 const linhaNota = (r) => r && Object.freeze({ id: r.id, organizacaoId: r.organizacao_id, unidadeId: r.unidade_id, entregador: r.entregador, semanaInicio: dia(r.semana_inicio), sha256: r.sha256,
-  eventoId: r.evento_id, estado: r.estado, motivo: r.motivo, documentoId: r.documento_id, situacaoDocumental: r.situacao_documental, conferencia: r.conferencia ?? null, leitura: r.leitura ?? null, criadaEm: r.criada_em.toISOString() });
+  eventoId: r.evento_id, estado: r.estado, motivo: r.motivo, documentoId: r.documento_id, situacaoDocumental: r.situacao_documental, conferencia: r.conferencia ?? null, leitura: r.leitura ?? null, tentativas: r.tentativas ?? 0, proximaTentativaEm: r.proxima_tentativa_em?.toISOString() ?? null, ultimoErro: r.ultimo_erro ?? null, criadaEm: r.criada_em.toISOString() });
 const linhaAutorizacao = (r) => (r ? Object.freeze({ id: r.id, organizacaoId: r.organizacao_id, unidadeId: r.unidade_id, entregador: r.entregador, semanaInicio: dia(r.semana_inicio), notasSha256: [...r.notas_sha256],
   valorMaximoCentavos: Number(r.valor_maximo_centavos), autorizadaPor: r.autorizada_por, justificativa: r.justificativa, validaAte: r.valida_ate.toISOString(), criadaEm: r.criada_em.toISOString(),
   revogadaEm: r.revogada_em ? r.revogada_em.toISOString() : null, revogadaPor: r.revogada_por, estado: r.estado, reservadaEm: r.reservada_em ? r.reservada_em.toISOString() : null, resultado: r.resultado ?? null, consumidaEm: r.consumida_em ? r.consumida_em.toISOString() : null }) : null);
@@ -416,6 +416,20 @@ export function criarArmazenamentoPostgres({ pool, gerarId = randomUUID }) {
         const r = await q(`update mova.nota_entregador set estado = $2, motivo = $3, documento_id = $4, situacao_documental = $5, atualizada_em = now() where id = $1 and estado = 'PENDENTE_ANEXO'`, [id, estado, motivo, documentoId, situacaoDocumental]);
         return r.rowCount === 1;
       },
+      /** 01/12: falha TÉCNICA (não é recusa): a nota segue viva, com nova tentativa agendada (`proximaEm`) ou, sem data, aguardando reprocessamento. */
+      async marcarFalhaTecnica(id, { tentativas, proximaEm = null, erro = null }) {
+        const estado = proximaEm ? "FALHA_TECNICA_TEMPORARIA" : "AGUARDANDO_REPROCESSAMENTO";
+        const r = await q("update mova.nota_entregador set estado = $2, tentativas = $3, proxima_tentativa_em = $4, ultimo_erro = $5, motivo = null, atualizada_em = now() where id = $1 and estado in ('PENDENTE_ANEXO','FALHA_TECNICA_TEMPORARIA','AGUARDANDO_REPROCESSAMENTO')", [id, estado, tentativas, proximaEm, erro ? String(erro).slice(0, 120) : null]);
+        return r.rowCount === 1;
+      },
+      /** 01/12: reserva ATÔMICA para uma tentativa (duas instâncias = uma): volta a PENDENTE_ANEXO. `forcar` ignora a data (reprocessamento manual). */
+      async reservarReprocessamento(id, { agora, forcar = false }) {
+        const r = await q("update mova.nota_entregador set estado = 'PENDENTE_ANEXO', proxima_tentativa_em = null, atualizada_em = now() where id = $1 and estado in ('FALHA_TECNICA_TEMPORARIA','AGUARDANDO_REPROCESSAMENTO') and ($3 or (proxima_tentativa_em is not null and proxima_tentativa_em <= $2))", [id, agora.toISOString(), forcar]);
+        return r.rowCount === 1;
+      },
+      async recuperaveis(escopo) {
+        return (await q("select * from mova.nota_entregador where organizacao_id = $1 and unidade_id = $2 and estado in ('FALHA_TECNICA_TEMPORARIA','AGUARDANDO_REPROCESSAMENTO') order by criada_em limit 100", [escopo.organizacaoId, escopo.unidadeId])).rows.map(linhaNota);
+      },
       /** 23/11: resultado da leitura e da conferência da nota (sem o arquivo; só os campos conferidos). */
       async registrarLeitura(id, { leitura, conferencia }) {
         await q("update mova.nota_entregador set leitura = $2, conferencia = $3, atualizada_em = now() where id = $1", [id, leitura ? JSON.stringify(leitura) : null, conferencia]);
@@ -423,7 +437,7 @@ export function criarArmazenamentoPostgres({ pool, gerarId = randomUUID }) {
       /** A MESMA nota fiscal (chave de acesso) já recebida DESTE entregador em outro arquivo/formato (PDF × XML × foto), ainda viva (não recusada)? */
       async porChave({ unidadeId, entregador, chaveAcesso, sha256 }) {
         if (!chaveAcesso) return null;
-        const r = await q("select id, semana_inicio::text as semana_inicio, estado from mova.nota_entregador where unidade_id = $1 and entregador = $2 and sha256 <> $3 and estado in ('PENDENTE_ANEXO','ANEXADA') and leitura->>'chaveAcesso' = $4 order by criada_em limit 1", [unidadeId, entregador, sha256, chaveAcesso]);
+        const r = await q("select id, semana_inicio::text as semana_inicio, estado from mova.nota_entregador where unidade_id = $1 and entregador = $2 and sha256 <> $3 and estado in ('PENDENTE_ANEXO','ANEXADA','FALHA_TECNICA_TEMPORARIA','AGUARDANDO_REPROCESSAMENTO') and leitura->>'chaveAcesso' = $4 order by criada_em limit 1", [unidadeId, entregador, sha256, chaveAcesso]);
         return r.rows[0] ? { id: r.rows[0].id, semanaInicio: r.rows[0].semana_inicio, estado: r.rows[0].estado } : null;
       },
       async listar(escopo) {

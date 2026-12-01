@@ -9,7 +9,7 @@ export const BLOQUEIO = Object.freeze({
   EM_EXECUCAO: "AUTORIZACAO_EM_EXECUCAO", ESCOPO: "OBRIGACAO_FORA_DO_ESCOPO_AUTORIZADO", FECHAMENTO_AUSENTE: "FECHAMENTO_NAO_ENCONTRADO",
   JA_LIBERADO: "PAGAMENTO_JA_LIBERADO", PAGO: "PAGAMENTO_JA_REALIZADO", DUPLICIDADE: "SEMANA_COM_DUPLICIDADE", SITUACAO: "SITUACAO_DOCUMENTAL_NAO_PERMITE",
   SEM_NOTA: "SEM_NOTA_VIGENTE", NOTA_NAO_AUTORIZADA: "NOTA_NAO_AUTORIZADA", MAIS_DE_UMA_NOTA: "MAIS_DE_UMA_NOTA_VIGENTE", NAO_CONFERE: "NOTA_NAO_CONFERE",
-  VALOR_NOTA: "VALOR_DA_NOTA_DIFERENTE_DO_FECHAMENTO", TETO: "VALOR_ACIMA_DO_LIMITE_AUTORIZADO",
+  COMPETENCIA: "COMPETENCIA_DA_NOTA_DIVERGENTE", VALOR_NOTA: "VALOR_DA_NOTA_DIFERENTE_DO_FECHAMENTO", TETO: "VALOR_ACIMA_DO_LIMITE_AUTORIZADO",
   NOTA_FINANCEIRO_NAO_VERIFICAVEL: "NOTA_VIGENTE_NO_FINANCEIRO_NAO_VERIFICAVEL", NOTA_FINANCEIRO_DIFERENTE: "NOTA_VIGENTE_NO_FINANCEIRO_DIFERENTE_DA_CONFERIDA", VALOR_NOTA_FINANCEIRO: "VALOR_DA_NOTA_NO_FINANCEIRO_DIFERENTE_DO_FECHAMENTO",
 });
 
@@ -43,6 +43,9 @@ export function avaliarLiberacao({ autorizacao, fechamento, notas, agora }) {
     nota = vigentes[0];
     if (!autorizacao.notasSha256.includes(nota.sha256)) b.push(BLOQUEIO.NOTA_NAO_AUTORIZADA);
     if (nota.conferencia !== "CONFERE") b.push(BLOQUEIO.NAO_CONFERE);
+    // 01/12: aprovação documental ≠ autorização de pagamento; competência de outro mês nunca é liberada (nota de 2026-10 para semana de novembro)
+    const mesesDaSemana = new Set([String(autorizacao.semanaInicio).slice(0, 7), String(fechamento?.semanaFim ?? autorizacao.semanaInicio).slice(0, 7)]);
+    if ((nota.leitura?.motivos ?? []).includes("COMPETENCIA_DIVERGENTE") || (nota.leitura?.competencia && !mesesDaSemana.has(String(nota.leitura.competencia).slice(0, 7)))) b.push(BLOQUEIO.COMPETENCIA);
     if (fechamento && nota.leitura?.valorCentavos !== fechamento.valorCentavos) b.push(BLOQUEIO.VALOR_NOTA);
     // o documento EFETIVAMENTE vigente no Financeiro precisa ser o mesmo que o MOVA leu e conferiu (não basta o registro do MOVA)
     const v = fechamento?.notaVigente;
