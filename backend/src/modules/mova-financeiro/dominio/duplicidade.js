@@ -60,11 +60,12 @@ export function compararComObrigacao(c, t, { compativel } = {}) {
   const comp = c.competencia ? String(c.competencia).slice(0, 7) : null; const tcomp = competenciaDe(t);
   if (comp && tcomp && comp !== tcomp) return { nivel: null, motivos: ["COMPETENCIA_DIFERENTE"] };
   const venc = dia(c.vencimento); const tvenc = dia(t.vencimento);
-  const vencDiferente = Boolean(venc && tvenc && venc !== tvenc);
   const fav = mesmoFavorecido(c, t, compativel);
-  // combinada: favorecido + valor + (competência E vencimento, os que existem em ambos os lados — ao menos um deles tem de bater)
-  const compBate = Boolean(comp && tcomp && comp === tcomp); const vencBate = Boolean(venc && tvenc && venc === tvenc);
-  if (fav && !vencDiferente && (compBate || vencBate)) return { nivel: "COMBINADA", motivos: ["FAVORECIDO", "VALOR", ...(compBate ? ["COMPETENCIA"] : []), ...(vencBate ? ["VENCIMENTO"] : [])] };
+  // combinada: favorecido + valor + competência E vencimento. Sem vencimento impresso no documento, a DATA DO PAGAMENTO faz o papel
+  // dele (o MOVA vence a despesa paga nessa data): bate quando a obrigação existente vence no dia em que este pagamento foi feito.
+  const compBate = Boolean(comp && tcomp && comp === tcomp);
+  const vencBate = Boolean(tvenc && ((venc && venc === tvenc) || (!venc && dia(c.dataPagamento) === tvenc)));
+  if (fav && compBate && vencBate) return { nivel: "COMBINADA", motivos: ["FAVORECIDO", "VALOR", ...(compBate ? ["COMPETENCIA"] : []), ...(vencBate ? ["VENCIMENTO"] : [])] };
   return { nivel: "SINAL", motivos: ["VALOR", ...(fav ? ["FAVORECIDO"] : [])] };
 }
 
@@ -101,7 +102,7 @@ export function avaliarDuplicidade({ candidato, todas = [], propostasPendentes =
     if (pc && cc && pc !== cc) return false;
     const pi = norm(p.leitura?.idTransacao).replace(/ /g, "") || null; const ci = norm(candidato.idTransacao).replace(/ /g, "") || null;
     if (pi && ci) return pi === ci;
-    return Boolean(compativel?.({ fornecedor: p.leitura?.favorecido ?? "" })) && Boolean(pc && cc && pc === cc);
+    return Boolean(compativel?.({ fornecedor: { nome: p.leitura?.favorecido ?? "" } })) && Boolean(pc && cc && pc === cc);
   });
   if (props.length) return { veredito: VEREDITO.ABERTA, contas: [], propostas: props, motivos: ["PROPOSTA_PENDENTE_EQUIVALENTE"] };
   if (sinais.length) return { veredito: VEREDITO.SO_SINAL, contas: sinais.map((x) => x.conta), propostas: [], motivos: [...new Set(sinais.flatMap((x) => x.motivos))] };
@@ -131,7 +132,7 @@ export function revalidarProposta({ proposta, todas = [], compativel = null }) {
     const v = avaliarDuplicidade({
       candidato: { valorCentavos: p.valorCentavos, favorecido: e.contraparteNova?.nome ?? proposta.leitura?.favorecido, competencia: proposta.competenciaRevisada ?? e.competencia ?? proposta.datas?.competencia,
         vencimento: p.vencimento, idTransacao: proposta.leitura?.idTransacao, codigoBarras: proposta.leitura?.codigoBarras, numeroDocumento: proposta.leitura?.numeroDocumento,
-        hashDocumento: proposta.evidencia?.sha256 },
+        hashDocumento: proposta.evidencia?.sha256, dataPagamento: proposta.comando?.pagamento?.dataEfetiva ?? proposta.datas?.caixa ?? null },
       todas: todas.filter((t) => !proprias(t)), compativel,
     });
     if (v.veredito === VEREDITO.JA_PAGA || v.veredito === VEREDITO.ABERTA || v.veredito === VEREDITO.VARIAS) {
