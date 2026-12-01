@@ -12,6 +12,12 @@ import { ligarDicas } from "./nucleoMentoradosDicas.js";
 
 let aberto = null;
 
+/** Marcação de um slide no palco (usada pela apresentação e pela prévia do configurador). */
+export function htmlSlide(s, i, total, empresa, versao, oculto = false) {
+  return `<section class="ap-slide" data-slide="${esc(s.id)}" aria-roledescription="slide" aria-label="${i + 1} de ${total}: ${esc(s.titulo)}"${oculto ? " hidden" : ""}>${s.html}
+        <footer class="ap-rodape"><span>${esc(empresa ?? "")}</span><span>Crescer com Delivery · ${esc(versao)}</span><span class="nm-num">${i + 1}/${total}</span></footer></section>`;
+}
+
 /**
  * @param {{apresentacao: object, aoExportar?: (id: string) => Promise<void>, imprimir?: boolean}} p
  */
@@ -27,8 +33,7 @@ export function abrirApresentacao({ apresentacao, aoExportar, imprimir = false, 
   raiz.setAttribute("aria-label", `Apresentação: ${apresentacao.titulo} (versão ${apresentacao.versao})`);
   raiz.innerHTML = `
     <div class="ap-palco-wrap"><div class="ap-palco">
-      ${lista.map((s, i) => `<section class="ap-slide" data-slide="${esc(s.id)}" aria-roledescription="slide" aria-label="${i + 1} de ${lista.length}: ${esc(s.titulo)}"${i ? " hidden" : ""}>${s.html}
-        <footer class="ap-rodape"><span>${esc(apresentacao.snapshot.empresa?.nome ?? "")}</span><span>Crescer com Delivery · v${apresentacao.versao}</span><span class="nm-num">${i + 1}/${lista.length}</span></footer></section>`).join("")}
+      ${lista.map((s, i) => htmlSlide(s, i, lista.length, apresentacao.snapshot.empresa?.nome, `v${apresentacao.versao}`, i > 0)).join("")}
     </div></div>
     <aside class="ap-notas" hidden aria-label="Notas do mentor (privadas)"><h2>Notas do mentor <span>privadas · não vão para o PDF</span></h2><div class="ap-notas__txt"></div></aside>
     <div class="ap-barra" role="toolbar" aria-label="Controles da apresentação">
