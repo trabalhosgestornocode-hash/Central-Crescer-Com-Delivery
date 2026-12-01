@@ -549,7 +549,11 @@ export function criarEntregadoresMova({ cfg, porta, armazenamento: a, operaciona
         let f;
         try { f = await porta.ler("detalharFechamentoDoEntregador", escopo, { inicio: n.semanaInicio, entregador: n.entregador }); }
         catch (erro) { if (naoEncontrado(erro)) { await a.notasEntregador.concluir(n.id, { estado: "RECUSADA", motivo: "FECHAMENTO_NAO_ENCONTRADO" }); continue; } await falhaTecnica(erro?.codigo ?? "LEITURA_FALHOU"); continue; }
-        if (!AGUARDANDO.includes(f.situacaoDocumental)) {
+        // Integração #269 x #279: nota SUBSTITUTIVA que falhou por causa técnica — a semana não "aguarda nota" (já tinha nota de competência errada),
+        // mas a substitutiva já foi conferida (CONFERE) antes da falha e continua válida enquanto a semana ainda é substituível.
+        const daSemanaNotas = (await a.notasEntregador.listar(escopo)).filter((x) => x.entregador === n.entregador && x.semanaInicio === n.semanaInicio);
+        const substitutiva = !AGUARDANDO.includes(f.situacaoDocumental) && n.conferencia === "CONFERE" && substituivelPorCompetencia(f, daSemanaNotas, n.sha256);
+        if (!AGUARDANDO.includes(f.situacaoDocumental) && !substitutiva) {
           // a semana já foi resolvida por outro caminho (ex.: anexo manual): esta nota não é mais necessária; nada é dito ao entregador
           await a.notasEntregador.concluir(n.id, { estado: "RECUSADA", motivo: "SEMANA_JA_RESOLVIDA" });
           await a.auditoria.registrar({ acao: "NOTA_ENTREGADOR_REPROCESSAMENTO_DISPENSADO", atorTipo: "SISTEMA", alvo: n.id, dados: { semana: n.semanaInicio, situacao: f.situacaoDocumental } }).catch(() => {});
@@ -573,6 +577,11 @@ export function criarEntregadoresMova({ cfg, porta, armazenamento: a, operaciona
           await a.notasEntregador.concluir(n.id, { estado: "ANEXADA", documentoId: r.documento?.id ?? null, situacaoDocumental: situacao });
           await a.auditoria.registrar({ acao: "NOTA_ENTREGADOR_ANEXADA", atorTipo: "SISTEMA", atorRef: operacional.identidade, alvo: n.id, dados: { semana: n.semanaInicio, situacao, recuperada: true, tentativas } });
           resumo.notasRecuperadas += 1;
+          if (substitutiva && typeof a.notasEntregador.substituir === "function") {
+            for (const anterior of daSemanaNotas.filter((x) => x.estado === "ANEXADA" && x.id !== n.id)) {
+              if (await a.notasEntregador.substituir(anterior.id, n.id)) await a.auditoria.registrar({ acao: "NOTA_ENTREGADOR_SUBSTITUIDA", atorTipo: "SISTEMA", alvo: anterior.id, dados: { semana: n.semanaInicio, substitutiva: n.id, recuperada: true } }).catch(() => {});
+            }
+          }
           await enviarUmaVez({ ent: e, tipo: "NOTA_RECUPERADA", semanaInicio: n.semanaInicio, chave: chaveMsg("NOTA_RECUPERADA"), texto: TEXTO_NOTA.processadaAposRecuperacao(f, { empresa }) });
         } catch (erro) {
           if (classificarFalhaDeAnexo(erro) === "TECNICA") { await falhaTecnica(erro?.codigo ?? erro?.code ?? erro?.name ?? "ERRO"); continue; }
