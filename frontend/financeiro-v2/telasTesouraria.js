@@ -108,11 +108,41 @@ ${pode ? formAcao({ embutido: true, url: "/api/fv2/acoes/obrigacoes/vincular-ext
 ${e.exigeDocumento ? '<p class="aviso aviso--alerta">A saída não veio de extrato importado: anexe o comprovante na conta antes (o servidor recusa sem evidência).</p>' : ""}
 <label>Justificativa <input name="justificativa" maxlength="300" required value="Pagamento único no extrato quita estas ${d.contas.length} contas."></label>` }) : !d.voceTemPermissao ? nenhum("Você não tem a permissão de vincular pagamentos do extrato.") : ""}</section>`;
   }
-  return `${fechar("Baixa agrupada pelo extrato")}
+  // 03/12/2026: as MESMAS formas da baixa individual — já saiu no extrato, paguei pelo banco, paguei em dinheiro.
+  const contasParaPagar = d.contasParaPagar ?? [];
+  const bancos = contasParaPagar.filter((c) => c.tipo !== "CAIXA_FISICO");
+  const caixas = contasParaPagar.filter((c) => c.tipo === "CAIXA_FISICO");
+  const podePagar = d.voceTemPermissaoDePagar === true && !d.contas.some((c) => c.bloqueios.length);
+  const formas = [
+    { id: "extrato", titulo: "Já saiu no extrato", texto: d.saidasElegiveis.length ? `${d.saidasElegiveis.length} saída(s) no banco para escolher` : "Nenhuma saída disponível no extrato", ok: d.voceTemPermissao && d.saidasElegiveis.length > 0 },
+    { id: "banco", titulo: "Paguei pelo banco", texto: "Ainda não está no extrato: registra UMA saída com a soma", ok: podePagar && bancos.length > 0 },
+    { id: "dinheiro", titulo: "Paguei em dinheiro", texto: caixas.length ? `Sai do ${caixas[0].nome.toLowerCase()}` : "Sem caixa da loja cadastrado", ok: podePagar && caixas.length > 0 },
+  ];
+  const k = ids.split(",")[0].slice(0, 8);
+  const inicial = (e && formas[0].ok ? formas[0] : formas.find((f) => f.ok))?.id;
+  const formPagamento = (conta, rotulo) => formAcao({ embutido: true, url: "/api/fv2/acoes/obrigacoes/pagar-agrupado", rotulo, recarregar: "lista",
+    aviso: `Confirmo o pagamento: uma única saída de ${moeda(d.somaCentavos)} quita estas ${d.contas.length} contas; pagar não cria despesa nova.`,
+    campos: `<input type="hidden" name="obrigacoes" value="${esc(ids)}">${conta}
+<div class="linha-campos"><label>Data do pagamento <input type="date" name="dataEfetiva" value="${esc(hojeISO())}" required></label></div>
+<p class="nota">Valor do pagamento: <strong data-soma-pagamento-agrupado="${esc(String(d.somaCentavos))}">${esc(moeda(d.somaCentavos))}</strong> (a soma dos saldos). Pagou diferente? Pague as contas uma a uma para lançar juros ou multa.</p>` });
+  const painelExtrato = `${escolher}
+${confirmar}`;
+  const bloqueioDePagar = d.contas.some((c) => c.bloqueios.length) ? '<p class="aviso aviso--erro">Há conta cancelada ou já quitada na seleção: retire-a para pagar.</p>' : "";
+  const corpoDeBaixa = formas.some((f) => f.ok)
+    ? `<section class="baixa" aria-labelledby="t-baixa-${k}">
+<h3 id="t-baixa-${k}">Como estas contas foram pagas?</h3>
+<div class="baixa-escolha" role="radiogroup" aria-labelledby="t-baixa-${k}">
+${formas.map((f) => `<input type="radio" class="baixa-radio" name="forma-${k}" id="bx-${f.id}-${k}"${f.id === inicial ? " checked" : ""}${f.ok ? "" : " disabled"}><label class="baixa-tile${f.ok ? "" : " baixa-tile--off"}" for="bx-${f.id}-${k}"><span class="baixa-tile__icone">${ICONES_BAIXA[f.id]}</span><span class="baixa-tile__titulo">${esc(f.titulo)}</span><span class="baixa-tile__texto">${esc(f.texto)}</span></label>`).join("")}
+<div class="baixa-painel baixa-painel--extrato">${painelExtrato}</div>
+<div class="baixa-painel baixa-painel--banco">${podePagar && bancos.length ? formPagamento(seletorDeConta(bancos, "conta"), `Registrar pagamento de ${d.contas.length} contas`) : ""}</div>
+<div class="baixa-painel baixa-painel--dinheiro">${podePagar && caixas.length ? formPagamento(seletorDeConta(caixas, "conta"), `Registrar pagamento de ${d.contas.length} contas em dinheiro`) : ""}</div>
+</div></section>`
+    : `${bloqueioDePagar}${!d.voceTemPermissao && !d.voceTemPermissaoDePagar ? nenhum("Você não tem permissão para baixar contas.") : nenhum("Nenhuma forma de baixa disponível: sem saída no extrato, conta bancária ou caixa da loja cadastrado.")}`;
+  return `${fechar("Baixa agrupada")}
 <p class="painel-guia">As contas continuam separadas (descrição, categoria e competência de cada uma). Só o pagamento é único.</p>
 ${contas}
-${escolher}
-${confirmar}`;
+${bloqueioDePagar && formas.some((f) => f.ok) ? bloqueioDePagar : ""}
+${corpoDeBaixa}`;
 }
 
 /** Pagamento (saída) e as contas que ele quitou; reversão controlada do grupo. */
