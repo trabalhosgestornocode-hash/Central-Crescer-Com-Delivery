@@ -65,7 +65,9 @@ describe("perfil de exibição — ligação no router e no app", () => {
   const app = ler("app.js");
 
   test("router.js: o perfil de exibição só alcança o Checklist e a entrada cai nele", () => {
-    assert.match(router, /import \{ ehPerfilExibicao, itemPermitidoAoPerfil, rotaInicialDoPerfil \} from "\.\/perfilExibicao\.js"/);
+    // Desde o perfil COZINHA (2.1), o shell mínimo vale para toda conta DEDICADA (exibição ou cozinha): o nome local
+    // continua `ehPerfilExibicao`, ligado a `ehPerfilDedicado` (a regra específica da TV segue em renovacaoContexto.js).
+    assert.match(router, /import \{ ehPerfilDedicado as ehPerfilExibicao, itemPermitidoAoPerfil, rotaInicialDoPerfil \} from "\.\/perfilExibicao\.js"/);
     const acessivel = router.slice(router.indexOf("const acessivel = (item) => {"), router.indexOf("export function primeiraRotaAcessivel"));
     assert.match(acessivel, /if \(ehPerfilExibicao\(state\.sessao\)\) return itemPermitidoAoPerfil\(item, state\.sessao\);/);
     assert.ok(acessivel.indexOf("ehPerfilExibicao") < acessivel.indexOf("SECAO_MODULO"), "a regra do perfil vem ANTES da regra de módulo");

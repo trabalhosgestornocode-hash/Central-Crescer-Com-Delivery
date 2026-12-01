@@ -216,9 +216,27 @@ test("serviço: visão gerencial separa completudes e esconde custo sem cmv.ver;
   assert.ok(com.completude_financeira.custo_confiavel); assert.ok(Math.abs(com.completude_financeira.custo_unitario - 0.25) < 1e-9);
   assert.equal(com.completude_operacional.completa, false, "financeira completa, operacional não");
   const sem = await svc.obterOperacional({ organizacaoId: A, produtoId: P, verCustos: false });
-  assert.equal(sem.completude_financeira.custo_unitario, null);
+  // Sem cmv.ver (perfil cozinha) nem os MOTIVOS da completude financeira saem — só "custos não visíveis".
+  assert.deepEqual(sem.completude_financeira, { custos_visiveis: false });
+  assert.ok(!/custo_unitario|preco|margem|motivos/.test(JSON.stringify(sem)), "a resposta sem cmv.ver não carrega nada financeiro");
   const prod = await svc.producao({ organizacaoId: A, produtoId: P });
   assert.ok(!/custo|preco|margem/.test(JSON.stringify(prod)));
   const esc = await svc.escalar({ organizacaoId: A, produtoId: P, alvo: { tipo: "porcoes", valor: 24 } });
   assert.equal(esc.linhas[0].quantidade, 1000);
+  assert.ok(!/custo|preco|margem/.test(JSON.stringify(esc)), "escalonamento sem custo");
+});
+
+test("serviço: lista de PRODUÇÃO — só identificação e modo de preparo; nada de custo, preço, homologação; isolada por empresa", async () => {
+  const t = cenario();
+  t.produtos.push({ id: "00000000-0000-4000-8000-000000000002", organizacao_id: A, nome: "Creme", tipo: "submontagem", vendavel: false, ativo: true, rendimento: 1, unidade_rendimento: "kg", homologacao: "pendente", custo_cache: 9.9 });
+  t.produtos.push({ id: "00000000-0000-4000-8000-000000000003", organizacao_id: A, nome: "Inativo", tipo: "outro", vendavel: true, ativo: false });
+  t.produtos.push({ id: "00000000-0000-4000-8000-000000000004", organizacao_id: B, nome: "De outra empresa", tipo: "outro", vendavel: true, ativo: true });
+  t.produtos[0].custo_cache = 3.21;
+  await svc.salvarOperacional({ organizacaoId: A, produtoId: P, body: { versao: 0, etapas: [{ texto: "Assar" }] }, usuario: quem });
+  const r = await svc.listarProducao({ organizacaoId: A });
+  assert.deepEqual(r.itens.map((i) => i.nome).sort(), ["Bolo", "Creme"]);
+  assert.equal(r.itens.find((i) => i.nome === "Bolo").tem_modo_preparo, true);
+  assert.equal(r.itens.find((i) => i.nome === "Creme").natureza, "preparacao");
+  for (const i of r.itens) assert.deepEqual(Object.keys(i).sort(), ["id", "natureza", "nome", "tem_modo_preparo", "unidade_rendimento"]);
+  assert.ok(!/custo|preco|margem|homolog|3\.21|9\.9/.test(JSON.stringify(r)));
 });

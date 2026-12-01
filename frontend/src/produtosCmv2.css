@@ -269,3 +269,44 @@ button.c2-linha:hover { background: var(--c2-fundo); }
 .c2-aba-painel:has(+ .c2-salvar) { padding-bottom: 8px; }
 .c2-salvar .c2-btn:disabled { background: var(--c2-fundo); color: var(--c2-sec); box-shadow: inset 0 0 0 1px var(--c2-linha); }
 
+
+/* ===== Página Produção (2.1): cozinha e gestão, sem custos ===== */
+.c2.c2-producao { grid-template-columns: minmax(0, 1fr); max-width: 1180px; } /* Produção não tem a navegação lateral do CMV */
+.c2-producao .c2-cab { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; margin-bottom: 18px; }
+.c2-tag-pend { color: var(--c2-warn); border-color: #ecd9a6; background: var(--c2-warn-bg); }
+.c2-seg { display: inline-flex; border: 1px solid var(--c2-linha); border-radius: 10px; overflow: hidden; background: var(--c2-papel); }
+.c2-seg button { border: 0; background: none; padding: 10px 16px; font: inherit; color: var(--c2-sec); cursor: pointer; min-height: 44px; }
+.c2-seg button[aria-pressed="true"] { background: var(--c2-tinta); color: #fff; }
+.c2-prod-lista { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
+.c2-prod-item { width: 100%; text-align: left; display: flex; flex-direction: column; gap: 10px; padding: 16px 18px; min-height: 92px;
+  background: var(--c2-papel); border: 1px solid var(--c2-linha); border-radius: 14px; font: inherit; color: var(--c2-tinta); cursor: pointer;
+  transition: border-color .15s, box-shadow .15s; }
+.c2-prod-item:hover { border-color: #c9ccd3; box-shadow: 0 2px 10px rgba(23,24,28,.06); }
+.c2-prod-item-nome { font-weight: 600; font-size: 1.02rem; line-height: 1.3; }
+.c2-prod-item-meta { display: flex; flex-wrap: wrap; gap: 6px; }
+.c2-prod-editar { margin: 16px 0; }
+.c2-prod-escalar { margin-top: 24px; }
+@media (max-width: 640px) { .c2-producao .c2-cab { flex-direction: column; } .c2-seg { width: 100%; } .c2-seg button { flex: 1; } }
+
+/* ===== Etiqueta com QR Code ===== */
+.c2-etq-modal { position: fixed; inset: 0; z-index: 1000; background: rgba(15,16,20,.55); display: grid; place-items: center; padding: 16px; }
+.c2-etq-painel { background: var(--c2-papel, #fff); border-radius: 16px; padding: 22px; max-width: 560px; width: 100%; box-shadow: 0 20px 50px rgba(0,0,0,.25); }
+.c2-etq-area { display: grid; place-items: center; padding: 20px; background: var(--c2-fundo, #f4f5f7); border-radius: 12px; margin: 14px 0; }
+.c2-etq-acoes { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; }
+.c2-etq { display: flex; gap: 3mm; align-items: center; background: #fff; color: #000; border: 1px dashed #9aa0a8; padding: 2.5mm; box-sizing: border-box; font-family: inherit; }
+.c2-etq-m { width: 70mm; height: 50mm; } .c2-etq-p { width: 50mm; height: 30mm; } .c2-etq-g { width: 100mm; height: 70mm; }
+.c2-etq-qr { flex: none; height: 100%; aspect-ratio: 1; } .c2-etq-qr svg { width: 100%; height: 100%; display: block; }
+.c2-etq-txt { min-width: 0; display: flex; flex-direction: column; gap: 1mm; }
+.c2-etq-txt p { margin: 0; }
+.c2-etq-nat { font-size: 6.5pt; text-transform: uppercase; letter-spacing: .06em; color: #444; }
+.c2-etq-nome { font-weight: 700; font-size: 10pt; line-height: 1.15; overflow-wrap: anywhere; }
+.c2-etq-p .c2-etq-nome { font-size: 8pt; } .c2-etq-g .c2-etq-nome { font-size: 13pt; }
+.c2-etq-uni { font-size: 7pt; color: #333; }
+.c2-etq-dica { font-size: 6pt; color: #444; }
+.c2-etq-p .c2-etq-dica, .c2-etq-p .c2-etq-nat { display: none; }
+@media print {
+  body.c2-imprimindo-etq * { visibility: hidden !important; }
+  body.c2-imprimindo-etq .c2-etq, body.c2-imprimindo-etq .c2-etq * { visibility: visible !important; }
+  body.c2-imprimindo-etq .c2-etq { position: absolute; left: 0; top: 0; border: 0; }
+  body.c2-imprimindo-etq .c2-etq-modal { position: static; background: none; }
+}

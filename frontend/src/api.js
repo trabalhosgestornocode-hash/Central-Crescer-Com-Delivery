@@ -695,3 +695,5 @@ export const cmv2SalvarOperacional = (id, corpo) => dd(putJson(`${PC}/fichas/${e
 export const cmv2EnviarFoto = (id, corpo) => dd(postJson(`${PC}/fichas/${encodeURIComponent(id)}/fotos`, corpo));
 export const cmv2Producao = (id) => dd(getJson(`${PC}/fichas/${encodeURIComponent(id)}/producao`));
 export const cmv2Escalar = (id, alvo) => dd(postJson(`${PC}/fichas/${encodeURIComponent(id)}/escalar`, alvo));
+// Página Produção (2.1): lista de fichas SEM custo (cozinha e gestão)
+export const cmv2ListaProducao = () => dd(getJson(`${PC}/producao`));

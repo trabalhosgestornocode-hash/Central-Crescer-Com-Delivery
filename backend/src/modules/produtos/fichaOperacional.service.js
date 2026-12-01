@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import { supabase } from "../../config/supabase.js";
 import { ApiError } from "../../shared/ApiError.js";
 import * as v from "../../shared/validar.js";
-import { carregarGrafo, componentesDiretos, rendimentoDe, custoTotalProduto } from "./custo.js";
+import { carregarGrafo, componentesDiretos, rendimentoDe, custoTotalProduto, lerTudo } from "./custo.js";
 import { normalizarFichaOperacional, completudeOperacional, projetarProducao, escalarReceita } from "./fichaOperacional.js";
 import { diagnosticoIntegridade, motivosIntegridade } from "./integridade.js";
 
@@ -58,12 +58,13 @@ export async function obterOperacional({ organizacaoId, produtoId, verCustos }) 
     versao: op?.versao ?? 0,
     fotos,
     completude_operacional: completudeOperacional(op, { natureza: natureza(p), temFotoOficial: !!caminhoFoto(p.imagem_url) }),
-    completude_financeira: {
+    // Sem cmv.ver (perfil cozinha), nem os motivos da completude financeira saem: só a parte operacional.
+    completude_financeira: verCustos ? {
       custo_confiavel: motivos.length === 0,
       motivos,
-      custo_unitario: verCustos && motivos.length === 0 ? custoTotalProduto(p.id, integ.grafo) : null,
-      custos_visiveis: !!verCustos,
-    },
+      custo_unitario: motivos.length === 0 ? custoTotalProduto(p.id, integ.grafo) : null,
+      custos_visiveis: true,
+    } : { custos_visiveis: false },
   };
 }
 
@@ -141,6 +142,24 @@ export async function enviarFoto({ organizacaoId, produtoId, body, usuario }) {
   const { error } = await supabase.from("produtos").update({ imagem_url: PREFIXO + caminho }).eq("organizacao_id", organizacaoId).eq("id", p.id);
   if (error) { await supabase.storage.from(BUCKET_FOTOS).remove([caminho]); throw ApiError.badRequest(error.message); }
   return { alvo, url: await assinar(caminho) };
+}
+
+/**
+ * Lista das fichas de PRODUÇÃO da organização (cozinha e gestão): só identificação e se o modo de preparo existe.
+ * NENHUM campo de custo, preço, margem, homologação ou fornecedor — por construção (select com colunas explícitas).
+ */
+export async function listarProducao({ organizacaoId }) {
+  const lidos = await lerTudo((de, ate) => supabase.from("produtos").select("id, nome, tipo, vendavel, unidade_rendimento")
+    .eq("organizacao_id", organizacaoId).eq("ativo", true).order("nome").order("id").range(de, ate));
+  if (lidos.error) throw ApiError.internal(lidos.error.message);
+  const produtos = lidos.data;
+  let comPreparo = new Set();
+  const r = await supabase.from("ficha_operacional").select("produto_id, etapas").eq("organizacao_id", organizacaoId);
+  if (!r.error) comPreparo = new Set((r.data ?? []).filter((x) => Array.isArray(x.etapas) && x.etapas.length).map((x) => x.produto_id));
+  else if (!tabelaAusente(r.error)) throw ApiError.internal(r.error.message);
+  return {
+    itens: produtos.map((p) => ({ id: p.id, nome: p.nome, natureza: natureza(p), unidade_rendimento: p.unidade_rendimento ?? null, tem_modo_preparo: comPreparo.has(p.id) })),
+  };
 }
 
 /** Visão de PRODUÇÃO (cozinha/tablet/impressão): nenhum custo, preço ou margem — por construção. */

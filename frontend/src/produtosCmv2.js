@@ -543,6 +543,7 @@ async function aoClicar(ev) {
     const acaoOp = o.dataset.op;
     if (acaoOp === "producao") { const c = el("#c2-conteudo"); c.innerHTML = esqueleto(6); try { c.innerHTML = await op.htmlProducao(fid); } catch (e) { c.innerHTML = erroHtml(e); } return; }
     if (acaoOp === "imprimir") { window.print(); return; }
+    if (acaoOp === "etiqueta") { import("./etiquetaFicha.js").then((m) => m.abrirEtiqueta({ id: o.dataset.ficha, nome: o.dataset.nome })); return; }
     if (acaoOp === "fechar-producao") { abrirFicha(fid, faba); return; }
     if (acaoOp === "salvar") { o.disabled = true; if (await op.salvar()) abrirFicha(fid, faba); else o.disabled = false; return; }
     if (op.acao(acaoOp, Number(o.dataset.i))) { abrirFicha(fid, faba); return; }

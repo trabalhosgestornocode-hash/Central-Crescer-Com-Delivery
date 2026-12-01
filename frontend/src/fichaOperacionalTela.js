@@ -28,14 +28,17 @@ export async function carregarOperacional(produtoId) {
 /** Faixa de completudes (financeira x operacional), sempre separadas. */
 export function faixaCompletudes() {
   const { completude_financeira: fin, completude_operacional: op } = F.d;
+  // Sem cmv.ver (cozinha) a API nem envia a completude financeira: só a operacional aparece.
+  const custo = fin?.custos_visiveis === false ? "" : `<div class="c2-compl-item ${fin?.custo_confiavel ? "ok" : "pend"}"><span class="c2-compl-r">Custo</span><strong>${fin?.custo_confiavel ? "Completo e confiável" : "Com pendências"}</strong></div>`;
   return `<div class="c2-compl" role="group" aria-label="Completude da ficha">
-    <div class="c2-compl-item ${fin.custo_confiavel ? "ok" : "pend"}"><span class="c2-compl-r">Custo</span><strong>${fin.custo_confiavel ? "Completo e confiável" : "Com pendências"}</strong></div>
+    ${custo}
     <div class="c2-compl-item ${op.completa ? "ok" : "pend"}"><span class="c2-compl-r">Operação</span><strong>${op.ok} de ${op.total} itens</strong>
       <span class="c2-compl-barra"><span style="width:${op.pct ?? 0}%"></span></span></div>
   </div>`;
 }
 
-export const podeEditarOp = () => pode("produtos.editar");
+// Edita a parte OPERACIONAL: quem edita produtos ou quem recebeu a concessão explícita da cozinha (kitchen_editor).
+export const podeEditarOp = () => pode("produtos.editar") || pode("ficha_operacional.editar");
 
 // ------------------------------------------------------------------ seções
 export function secaoPreparo() {
@@ -123,12 +126,12 @@ export function barraSalvar() {
 }
 
 // ------------------------------------------------------------------ visão de produção (sem custos)
-export async function htmlProducao(produtoId) {
+export async function htmlProducao(produtoId, { voltar = "Voltar à ficha", etiqueta = true } = {}) {
   const p = await cmv2Producao(produtoId);
   return `<article class="c2-prod">
     <header class="c2-prod-cab">${p.foto ? `<img src="${E(p.foto)}" alt="" class="c2-prod-foto" />` : ""}<div><p class="c2-ficha-nat">Ficha de produção</p><h1 class="c2-h1">${E(p.nome)}</h1>
       <p class="c2-dado">Rende ${num(p.rendimento)} ${E(p.unidade_rendimento ?? "porção(ões)")} · preparo ${minTxt(p.tempos.preparo_ativo_min)} · descanso ${minTxt(p.tempos.descanso_min)} · cocção ${minTxt(p.tempos.coccao_min)}${p.dificuldade ? ` · ${DIF[p.dificuldade]}` : ""}</p></div>
-      <div class="c2-prod-acoes"><button type="button" class="c2-btn c2-btn-sec" data-op="imprimir">Imprimir</button><button type="button" class="c2-btn c2-btn-sec" data-op="fechar-producao">Voltar à ficha</button></div></header>
+      <div class="c2-prod-acoes"><button type="button" class="c2-btn c2-btn-sec" data-op="imprimir">Imprimir</button>${etiqueta ? `<button type="button" class="c2-btn c2-btn-sec" data-op="etiqueta" data-ficha="${E(produtoId)}" data-nome="${E(p.nome)}">Etiqueta com QR</button>` : ""}<button type="button" class="c2-btn c2-btn-sec" data-op="fechar-producao">${E(voltar)}</button></div></header>
     <section><h2 class="c2-h2">Ingredientes</h2><table class="c2-tabela c2-prod-tab"><tbody>${p.composicao.map((c) => `<tr><td>${E(c.nome)}</td><td>${num(c.quantidade)} ${E(c.unidade)}${c.peso_liquido ? `<small> (líquido ${num(c.peso_liquido)})</small>` : ""}</td></tr>`).join("")}</tbody></table></section>
     ${p.equipamentos.length || p.parametros.length ? `<section><h2 class="c2-h2">Equipamentos e parâmetros</h2><p>${E(p.equipamentos.join(" · "))}</p>${p.parametros.length ? `<ul class="c2-mini">${p.parametros.map((x) => `<li><strong>${E(x.nome)}</strong> ${E(x.valor)} ${E(x.unidade ?? "")}</li>`).join("")}</ul>` : ""}</section>` : ""}
     <section><h2 class="c2-h2">Modo de preparo</h2>${p.etapas.length ? `<ol class="c2-prod-etapas">${p.etapas.map((e) => `<li><div><p>${E(e.texto)}</p>${e.tempo_min != null ? `<span class="c2-tag">${minTxt(e.tempo_min)}</span>` : ""}</div>${e.foto ? `<img src="${E(e.foto)}" alt="Etapa ${e.ordem}" loading="lazy" />` : ""}</li>`).join("")}</ol>` : `<p class="c2-aviso">Modo de preparo ainda não cadastrado.</p>`}</section>
@@ -205,4 +208,6 @@ export async function escalar(form) {
 }
 
 export const fichaAberta = () => F;
+/** Estado da ficha aberta para telas que só usam a parte operacional (página Produção). */
+export const rascunhoAberto = () => F?.rascunho ?? null;
 export const temAlteracoes = () => !!F?.sujo;

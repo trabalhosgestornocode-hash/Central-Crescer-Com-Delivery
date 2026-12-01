@@ -29,6 +29,7 @@ const verCustos = (req) => (req.acesso?.permissoes ?? []).includes(PERMISSOES.CM
 export const obterOperacional = h((req) => op.obterOperacional({ organizacaoId: org(req), produtoId: req.params.id, verCustos: verCustos(req) }));
 export const salvarOperacional = h((req) => op.salvarOperacional({ organizacaoId: org(req), produtoId: req.params.id, body: req.body, usuario: identidadeOperacional(req) }));
 export const enviarFoto = h((req) => op.enviarFoto({ organizacaoId: org(req), produtoId: req.params.id, body: req.body, usuario: identidadeOperacional(req) }));
+export const listarProducao = h((req) => op.listarProducao({ organizacaoId: org(req) }));
 export const producao = h((req) => op.producao({ organizacaoId: org(req), produtoId: req.params.id }));
 export const escalar = h((req) => op.escalar({ organizacaoId: org(req), produtoId: req.params.id, alvo: req.body }));
 export const criarFicha = h((req) => s.criarFicha({ organizacaoId: org(req), body: req.body, usuario: identidadeOperacional(req) }));
