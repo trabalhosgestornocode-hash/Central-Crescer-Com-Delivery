@@ -40,7 +40,7 @@ export async function renderProdutosCmv2() {
     <main class="c2-conteudo" id="c2-conteudo" tabindex="-1">${esqueleto(6)}</main>
   </div>`;
   view.querySelector(".c2-nav").addEventListener("click", (ev) => { const b = ev.target.closest("[data-area]"); if (b) irArea(b.dataset.area); });
-  view.querySelector("#c2").addEventListener("click", aoClicar); // #c2 é recriado a cada abertura: sem listeners duplicados
+  view.querySelector("#c2").addEventListener("click", (ev) => aoClicar(ev).catch(falhaAcao)); // #c2 é recriado a cada abertura: sem listeners duplicados
   await carregarBase();
   pintar();
 }
@@ -386,10 +386,12 @@ async function abrirFicha(id, aba = "composicao") {
     const lote = d.ingredientes.reduce((s, x) => s + (x.ativo !== false && x.custo_aplicado != null ? x.custo_aplicado : 0), 0);
     const semCusto = d.ingredientes.some((x) => x.custo_aplicado == null || (!x.custo_zero_declarado && x.tipo === "insumo" && !(x.custo_unitario_base > 0)));
     const usadoPor = st.pend.produtos.filter((p) => p.pendencias.some((x) => x.codigo === "preparacao_comprometida" && x.detalhe === id));
+    // GET /produtos/:id/historico responde { data: { produto, pendente, alteracoes: [{ created_at, usuario_nome, mudancas[] }] } }.
     const h0 = hist?.data ?? hist;
-    const histLista = (Array.isArray(h0) ? h0 : h0?.grupos ?? h0?.itens ?? []).slice(0, 20);
+    const histLista = (Array.isArray(h0) ? h0 : h0?.alteracoes ?? h0?.grupos ?? h0?.itens ?? []).slice(0, 20);
     const pendencias = rec.etapas.flatMap((e) => e.pendencias);
-    const homolog = item?.homologacao;
+    // Em /pendencias, "homologacao" é a ELEGIBILIDADE ({ elegivel, motivos }); o estado da ficha vem em "situacao".
+    const homolog = item?.situacao === "homologada" ? "homologada" : null;
     const rendTxt = prep ? `O lote rende ${numero(d.porcionamento.rendimento, 3)} ${E(unidadeRend(d.porcionamento.unidade_rendimento, d.porcionamento.rendimento))}.` : `O lote rende ${numero(d.porcionamento.rendimento, 3)} ${Number(d.porcionamento.rendimento) === 1 ? "porção" : "porções"}.`;
     const abas = [["composicao", "Composição"], ["preparo", "Modo de preparo"], ["producao", "Rendimento e produção"], ...(verCustos ? [["custos", "Custos e rentabilidade"]] : []), ["apresentacao", "Apresentação"], ["historico", "Histórico"]];
     const ci = st.cat?.itens.find((x) => x.id === id) ?? null;
@@ -622,7 +624,11 @@ async function avancar(delta) {
   pintarAssistente(); posEtapa();
 }
 
-async function posEtapa() {
+// Ações disparadas por clique/etapa: uma falha da API vira aviso na tela (antes ia só para o console e o clique "não fazia nada").
+function falhaAcao(e) { console.error("[cmv2] falha na ação", e); toast(`Não foi possível concluir: ${e?.message || "erro inesperado"}. Tente de novo.`); }
+function posEtapa() { return posEtapaInterno().catch(falhaAcao); }
+
+async function posEtapaInterno() {
   const a = st.assist;
   if (a.etapa === "ingredientes" && a.produtoId) {
     const [ins, preps] = await Promise.all([listarInsumos({}).catch(() => []), listarPreparacoes().catch(() => [])]);

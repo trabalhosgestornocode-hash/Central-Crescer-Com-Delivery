@@ -104,10 +104,11 @@ export async function saude({ organizacaoId }) {
   };
 }
 
-const moldarCausa = (c) => ({
+// "diretos" é usado pela Central de pendências para não repetir, em "por produto", fichas já explicadas por uma causa-raiz.
+export const moldarCausa = (c) => ({
   chave: c.chave, codigo: c.codigo, criticidade: c.criticidade, alvo: c.alvo, nome: c.nome, detalhe: c.detalhe ?? null,
   problema: c.problema, impacto: c.impacto, correcao: c.correcao, onde: c.onde,
-  qtd_impactados: c.qtd_impactados, qtd_diretos: c.diretos.length, impactados: c.impactados,
+  qtd_impactados: c.qtd_impactados, qtd_diretos: c.diretos.length, impactados: c.impactados, diretos: c.diretos,
 });
 
 export async function pendencias({ organizacaoId }) {

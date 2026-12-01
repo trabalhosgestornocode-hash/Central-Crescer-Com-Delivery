@@ -50,7 +50,7 @@ function respOperacional(id, papel) {
 }
 
 // ---------------------------------------------------------------- dados sintéticos (formato idêntico ao da API)
-const P = (id, nome, tipo, situacao, pendencias = [], extra = {}) => ({ id, nome, tipo, vendavel: tipo !== "submontagem", homologacao: "pendente", situacao, pendencias, rendimento: 1, unidade_rendimento: null, homologacao_info: {}, ...extra });
+const P = (id, nome, tipo, situacao, pendencias = [], extra = {}) => ({ id, nome, tipo, vendavel: tipo !== "submontagem", homologacao: { elegivel: false, motivos: [] }, situacao, pendencias, rendimento: 1, unidade_rendimento: null, ...extra }); // formato real de /pendencias: homologacao = elegibilidade
 const catalogo = {
   rendimento_unidade_suspeita: { criticidade: "critica", onde: "Rendimento e porcionamento", problema: "O rendimento parece estar em uma unidade diferente da informada (ex.: 2,6 kg digitado como 2,6 g).", impacto: "O custo por grama fica ~1.000× maior.", correcao: "Pese o lote pronto e informe 2.6 g." },
   insumo_sem_custo: { criticidade: "critica", onde: "Insumos e embalagens", problema: "Insumo sem preço de compra válido.", impacto: "O custo fica incompleto.", correcao: "Cadastre o preço uma vez." },
@@ -126,6 +126,7 @@ before(async () => {
       if ((m = c.match(/^\/api\/v1\/produtos\/cmv\/custo-zero\/([^/]+)\/previa$/))) return json(res, 200, { data: d.custoZero[m[1]] ?? Object.values(d.custoZero)[0] });
       if (c === "/api/v1/produtos/cmv/homologacao/previa") return json(res, 200, { data: d.homol });
       if (c === "/api/v1/produtos/cmv/homologacao/lote") return json(res, 200, { data: { homologadas: corpo.ids, recusadas: [] } });
+      if (c === "/api/v1/produtos/cmv/fichas/erro/recuperacao") return json(res, 500, { error: { message: "Falha simulada do servidor" } });
       if ((m = c.match(/^\/api\/v1\/produtos\/cmv\/fichas\/([^/]+)\/recuperacao$/))) return json(res, 200, { data: d.recuperacao[m[1]] ?? Object.values(d.recuperacao)[0] });
       if ((m = c.match(/^\/api\/v1\/produtos\/cmv\/fichas\/([^/]+)\/simular$/))) return json(res, 200, { data: d.simulacao[m[1]] ?? { produto: { id: m[1] }, canais: [{ canal: "ifood", preco_oficial: null, origem_preco: null, disponivel: true, custo: 9, preco: corpo.preco ?? 30, condicao_configurada: true, deducoes_pct: 0.295, deducoes_fixas: 0, cmv_pct: 30, margem_bruta: 21, margem_bruta_pct: 70, margem_contribuicao: 12.15, margem_contribuicao_pct: 40.5, preco_para_meta_cmv: 30, preco_para_margem_alvo: 19.6, avisos: [] }], aviso: "Simulação: nenhum preço real é alterado. Margem de contribuição não é lucro líquido (faltam despesas fixas)." } });
       if (c === "/api/v1/produtos/cmv/fichas" && req.method === "POST") return json(res, 200, { data: { id: "novo", nome: corpo.nome } });
@@ -163,7 +164,8 @@ before(async () => {
         { id: "agua", nome: "AGUA", unidade_base: "ml", custo_unitario: null, sem_custo: true, custo_zero_declarado: false, categoria: "outro" },
         { id: "lc", nome: "INSUMO A", unidade_base: "g", custo_unitario: 0.015, sem_custo: false, custo_zero_declarado: false, categoria: "outro" },
         { id: "cx", nome: "CAIXA KRAFT", unidade_base: "un", custo_unitario: 1.2, sem_custo: false, custo_zero_declarado: false, categoria: "embalagem" }], stats: { total: 3 } } });
-      if ((m = c.match(/^\/api\/v1\/produtos\/([^/]+)\/historico$/))) return json(res, 200, { data: [] });
+      // Formato REAL (produtos.service listarHistoricoProduto): { data: { produto, pendente, alteracoes } }
+      if ((m = c.match(/^\/api\/v1\/produtos\/([^/]+)\/historico$/))) return json(res, 200, { data: { produto: m[1], pendente: false, alteracoes: d.historico?.[m[1]] ?? [] } });
       if (c === "/api/v1/produtos/catalogo/fichas") return json(res, 200, { data: { resumo: { total: 0 }, itens: [] } });
       return json(res, 200, { data: [] });
     }
@@ -259,6 +261,33 @@ describe("Produtos / CMV 2.0 — navegador real", { skip: PULAR, timeout: 600_00
       assert.ok(!api.chamadas.some((x) => /PUT .*\/preco$/.test(x)), "simular nunca grava preço");
       assert.deepEqual(erros, []);
     } finally { await contexto.close(); }
+  });
+
+  test("contrato real da API: histórico (alteracoes), selo de homologada (situacao), pendências sem repetir as diretas e falha de clique com aviso", async () => {
+    const d = sintetico();
+    d.pend.produtos = d.pend.produtos.map((p) => (p.id === "cook" ? { ...p, situacao: "homologada", homologacao: { elegivel: false, motivos: ["Já homologada."] } } : p));
+    d.historico = { cook: [{ created_at: "2026-11-28T12:00:00Z", usuario_nome: "Gestora", mudancas: [{ campo: "rendimento", rotulo: "Rendimento", valor_anterior: "2,6", valor_novo: "2600" }] }] };
+    usar(d, "Loja Doces");
+    const { pagina, contexto, erros } = await abrirApp();
+    try {
+      await abrirProdutos(pagina);
+      // Central: CAPPUCCINO só tem pendência explicada pela causa AGUA (diretos) -> não se repete em "por produto"
+      await area(pagina, "pendencias");
+      const txt = await pagina.textContent("#c2-conteudo");
+      assert.equal((txt.match(/CAPPUCCINO/g) ?? []).length, 0, "ficha coberta por causa-raiz não pode reaparecer em 'por produto'");
+      // ficha homologada: selo a partir de situacao (homologacao é a elegibilidade, um objeto)
+      const abrir = (id) => pagina.evaluate((i) => { const b = document.createElement("button"); b.dataset.acao = "abrir-ficha"; b.dataset.id = i; b.hidden = true; document.querySelector("#c2").appendChild(b); b.click(); b.remove(); }, id);
+      await abrir("cook"); await pagina.waitForSelector(".c2-abas");
+      assert.match(await pagina.textContent("#c2-conteudo"), /homologado/);
+      // histórico: lê "alteracoes"
+      await pagina.click('.c2-aba[data-aba="historico"]');
+      await pagina.waitForFunction(() => /Rendimento 2,6 → 2600/.test(document.querySelector("#c2-conteudo")?.textContent ?? ""), null, { timeout: 5000 });
+      assert.match(await pagina.textContent("#c2-conteudo"), /Gestora/);
+      // clique cuja API falha: aviso na tela, nada de falha silenciosa
+      await pagina.evaluate(() => { const b = document.createElement("button"); b.dataset.acao = "recuperar"; b.dataset.id = "erro"; b.hidden = true; document.querySelector("#c2").appendChild(b); b.click(); b.remove(); });
+      await pagina.waitForFunction(() => /Não foi possível concluir/.test(document.querySelector("#toast")?.textContent ?? ""), null, { timeout: 5000 });
+      assert.deepEqual(erros, []);
+    } finally { await contexto.close(); usar(sintetico(), "Loja Doces"); }
   });
 
   test("perfil Consulta: vê tudo, sem ações de escrita", async () => {
