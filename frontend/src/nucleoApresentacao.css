@@ -286,11 +286,15 @@ svg:has(.nm-g-ponto.is-ativo) .gx-barra { opacity: .45; } .nm-g-ponto.is-ativo .
   body.ap-imprimindo .ap-palco { width: 1600px; aspect-ratio: auto; }
   body.ap-imprimindo .ap-slide { position: relative; width: 1600px; height: 900px; border-radius: 0; box-shadow: none; animation: none; page-break-after: always; break-after: page; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   body.ap-imprimindo .ap-slide[hidden] { display: flex !important; }
-  /* Fontes e fórmulas entram no fluxo do slide (reservam espaço): o corpo encolhe em vez de ficar escondido atrás do texto. */
-  body.ap-imprimindo .ap-fonte { position: static; flex: none; max-width: none; margin: 1.2cqh 0 0; padding-top: .8cqh; border-top: 1px solid var(--ap-linha); }
-  body.ap-imprimindo .ap-fonte summary { display: none; }
-  body.ap-imprimindo .ap-fonte > p { display: block !important; position: static; width: auto; padding: 0; background: none; border: 0; font-size: 12px; color: #c9b9bb; max-height: none; overflow: visible; }
+  /* Fontes e fórmulas saem nas páginas de anexo (montarAnexoFontes), não dentro do slide: o corpo mantém o espaço inteiro. */
+  body.ap-imprimindo .ap-fonte { display: none !important; }
 }
+
+/* anexo "Fontes e fórmulas" (existe só durante a impressão) */
+.ap-fontes__grade { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 2.4cqh 2.6cqw; align-content: start; margin-top: 1.4cqh; }
+.ap-fontes__grade article { background: var(--ap-card); border: 1px solid var(--ap-linha); border-radius: 1.2cqh; padding: 1.6cqh 1.4cqw; min-width: 0; }
+.ap-fontes__grade h3 { margin: 0 0 .8cqh; font-size: 1.9cqh; font-weight: 800; letter-spacing: .05em; text-transform: uppercase; color: #ff6b74; }
+.ap-fontes__grade p { margin: 0; font-size: 1.7cqh; line-height: 1.42; color: var(--ap-suave); overflow-wrap: anywhere; }
 
 /* poucas ações: linhas largas com o número em destaque, para o slide não ficar vazio */
 .ap-acoes--1 .ap-acao, .ap-acoes--2 .ap-acao, .ap-acoes--3 .ap-acao { display: grid; grid-template-columns: 13cqh 1fr; grid-template-rows: auto auto auto; column-gap: 2.4cqw; row-gap: .8cqh; align-content: center; padding: 2.4cqh 2.2cqw; }
