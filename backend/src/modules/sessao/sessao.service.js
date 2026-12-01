@@ -42,7 +42,7 @@
 import { supabase } from "../../config/supabase.js";
 import { ApiError } from "../../shared/ApiError.js";
 import { emitirContextToken, VALIDADE_PADRAO_S } from "../../shared/contextToken.js";
-import { permissoesDoPapel, rotuloPapel, PAPEL_EXIBICAO } from "../../shared/permissoes.js";
+import { permissoesDoPapel, rotuloPapel, PAPEL_EXIBICAO, ehPapelDedicado } from "../../shared/permissoes.js";
 import { modulosDaEmpresa, modulosEfetivosDaUnidade } from "../../shared/modulos.js";
 import { auditar, ACOES } from "../../shared/auditoria.js";
 import { resolverPerfilParaContexto } from "./perfil.service.js";
@@ -488,6 +488,9 @@ export async function selecionarContexto(
   // O banco também recusa o papel em usuarios_organizacoes (migration 113); isto cobre o intervalo até ela
   // existir e qualquer dado fora do padrão. Mesma resposta do "sem acesso" (não revela a configuração).
   if (papel === PAPEL_EXIBICAO && (!unidade || papelDaEmpresa === PAPEL_EXIBICAO)) return negarAcesso();
+  // Mesma regra para os demais papéis DEDICADOS (cozinha): só vínculo direto de UMA unidade, nunca herdado nem consolidado.
+  // O banco recusa o papel de cozinha em usuarios_organizacoes (gatilho da migration 165).
+  if (ehPapelDedicado(papel) && (!unidade || ehPapelDedicado(papelDaEmpresa))) return negarAcesso();
 
   const permissoes = permissoesDoPapel(papel);
   // Acesso efetivo = módulos da empresa ∩ módulos da unidade (item 4 do

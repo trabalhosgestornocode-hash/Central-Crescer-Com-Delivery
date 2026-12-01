@@ -406,7 +406,11 @@ async function viewUsuarios() {
     u.online ? '<span class="pill ok">Online</span>' : '<span class="pill muted">Offline</span>',
     u.empresas.length
       ? u.empresas.map((x) => `<span class="adm-tag ${x.ativo ? "" : "adm-tag--off"}" title="${escapeHtml(x.papelRotulo)}">${escapeHtml(x.empresaNome)}</span>`).join(" ")
-      : (u.contaExibicao ? '<span class="pill info" title="Conta dedicada à TV: vê só o Checklist de uma unidade">Exibição (TV)</span>' : '<span class="pill muted">nenhuma</span>'),
+      : (u.contaExibicao
+        ? (String(u.contaDedicadaPapel ?? "").startsWith("kitchen")
+          ? '<span class="pill info" title="Conta dedicada à cozinha: vê só as fichas de produção de uma unidade, sem custos">Cozinha</span>'
+          : '<span class="pill info" title="Conta dedicada à TV: vê só o Checklist de uma unidade">Exibição (TV)</span>')
+        : '<span class="pill muted">nenhuma</span>'),
     `<div class="adm-acoes-cel">
        <button class="btn btn-primary btn-sm" data-adm-acao="usuario-associar" data-id="${escapeHtml(u.id)}" data-nome="${escapeHtml(u.nome ?? u.email ?? "")}">Associar</button>
        <button class="btn btn-ghost btn-sm" data-adm-acao="usuario-ver" data-id="${escapeHtml(u.id)}">Detalhes</button>
@@ -527,6 +531,12 @@ async function abrirDetalheUsuario(id) {
         ${x.papel === "display_operator"
     // Conta de exibição (TV): o papel é fixo e exclusivo — sem seletor (as opções de empresa não se aplicam a ela).
     ? '<span class="pill muted adm-vinculo-papel" data-papel-fixo="display_operator">Operador de Exibição</span>'
+    // Conta de COZINHA: dedicada; só alterna entre consulta e edição da ficha operacional (nunca para um cargo de empresa).
+    : String(x.papel ?? "").startsWith("kitchen")
+    ? `<select class="adm-vinculo-papel" data-adm-acao="vinculo-unidade-papel" data-usuario="${escapeHtml(u.id)}" data-unidade="${escapeHtml(x.unidadeId)}">
+          <option value="kitchen" ${x.papel === "kitchen" ? "selected" : ""}>Cozinha (consulta e impressão)</option>
+          <option value="kitchen_editor" ${x.papel === "kitchen_editor" ? "selected" : ""}>Cozinha (edita ficha operacional)</option>
+        </select>`
     : `<select class="adm-vinculo-papel" data-adm-acao="vinculo-unidade-papel" data-usuario="${escapeHtml(u.id)}" data-unidade="${escapeHtml(x.unidadeId)}">
           <option value="">Herdar da empresa</option>
           ${papeis.map((p) => `<option value="${escapeHtml(p.valor)}" ${p.valor === x.papel ? "selected" : ""}>${escapeHtml(p.rotulo)}</option>`).join("")}
@@ -600,6 +610,7 @@ async function abrirDetalheUsuario(id) {
         <button class="btn btn-ghost btn-sm" data-adm-acao="usuario-associar" ${dId}>+ Associar empresa</button>
         <button class="btn btn-ghost btn-sm" data-adm-acao="usuario-associar-unidade" ${dId}>+ Associar unidade</button>
         <button class="btn btn-ghost btn-sm" data-adm-acao="usuario-exibicao" ${dId}>+ Acesso de exibição (TV)</button>
+        <button class="btn btn-ghost btn-sm" data-adm-acao="usuario-cozinha" ${dId}>+ Acesso de cozinha</button>
         <button class="btn btn-ghost btn-sm" data-adm-acao="usuario-senha" ${dId}>Redefinir senha</button>
         <button class="btn btn-ghost btn-sm" data-adm-acao="usuario-email" ${dId} data-email="${escapeHtml(u.emailLogin ?? u.email ?? "")}">Alterar e-mail</button>
         <button class="btn btn-ghost btn-sm" data-adm-acao="usuario-logout" ${dId}>Forçar logout</button>
@@ -1754,6 +1765,46 @@ const ACOES = {
     el("#ex-empresa").addEventListener("change", async (e) => {
       const unidades = await adminApi.unidadesDaEmpresa(e.target.value);
       el("#ex-unidade").innerHTML = unidades.length
+        ? opcoesUnidade(unidades).map((o) => `<option value="${escapeHtml(o.valor)}">${escapeHtml(o.rotulo)}</option>`).join("")
+        : `<option value="">Nenhuma unidade nesta empresa</option>`;
+    });
+  },
+
+  // Conta DEDICADA da COZINHA: vínculo SÓ de unidade (como a da TV). Vê apenas as fichas de produção (sem custo, preço
+  // ou margem), imprime e escalona. A edição da ficha operacional é uma concessão EXPLÍCITA (papel kitchen_editor).
+  "usuario-cozinha": async ({ id, nome }) => {
+    const empresas = await adminApi.empresas();
+    if (!empresas.length) { toast("Nenhuma empresa cadastrada."); return; }
+    const primeira = empresas[0].id;
+    const unidadesIniciais = await adminApi.unidadesDaEmpresa(primeira);
+    const opcoesUnidade = (lista) => lista.map((un) => ({ valor: un.id, rotulo: un.nome + (un.ativo ? "" : " (inativa)") }));
+    abrirModal({
+      titulo: `Acesso de cozinha — ${nome}`,
+      corpo: `<div class="adm-aviso">Conta exclusiva da cozinha: vê <b>somente as fichas de produção</b> desta unidade (modo de preparo, ingredientes e quantidades), imprime e calcula lotes. <b>Nunca</b> vê custos, preços, margens, Financeiro, Vendas ou Dashboard. Não pode ter vínculo de empresa nem outros cargos.</div>`
+        + grade(
+          selecao({ id: "cz-empresa", label: "Empresa", valor: primeira, opcoes: empresas.map((e) => ({ valor: e.id, rotulo: e.nome })) })
+          + selecao({
+            id: "cz-unidade", label: "Unidade", opcoes: opcoesUnidade(unidadesIniciais),
+            vazio: unidadesIniciais.length ? "" : "Nenhuma unidade nesta empresa",
+          })
+          + selecao({ id: "cz-papel", label: "Permissão", valor: "kitchen", opcoes: [
+            { valor: "kitchen", rotulo: "Consulta e impressão (padrão)" },
+            { valor: "kitchen_editor", rotulo: "Também edita a ficha operacional" },
+          ] }),
+        ),
+      confirmar: "Criar acesso de cozinha",
+      aoConfirmar: async () => {
+        const unidadeId = valor("cz-unidade");
+        if (!unidadeId) throw new Error("Selecione uma unidade.");
+        const papel = valor("cz-papel") === "kitchen_editor" ? "kitchen_editor" : "kitchen";
+        await adminApi.associarUnidade(id, unidadeId, papel);
+        toast("Acesso de cozinha criado.");
+        recarregarAdmin();
+      },
+    });
+    el("#cz-empresa").addEventListener("change", async (e) => {
+      const unidades = await adminApi.unidadesDaEmpresa(e.target.value);
+      el("#cz-unidade").innerHTML = unidades.length
         ? opcoesUnidade(unidades).map((o) => `<option value="${escapeHtml(o.valor)}">${escapeHtml(o.rotulo)}</option>`).join("")
         : `<option value="">Nenhuma unidade nesta empresa</option>`;
     });

@@ -1,13 +1,15 @@
 import { Router } from "express";
 import * as controller from "./produtos.controller.js";
 import * as cmv from "./produtosCmv.controller.js";
-import { requirePermissao, requireModulo } from "../../middlewares/auth.js";
+import { requirePermissao, requireAlgumaPermissao, requireModulo } from "../../middlewares/auth.js";
 import { MODULOS } from "../../shared/modulos.js";
 import { PERMISSOES } from "../../shared/permissoes.js";
 
 export const produtosRouter = Router();
 
 const editarProdutos = requirePermissao(PERMISSOES.PRODUTOS_EDITAR);
+// Ficha OPERACIONAL: quem edita produtos OU quem recebeu a concessão explícita da cozinha (kitchen_editor).
+const editarFichaOperacional = requireAlgumaPermissao(PERMISSOES.PRODUTOS_EDITAR, PERMISSOES.FICHA_OPERACIONAL_EDITAR);
 // Homologar a ficha define o que a empresa chama de CMV oficial: só administrador (configuracoes.gerenciar).
 const homologarFicha = requirePermissao(PERMISSOES.CONFIG_GERENCIAR);
 
@@ -18,6 +20,9 @@ produtosRouter.get("/catalogo/fichas", controller.fichasCatalogo); // lista do c
 produtosRouter.post("/catalogo/homologar-lote", homologarFicha, controller.homologarLote); // pendências da carga importada (antes de "/:id")
 // Produtos / CMV 2.0 (todas antes de "/:id"). Leitura: qualquer papel com o módulo. Escrita: mesmas autoridades de antes.
 produtosRouter.use("/cmv", requireModulo(MODULOS.PRODUTOS_CMV_2)); // piloto: só empresa/unidade habilitada
+// Lista de fichas de PRODUÇÃO (sem custo, preço ou margem): cozinha e gestão. O perfil cozinha só alcança esta e as
+// rotas da ficha abaixo (lista de middlewares/perfilCozinha.js); as demais rotas desta área carregam custos.
+produtosRouter.get("/cmv/producao", cmv.listarProducao);
 produtosRouter.get("/cmv/saude", cmv.saude);
 produtosRouter.get("/cmv/pendencias", cmv.pendencias);
 produtosRouter.get("/cmv/mentoria", cmv.mentoria);
@@ -35,6 +40,12 @@ produtosRouter.get("/cmv/homologacao/previa", cmv.previaHomologacao);
 produtosRouter.post("/cmv/homologacao/lote", homologarFicha, cmv.homologarSelecionadas);
 produtosRouter.post("/cmv/fichas", editarProdutos, cmv.criarFicha);
 produtosRouter.get("/cmv/fichas/:id/recuperacao", cmv.recuperarFicha);
+// Ficha operacional (2.1): leitura com o módulo; escrita com produtos.editar. Foto em base64 (limite de corpo em app.js).
+produtosRouter.get("/cmv/fichas/:id/operacional", cmv.obterOperacional);
+produtosRouter.put("/cmv/fichas/:id/operacional", editarFichaOperacional, cmv.salvarOperacional);
+produtosRouter.post("/cmv/fichas/:id/fotos", editarFichaOperacional, cmv.enviarFoto);
+produtosRouter.get("/cmv/fichas/:id/producao", cmv.producao);
+produtosRouter.post("/cmv/fichas/:id/escalar", cmv.escalar);
 produtosRouter.post("/cmv/fichas/:id/simular", cmv.simular);
 produtosRouter.put("/cmv/fichas/:id/preco", editarProdutos, cmv.definirPreco);
 produtosRouter.get("/:id", controller.obter);

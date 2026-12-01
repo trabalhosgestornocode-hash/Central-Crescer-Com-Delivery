@@ -16,8 +16,20 @@ export const ROTAS_DO_PERFIL_EXIBICAO = Object.freeze(["checklist-operacional"])
 /** A sessão é de um Operador de Exibição? */
 export const ehPerfilExibicao = (sessao) => sessao?.papel === PAPEL_EXIBICAO;
 
-/** O item do menu pode aparecer/abrir para este perfil? Para os demais papéis, sempre sim (as regras de módulo seguem em router.js/app.js). */
-export const itemPermitidoAoPerfil = (item, sessao) => !ehPerfilExibicao(sessao) || ROTAS_DO_PERFIL_EXIBICAO.includes(item?.id);
+// Perfil COZINHA (`kitchen` / `kitchen_editor`): conta dedicada de UMA unidade, como a da TV. Enxerga só a página
+// "Produção" (fichas sem custo, impressão, escalonamento e etiqueta com QR). Quem autoriza é o backend
+// (middlewares/perfilCozinha.js); aqui só se evita oferecer o que a API recusaria.
+export const PAPEIS_COZINHA = Object.freeze(["kitchen", "kitchen_editor"]);
+export const ROTAS_DO_PERFIL_COZINHA = Object.freeze(["producao"]);
+export const ehPerfilCozinha = (sessao) => PAPEIS_COZINHA.includes(sessao?.papel);
 
-/** Rota de entrada do perfil de exibição; `null` para os demais papéis (eles seguem a regra de sempre). */
-export const rotaInicialDoPerfil = (sessao) => (ehPerfilExibicao(sessao) ? ROTAS_DO_PERFIL_EXIBICAO[0] : null);
+/** Conta DEDICADA (exibição ou cozinha): shell mínimo, sem troca de unidade, sem setores, sem Agente. */
+export const ehPerfilDedicado = (sessao) => ehPerfilExibicao(sessao) || ehPerfilCozinha(sessao);
+
+const rotasDoPerfil = (sessao) => (ehPerfilExibicao(sessao) ? ROTAS_DO_PERFIL_EXIBICAO : ehPerfilCozinha(sessao) ? ROTAS_DO_PERFIL_COZINHA : null);
+
+/** O item do menu pode aparecer/abrir para este perfil? Para os demais papéis, sempre sim (as regras de módulo seguem em router.js/app.js). */
+export const itemPermitidoAoPerfil = (item, sessao) => { const r = rotasDoPerfil(sessao); return !r || r.includes(item?.id); };
+
+/** Rota de entrada do perfil dedicado; `null` para os demais papéis (eles seguem a regra de sempre). */
+export const rotaInicialDoPerfil = (sessao) => rotasDoPerfil(sessao)?.[0] ?? null;
