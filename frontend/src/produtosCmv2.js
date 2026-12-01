@@ -69,7 +69,11 @@ function pintar() {
   if (st.erro) { c.innerHTML = erroHtml(st.erro); return; }
   const fn = { visao: telaVisao, produtos: () => telaLista("final"), preparacoes: () => telaLista("preparacao"), insumos: telaInsumos, pendencias: telaPendencias, precificacao: telaPrecificacao }[st.area];
   const r = fn();
-  if (r instanceof Promise) { c.innerHTML = esqueleto(5); r.then((html) => { if (html != null) c.innerHTML = html; }); } else c.innerHTML = r;
+  if (r instanceof Promise) {
+    c.innerHTML = esqueleto(5);
+    // Sem o catch, qualquer falha ao montar a tela deixava o esqueleto "carregando" para sempre.
+    r.then((html) => { if (html != null) c.innerHTML = html; }).catch((e) => { console.error("[cmv2] falha ao montar a tela", st.area, e); c.innerHTML = erroHtml(e); });
+  } else c.innerHTML = r;
 }
 
 // ================================================================== VISÃO GERAL
@@ -266,10 +270,26 @@ function rascunhosHtml(prep) {
 }
 
 // ================================================================== INSUMOS
+/**
+ * GET /api/v1/insumos responde { data: { itens, stats } } com custo_unitario / unidade_base / categoria.
+ * Normaliza para os nomes usados nesta tela (preco_unitario / unidade_medida / tipo); aceita também lista direta.
+ */
+export function listaInsumos(resp) {
+  const d = resp?.data ?? resp;
+  const itens = Array.isArray(d) ? d : Array.isArray(d?.itens) ? d.itens : [];
+  return itens.map((i) => ({
+    ...i,
+    preco_unitario: i.preco_unitario ?? i.custo_unitario ?? null,
+    unidade_medida: i.unidade_medida ?? i.unidade_base ?? null,
+    tipo: i.tipo ?? i.categoria ?? null,
+    custo_zero_declarado: i.custo_zero_declarado === true,
+  }));
+}
+
 async function telaInsumos() {
   let insumos;
   try { insumos = await listarInsumos({}); } catch (e) { return erroHtml(e); }
-  const lista = Array.isArray(insumos) ? insumos : insumos?.data ?? insumos?.itens ?? [];
+  const lista = listaInsumos(insumos);
   const raiz = new Map(st.pend.causas_raiz.filter((c) => c.codigo === "insumo_sem_custo").map((c) => [c.alvo.id, c]));
   const nat = (i) => (i.custo_zero_declarado ? "zero" : Number(i.preco_unitario) > 0 ? "ok" : "desconhecido");
   const ordenado = [...lista].sort((a, b) => (raiz.get(b.id)?.qtd_impactados ?? -1) - (raiz.get(a.id)?.qtd_impactados ?? -1) || String(a.nome).localeCompare(String(b.nome)));
@@ -606,7 +626,7 @@ async function posEtapa() {
   const a = st.assist;
   if (a.etapa === "ingredientes" && a.produtoId) {
     const [ins, preps] = await Promise.all([listarInsumos({}).catch(() => []), listarPreparacoes().catch(() => [])]);
-    const lI = Array.isArray(ins) ? ins : ins?.data ?? []; const lP = (Array.isArray(preps) ? preps : preps?.data ?? []).filter((p) => p.id !== a.produtoId);
+    const lI = listaInsumos(ins); const lP = (Array.isArray(preps) ? preps : preps?.data ?? []).filter((p) => p.id !== a.produtoId);
     const sel = el("#c2-ref"); if (sel) sel.innerHTML = `<option value="">Escolha</option><optgroup label="Insumos">${lI.map((i) => `<option value="i:${E(i.id)}">${E(i.nome)} (${E(i.unidade_medida)})</option>`).join("")}</optgroup><optgroup label="Preparações">${lP.map((p) => `<option value="p:${E(p.id)}">${E(p.nome)}</option>`).join("")}</optgroup>`;
   }
   if (a.etapa === "porcionamento") {
