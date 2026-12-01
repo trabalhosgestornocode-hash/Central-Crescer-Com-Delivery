@@ -205,6 +205,21 @@ const area = async (pagina, id) => {
   await pagina.waitForFunction(() => { const c = document.querySelector("#c2-conteudo"); return c && c.firstElementChild && !c.querySelector(".c2-esqueleto"); });
 };
 const semRolagemHorizontal = (pagina) => pagina.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1);
+// "Trocar unidade" pelo menu do usuário (sem recarregar a página) e entrar na unidade que o servidor de teste oferece.
+async function trocarUnidade(pagina) {
+  await pagina.evaluate(() => document.querySelector("#um-trocar").click());
+  await pagina.waitForFunction(() => [...document.querySelectorAll("button")].some((b) => /Acessar/.test(b.textContent) && b.offsetParent) || (document.querySelector("#menu li[data-rota]") && !document.querySelector("#app")?.hidden && !document.querySelector(".c2")), null, { timeout: 10000 });
+  for (const b of await pagina.$$("button")) if (/Acessar/.test(await b.textContent()) && await b.isVisible()) { await b.click(); break; }
+  await pagina.waitForFunction(() => !document.querySelector("#app")?.hidden && document.querySelector("#menu li[data-rota]"));
+}
+// Segura a resposta de uma rota: busca já (dados da empresa de AGORA) e só entrega quando `soltar()` for chamado.
+async function segurar(pagina, padrao) {
+  const s = { pedidos: 0 }; const liberado = new Promise((ok) => { s.soltar = ok; });
+  await pagina.route(padrao, async (r) => { s.pedidos++; const resp = await r.fetch(); await liberado; await r.fulfill({ response: resp }).catch(() => {}); });
+  return s;
+}
+const vazioD = () => { const d = sintetico(); d.saude = { ...d.saude, perfil: { modelo: "sem_catalogo", recursos: { assistente_receitas: true } }, resumo: { ...d.saude.resumo, produtos_finais: 0, preparacoes: 0, por_situacao: {} } };
+  d.pend = { ...d.pend, produtos: [], causas_raiz: [] }; return d; };
 
 describe("Produtos / CMV 2.0 — navegador real", { skip: PULAR, timeout: 600_000 }, () => {
   test("sem o módulo piloto, a tela atual de Produtos continua (nenhuma chamada /cmv/*)", async () => {
@@ -380,6 +395,61 @@ describe("Produtos / CMV 2.0 — navegador real", { skip: PULAR, timeout: 600_00
         if (s === "desktop") { await pagina.emulateMedia({ media: "print" }); await pagina.screenshot({ path: `${pasta}/21-impressao.png`, fullPage: true }); await pagina.emulateMedia({ media: "screen" }); }
       } finally { await contexto.close(); }
     }
+  });
+
+  test("trocar de unidade não mantém as fichas da empresa anterior na tela (cache por contexto)", async () => {
+    usar(sintetico(), "Loja Doces");
+    const { pagina, contexto, erros } = await abrirApp();
+    try {
+      await abrirProdutos(pagina);
+      const antes = await pagina.textContent(".c2-hero-titulo");
+      // Outra empresa (vazia) e "Trocar unidade" pelo menu do usuário: a página não recarrega.
+      const d = sintetico(); d.saude = { ...d.saude, perfil: { modelo: "sem_catalogo", recursos: { assistente_receitas: true } }, resumo: { ...d.saude.resumo, produtos_finais: 0, preparacoes: 0, por_situacao: {} } };
+      d.pend = { ...d.pend, produtos: [], causas_raiz: [] };
+      usar(d, "Loja Nova");
+      await pagina.evaluate(() => document.querySelector("#um-trocar").click());
+      await pagina.waitForFunction(() => [...document.querySelectorAll("button")].some((b) => /Acessar/.test(b.textContent) && b.offsetParent) || (document.querySelector("#menu li[data-rota]") && document.querySelector("#app") && !document.querySelector("#app").hidden && !document.querySelector(".c2")), null, { timeout: 10000 });
+      const acessar = await pagina.$$("button"); for (const b of acessar) if (/Acessar/.test(await b.textContent()) && await b.isVisible()) { await b.click(); break; }
+      await pagina.waitForFunction(() => !document.querySelector("#app")?.hidden && document.querySelector("#menu li[data-rota]"));
+      await abrirProdutos(pagina);
+      assert.ok(await pagina.$(".c2-vazio"), `continuou mostrando a empresa anterior: "${antes}" → "${await pagina.evaluate(() => document.querySelector("#c2-conteudo")?.innerText.slice(0, 80))}"`);
+      assert.deepEqual(erros, []);
+    } finally { await contexto.close(); usar(sintetico(), "Loja Doces"); }
+  });
+
+  test("resposta atrasada da empresa anterior é descartada: ficha aberta e Insumos em voo durante a troca", async () => {
+    usar(sintetico(), "Loja Doces");
+    const { pagina, contexto, erros } = await abrirApp();
+    try {
+      await abrirProdutos(pagina); await area(pagina, "preparacoes");
+      await pagina.click('[data-acao="abrir-ficha"][data-id="cb"]'); await pagina.waitForSelector(".c2-abas");
+      // Ficha aberta na Loja Doces: o assistente é pedido e a resposta só chega DEPOIS de entrar na Loja Nova.
+      const ficha = await segurar(pagina, "**/api/v1/produtos/cmv/fichas/cb/recuperacao");
+      await pagina.click('[data-acao="recuperar"]');
+      await pagina.waitForFunction(() => true);
+      usar(vazioD(), "Loja Nova");
+      await trocarUnidade(pagina); await abrirProdutos(pagina);
+      assert.ok(ficha.pedidos > 0, "a ficha foi pedida antes da troca");
+      ficha.soltar(); await pagina.waitForTimeout(700);
+      assert.ok(await pagina.$(".c2-vazio"), "a Loja Nova continua no estado vazio");
+      assert.equal(await pagina.$(".c2-assist"), null, "o assistente com a ficha da empresa anterior não foi aberto na empresa nova");
+      assert.equal(await pagina.$(".c2-abas"), null, "nenhuma ficha da empresa anterior na tela");
+      assert.equal(await pagina.$(".c2-erro"), null, "nenhum erro pintado pela resposta descartada");
+      const avisos = await pagina.evaluate(() => [...document.querySelectorAll(".toast, [role=status]")].map((t) => t.textContent).join(" "));
+      assert.doesNotMatch(avisos, /Não foi possível/);
+      // Troca várias vezes seguidas, sem F5: cada entrada mostra a empresa certa.
+      for (const [dados, nome, vazio] of [[sintetico(), "Loja Doces", false], [vazioD(), "Loja Nova", true], [sintetico(), "Loja Doces", false]]) {
+        usar(dados, nome); await trocarUnidade(pagina); await abrirProdutos(pagina);
+        assert.equal(!!(await pagina.$(".c2-vazio")), vazio, `${nome}: tela da empresa certa`);
+      }
+      // Insumos em voo na Loja Doces; a resposta chega com a Loja Nova aberta.
+      const ins = await segurar(pagina, "**/api/v1/insumos**");
+      await pagina.click('.c2-nav-item[data-area="insumos"]');
+      usar(vazioD(), "Loja Nova"); await trocarUnidade(pagina); await abrirProdutos(pagina);
+      ins.soltar(); await pagina.waitForTimeout(700);
+      assert.ok(await pagina.$(".c2-vazio"), "Insumos da empresa anterior não substituíram a tela nova");
+      assert.deepEqual(erros, []);
+    } finally { await contexto.close(); usar(sintetico(), "Loja Doces"); }
   });
 
   test("unidade vazia: estado inicial educativo", async () => {

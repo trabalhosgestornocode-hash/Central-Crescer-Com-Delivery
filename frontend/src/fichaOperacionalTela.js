@@ -2,7 +2,12 @@
 // PRODUÇÃO (sem custos; impressão e tablet); calculadora de escalonamento (simulação). Sem cálculo de custo aqui.
 import { el, escapeHtml, toast } from "./utils.js";
 import { pode } from "./sessao.js";
-import { cmv2Operacional, cmv2SalvarOperacional, cmv2EnviarFoto, cmv2Producao, cmv2Escalar } from "./api.js";
+import * as api from "./api.js";
+import { registrarResetDeContexto, doContexto, ehRespostaDeOutroContexto } from "./contextoEscopo.js";
+
+// Leituras presas ao contexto: resposta de outra empresa/unidade nunca vira o estado da ficha aberta.
+const cmv2Operacional = doContexto(api.cmv2Operacional), cmv2Producao = doContexto(api.cmv2Producao), cmv2Escalar = doContexto(api.cmv2Escalar);
+const { cmv2SalvarOperacional, cmv2EnviarFoto } = api;
 
 const E = escapeHtml;
 const DIF = { facil: "Fácil", media: "Média", dificil: "Difícil" };
@@ -12,6 +17,7 @@ const numBR = (s) => { const t = String(s ?? "").trim(); if (!t) return null; co
 
 /** Estado da ficha aberta (um por vez). */
 let F = null;
+registrarResetDeContexto(() => { F = null; });
 
 export async function carregarOperacional(produtoId) {
   const d = await cmv2Operacional(produtoId);
@@ -185,7 +191,7 @@ export async function salvar() {
     toast(`Ficha salva · versão ${res.versao}`);
     await carregarOperacional(F.produtoId);
     return true;
-  } catch (e) { toast(e.message); return false; }
+  } catch (e) { if (!ehRespostaDeOutroContexto(e)) toast(e.message); return false; }
 }
 
 export async function enviarFoto(input) {
@@ -195,7 +201,7 @@ export async function enviarFoto(input) {
   try {
     await cmv2EnviarFoto(F.produtoId, { mime: arq.type, base64, alvo: input.dataset.fotoEtapa ? "etapa" : "produto", etapa_id: input.dataset.fotoEtapa });
     toast("Foto salva."); await carregarOperacional(F.produtoId); return true;
-  } catch (e) { toast(e.message); return false; }
+  } catch (e) { if (!ehRespostaDeOutroContexto(e)) toast(e.message); return false; }
 }
 
 export async function escalar(form) {
@@ -207,7 +213,7 @@ export async function escalar(form) {
     out.innerHTML = `<p class="c2-nota">Simulação: a receita original não muda. Fator ${num(r.fator, 4)} → rende ${num(r.rendimento)} ${E(r.unidade_rendimento)}.</p>
       <table class="c2-tabela"><thead><tr><th scope="col">Ingrediente</th><th scope="col">Receita</th><th scope="col">Novo lote</th></tr></thead><tbody>${r.linhas.map((l) => `<tr><td>${E(l.nome)}</td><td data-rotulo="Receita">${num(l.quantidade_original)} ${E(l.unidade)}</td><td data-rotulo="Novo lote">${num(l.quantidade)} ${E(l.unidade)}${l.fracionada ? ' <span class="c2-tag c2-tag-bad">arredondar</span>' : ""}</td></tr>`).join("")}</tbody></table>
       ${r.avisos.map((a) => `<p class="c2-aviso">${E(a)}</p>`).join("")}`;
-  } catch (e) { out.innerHTML = `<p class="c2-aviso c2-aviso-bad">${E(e.message)}</p>`; }
+  } catch (e) { if (!ehRespostaDeOutroContexto(e)) out.innerHTML = `<p class="c2-aviso c2-aviso-bad">${E(e.message)}</p>`; }
 }
 
 export const fichaAberta = () => F;

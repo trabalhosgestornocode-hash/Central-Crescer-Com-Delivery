@@ -5,13 +5,9 @@
 
 import { el, escapeHtml, toast, fmtDataHora } from "./utils.js";
 import { pode } from "./sessao.js";
+import { registrarResetDeContexto, geracaoContexto, contextoMudou, doContexto, ehRespostaDeOutroContexto } from "./contextoEscopo.js";
 import * as op from "./fichaOperacionalTela.js";
-import {
-  cmv2Saude, cmv2Pendencias, cmv2PreviaRendimentos, cmv2AplicarRendimentos, cmv2PreviaCustoZero, cmv2DefinirCustoZero,
-  cmv2Rascunhos, cmv2SalvarRascunho, cmv2Rascunho, cmv2PreviaHomologacao, cmv2HomologarLote, cmv2CriarFicha,
-  cmv2Recuperacao, cmv2Simular, cmv2DefinirPreco, cmv2ValidarAproveitamento, obterHistoricoProduto, listarInsumos,
-  atualizarProduto, adicionarComponente, listarPreparacoes, cmv2Catalogo,
-} from "./api.js";
+import * as api from "./api.js";
 import { CANAL, categoriaDe, htmlIndicadores, htmlCard, htmlLinhaTabela, cabecalhoTabela, htmlAnalise, htmlBarras, variacaoDe, ilustracao, ORDEM_CATEGORIA } from "./produtosCmv2Catalogo.js";
 import {
   AREAS, SITUACAO, CRITICIDADE_ROTULO, CONFIANCA_ROTULO, ETAPA_ROTULO, NATUREZA, moeda, numero, pct, unidadeRend,
@@ -19,19 +15,34 @@ import {
 } from "./produtosCmv2Modelo.js";
 
 const E = escapeHtml;
+// Leituras presas ao contexto (empresa/unidade): se a troca acontecer com a requisição em voo, a resposta é descartada
+// (RespostaDeOutroContexto) e nunca vira estado nem tela do contexto novo. As escritas seguem diretas — já saíram com o
+// token do contexto em que o usuário agiu — e o que vem depois delas (recargas, recuperação) passa por estas leituras.
+const [cmv2Saude, cmv2Pendencias, cmv2Rascunhos, cmv2Rascunho, cmv2Catalogo, cmv2Recuperacao, cmv2Simular, cmv2PreviaRendimentos,
+  cmv2PreviaCustoZero, cmv2PreviaHomologacao, obterHistoricoProduto, listarInsumos, listarPreparacoes] = [api.cmv2Saude, api.cmv2Pendencias,
+  api.cmv2Rascunhos, api.cmv2Rascunho, api.cmv2Catalogo, api.cmv2Recuperacao, api.cmv2Simular, api.cmv2PreviaRendimentos, api.cmv2PreviaCustoZero,
+  api.cmv2PreviaHomologacao, api.obterHistoricoProduto, api.listarInsumos, api.listarPreparacoes].map(doContexto);
+const { cmv2AplicarRendimentos, cmv2DefinirCustoZero, cmv2SalvarRascunho, cmv2HomologarLote, cmv2CriarFicha, cmv2DefinirPreco,
+  cmv2ValidarAproveitamento, atualizarProduto, adicionarComponente } = api;
 const guardado = (k, d) => { try { return localStorage.getItem(k) ?? d; } catch { return d; } };
 const guardar = (k, v) => { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch { /* modo privado */ } };
-const st = { area: "visao", saude: null, pend: null, cat: null, filtros: { busca: "", situacao: "todas", criticidade: "todas", codigo: "todos", categoria: "todas", ordem: "categoria" }, ficha: null, rascunhos: [],
+const filtrosIniciais = () => ({ busca: "", situacao: "todas", criticidade: "todas", codigo: "todos", categoria: "todas", ordem: "categoria" });
+const st = { area: "visao", saude: null, pend: null, cat: null, filtros: filtrosIniciais(), ficha: null, rascunhos: [],
   // Preferências do usuário (neste navegador): modo de visualização do catálogo e meta de CMV para destacar revisões.
   vis: guardado("c2.catalogo.visao", "cards"), meta: Number(guardado("c2.catalogo.meta", "")) || null, limite: 48, canalAnalise: null };
 const PASSO = 48;
+// Trocar de unidade não recarrega a página: sem isto, a Visão geral, o catálogo e a Central de pendências seguiam
+// mostrando as fichas da EMPRESA ANTERIOR (o cache só recarregava com "forcar"). Ver contextoEscopo.js.
+registrarResetDeContexto(() => {
+  Object.assign(st, { area: "visao", saude: null, pend: null, cat: null, rascunhos: [], ficha: null, assist: null, erro: null, filtros: filtrosIniciais(), limite: PASSO, canalAnalise: null });
+});
 const podeEditar = () => pode("produtos.editar");
 const podeHomologar = () => pode("configuracoes.gerenciar");
 
 const chip = (situacao) => { const s = SITUACAO[situacao] ?? SITUACAO.rascunho; return `<span class="c2-chip c2-${s.tom}">${E(s.rotulo)}</span>`; };
 const crit = (c) => `<span class="c2-crit c2-crit-${c}">${E(CRITICIDADE_ROTULO[c] ?? c)}</span>`;
 const esqueleto = (n = 4) => `<div class="c2-esqueleto" aria-busy="true" aria-label="Carregando">${'<div class="c2-esq-linha"></div>'.repeat(n)}</div>`;
-const erroHtml = (e) => `<div class="c2-erro" role="alert"><strong>Não foi possível carregar.</strong> ${E(e?.message ?? "")} <button class="c2-btn c2-btn-sec" data-acao="recarregar">Tentar de novo</button></div>`;
+const erroHtml = (e) => ehRespostaDeOutroContexto(e) ? "" : `<div class="c2-erro" role="alert"><strong>Não foi possível carregar.</strong> ${E(e?.message ?? "")} <button class="c2-btn c2-btn-sec" data-acao="recarregar">Tentar de novo</button></div>`;
 
 export async function renderProdutosCmv2() {
   const view = el("#view");
@@ -41,20 +52,25 @@ export async function renderProdutosCmv2() {
   </div>`;
   view.querySelector(".c2-nav").addEventListener("click", (ev) => { const b = ev.target.closest("[data-area]"); if (b) irArea(b.dataset.area); });
   view.querySelector("#c2").addEventListener("click", (ev) => aoClicar(ev).catch(falhaAcao)); // #c2 é recriado a cada abertura: sem listeners duplicados
+  const g = geracaoContexto();
   await carregarBase();
+  if (contextoMudou(g)) return; // trocou de unidade durante a carga: a tela nova faz a própria carga
   pintar();
 }
 
 async function carregarBase(forcar = false) {
   if (st.saude && st.pend && !forcar) return;
+  const g = geracaoContexto();
   try {
-    [st.saude, st.pend, st.rascunhos, st.cat] = await Promise.all([cmv2Saude(), cmv2Pendencias(), cmv2Rascunhos().catch(() => []),
+    const r = await Promise.all([cmv2Saude(), cmv2Pendencias(), cmv2Rascunhos().catch(() => []),
       // Custos, preços e margens do catálogo: só para quem vê CMV (sem isso o catálogo mostra só situação e pendências).
       pode("cmv.ver") ? cmv2Catalogo().catch(() => null) : null]);
+    if (contextoMudou(g)) return; // resposta da unidade anterior: descartada
+    [st.saude, st.pend, st.rascunhos, st.cat] = r;
     // Catálogo é complementar: resposta ausente ou fora do formato não derruba a tela (cai para situação e pendências).
     if (!Array.isArray(st.cat?.itens) || !st.cat?.indicadores) st.cat = null;
     st.erro = null;
-  } catch (e) { st.erro = e; }
+  } catch (e) { if (!contextoMudou(g)) st.erro = e; }
 }
 
 function irArea(area) {
@@ -72,7 +88,8 @@ function pintar() {
   if (r instanceof Promise) {
     c.innerHTML = esqueleto(5);
     // Sem o catch, qualquer falha ao montar a tela deixava o esqueleto "carregando" para sempre.
-    r.then((html) => { if (html != null) c.innerHTML = html; }).catch((e) => { console.error("[cmv2] falha ao montar a tela", st.area, e); c.innerHTML = erroHtml(e); });
+    const g = geracaoContexto();
+    r.then((html) => { if (html != null && !contextoMudou(g)) c.innerHTML = html; }).catch((e) => { if (contextoMudou(g) || ehRespostaDeOutroContexto(e)) return; console.error("[cmv2] falha ao montar a tela", st.area, e); c.innerHTML = erroHtml(e); });
   } else c.innerHTML = r;
 }
 
@@ -587,7 +604,7 @@ async function salvarRascunho(silencioso = false) {
   try {
     const r = await cmv2SalvarRascunho(a.rascunhoId, { natureza: a.natureza, etapa: a.etapa, dados: a.dados, produto_id: a.produtoId });
     a.rascunhoId = r.id; if (!silencioso) toast("Rascunho salvo. Você pode continuar depois.");
-  } catch (e) { toast(e.message); }
+  } catch (e) { avisoErro(e); }
 }
 
 async function aplicarEtapa() {
@@ -601,7 +618,7 @@ async function aplicarEtapa() {
     }
     if (n !== Number(a.rec?.dados.porcionamento.rendimento)) {
       try { await atualizarProduto(a.produtoId, { rendimento: n, ...(a.dados.porcionamento.unidade_rendimento ? { unidade_rendimento: a.dados.porcionamento.unidade_rendimento } : {}) }); toast("Rendimento atualizado. Produtos dependentes recalculados."); }
-      catch (e) { toast(e.message); return false; }
+      catch (e) { avisoErro(e); return false; }
     }
   }
   return true;
@@ -625,13 +642,17 @@ async function avancar(delta) {
 }
 
 // Ações disparadas por clique/etapa: uma falha da API vira aviso na tela (antes ia só para o console e o clique "não fazia nada").
-function falhaAcao(e) { console.error("[cmv2] falha na ação", e); toast(`Não foi possível concluir: ${e?.message || "erro inesperado"}. Tente de novo.`); }
+// Erro visível só se for do contexto atual; resposta de outra empresa/unidade é descartada em silêncio.
+const avisoErro = (e, msg = e?.message) => { if (!ehRespostaDeOutroContexto(e)) toast(msg); };
+// Leitura opcional: falha vira o valor padrão, mas resposta de outro contexto continua sendo descartada.
+const semDado = (padrao) => (e) => { if (ehRespostaDeOutroContexto(e)) throw e; return padrao; };
+function falhaAcao(e) { if (ehRespostaDeOutroContexto(e)) return; console.error("[cmv2] falha na ação", e); toast(`Não foi possível concluir: ${e?.message || "erro inesperado"}. Tente de novo.`); }
 function posEtapa() { return posEtapaInterno().catch(falhaAcao); }
 
 async function posEtapaInterno() {
   const a = st.assist;
   if (a.etapa === "ingredientes" && a.produtoId) {
-    const [ins, preps] = await Promise.all([listarInsumos({}).catch(() => []), listarPreparacoes().catch(() => [])]);
+    const [ins, preps] = await Promise.all([listarInsumos({}).catch(semDado([])), listarPreparacoes().catch(semDado([]))]);
     const lI = listaInsumos(ins); const lP = (Array.isArray(preps) ? preps : preps?.data ?? []).filter((p) => p.id !== a.produtoId);
     const sel = el("#c2-ref"); if (sel) sel.innerHTML = `<option value="">Escolha</option><optgroup label="Insumos">${lI.map((i) => `<option value="i:${E(i.id)}">${E(i.nome)} (${E(i.unidade_medida)})</option>`).join("")}</optgroup><optgroup label="Preparações">${lP.map((p) => `<option value="p:${E(p.id)}">${E(p.nome)}</option>`).join("")}</optgroup>`;
   }
@@ -651,7 +672,7 @@ async function concluirAssistente() {
     toast(`Ficha "${p.nome}" criada. Agora adicione os ingredientes.`);
     await carregarBase(true);
     st.assist = null; abrirAssistente({ recuperacao: await cmv2Recuperacao(p.id) }); st.assist.etapa = "ingredientes"; pintarAssistente(); posEtapa();
-  } catch (e) { toast(e.message); }
+  } catch (e) { avisoErro(e); }
 }
 
 // ================================================================== FERRAMENTAS: rendimentos, custo zero, homologação
@@ -694,7 +715,7 @@ async function aplicarRendimentos() {
     const r = await cmv2AplicarRendimentos(l.map((x) => ({ produto_id: x.id, rendimento_atual: porId.get(x.id).rendimento_atual, rendimento_novo: x.novo, justificativa: x.just })));
     toast(`${r.corrigidos} rendimento(s) corrigido(s); ${r.recalculados} ficha(s) recalculada(s).`);
     await carregarBase(true); abrirRevisaoRendimentos();
-  } catch (e) { toast(e.details?.erros?.join(" ") ?? e.message); }
+  } catch (e) { avisoErro(e, e.details?.erros?.join(" ") ?? e.message); }
 }
 
 async function abrirCustoZero(insumoId) {
@@ -801,7 +822,7 @@ document.addEventListener("submit", async (ev) => {
   if (f.id === "c2-hom-form") {
     ev.preventDefault(); const ids = [...f.querySelectorAll('[name="hom"]:checked')].map((x) => x.value);
     if (!ids.length) { toast("Selecione ao menos uma ficha."); return; }
-    try { const r = await cmv2HomologarLote(ids); toast(`${r.homologadas.length} homologada(s); ${r.recusadas.length} recusada(s).`); await carregarBase(true); abrirHomologacao(); } catch (e) { toast(e.message); }
+    try { const r = await cmv2HomologarLote(ids); toast(`${r.homologadas.length} homologada(s); ${r.recusadas.length} recusada(s).`); await carregarBase(true); abrirHomologacao(); } catch (e) { avisoErro(e); }
     return;
   }
   const tipo = f.dataset.form; if (!tipo) return; ev.preventDefault();
@@ -827,5 +848,5 @@ document.addEventListener("submit", async (ev) => {
       el("#c2-aprov-res").innerHTML = r.ok ? `<dl class="c2-dl"><div><dt>Fator de correção</dt><dd>${numero(r.fator_correcao, 3)}</dd></div><div><dt>Aproveitamento</dt><dd>${pct(r.aproveitamento_pct, 1)}</dd></div><div><dt>Perda na limpeza</dt><dd>${numero(r.perda_limpeza)} g</dd></div>${r.peso_pronto != null ? `<div><dt>Peso após preparo</dt><dd>${numero(r.peso_pronto)} g</dd></div>` : ""}<div><dt>Quantidade a lançar na ficha</dt><dd>${numero(r.quantidade_cobrada)} g (peso bruto)</dd></div></dl>${r.avisos.map((x) => `<p class="c2-aviso">${E(x)}</p>`).join("")}`
         : r.erros.map((x) => `<p class="c2-aviso c2-aviso-bad">${E(x)}</p>`).join("");
     }
-  } catch (e) { toast(e.message); }
+  } catch (e) { avisoErro(e); }
 });

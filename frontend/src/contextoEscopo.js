@@ -89,3 +89,25 @@ export function resetarEscopoDeContexto() {
     try { fn(); } catch (e) { console.error("[contexto] falha ao resetar um módulo:", e); }
   }
 }
+
+/**
+ * Resposta que chegou depois de o contexto (empresa/unidade) mudar. Quem a recebe
+ * não pinta nem grava nada: a tela atual já é de outro contexto.
+ */
+export class RespostaDeOutroContexto extends Error {
+  constructor() { super("Resposta de um contexto anterior descartada."); this.name = "RespostaDeOutroContexto"; }
+}
+export const ehRespostaDeOutroContexto = (e) => e instanceof RespostaDeOutroContexto;
+
+/**
+ * Envolve uma leitura: se o contexto mudar enquanto a requisição está em voo, a
+ * resposta (ou o erro) vira RespostaDeOutroContexto em vez de chegar a quem chamou.
+ */
+export function doContexto(fn) {
+  return (...args) => {
+    const g = geracaoContexto();
+    return Promise.resolve(fn(...args)).then(
+      (v) => { if (contextoMudou(g)) throw new RespostaDeOutroContexto(); return v; },
+      (e) => { if (contextoMudou(g)) throw new RespostaDeOutroContexto(); throw e; });
+  };
+}
