@@ -1346,6 +1346,18 @@ O identificador da transação está cortado na imagem: envie o comprovante comp
     // sozinha, prova de compra nova: antes, procura o mesmo pagamento já registrado e conta aberta de outro fornecedor com o mesmo valor.
     // 24/11: com "compra nova" DECLARADA, ainda se confere o pagamento IGUAL já registrado (mesmo favorecido, mesmo valor, data
     // próxima — possível reenvio do mesmo comprovante); conta aberta de outro fornecedor com o mesmo valor não é perguntada.
+    // 01/12 (Frente A): evidência FORTE de que a obrigação JÁ EXISTE E ESTÁ PAGA (identificador, código de barras, documento, ou
+    // favorecido+valor+competência+vencimento) vale mais que a pergunta "é o mesmo pagamento?": nada novo, nem com "compra nova" na legenda.
+    // Só a resposta explícita da PESSOA a uma pergunta de divergência (semelhante/várias/maior/menor) pode afastar a consulta.
+    const respondeuDivergencia = Boolean(esclarecimento?.divergencia) && ![TIPO_DIVERGENCIA.DESCRICAO, TIPO_DIVERGENCIA.COMPETENCIA].includes(esclarecimento.divergencia.tipo);
+    if (!respondeuDivergencia) {
+      const dup0 = await consultarDuplicidade({ escopo, evento, saida, valor: composicao ? composicao.principalCentavos : valor, vencimento: saida.vencimento ?? null,
+        competencia: competenciaInformada ?? periodo?.competencia ?? saida.competencia ?? mes(saida.dataEmissao) ?? null });
+      if (dup0.veredito === VEREDITO_DUP.JA_PAGA) {
+        await marcarDocumento(evento, escopo, null, saida);
+        return concluir(evento, { decisao: DECISAO.DUPLICADO, motivo: "DUPLICIDADE_OBRIGACAO_JA_PAGA", escopo, resposta: RESPOSTA.pagamentoJaRegistrado(dup0.contas[0]), injecao, extra: { obrigacaoId: dup0.contas[0].id, evidencias: dup0.motivos } });
+      }
+    }
     if (!esclarecimento?.divergencia && (!forcarNova || novaDeclarada)) {
       const achados = buscarSemelhantes({ todas: (await porta.contasAPagarTodas(escopo)).filter(noPeriodo), valorCentavos: valor, favorecido: saida.favorecido, legenda, dataPagamento: saida.dataPagamento, compativel: (t) => fornecedorCompativel(saida.favorecido, t) });
       const semelhantes = novaDeclarada ? achados.filter((x) => x.situacao === "PAGA") : achados;
@@ -1407,7 +1419,7 @@ O identificador da transação está cortado na imagem: envie o comprovante comp
     // 01/12 (Frente A) — MOTOR CENTRAL DE DUPLICIDADE, ANTES de criar a despesa: obrigação equivalente (identificador de transação,
     // código de barras, documento, ou favorecido+valor+competência/vencimento) já paga ⇒ nada novo; aberta/várias/proposta pendente
     // ⇒ pergunta ou nada novo. Valor isolado não prova nada (segue o fluxo de "semelhantes"). Respostas já dadas à pergunta valem.
-    if (!esclarecimento?.divergencia) {
+    if (!respondeuDivergencia) {
       const dup = await consultarDuplicidade({ escopo, evento, saida, valor: composicao ? composicao.principalCentavos : valor, competencia, vencimento: saida.vencimento ?? null, descricao });
       if (dup.veredito === VEREDITO_DUP.JA_PAGA) {
         await marcarDocumento(evento, escopo, null, saida);
