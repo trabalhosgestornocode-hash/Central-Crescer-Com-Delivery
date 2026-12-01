@@ -80,6 +80,8 @@ export function createApp() {
   );
   // Núcleo Mentorados: só a planilha de histórico (.xlsx em base64) da prévia/confirmação de importação.
   app.use(/^\/api\/v1\/administrativo\/nucleo-mentorados\/[^/]+\/importacoes/, express.json({ limit: LIMITES_CORPO.nucleoMentoradosImportacao }));
+  // Produtos / CMV 2.1: só o envio da foto da ficha técnica (imagem até 3 MB em base64).
+  app.use(/^\/api\/v1\/produtos\/cmv\/fichas\/[^/]+\/fotos$/, express.json({ limit: LIMITES_CORPO.fichaFoto }));
   app.use(express.json({ limit: LIMITES_CORPO.padrao }));
 
   app.use(morgan(emProducao ? "combined" : "dev", {

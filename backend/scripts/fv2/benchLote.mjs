@@ -14,6 +14,7 @@ const { xlsx } = await import(B + "test/financeiro-v2/helpers/formatos.js");
 const { ESCRITAS } = await import(B + "src/modules/fv2-integracao/escritas.js");
 const { nucleo: n } = montar({ relogio: () => new Date("2026-11-28T12:00:00Z") });
 const c = ctx();
+const tPrep0 = performance.now();
 const caixa = await n.configurarContaFinanceira(c, { tipo: "CAIXA_FISICO", nome: "Caixa" });
 const CAB = ["Pedido", "Código da loja", "Nome da loja", "Tipo do pedido", "Turno", "Canal de venda", "Id do pedido no parceiro", "Número do pedido no parceiro", "Data da venda", "Consumidor", "Tem cupom", "Pagamento", "Está cancelado", "Motivo do cancelamento", "Itens", "Entrega", "Valor Entregador", "Entregador", "Bairro", "CEP", "Acréscimo", "Motivo de acréscimo", "Desconto", "Motivo do desconto", "Total", "Total taxa de serviço"];
 const formas = ["Débito Master", "Crédito Visa", "Pago Online via Pix", "Dinheiro", "Débito Elo"];
@@ -23,6 +24,7 @@ const conteudo = xlsx([{ nome: "Vendas por período", linhas: [CAB, ...linhas] }
 const r = await n.receberArquivoParaImportacao(c, { fonte: "SAIPOS", tipoRelatorio: "SAIPOS_VENDAS", tipoMime: "application/octet-stream", conteudo, periodoInicio: "2026-11-01", periodoFim: `2026-11-${String(dias).padStart(2, "0")}` });
 const imp = (await n.confirmarImportacao(c, { importacaoId: r.importacao.id, impressaoPrevia: r.importacao.impressaoPrevia, ...(r.previa.totalDivergencias ? { aceitarPendencias: true, justificativa: "Sintético." } : {}) })).importacao;
 await n.gerarPropostas(c, { importacaoId: imp.id, contaCaixaId: caixa.id });
+const preparoSegundos = +((performance.now() - tPrep0) / 1000).toFixed(1); const tAplic0 = performance.now(); // preparo (receber+confirmar+gerar propostas) e aplicação efetiva são medidos separados
 const lotes = []; let res;
 do {
   const q0 = consultas; const t0 = performance.now();
@@ -33,5 +35,6 @@ do {
 const q0 = consultas; const rep = await ESCRITAS["/propostas/aprovar-e-aplicar-prontas"].fazer(n, c, { importacao: imp.id });
 const vendas = (await n.consultarRegistros(c, { tipo: "VENDA" })).filter((v) => v.situacao === "ATIVA");
 const total = vendas.reduce((s, v) => s + v.brutoCentavos, 0);
-console.log(JSON.stringify({ versao: RAIZ, latenciaMs: latencia, vendas: Number(N), porDia: Number(POR_DIA), lotes, repeticao: { aplicadas: rep.aplicadas, prontas: rep.prontas, consultas: consultas - q0 }, vendasAtivas: vendas.length, totalCentavos: total, duplicadas: vendas.length - new Set(vendas.map((v) => v.fonte?.idExterno ?? v.fonteIdExterno)).size }));
+const aplicacaoSegundos = +((performance.now() - tAplic0) / 1000).toFixed(1);
+console.log(JSON.stringify({ preparoSegundos, aplicacaoSegundos, versao: RAIZ, latenciaMs: latencia, vendas: Number(N), porDia: Number(POR_DIA), lotes, repeticao: { aplicadas: rep.aplicadas, prontas: rep.prontas, consultas: consultas - q0 }, vendasAtivas: vendas.length, totalCentavos: total, duplicadas: vendas.length - new Set(vendas.map((v) => v.fonte?.idExterno ?? v.fonteIdExterno)).size }));
 process.exit(0);

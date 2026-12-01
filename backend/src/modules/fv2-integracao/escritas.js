@@ -281,22 +281,47 @@ export const ESCRITAS = Object.freeze({
     const importacaoId = id(b.importacao);
     // Prontas = PROPOSTA (aprova e aplica) e APROVADA ainda não aplicada (ex.: recusada antes por conflito já resolvido: só aplica).
     const todas = [...await n.listarPropostas(c, { importacaoId, estado: "PROPOSTA" }), ...await n.listarPropostas(c, { importacaoId, estado: "APROVADA" })].sort((x, y) => String(x.dataOperacao).localeCompare(String(y.dataOperacao)));
-    const prontas = todas.slice(0, 400); // por chamada; o restante sai no clique seguinte (a resposta informa quantas faltam)
+    // LIMITES (não confundir): até 400 propostas por CHAMADA desta rota (o restante sai na chamada seguinte; a resposta informa quantas
+    // faltam); cada chamada é dividida em transações de até 200 propostas (abaixo); o núcleo aceita até 500 por transação em lote.
+    const prontas = todas.slice(0, 400);
     let aplicadas = 0;
     let valorCentavos = 0;
     const falhas = [];
-    for (const p of prontas) {
+    const reserva = [];
+    const registrar = (p, e) => falhas.push({ propostaId: p.id, data: p.dataOperacao, mensagem: e?.message ?? "Falha ao aplicar." });
+    // Caminho individual (uma transação por proposta): usado como RESERVA quando o lote não pôde ser concluído.
+    const individual = async (p) => {
       try {
         // 17/11/2026: aprovar e aplicar numa só transação (mesmas regras; menos idas ao banco por proposta).
         if (p.estado === "PROPOSTA") await n.aprovarEAplicarProposta(c, { propostaId: p.id, justificativa: "Aprovada em lote (propostas prontas da importação)." });
         else await n.aplicarProposta(c, { propostaId: p.id });
         aplicadas += 1;
         valorCentavos += p.valorCentavos ?? 0;
+      } catch (e) { registrar(p, e); }
+    };
+    // 30/11/2026: lotes de até 200 propostas numa transação (leituras em cache, gravações agrupadas, falha isolada por proposta).
+    // Propostas já APROVADAS só precisam de aplicação: seguem pelo caminho individual (poucas, e sem a aprovação em lote).
+    const novas = prontas.filter((p) => p.estado === "PROPOSTA");
+    for (const p of prontas.filter((x) => x.estado !== "PROPOSTA")) await individual(p);
+    for (let i = 0; i < novas.length; i += 200) {
+      const parte = novas.slice(i, i + 200);
+      let resultados = null;
+      try {
+        resultados = await n.aprovarEAplicarPropostasEmLote(c, { propostaIds: parte.map((p) => p.id), justificativa: "Aprovada em lote (propostas prontas da importação)." });
       } catch (e) {
-        falhas.push({ propostaId: p.id, data: p.dataOperacao, mensagem: e?.message ?? "Falha ao aplicar." });
+        resultados = null; // nada foi gravado (a transação foi desfeita): refaz uma a uma, com o diagnóstico exato de cada falha
+        // A volta ao caminho lento NUNCA é silenciosa: fica no log do servidor e na resposta (modo, quantidade e motivo).
+        reserva.push({ propostas: parte.length, motivo: String(e?.message ?? e).slice(0, 200) });
+        console.warn(`[fv2] lote de ${parte.length} proposta(s) desfeito; refazendo uma a uma (caminho lento): ${String(e?.message ?? e).slice(0, 200)}`);
+      }
+      if (!resultados) { for (const p of parte) await individual(p); continue; }
+      const porId = new Map(parte.map((p) => [p.id, p]));
+      for (const r of resultados) {
+        const p = porId.get(r.propostaId);
+        if (r.aplicada) { aplicadas += 1; valorCentavos += p.valorCentavos ?? 0; } else registrar(p, r.erro);
       }
     }
-    return { importacaoId, prontas: prontas.length, aplicadas, valorCentavos, falhas, restantes: todas.length - prontas.length };
+    return { importacaoId, prontas: prontas.length, aplicadas, valorCentavos, falhas, restantes: todas.length - prontas.length, modo: reserva.length ? "reserva-individual" : "lote", reserva };
   } },
   // `chave` (UUID do formulário): o MESMO envio repetido (clique duplo, rede) devolve o registro já gravado, sem duplicar.
   "/obrigacoes/registrar": { campos: ["fornecedor", "fornecedorNovo", "descricao", "valor", "categoria", "competencia", "dataEmissao", "vencimento", "identificador", "chave"], fazer: (n, c, b) => n.registrarObrigacao(c, {
@@ -320,6 +345,10 @@ export const ESCRITAS = Object.freeze({
   "/obrigacoes/vincular-extrato-agrupado": { campos: ["obrigacoes", "movimentacao", "versao", "documento", "justificativa"], fazer: (n, c, b) => n.vincularPagamentoAgrupado(c, {
     obrigacaoIds: String(b.obrigacoes ?? "").split(",").filter(Boolean).slice(0, 50).map(id), movimentacaoId: id(b.movimentacao), versaoMovimentacao: inteiro(b.versao),
     ...(b.documento ? { documentoId: id(b.documento) } : {}), justificativa: b.justificativa, confirmar: true,
+  }) },
+  // Baixa AGRUPADA por pagamento NOVO (banco ou dinheiro): uma saída da conta escolhida (valor = soma dos saldos) quita todas as contas, numa só transação.
+  "/obrigacoes/pagar-agrupado": { campos: ["obrigacoes", "conta", "dataEfetiva"], fazer: (n, c, b) => n.pagarContasAgrupadas(c, {
+    obrigacaoIds: String(b.obrigacoes ?? "").split(",").filter(Boolean).slice(0, 50).map(id), contaId: id(b.conta), dataEfetiva: b.dataEfetiva,
   }) },
   // Reversão controlada: estorna TODAS as baixas da saída numa só transação (cada estorno fica auditado).
   "/obrigacoes/reverter-baixa-agrupada": { campos: ["movimentacao", "versao", "justificativa"], fazer: (n, c, b) => n.reverterPagamentoAgrupado(c, { movimentacaoId: id(b.movimentacao), versaoMovimentacao: inteiro(b.versao), justificativa: b.justificativa, confirmar: true }) },

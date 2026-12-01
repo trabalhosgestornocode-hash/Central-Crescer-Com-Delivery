@@ -160,6 +160,7 @@ export async function leituraDaConciliacaoIfood(tx, cx, { inicio, fim, hoje }) {
     porDia.set(d.data, {
       pedidos: d.pedidos, pedidosCancelados: d.pedidosCancelados, movimentos: d.movimentos, faturamentoCentavos: d.itensCentavos + d.entregaLojaCentavos, produtosCentavos: d.itensCentavos, entregasCentavos: d.entregaLojaCentavos,
       descontosCentavos: -d.promocaoLojaCentavos, comissoesCentavos: -d.comissaoCentavos, taxasCentavos: -d.transacaoCentavos, ajustesCentavos: -(d.sobDemandaCentavos + d.anunciosCentavos + classificados), liquidoCentavos: d.liquidoCentavos, aplicado,
+      promocoesIfoodCentavos: d.promocaoIfoodCentavos ?? 0, promocoesRedeCentavos: d.promocaoRedeCentavos ?? 0, promocoesIndustriaCentavos: d.promocaoIndustriaCentavos ?? 0, entregaSobDemandaCentavos: -(d.sobDemandaCentavos ?? 0), anunciosCentavos: -(d.anunciosCentavos ?? 0), classificadosCentavos: classificados,
       situacaoConferencia: situacaoDoDia({ aplicado, conf, repasses }), saipos: conf, repasses,
     });
   }
@@ -278,7 +279,7 @@ export function operacoesDaConciliacaoIfood(b) {
     dias: p.resumo.dias.length,
     valores: {
       produtosCentavos: p.resumo.total.itensCentavos, entregasCentavos: p.resumo.total.entregaLojaCentavos, faturamentoCentavos: p.resumo.total.itensCentavos + p.resumo.total.entregaLojaCentavos,
-      promocoesIfoodCentavos: p.resumo.total.promocaoIfoodCentavos, promocoesRedeCentavos: p.resumo.total.promocaoRedeCentavos,
+      promocoesIfoodCentavos: p.resumo.total.promocaoIfoodCentavos, promocoesRedeCentavos: p.resumo.total.promocaoRedeCentavos, promocoesIndustriaCentavos: p.resumo.total.promocaoIndustriaCentavos,
       promocoesLojaCentavos: -p.resumo.total.promocaoLojaCentavos, comissoesCentavos: -p.resumo.total.comissaoCentavos, taxaTransacaoCentavos: -p.resumo.total.transacaoCentavos,
       entregaSobDemandaCentavos: -p.resumo.total.sobDemandaCentavos, anunciosCentavos: -p.resumo.total.anunciosCentavos, classificadosCentavos: p.resumo.total.classificadosCentavos, semClassificacaoCentavos: p.resumo.total.semClassificacaoCentavos,
       liquidoCentavos: p.resumo.total.liquidoCentavos, repassePrevistoCentavos: p.resumo.repassePrevistoCentavos, recebidoDiretoCentavos: p.resumo.recebidoDiretoCentavos,
@@ -376,7 +377,7 @@ export function operacoesDaConciliacaoIfood(b) {
           });
         }
         return { importacaoId, ...resumoDoPlano(p), repetido: !p.criar.length && !p.cancelar.length && !p.repasses.criar.length && !p.repasses.cancelar.length };
-      });
+      }, { lote: true });
     },
 
     /**

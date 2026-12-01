@@ -1040,3 +1040,106 @@ html[data-modo="plataforma"] .faixa-demo { display: none; }
 .barra-agrupada[hidden] { display: none; }
 .pagamento-agrupado details > summary { display: flex; justify-content: space-between; gap: 12px; cursor: pointer; }
 .pagamento-agrupado .lista-simples { margin: 8px 0 4px 14px; }
+
+/* ================================================================== Fontes de faturamento (30/11/2026) — estrutura compartilhada
+   iFood, SWF, SAIPOS e 99Food usam os MESMOS componentes (telasFontes.js): indicadores, gráficos em SVG, composição, cascata,
+   tabelas analíticas, alertas e gaveta. Cores: só tokens do tema; ausência de dado tem forma própria (tracejado), nunca zero. */
+:root { --g-1: #2f6fd0; --g-2: #d39300; --g-3: #7a5ad6; --g-4: #14967f; --g-5: #c2417a; --c-noventa: #7a5ad6; --c-pedidos: #3f4757; --c-swf: #2f6fd0; --c-saipos: #d39300; }
+:root[data-theme="dark"] { --g-1: #4a88e6; --g-2: #d9a21b; --g-3: #9580ea; --g-4: #1fa88e; --g-5: #e06aa0; --c-pedidos: #b1b9c8; --c-swf: #4a88e6; --c-saipos: #d9a21b; }
+.cabecalho--fonte { align-items: center; margin-bottom: var(--e4); }
+.cabecalho-selos { display: flex; gap: var(--e2); flex-wrap: wrap; }
+.abas--fonte { overflow-x: auto; flex-wrap: nowrap; scrollbar-width: thin; margin-bottom: var(--e4); }
+.abas--fonte button { white-space: nowrap; }
+.filtros-locais--fonte { grid-template-columns: repeat(auto-fit, minmax(150px, max-content)); padding: var(--e3) var(--e4); background: var(--card); border: 1px solid var(--linha); border-radius: var(--raio); margin-bottom: var(--e4); }
+.nota--periodo { margin: 0 0 var(--e3); padding: var(--e2) var(--e3); background: var(--info-bg); color: var(--info); border-radius: var(--raio-sm); }
+.fonte-corpo { display: grid; gap: var(--e4); min-width: 0; }
+.fonte-corpo > * { min-width: 0; margin: 0; }
+.grade-2 { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: var(--e4); align-items: start; }
+@media (max-width: 1000px) { .grade-2 { grid-template-columns: minmax(0, 1fr); } }
+
+/* indicadores compactos */
+.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: var(--e3); }
+.kpi { background: var(--card); border: 1px solid var(--linha); border-radius: var(--raio); padding: var(--e3) var(--e4); display: grid; gap: 2px; align-content: start; min-width: 0; }
+.kpi--destaque { background: var(--superficie); border-color: var(--linha-forte); }
+.kpi-rotulo { font-size: var(--t-micro); color: var(--suave); font-weight: 500; display: flex; align-items: center; gap: 6px; }
+.kpi-valor { font-size: 22px; line-height: 1.2; font-weight: 600; letter-spacing: -.015em; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.kpi--destaque .kpi-valor { font-size: 26px; }
+.kpi-nota { font-size: var(--t-micro); color: var(--suave); overflow-wrap: anywhere; }
+.kpi-delta { font-size: var(--t-micro); font-weight: 600; } .kpi-delta--bom { color: var(--ok); } .kpi-delta--ruim { color: var(--erro); } .kpi-delta--neutro { color: var(--suave); }
+.explica--kpi { display: inline-block; position: relative; } .explica--kpi p { position: absolute; left: 0; top: 100%; z-index: 5; width: 260px; max-width: 70vw; padding: var(--e2) var(--e3); background: var(--card); border: 1px solid var(--linha-forte); border-radius: var(--raio-sm); box-shadow: var(--sombra-alta); font-size: var(--t-pequeno); font-weight: 400; color: var(--texto); }
+@media (max-width: 640px) { .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } .kpi-valor { font-size: 18px; } .kpi--destaque .kpi-valor { font-size: 20px; } }
+
+/* gráficos */
+.grafico { margin: 0; background: var(--card); border: 1px solid var(--linha); border-radius: var(--raio); padding: var(--e4); }
+.grafico figcaption { display: grid; gap: 2px; margin-bottom: var(--e2); }
+.graf-svg { width: 100%; height: auto; display: block; }
+.graf-grade { stroke: var(--linha); stroke-width: 1; } .graf-eixo { fill: var(--suave); font-size: 11px; font-family: var(--fonte); }
+@media (max-width: 640px) { .graf-eixo { font-size: 18px; } }
+.graf-coluna { transition: opacity var(--transicao); cursor: pointer; } .graf-coluna:hover, .graf-coluna:focus-visible { opacity: .75; outline: none; stroke: var(--texto); stroke-width: 1.5; }
+.graf-coluna--ifood { fill: var(--c-ifood); } .graf-coluna--noventa { fill: var(--c-noventa); } .graf-coluna--pedidos { fill: var(--c-pedidos); } .graf-coluna--swf { fill: var(--c-swf); } .graf-coluna--saipos { fill: var(--c-saipos); }
+.graf-sem-dado { fill: none; stroke: var(--linha-forte); stroke-width: 1; stroke-dasharray: 3 2; }
+.graf-legenda { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin: var(--e2) 0 0; font-size: var(--t-micro); color: var(--suave); }
+.graf-chave { display: inline-block; width: 10px; height: 10px; border-radius: 2px; background: var(--c-ifood); }
+.graf-chave--noventa { background: var(--c-noventa); } .graf-chave--pedidos { background: var(--c-pedidos); } .graf-chave--swf { background: var(--c-swf); } .graf-chave--saipos { background: var(--c-saipos); }
+.graf-chave--vazio { background: none; border: 1px dashed var(--linha-forte); margin-left: var(--e3); }
+.graf-tabela { margin-top: var(--e2); font-size: var(--t-pequeno); } .graf-tabela summary { cursor: pointer; color: var(--suave); }
+
+/* composição e cascata */
+.card--comp h2, .card--cascata h2 { margin: 0 0 var(--e3); font-size: var(--t-medio); }
+.comp-barra { display: flex; height: 14px; border-radius: 7px; overflow: hidden; background: var(--neutro-bg); margin-bottom: var(--e3); gap: 2px; }
+.comp-seg--0 { background: var(--g-1); } .comp-seg--1 { background: var(--g-2); } .comp-seg--2 { background: var(--g-3); } .comp-seg--3 { background: var(--g-4); } .comp-seg--4 { background: var(--g-5); } .comp-seg--5 { background: var(--c-sem-a); }
+.comp-seg { min-width: 3px; }
+.comp-lista { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.comp-lista li { display: grid; grid-template-columns: 12px minmax(0, 1fr) auto 64px; align-items: center; gap: var(--e2); font-size: var(--t-base); }
+.comp-chave { width: 10px; height: 10px; border-radius: 2px; } .comp-valor { font-variant-numeric: tabular-nums; text-align: right; } .comp-pct { text-align: right; color: var(--suave); font-variant-numeric: tabular-nums; font-size: var(--t-pequeno); }
+.casc { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.casc-linha { display: grid; grid-template-columns: minmax(110px, 1.2fr) minmax(80px, 2fr) auto 56px; align-items: center; gap: var(--e2); font-size: var(--t-pequeno); }
+.casc-trilho { display: flex; height: 14px; background: var(--neutro-bg); border-radius: 4px; overflow: hidden; }
+.casc-barra { background: var(--s-financeiro); min-width: 2px; opacity: .9; } .casc-linha--total .casc-barra { background: var(--s-resultado); opacity: 1; }
+.casc-vazio { background: transparent; } .casc-valor { font-variant-numeric: tabular-nums; text-align: right; } .casc-pct { text-align: right; color: var(--suave); font-variant-numeric: tabular-nums; }
+@media (max-width: 640px) { .casc-linha { grid-template-columns: minmax(0, 1fr) auto 48px; } .casc-trilho { grid-column: 1 / -1; order: 5; } .comp-lista li { grid-template-columns: 12px minmax(0, 1fr) auto; } .comp-pct { display: none; } }
+
+/* tabelas analíticas */
+.tabela--analitica th, .tabela--analitica td { padding: 8px 12px; vertical-align: middle; }
+.tabela--analitica thead th { position: sticky; top: 0; background: var(--superficie); z-index: 1; font-size: var(--t-micro); }
+.tabela--analitica .num, .tabela--analitica th.num { text-align: right; font-variant-numeric: tabular-nums; }
+.tabela--analitica tfoot td { font-weight: 600; background: var(--superficie); border-top: 2px solid var(--linha-forte); }
+.tabela--analitica tbody tr:hover { background: var(--hover); }
+
+/* alertas determinísticos e estados */
+.card--alertas-fonte h2 { margin: 0 0 var(--e2); font-size: var(--t-medio); }
+.alertas-fonte { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--e2); }
+.alerta-fonte { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; gap: var(--e2); align-items: start; padding: var(--e2) var(--e3); border-radius: var(--raio-sm); font-size: var(--t-base); }
+.alerta-fonte--erro { background: var(--erro-bg); color: var(--erro); } .alerta-fonte--alerta { background: var(--alerta-bg); color: var(--alerta); } .alerta-fonte--info { background: var(--info-bg); color: var(--info); }
+.alerta-fonte-icone { font-weight: 700; text-align: center; } .alerta-fonte-texto { color: var(--texto); } .alerta-fonte-texto .nota { color: inherit; }
+.estado--vazio, .estado--cobertura { text-align: left; padding: var(--e4) var(--e5); } .estado--vazio::before, .estado--cobertura::before { display: none; }
+.estado--vazio h3, .estado--cobertura h3 { margin: 0 0 4px; font-size: var(--t-medio); } .estado--vazio p, .estado--cobertura p { margin: 0; font-size: var(--t-base); color: var(--suave); }
+.estado--cobertura { border-style: dashed; }
+.gaveta-ficha { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px var(--e4); margin-top: var(--e3); } .gaveta-ficha dt { color: var(--suave); } .gaveta-ficha dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+
+/* 30/11 — comparação entre períodos (cartão da Visão Geral das fontes): 3 colunas na tela larga, 1 no celular */
+.card--comparacao h2 { margin-bottom: var(--e2, 8px); }
+.grade-comparacao { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--e4, 16px); align-items: start; margin-top: var(--e3, 12px); }
+.comp-periodo h3 { font-size: 0.95rem; margin: 0 0 4px; }
+.comp-periodo .tabela-rolavel { margin-top: 6px; }
+.comp-periodo--nao { padding: var(--e3, 12px); border: 1px dashed var(--borda, #d8dde3); border-radius: 8px; }
+.comp-periodo:not(.comp-periodo--nao) { grid-column: 1 / -1; order: -1; }
+@media (max-width: 1100px) { .grade-comparacao { grid-template-columns: minmax(0, 1fr); } }
+
+/* 30/11 — Centro de Importação compartilhado */
+.centro-imp .card-topo { align-items: baseline; }
+.centro-zona { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: var(--e3, 12px); padding: var(--e5, 24px); margin: var(--e3, 12px) 0; border: 2px dashed var(--borda-forte, #b6bfca); border-radius: 12px; background: var(--fundo-suave, #f6f8fa); text-align: center; cursor: pointer; }
+.centro-zona:focus-visible, .centro-zona--sobre { outline: 3px solid var(--foco, #2a6bd6); outline-offset: 2px; background: var(--fundo-destaque, #eaf1fd); border-color: var(--foco, #2a6bd6); }
+.centro-escolher { position: relative; cursor: pointer; }
+.centro-periodo { display: inline-flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.centro-subs { display: block; margin-top: 6px; font-size: 0.85rem; }
+.centro-msgs { margin: 6px 0 0; padding-left: 18px; font-size: 0.85rem; }
+.centro-erro { color: var(--erro, #b3261e); }
+.centro-aviso { color: var(--alerta-texto, #8a5a00); }
+.centro-prog { display: flex; height: 8px; margin: 6px 0 2px; border-radius: 4px; overflow: hidden; background: var(--fundo-suave, #e8ecf1); }
+.centro-prog-barra { background: var(--ok, #1f8a5b); }
+.centro-prog-barra--indef { background: repeating-linear-gradient(90deg, var(--ok, #1f8a5b) 0 12px, #7fc4a5 12px 24px); }
+.centro-prog-resto { background: transparent; }
+.centro-confirmar { margin: var(--e3, 12px) 0; padding: var(--e3, 12px); border: 1px solid var(--borda, #d8dde3); border-radius: 8px; }
+.centro-rodape { display: flex; flex-wrap: wrap; gap: var(--e3, 12px); align-items: center; margin-top: var(--e3, 12px); }
+.centro-cons { margin-top: var(--e3, 12px); }

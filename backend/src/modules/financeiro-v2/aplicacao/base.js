@@ -57,12 +57,33 @@ export function criarBase({ repositorio, politica, relogio, gerarId, fuso, exigi
   }
 
   /** Operação de escrita: valida contexto, escopo e permissão ANTES de abrir a transação. */
-  function executar(ctxBruto, acao, fn) {
+  function executar(ctxBruto, acao, fn, opcoes = {}) {
     const ctx = autorizarContexto(ctxBruto, acao);
     return repositorio.transacao(async (tx) => {
       await exigirConcessaoVigente(tx, ctx, acao);
       return fn(ctx, tx);
-    }, { escopo: ctx });
+    }, { escopo: ctx, ...(opcoes.lote ? { lote: true } : {}) });
+  }
+
+  /**
+   * Operação em LOTE (transação com leituras em cache e gravações agrupadas — ver infra/postgres/txEmLote.js). Mesmas checagens de
+   * `executar`; muda só o custo em idas ao banco. `isolada(fn)` roda UMA operação do lote com falha isolada: se ela falhar, o que
+   * ela gravou é desfeito e o lote segue; a falha volta ao chamador como rejeição de `isolada`.
+   */
+  function executarEmLote(ctxBruto, acao, fn) {
+    return executar(ctxBruto, acao, (ctx, tx) => fn(ctx, tx, async (operacao) => {
+      const marca = await tx.marca();
+      try {
+        const r = await operacao();
+        await tx.liberarMarca(marca);
+        return r;
+      } catch (e) {
+        await tx.desfazerAte(marca);
+        // as marcas de "correção em fechamento" desta transação podem ter sido desfeitas junto: serão refeitas
+        marcadas.set(tx, new Set());
+        throw e;
+      }
+    }), { lote: true });
   }
 
   /**
@@ -290,7 +311,7 @@ export function criarBase({ repositorio, politica, relogio, gerarId, fuso, exigi
   }
 
   return {
-    gerarId, agora, hoje, executar, executarEntreEscopos, consultar, provisionar, autorizarContexto, exigirConcessaoVigente, historico, criar, criarVarios, alterar, obterOuFalhar, competenciaAtual, exigirCompetenciaEditavel, exigirCompetenciasDoVinculo,
+    gerarId, agora, hoje, executar, executarEmLote, executarEntreEscopos, consultar, provisionar, autorizarContexto, exigirConcessaoVigente, historico, criar, criarVarios, alterar, obterOuFalhar, competenciaAtual, exigirCompetenciaEditavel, exigirCompetenciasDoVinculo,
     chaveDe, jaRegistrado, exigirNaoFutura, categoriaPorCodigo, categoriaLancavel, categoriaDoSistema, lancar, cancelarLancamento, exigirDocumentos,
   };
 }

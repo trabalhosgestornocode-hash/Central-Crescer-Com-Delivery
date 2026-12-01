@@ -172,7 +172,7 @@ test("26, 27 — troca rápida de competência e resposta antiga: só a última 
   // Sem flash: a tela é limpa antes de qualquer consulta, e a troca de aba recarrega (não reaproveita dados antigos).
   const app = arquivo("app.js");
   assert.match(app, /conteudo\.innerHTML = telas\.estado\("carregando"\)/);
-  assert.match(app, /const aba = e\.target\.closest\("\[data-aba\]"\)/);
+  assert.match(app, /const aba = e\.target\.closest\("button\[data-aba\]"\)/);
 });
 
 test("28, 29 — layout móvel, cartões, abas roláveis e teclado (foco restaurado, Escape, botões reais)", () => {

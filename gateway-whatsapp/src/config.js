@@ -10,6 +10,7 @@
 import { RETRY_TTL_MIN_HORAS, RETRY_TTL_MAX_HORAS, RETRY_MAX_REENVIOS_TETO } from "./retryLimites.js";
 import { lerGruposMova } from "./movaGrupo.js";
 import { lerPrivadosMova } from "./movaPrivados.js";
+import { lerWaVersao } from "./waVersao.js";
 
 // Checkpoint G.2.0 — parse NÃO permissivo (nunca `Number(env) || default`) para os caps do motor de
 // OFFLINE_RECOVERY abaixo. Ausente ou vazio (após trim) ⇒ `undefined` — mesmo tratamento que os outros flags deste
@@ -164,6 +165,8 @@ export const config = {
   movaPrivadosConfirmacao: String(process.env.WHATSAPP_MOVA_PRIVADOS_CONFIRMACAO ?? "").trim(),
 
   gatewayVersion: process.env.npm_package_version ?? "0.1.0",
+  // 01/12: versão do WhatsApp Web anunciada na conexão (src/waVersao.js). Ausente ⇒ padrão do código; inválida ⇒ boot falha.
+  waVersao: lerWaVersao(process.env.WHATSAPP_WA_VERSAO),
   providerInstanceId: process.env.WHATSAPP_PROVIDER_INSTANCE_ID ?? "default",
 
   // Lease/fencing (Checkpoint C3.5) — single owner da sessão entre
@@ -202,6 +205,9 @@ export function validarConfig() {
   }
   if (faltando.length) {
     throw new Error(`Variáveis obrigatórias ausentes: ${faltando.join(", ")}`);
+  }
+  if (!config.waVersao) {
+    throw new Error(`WHATSAPP_WA_VERSAO inválida (esperado "2.3000.NNNNNNNNNN"; recebido: "${process.env.WHATSAPP_WA_VERSAO}")`);
   }
 
   // Checkpoint C3.5-A — invariante de CONFIGURAÇÃO do Gateway (o Postgres

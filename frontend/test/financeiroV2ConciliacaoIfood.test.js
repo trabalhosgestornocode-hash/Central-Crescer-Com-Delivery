@@ -5,6 +5,8 @@ import { previaDaConciliacaoIfood } from "../financeiro-v2/telasImportacoesCanai
 import { diaDoCanal } from "../financeiro-v2/telasCalendarioCanais.js";
 import { importacoesDoCanal } from "../financeiro-v2/telasImportacoesCanais.js";
 import { plataforma } from "../financeiro-v2/telasCanais.js";
+import { fila as filaDoCentro } from "../financeiro-v2/telasCentroImportacao.js";
+import { novoItem } from "../financeiro-v2/importacaoLote.js";
 
 const previa = (extra = {}) => ({
   importacaoId: "aaaaaaaa-0000-4000-8000-000000000001", periodo: { inicio: "2026-11-01", fim: "2026-11-17" }, pedidos: 3, movimentos: 12,
@@ -53,18 +55,20 @@ test("pendência de classificação mostra o valor, só oferece categoria compat
 
 test("área do iFood mostra o estado real e a busca no extrato não baixa nada", () => {
   const d = { canal: "IFOOD", competencia: "2026-11", situacao: "DIVERGENTE", fonteOficial: "Relatório", totais: null, historico: [], pendencias: [], conciliacao: {} };
-  const h = plataforma(d, { permissoes: ["financeiro_v2.conciliar"] });
+  const h = plataforma(d, { permissoes: ["financeiro_v2.conciliar"], aba: "conciliacao" });
   assert.match(h, /Divergente/);
   assert.match(h, /conciliacoes\/gerar-repasses-ifood/);
   assert.match(h, /Nada é baixado aqui/);
-  assert.doesNotMatch(plataforma(d, { permissoes: [] }), /gerar-repasses-ifood/);
+  assert.doesNotMatch(plataforma(d, { permissoes: [], aba: "conciliacao" }), /gerar-repasses-ifood/);
   assert.match(plataforma({ ...d, situacao: "CONCILIADO" }, {}), /Conciliado/);
 });
 
 test("correção é escolha explícita no envio do relatório", () => {
   const d = { canal: "IFOOD", unidade: { nome: "U" }, acoes: { importar: true, registrarDemonstrativo: false }, demonstrativos: [], formatos: [{ id: "IFOOD_CONCILIACAO", tipoRelatorio: "IFOOD_CONCILIACAO", nome: "Conciliação", principal: true, disponivel: true, aceitaArquivo: true, homologado: true, extensoesHomologadas: ["xlsx"], extensoes: ["xlsx"] }],
     historico: [{ id: "ref-1", tipoRelatorio: "IFOOD_CONCILIACAO", relatorio: "Conciliação", estado: "IMPORTADO", periodoInicio: "2026-11-01", periodoFim: "2026-11-17", erros: 0, divergencias: 0, jaExistentes: 0 }] };
-  const h = importacoesDoCanal(d);
-  assert.match(h, /name="substitui"/);
-  assert.match(h, /<option value="">Não: é um relatório novo ou complementar/);
+  assert.match(importacoesDoCanal(d), /data-centro-importacao="IFOOD"/);
+  const item = novoItem({ arquivo: { name: "conciliacao.xlsx", size: 100 }, formatos: d.formatos, competencia: "2026-11", canal: "IFOOD", indice: 0 });
+  const h = filaDoCentro([item], { dados: d, competencia: "2026-11" });
+  assert.match(h, /data-campo="substitui"/);
+  assert.match(h, /<option value="">Não: relatório novo ou complementar/);
 });

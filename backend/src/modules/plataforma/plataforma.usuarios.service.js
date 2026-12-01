@@ -14,7 +14,7 @@
 import { supabase } from "../../config/supabase.js";
 import { config } from "../../config/env.js";
 import { ApiError } from "../../shared/ApiError.js";
-import { papelValido, rotuloPapel, permissoesDoPapel, PAPEL_EXIBICAO } from "../../shared/permissoes.js";
+import { papelValido, rotuloPapel, permissoesDoPapel, PAPEL_EXIBICAO, PAPEIS_COZINHA, PAPEIS_DEDICADOS, ehPapelDedicado } from "../../shared/permissoes.js";
 import { auditar, ACOES } from "../../shared/auditoria.js";
 import { revogarSessoes } from "../sessao/sessao.service.js";
 import {
@@ -45,13 +45,12 @@ import * as v from "../../shared/validar.js";
 
 const PAPEIS = /** @type {const} */ (["organization_admin", "unit_manager", "finance", "operations", "viewer"]);
 /** Papéis de um vínculo de UNIDADE: os de empresa + o de exibição (que NUNCA é de empresa). */
-const PAPEIS_DA_UNIDADE = [...PAPEIS, PAPEL_EXIBICAO];
+const PAPEIS_DA_UNIDADE = [...PAPEIS, PAPEL_EXIBICAO, ...PAPEIS_COZINHA];
 
-const MSG_EXCLUSIVA = "A conta de exibição (Operador de Exibição) é exclusiva: só pode ter vínculo de unidade com esse papel, "
-  + "sem nenhum vínculo de empresa. Use uma conta própria para a TV.";
+const MSG_EXCLUSIVA = "As contas de exibição (Operador de Exibição) e de cozinha são exclusivas: só podem ter UM vínculo de unidade "
+  + "com esse papel, sem nenhum vínculo de empresa. Use uma conta própria para a TV ou para a cozinha.";
 
-const MSG_UMA_UNIDADE = "A conta de exibição pertence a UMA única unidade (a da TV): com duas, a reentrada automática deixaria de "
-  + "ser possível. Use outra conta para outra unidade.";
+const MSG_UMA_UNIDADE = "A conta de exibição ou de cozinha pertence a UMA única unidade. Use outra conta para outra unidade.";
 
 /**
  * Virar (ou ser) Operador de Exibição numa unidade só vale em conta EXCLUSIVA: sem NENHUM vínculo de empresa, sem outro
@@ -63,7 +62,7 @@ async function exigirContaExclusivaParaExibicao(usuarioId, unidadeId, db = supab
   const outras = await db.from("usuarios_unidades").select("papel").eq("usuario_id", usuarioId).neq("unidade_id", unidadeId);
   if (outras.error) throw ApiError.internal(outras.error.message);
   const lista = Array.isArray(outras.data) ? outras.data : (outras.data ? [outras.data] : []);
-  if (ex.temEmpresa || lista.some((u) => u.papel !== PAPEL_EXIBICAO)) throw new ApiError(409, MSG_EXCLUSIVA);
+  if (ex.temEmpresa || lista.some((u) => !ehPapelDedicado(u.papel))) throw new ApiError(409, MSG_EXCLUSIVA);
   if (lista.length) throw new ApiError(409, MSG_UMA_UNIDADE);
 }
 
@@ -84,8 +83,9 @@ async function estadoDeExibicao(usuarioId, db = supabase) {
   const papeis = lista(unis.data).map((u) => u.papel);
   return {
     temEmpresa: lista(orgs.data).length > 0,
-    temUnidadeExibicao: papeis.some((p) => p === PAPEL_EXIBICAO),
-    temUnidadeOutra: papeis.some((p) => p !== PAPEL_EXIBICAO),
+    // "Exibição" aqui = qualquer papel de conta DEDICADA (exibição da TV ou cozinha): mesma exclusividade.
+    temUnidadeExibicao: papeis.some((p) => ehPapelDedicado(p)),
+    temUnidadeOutra: papeis.some((p) => !ehPapelDedicado(p)),
   };
 }
 
@@ -135,9 +135,11 @@ export async function listarUsuarios({ busca, limite, semEmpresa = false } = {},
       (qq) => qq.in("usuario_id", ids).is("revogada_em", null).gte("ultimo_uso_em", desdeOnline), db),
     // Contas de EXIBIÇÃO (TV): por desenho só têm vínculo de unidade. Tolerante: sem a migration 112 o valor do enum nem
     // existe e a consulta falha — nesse caso nenhuma conta é de exibição, e a lista de usuários não pode cair por isso.
-    buscar("usuarios_unidades", "usuario_id", (qq) => qq.in("usuario_id", ids).eq("papel", PAPEL_EXIBICAO), db).catch(() => []),
+    buscar("usuarios_unidades", "usuario_id", (qq) => qq.in("usuario_id", ids).in("papel", PAPEIS_DEDICADOS), db)
+      .catch(() => buscar("usuarios_unidades", "usuario_id", (qq) => qq.in("usuario_id", ids).eq("papel", PAPEL_EXIBICAO), db).catch(() => [])),
   ]);
   const contasExibicao = new Set(vinculosExibicao.map((x) => x.usuario_id));
+  const papelDedicadoDa = new Map(vinculosExibicao.map((x) => [x.usuario_id, x.papel ?? PAPEL_EXIBICAO]));
 
   const porUsuario = new Map();
   for (const x of vinculos) {
@@ -163,6 +165,7 @@ export async function listarUsuarios({ busca, limite, semEmpresa = false } = {},
     empresas: porUsuario.get(u.id) ?? [],
     // Conta dedicada à TV: não tem (nem deve ter) empresa — não é "pendente de associação".
     contaExibicao: contasExibicao.has(u.id),
+    contaDedicadaPapel: papelDedicadoDa.get(u.id) ?? null, // display_operator | kitchen | kitchen_editor
   }));
 
   // "Sem empresa" é a fila de trabalho depois da virada da migration 020:
@@ -584,8 +587,8 @@ export async function criarPerfilNaConta(req, contaIdBruto, body) {
 
   // ---- exclusividade do papel de exibição (conta dedicada à TV), ANTES de escrever ----
   const papeisPedidos = unidades.map((u) => (u?.papel == null || u?.papel === "" ? null : String(u.papel)));
-  if (papeisPedidos.includes(PAPEL_EXIBICAO)) {
-    if (empresas.length || papeisPedidos.some((p) => p !== PAPEL_EXIBICAO)) throw new ApiError(409, MSG_EXCLUSIVA);
+  if (papeisPedidos.some((p) => ehPapelDedicado(p))) {
+    if (empresas.length || papeisPedidos.some((p) => !ehPapelDedicado(p))) throw new ApiError(409, MSG_EXCLUSIVA);
     if (papeisPedidos.length > 1) throw new ApiError(409, MSG_UMA_UNIDADE);
     const ex = await estadoDeExibicao(contaId);
     if (ex.temEmpresa || ex.temUnidadeOutra) throw new ApiError(409, MSG_EXCLUSIVA);
@@ -958,7 +961,7 @@ export async function associarUnidade(req, idBruto, body) {
   const { data: vinculoOrg } = await qOrg.maybeSingle();
 
   let perfilId;
-  if (papel === PAPEL_EXIBICAO) {
+  if (ehPapelDedicado(papel)) {
     await exigirContaExclusivaParaExibicao(usuarioId, unidadeId);
     perfilId = perfilAlvo;
   } else {
@@ -1022,7 +1025,7 @@ export async function atualizarVinculoUnidade(req, idBruto, unidadeIdBruto, body
   if (body.ativo !== undefined) patch.ativo = v.booleano(body.ativo, true);
   if (!Object.keys(patch).length) throw ApiError.badRequest("Informe o cargo ou o status do acesso.");
 
-  if (patch.papel === PAPEL_EXIBICAO) await exigirContaExclusivaParaExibicao(usuarioId, unidadeId);
+  if (ehPapelDedicado(patch.papel)) await exigirContaExclusivaParaExibicao(usuarioId, unidadeId);
 
   let q = supabase.from("usuarios_unidades")
     .update(patch).eq("usuario_id", usuarioId).eq("unidade_id", unidadeId);
@@ -1320,7 +1323,7 @@ export function detalharPapeis() {
 
 /** Papéis de um vínculo de UNIDADE (os de empresa + o de exibição, que só existe em unidade). */
 export function detalharPapeisUnidade() {
-  return PAPEIS_DA_UNIDADE.map((p) => ({ valor: p, rotulo: rotuloPapel(p), permissoes: permissoesDoPapel(p), somenteUnidade: p === PAPEL_EXIBICAO }));
+  return PAPEIS_DA_UNIDADE.map((p) => ({ valor: p, rotulo: rotuloPapel(p), permissoes: permissoesDoPapel(p), somenteUnidade: ehPapelDedicado(p) }));
 }
 
 /** @param {import('express').Request} req */

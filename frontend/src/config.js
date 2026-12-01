@@ -52,6 +52,8 @@ export const SECAO_MODULO = {
 export const MENU = [
   { id: "dashboard",     label: "Dashboard",       icon: "bar-chart", logo: "/assets/menu-dashboard.png", tipo: "pagina",      secao: "OPERAÇÃO", modulo: "dashboard" },
   { id: "produtos",      label: "Produtos / CMV",  icon: "grid", logo: "/assets/menu-produtos-cmv.png", tipo: "pagina",      secao: "OPERAÇÃO", modulo: "products_cmv" },
+  // Produção (Produtos / CMV 2.1): fichas de PRODUÇÃO sem custo — cozinha (perfil dedicado) e gestão. Só com o piloto 2.0.
+  { id: "producao",      label: "Produção",        icon: "tablet", tipo: "producao",    secao: "OPERAÇÃO", modulo: "products_cmv_v2" },
   { id: "insumos",       label: "Insumos",         icon: "tag", logo: "/assets/menu-insumos.png", tipo: "insumos",     secao: "OPERAÇÃO", modulo: "ingredients" },
   { id: "estoque",       label: "Estoque",        icon: "package", logo: "/assets/menu-estoque.png", tipo: "construcao",  secao: "OPERAÇÃO", modulo: "inventory" },
   { id: "vendas",        label: "Vendas",          icon: "receipt", logo: "/assets/menu-vendas.png", tipo: "vendas",      secao: "OPERAÇÃO", modulo: "sales" },

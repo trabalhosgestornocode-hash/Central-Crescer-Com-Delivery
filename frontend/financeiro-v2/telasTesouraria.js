@@ -108,11 +108,41 @@ ${pode ? formAcao({ embutido: true, url: "/api/fv2/acoes/obrigacoes/vincular-ext
 ${e.exigeDocumento ? '<p class="aviso aviso--alerta">A saída não veio de extrato importado: anexe o comprovante na conta antes (o servidor recusa sem evidência).</p>' : ""}
 <label>Justificativa <input name="justificativa" maxlength="300" required value="Pagamento único no extrato quita estas ${d.contas.length} contas."></label>` }) : !d.voceTemPermissao ? nenhum("Você não tem a permissão de vincular pagamentos do extrato.") : ""}</section>`;
   }
-  return `${fechar("Baixa agrupada pelo extrato")}
+  // 03/12/2026: as MESMAS formas da baixa individual — já saiu no extrato, paguei pelo banco, paguei em dinheiro.
+  const contasParaPagar = d.contasParaPagar ?? [];
+  const bancos = contasParaPagar.filter((c) => c.tipo !== "CAIXA_FISICO");
+  const caixas = contasParaPagar.filter((c) => c.tipo === "CAIXA_FISICO");
+  const podePagar = d.voceTemPermissaoDePagar === true && !d.contas.some((c) => c.bloqueios.length);
+  const formas = [
+    { id: "extrato", titulo: "Já saiu no extrato", texto: d.saidasElegiveis.length ? `${d.saidasElegiveis.length} saída(s) no banco para escolher` : "Nenhuma saída disponível no extrato", ok: d.voceTemPermissao && d.saidasElegiveis.length > 0 },
+    { id: "banco", titulo: "Paguei pelo banco", texto: "Ainda não está no extrato: registra UMA saída com a soma", ok: podePagar && bancos.length > 0 },
+    { id: "dinheiro", titulo: "Paguei em dinheiro", texto: caixas.length ? `Sai do ${caixas[0].nome.toLowerCase()}` : "Sem caixa da loja cadastrado", ok: podePagar && caixas.length > 0 },
+  ];
+  const k = ids.split(",")[0].slice(0, 8);
+  const inicial = (e && formas[0].ok ? formas[0] : formas.find((f) => f.ok))?.id;
+  const formPagamento = (conta, rotulo) => formAcao({ embutido: true, url: "/api/fv2/acoes/obrigacoes/pagar-agrupado", rotulo, recarregar: "lista",
+    aviso: `Confirmo o pagamento: uma única saída de ${moeda(d.somaCentavos)} quita estas ${d.contas.length} contas; pagar não cria despesa nova.`,
+    campos: `<input type="hidden" name="obrigacoes" value="${esc(ids)}">${conta}
+<div class="linha-campos"><label>Data do pagamento <input type="date" name="dataEfetiva" value="${esc(hojeISO())}" required></label></div>
+<p class="nota">Valor do pagamento: <strong data-soma-pagamento-agrupado="${esc(String(d.somaCentavos))}">${esc(moeda(d.somaCentavos))}</strong> (a soma dos saldos). Pagou diferente? Pague as contas uma a uma para lançar juros ou multa.</p>` });
+  const painelExtrato = `${escolher}
+${confirmar}`;
+  const bloqueioDePagar = d.contas.some((c) => c.bloqueios.length) ? '<p class="aviso aviso--erro">Há conta cancelada ou já quitada na seleção: retire-a para pagar.</p>' : "";
+  const corpoDeBaixa = formas.some((f) => f.ok)
+    ? `<section class="baixa" aria-labelledby="t-baixa-${k}">
+<h3 id="t-baixa-${k}">Como estas contas foram pagas?</h3>
+<div class="baixa-escolha" role="radiogroup" aria-labelledby="t-baixa-${k}">
+${formas.map((f) => `<input type="radio" class="baixa-radio" name="forma-${k}" id="bx-${f.id}-${k}"${f.id === inicial ? " checked" : ""}${f.ok ? "" : " disabled"}><label class="baixa-tile${f.ok ? "" : " baixa-tile--off"}" for="bx-${f.id}-${k}"><span class="baixa-tile__icone">${ICONES_BAIXA[f.id]}</span><span class="baixa-tile__titulo">${esc(f.titulo)}</span><span class="baixa-tile__texto">${esc(f.texto)}</span></label>`).join("")}
+<div class="baixa-painel baixa-painel--extrato">${painelExtrato}</div>
+<div class="baixa-painel baixa-painel--banco">${podePagar && bancos.length ? formPagamento(seletorDeConta(bancos, "conta"), `Registrar pagamento de ${d.contas.length} contas`) : ""}</div>
+<div class="baixa-painel baixa-painel--dinheiro">${podePagar && caixas.length ? formPagamento(seletorDeConta(caixas, "conta"), `Registrar pagamento de ${d.contas.length} contas em dinheiro`) : ""}</div>
+</div></section>`
+    : `${bloqueioDePagar}${!d.voceTemPermissao && !d.voceTemPermissaoDePagar ? nenhum("Você não tem permissão para baixar contas.") : nenhum("Nenhuma forma de baixa disponível: sem saída no extrato, conta bancária ou caixa da loja cadastrado.")}`;
+  return `${fechar("Baixa agrupada")}
 <p class="painel-guia">As contas continuam separadas (descrição, categoria e competência de cada uma). Só o pagamento é único.</p>
 ${contas}
-${escolher}
-${confirmar}`;
+${bloqueioDePagar && formas.some((f) => f.ok) ? bloqueioDePagar : ""}
+${corpoDeBaixa}`;
 }
 
 /** Pagamento (saída) e as contas que ele quitou; reversão controlada do grupo. */
@@ -667,6 +697,16 @@ function cardDinheiroEmEspecie(d, link) {
   return `<article class="card card--sec" data-financeiro="dinheiro-em-especie"><h3>Dinheiro em espécie recebido</h3>${corpo}<p class="nota">Dinheiro é forma de pagamento: já está no faturamento do canal, não é canal a mais.</p>${link("caixa-e-bancos", "Ver caixa por dia")}</article>`;
 }
 /** Cards financeiros da Visão Geral a partir do resumo central. Desconhecido nunca vira R$ 0,00. */
+/** Sangrias que o PDV registrou, por destino (a soma fecha com o total do PDV). Só aparece quando a unidade usa o SWF. */
+function cardSangriasDoPdv(s) {
+  if (!s || !s.registradasNoPdv?.quantidade) return "";
+  const q = (g) => `${g.quantidade} · ${moeda(g.totalCentavos)}`;
+  const linha = (rotulo, g, nota = "") => (g.quantidade ? `<li><span>${esc(rotulo)}</span> <strong>${esc(q(g))}</strong>${nota ? ` <span class="nota">${esc(nota)}</span>` : ""}</li>` : "");
+  return `<article class="card card--sec" data-financeiro="sangrias-pdv"><h3>Sangrias do PDV (SWF)</h3><p>${esc(moeda(s.registradasNoPdv.totalCentavos))}</p><p class="nota">${esc(String(s.registradasNoPdv.quantidade))} retirada(s) registrada(s) no PDV na competência.</p>
+  <ul class="mini">${linha("Despesas pagas em dinheiro", s.despesasPagasEmDinheiro)}${linha("Benefícios (VR/VT)", s.beneficios)}${linha("Transferências ao cofre", s.transferenciasAoCofre, "dinheiro que muda de lugar")}${linha("Adiantamentos", s.adiantamentos)}${linha("Aguardando classificação", s.aguardandoClassificacao, "categoria provisória até definir a finalidade")}<li><span>Reforços de caixa</span> <strong>não informado</strong> <span class="nota">o relatório de sangrias não traz reforços</span></li></ul>
+  <p class="nota">Já contabilizadas como pagas em dinheiro: ${esc(q(s.jaContabilizadas))}. Fundo fixo do caixa: ${esc(moeda(s.fundoFixoCentavos))}. Não são canal nem receita.</p><a class="botao-link" href="#/swf">Ver sangrias do caixa</a></article>`;
+}
+
 export function cardsFinanceirosDaVisaoGeral(fin) {
   const motivoSaldo = (s) => (s.situacao === "SEM_CONTA" ? "Nenhuma conta deste tipo cadastrada." : s.situacao === "DESCONHECIDO" ? "Falta saldo informado (extrato ou contagem)." : `Posição em ${dataBR(fin.dataBase)}.`);
   const semRegistros = (x) => x.situacao === "SEM_REGISTROS";
@@ -676,6 +716,7 @@ export function cardsFinanceirosDaVisaoGeral(fin) {
     `<article class="card card--sec" data-financeiro="saldo-bancario"><h3>Saldo bancário</h3><p>${valor(fin.saldoBancario.valorCentavos)}</p><p class="nota">${esc(motivoSaldo(fin.saldoBancario))} Não é faturamento.</p>${link("caixa-e-bancos", "Ver contas")}</article>`,
     `<article class="card card--sec" data-financeiro="caixa-fisico"><h3>Caixa físico</h3><p>${valor(fin.saldoCaixaFisico.valorCentavos)}</p><p class="nota">${esc(motivoSaldo(fin.saldoCaixaFisico))}</p>${link("caixa-e-bancos", "Ver caixa")}</article>`,
     cardDinheiroEmEspecie(fin.dinheiroEmEspecie, link),
+    cardSangriasDoPdv(fin.sangriasPdv),
     `<article class="card card--sec" data-financeiro="contas-a-pagar"><h3>Contas a pagar</h3><p>${semRegistros(fin.contasAPagar) ? '<span class="valor valor--desconhecido">Sem contas registradas</span>' : valor(fin.contasAPagar.saldoCentavos)}</p>${!semRegistros(fin.contasAPagar) && fin.contasAPagar.vencidoCentavos ? `<p class="nota"><span class="valor--negativo">Vencido ${esc(moeda(fin.contasAPagar.vencidoCentavos))}</span></p>` : ""}${link("contas-a-pagar", "Ver contas a pagar")}</article>`,
     `<article class="card card--sec" data-financeiro="contas-a-receber"><h3>Contas a receber</h3><p>${semRegistros(fin.contasAReceber) ? '<span class="valor valor--desconhecido">Sem títulos registrados</span>' : valor(fin.contasAReceber.saldoCentavos)}</p>${!semRegistros(fin.contasAReceber) && fin.contasAReceber.semPrevisaoCentavos ? `<p class="nota">Sem previsão confiável: ${esc(moeda(fin.contasAReceber.semPrevisaoCentavos))}</p>` : ""}${link("contas-a-receber", "Ver contas a receber")}</article>`,
     `<article class="card card--sec" data-financeiro="fluxo-de-caixa"><h3>Fluxo de caixa</h3><p>${f.realizadoNaCompetencia.movimentacoes ? valor(f.realizadoNaCompetencia.variacaoCentavos) : '<span class="valor valor--desconhecido">Sem movimentações registradas</span>'}</p><p class="nota">Realizado na competência (até ${esc(dataBR(f.realizadoNaCompetencia.ate))}). Saldo projetado em 30 dias: ${esc(moeda(f.saldoProjetado30DiasCentavos))}${f.parcial ? " (parcial)" : ""}.</p>${link("fluxo-de-caixa", "Ver fluxo")}</article>`,

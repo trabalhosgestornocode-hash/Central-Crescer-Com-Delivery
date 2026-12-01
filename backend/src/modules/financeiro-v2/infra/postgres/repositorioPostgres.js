@@ -13,6 +13,7 @@ import { CODIGO, ErroFinanceiro, falhar } from "../../dominio/erros.js";
 import { congelar } from "../../dominio/validacao.js";
 import { ORDEM_DE_GRAVACAO, normalizarConsulta, normalizarFiltro } from "../../contratos/repositorio.js";
 import { ESQUEMA, HISTORICO } from "./esquema.js";
+import { criarTxEmLote } from "./txEmLote.js";
 
 const INSTANTE = `'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'`;
 
@@ -272,9 +273,78 @@ function criarTx(cliente, { somenteLeitura }) {
       throw Object.assign(new ErroFinanceiro(CODIGO.CONFLITO_VERSAO, "O registro foi alterado por outra operação. Recarregue e tente de novo.", { tipo }), { repetivel: true });
     },
 
+    /**
+     * Alteração em lote (usada pela transação em lote): UM UPDATE de várias linhas por tabela, com a MESMA conferência de versão
+     * de `atualizar` e os mesmos gatilhos/RLS. O mesmo registro não pode aparecer duas vezes no mesmo comando (a versão cresce de 1
+     * em 1). Se alguma linha não foi alcançada, o diagnóstico é o de `atualizar` (não encontrado / permissão / disputa).
+     */
+    async atualizarVarios(tipo, itens) {
+      exigirEscrita();
+      if (tipo === "CONCESSAO") falhar(CODIGO.REPOSITORIO_INVALIDO, "Concessão só é gravada uma a uma.");
+      if (!itens.length) return;
+      const def = definicao(tipo);
+      const ids = new Set();
+      const gravacoes = itens.map(({ registro, versaoEsperada }) => {
+        exigirEscopoDoRegistro(registro);
+        if (registro.versao !== versaoEsperada + 1) falhar(CODIGO.CONFLITO_VERSAO, "O registro foi alterado por outra operação. Recarregue e tente de novo.", { tipo });
+        if (ids.has(registro.id)) falhar(CODIGO.REPOSITORIO_INVALIDO, "Registro repetido no mesmo comando de alteração.", { tipo });
+        ids.add(registro.id);
+        return { registro, versaoEsperada, g: gravacaoDe(def, registro, { comExtras: true, semImutaveis: true }) };
+      });
+      const colunas = gravacoes[0].g.colunas;
+      const porLote = Math.max(1, Math.floor(LIMITE_DE_PARAMETROS / (colunas.length + 4)));
+      for (let i = 0; i < gravacoes.length; i += porLote) {
+        const parte = gravacoes.slice(i, i + porLote);
+        const valores = [];
+        const tuplas = parte.map(({ registro, versaoEsperada, g }) => {
+          if (g.colunas.length !== colunas.length) falhar(CODIGO.REPOSITORIO_INVALIDO, "Lote com colunas diferentes.");
+          const base = valores.length;
+          valores.push(registro.organizacaoId, registro.unidadeId, registro.id, versaoEsperada, ...g.valores);
+          const marcas = [`$${base + 1}::uuid`, `$${base + 2}::uuid`, `$${base + 3}::uuid`, `$${base + 4}::integer`, ...g.marcas.map((m) => m.replace(/^\$\d+/, (x) => `$${base + 4 + Number(x.slice(1))}`))];
+          return `(${marcas.join(", ")})`;
+        });
+        const nomes = colunas.map((c, k) => `c${k}`);
+        const { rowCount } = await consulta(
+          `update ${def.tabela} t set ${colunas.map((c, k) => `${c} = v.${nomes[k]}`).join(", ")} from (values ${tuplas.join(", ")}) as v(org_, uni_, id_, esp_, ${nomes.join(", ")}) `
+          + "where t.organizacao_id = v.org_ and t.unidade_id = v.uni_ and t.id = v.id_ and t.versao = v.esp_",
+          valores,
+        );
+        if (rowCount === parte.length) continue;
+        const { rows: vistos } = await consulta(
+          `select id::text as id, versao from ${def.tabela} where organizacao_id = $1::uuid and unidade_id = $2::uuid and id = any($3::uuid[])`,
+          [parte[0].registro.organizacaoId, parte[0].registro.unidadeId, parte.map((x) => x.registro.id)],
+        );
+        const versaoDe = new Map(vistos.map((v) => [v.id, Number(v.versao)]));
+        // Depois do UPDATE, quem foi alcançado já está em versaoEsperada + 1; os demais mostram por que não foram.
+        const faltou = parte.find((x) => versaoDe.get(x.registro.id) !== x.registro.versao);
+        if (!faltou) continue;
+        if (!versaoDe.has(faltou.registro.id)) falhar(CODIGO.NAO_ENCONTRADO, "Registro não encontrado.", { tipo });
+        if (versaoDe.get(faltou.registro.id) === faltou.versaoEsperada) falhar(CODIGO.PERMISSAO_INSUFICIENTE, "O banco recusou a alteração: a sessão não tem a ação exigida para esta operação.", { tipo });
+        throw Object.assign(new ErroFinanceiro(CODIGO.CONFLITO_VERSAO, "O registro foi alterado por outra operação. Recarregue e tente de novo.", { tipo }), { repetivel: true });
+      }
+    },
+
+    /** SAVEPOINT da transação em lote (isolamento de falha de uma operação). Só existe em transação de escrita. */
+    async abrirPontoDeRetorno() { exigirEscrita(); await consulta("savepoint fv2_lote"); },
+    async voltarAoPontoDeRetorno() { exigirEscrita(); await consulta("rollback to savepoint fv2_lote"); await consulta("release savepoint fv2_lote"); },
+    async liberarPontoDeRetorno() { exigirEscrita(); await consulta("release savepoint fv2_lote"); },
+
     async obter(escopo, tipo, id) {
       const [r] = await selecionar(definicao(tipo), escopo, { onde: { id } }, { comExtras: true, sufixo: somenteLeitura ? "" : " for update" });
       return r ?? null;
+    },
+
+    /** Vários registros por id numa só consulta (reservados até o fim da transação, como `obter`): lista na ordem de gravação. */
+    async obterVarios(escopo, tipo, ids) {
+      const def = definicao(tipo);
+      const achados = [];
+      const unicos = [...new Set(ids)];
+      for (let i = 0; i < unicos.length; i += LOTE_DE_CHAVES) {
+        const cond = condicoes(def, escopo, {}, true);
+        const { rows } = await consulta(`select ${selecao(def, true)} from ${def.tabela} where ${cond.sql} and id = any($${cond.valores.length + 1}::uuid[]) order by seq${somenteLeitura ? "" : " for update"}`, [...cond.valores, unicos.slice(i, i + LOTE_DE_CHAVES)]);
+        for (const linha of rows) achados.push(registroDe(def, linha, { comExtras: true }));
+      }
+      return achados;
     },
 
     listar(escopo, tipo, filtro) {
@@ -489,7 +559,7 @@ export function criarRepositorioPostgres({ pool, sessoes, tentativas = 5, reusoD
     return () => (promessa ??= sessoes.emitirProvisionamento(ato).catch((erro) => { throw traduzir(erro); }));
   }
 
-  async function umaTentativa(fn, escopo, provisionamento, token) {
+  async function umaTentativa(fn, escopo, provisionamento, token, lote = false) {
     // 25/11: o token é emitido ANTES de pegar a conexão da transação. Emitir usa outra conexão do pool; com o pool cheio
     // (pool pequeno, leituras em paralelo), segurar a conexão esperando a emissão travava o pool inteiro.
     // 27/11: a sessão de provisionamento também é emitida antes (era emitida segurando a conexão).
@@ -498,7 +568,10 @@ export function criarRepositorioPostgres({ pool, sessoes, tentativas = 5, reusoD
       await cliente.query("begin");
       try {
         await declararSessao(cliente, escopo, provisionamento, token);
-        const resultado = await fn(criarTx(cliente, { somenteLeitura: false }));
+        // Transação em LOTE (opt-in): leituras em cache e gravações agrupadas; a fila é descarregada antes do COMMIT.
+        const tx = lote ? criarTxEmLote(criarTx(cliente, { somenteLeitura: false })) : criarTx(cliente, { somenteLeitura: false });
+        const resultado = await fn(tx);
+        await tx.descarregar?.();
         await cliente.query("commit"); // as conferências adiadas (integridade, conservação, histórico) rodam aqui
         return resultado;
       } catch (e) {
@@ -518,7 +591,7 @@ export function criarRepositorioPostgres({ pool, sessoes, tentativas = 5, reusoD
     const provisionamento = sessaoDeProvisionamento(opcoes.provisionamento);
     for (let tentativa = 1; ; tentativa += 1) {
       try {
-        return provisionamento ? await umaTentativa(fn, escopo, provisionamento, null) : await comToken(escopo, (token) => umaTentativa(fn, escopo, null, token));
+        return provisionamento ? await umaTentativa(fn, escopo, provisionamento, null) : await comToken(escopo, (token) => umaTentativa(fn, escopo, null, token, opcoes.lote === true));
       } catch (e) {
         if (!(e?.repetivel || DISPUTA.has(e?.code)) || tentativa >= tentativas) throw e;
         await esperar(5 * tentativa);

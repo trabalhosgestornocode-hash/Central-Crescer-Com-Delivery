@@ -7,7 +7,8 @@
 //   - PRELIMINAR × CONFIRMADO: valor do demonstrativo = confirmado pela fonte; repasse = previsto até haver liquidação registrada.
 import { CODIGO, falhar } from "../dominio/erros.js";
 import { SITUACAO_REGISTRO_FONTE, TIPO } from "../dominio/catalogos.js";
-import { exigirCompetencia, primeiroDiaDe, ultimoDiaDe } from "../dominio/tempo.js";
+import { exigirCompetencia, exigirData, primeiroDiaDe, ultimoDiaDe } from "../dominio/tempo.js";
+import { enriquecerDiaPlataforma, resumirPlataforma } from "./analiseFontes.js";
 import { semCamposDesconhecidos } from "../dominio/validacao.js";
 import { leituraDaConciliacaoIfood } from "./conciliacaoIfood.js";
 import { leituraDoRelatorio99Food } from "./relatorio99Food.js";
@@ -44,11 +45,15 @@ export async function demonstrativosDoIfood(tx, cx, hoje) {
 export function operacoesDoCanalPlataforma(b) {
   return {
     consultarCanalPlataforma(ctx, entrada = {}) {
-      semCamposDesconhecidos(entrada, ["canal", "competencia"], "consulta");
+      semCamposDesconhecidos(entrada, ["canal", "competencia", "periodoInicio", "periodoFim"], "consulta");
       const canal = String(entrada.canal ?? "").toUpperCase();
       if (!["IFOOD", "NOVENTA_E_NOVE_FOOD"].includes(canal)) falhar(CODIGO.ENTRADA_INVALIDA, "canal: IFOOD ou NOVENTA_E_NOVE_FOOD.", { campo: "canal" });
       const competencia = exigirCompetencia(entrada.competencia);
-      return b.consultar(ctx, async (cx, tx) => {
+      const inicio = entrada.periodoInicio ? exigirData(entrada.periodoInicio, "periodoInicio") : primeiroDiaDe(competencia);
+      const fim = entrada.periodoFim ? exigirData(entrada.periodoFim, "periodoFim") : ultimoDiaDe(competencia);
+      if (fim < inicio) falhar(CODIGO.ENTRADA_INVALIDA, "Período invertido.");
+      if (inicio.slice(0, 7) !== competencia || fim.slice(0, 7) !== competencia) falhar(CODIGO.ENTRADA_INVALIDA, "O período precisa estar dentro da competência.", { campo: "periodoInicio" });
+      const base = b.consultar(ctx, async (cx, tx) => {
         const hoje = b.hoje();
         // Pedidos das plataformas no relatório SAIPOS: só conferência (nunca faturamento).
         const pedidosSaipos = (await tx.listar(cx, TIPO.REGISTRO_FONTE, { onde: { fonte: "SAIPOS", tipoRegistro: "PEDIDO", competencia } }))
@@ -76,6 +81,7 @@ export function operacoesDoCanalPlataforma(b) {
                 brutoCentavos: v("itensCentavos"), comissoesCentavos: v("comissaoCentavos"), taxasCentavos: v("processamentoCentavos"), mensalidadesCentavos: null, descontosEPromocoesCentavos: null, ajustesCentavos: null, marketingCentavos: v("marketingCentavos"), recompensasCentavos: v("recompensasCentavos"), receitaOfertaCentavos: v("receitaOfertaCentavos"),
                 resultadoPreliminarCentavos: v("composicaoCentavos"), diferencaRepasseCentavos: v("diferencaRepasseCentavos"), diasDivergentes: v("diasDivergentes"), somaAbsolutaDiferencasCentavos: v("somaAbsolutaDiferencasCentavos"), repassePrevistoCentavos: v("repasseCentavos"), repasseRecebidoCentavos: 0, saldoAReceberCentavos: null, pedidos: v("quantidade"), cancelamentos: null, observacaoPedidos: "Vendas informadas por dia no relatório oficial, sem pedidos individuais.",
               } : null,
+              serieDiaria: [...relatorio.porDia].map(([data, x]) => ({ data, pedidos: x.quantidade, brutoCentavos: x.itensCentavos, taxasCentavos: x.processamentoCentavos, comissoesCentavos: x.comissaoCentavos, marketingCentavos: x.marketingCentavos, recompensasCentavos: x.recompensasCentavos, resultadoPreliminarCentavos: x.composicaoCentavos, repasseInformadoCentavos: x.repasseCentavos, diferencaRepasseCentavos: x.diferencaRepasseCentavos, aplicado: x.aplicado, situacao: x.situacaoConferencia })).sort((p, q) => p.data.localeCompare(q.data)),
               demonstrativos: [], historico: aplicados.length ? [{ periodoInicio: ate[0], periodoFim: ate.at(-1), brutoCentavos: v("itensCentavos"), repassePrevistoCentavos: v("repasseCentavos"), repasseRecebidoCentavos: null, situacaoRepasse: "SEM_CICLO" }] : [], conferenciaSaipos, pendencias, relatorio99Food: { loja: relatorio.lojas[0] ?? null, divergencias: relatorio.divergencias, conferenciaSaipos: relatorio.conferenciaSaipos, diasImportados: dias.length, diasAplicados: aplicados.length },
             };
           }
@@ -113,6 +119,7 @@ export function operacoesDoCanalPlataforma(b) {
               descontosEPromocoesCentavos: v("descontosCentavos") + dem("descontosEPromocoesCentavos"), ajustesCentavos: dem("ajustesCentavos") - v("ajustesCentavos"), liquidoCentavos: v("liquidoCentavos") + dem("liquidoInformadoCentavos"), recebidoDiretoCentavos: conciliacao.resumo.recebidoDiretoCentavos,
               repassePrevistoCentavos: previsto, repasseRecebidoCentavos: recebido, saldoAReceberCentavos: previsto - recebido, pedidos: v("pedidos") - v("pedidosCancelados"), cancelamentos: v("pedidosCancelados"), observacaoPedidos: "Pedidos e cancelamentos do relatório oficial de conciliação.",
             } : null,
+            serieDiaria: [...conciliacao.porDia].map(([data, x]) => ({ data, pedidos: x.pedidos, cancelamentos: x.pedidosCancelados, brutoCentavos: x.faturamentoCentavos, produtosCentavos: x.produtosCentavos, entregasCentavos: x.entregasCentavos, promocoesLojaCentavos: x.descontosCentavos, promocoesIfoodCentavos: x.promocoesIfoodCentavos, promocoesRedeCentavos: x.promocoesRedeCentavos, comissoesCentavos: x.comissoesCentavos, taxasCentavos: x.taxasCentavos, entregaSobDemandaCentavos: x.entregaSobDemandaCentavos, anunciosCentavos: x.anunciosCentavos, classificadosCentavos: x.classificadosCentavos, liquidoCentavos: x.liquidoCentavos, aplicado: x.aplicado, situacao: x.situacaoConferencia })).sort((p, q) => p.data.localeCompare(q.data)),
             demonstrativos: daCompetencia, historico: todos, conferenciaSaipos, outrasOrigens, pendencias, conciliacao: { conferenciaSaipos: conciliacao.conferenciaSaipos, repasses: conciliacao.resumo.repasses, diasImportados: dias.length, diasAplicados: aplicados.length },
           };
         }
@@ -132,6 +139,8 @@ export function operacoesDoCanalPlataforma(b) {
           dependeDeRelatorioOficial: false, totais, demonstrativos: daCompetencia, historico: todos, conferenciaSaipos, outrasOrigens, pendencias,
         };
       });
+      // Resumo do período (somas, razões e cobertura) calculado AQUI: a tela só apresenta.
+      return base.then((resp) => ({ ...resp, serieDiaria: (resp.serieDiaria ?? []).map((x) => enriquecerDiaPlataforma(canal, x)), periodo: resumirPlataforma(canal, resp.serieDiaria ?? [], { inicio, fim, hoje: b.hoje() }) }));
     },
   };
 }

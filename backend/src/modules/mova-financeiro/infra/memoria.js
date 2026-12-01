@@ -209,7 +209,7 @@ export function criarArmazenamentoMemoria({ gerarId = randomUUID, relogio = () =
       async registrar(n) {
         const k = `${n.unidadeId}|${n.entregador}|${n.semanaInicio}|${n.sha256}`;
         if (notas.has(k)) return { nota: notas.get(k), nova: false };
-        const nota = { id: randomUUID(), ...n, estado: "PENDENTE_ANEXO", motivo: null, documentoId: null, situacaoDocumental: null, criadaEm: relogio().toISOString() };
+        const nota = { id: randomUUID(), ...n, estado: "PENDENTE_ANEXO", motivo: null, documentoId: null, situacaoDocumental: null, tentativas: 0, proximaTentativaEm: null, ultimoErro: null, criadaEm: relogio().toISOString() };
         notas.set(k, nota); return { nota: Object.freeze({ ...nota }), nova: true };
       },
       /** 30/11: a nota ANEXADA foi substituída por outra (histórico preservado; atômico e idempotente: só vale se ainda estiver ANEXADA). */
@@ -218,8 +218,18 @@ export function criarArmazenamentoMemoria({ gerarId = randomUUID, relogio = () =
         const n = [...notas.values()].find((x) => x.id === id); if (!n || n.estado !== "PENDENTE_ANEXO") return false;
         Object.assign(n, { estado, motivo, documentoId, situacaoDocumental }); return true;
       },
+      async marcarFalhaTecnica(id, { tentativas, proximaEm = null, erro = null }) {
+        const n = [...notas.values()].find((x) => x.id === id); if (!n || !["PENDENTE_ANEXO", "FALHA_TECNICA_TEMPORARIA", "AGUARDANDO_REPROCESSAMENTO"].includes(n.estado)) return false;
+        Object.assign(n, { estado: proximaEm ? "FALHA_TECNICA_TEMPORARIA" : "AGUARDANDO_REPROCESSAMENTO", tentativas, proximaTentativaEm: proximaEm, ultimoErro: erro ? String(erro).slice(0, 120) : null, motivo: null }); return true;
+      },
+      async reservarReprocessamento(id, { agora, forcar = false }) {
+        const n = [...notas.values()].find((x) => x.id === id);
+        if (!n || !["FALHA_TECNICA_TEMPORARIA", "AGUARDANDO_REPROCESSAMENTO"].includes(n.estado) || !(forcar || (n.proximaTentativaEm && Date.parse(n.proximaTentativaEm) <= agora.getTime()))) return false;
+        Object.assign(n, { estado: "PENDENTE_ANEXO", proximaTentativaEm: null }); return true;
+      },
+      async recuperaveis(escopo) { return [...notas.values()].filter((n) => n.organizacaoId === escopo.organizacaoId && n.unidadeId === escopo.unidadeId && ["FALHA_TECNICA_TEMPORARIA", "AGUARDANDO_REPROCESSAMENTO"].includes(n.estado)).map((n) => Object.freeze({ ...n })); },
       async registrarLeitura(id, { leitura, conferencia }) { const n = [...notas.values()].find((x) => x.id === id); if (n) Object.assign(n, { leitura, conferencia }); },
-      async porChave({ unidadeId, entregador, chaveAcesso, sha256 }) { const n = chaveAcesso ? [...notas.values()].find((x) => x.unidadeId === unidadeId && x.entregador === entregador && x.sha256 !== sha256 && ["PENDENTE_ANEXO", "ANEXADA"].includes(x.estado) && x.leitura?.chaveAcesso === chaveAcesso) : null; return n ? { id: n.id, semanaInicio: n.semanaInicio, estado: n.estado } : null; },
+      async porChave({ unidadeId, entregador, chaveAcesso, sha256 }) { const n = chaveAcesso ? [...notas.values()].find((x) => x.unidadeId === unidadeId && x.entregador === entregador && x.sha256 !== sha256 && ["PENDENTE_ANEXO", "ANEXADA", "FALHA_TECNICA_TEMPORARIA", "AGUARDANDO_REPROCESSAMENTO"].includes(x.estado) && x.leitura?.chaveAcesso === chaveAcesso) : null; return n ? { id: n.id, semanaInicio: n.semanaInicio, estado: n.estado } : null; },
       async listar(escopo) { return [...notas.values()].filter((n) => n.organizacaoId === escopo.organizacaoId && n.unidadeId === escopo.unidadeId).map((n) => Object.freeze({ ...n })).reverse(); },
     }),
     entregadores: Object.freeze({

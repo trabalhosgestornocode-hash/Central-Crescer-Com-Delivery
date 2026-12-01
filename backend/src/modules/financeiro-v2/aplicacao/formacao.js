@@ -10,7 +10,7 @@
 //   - nada é inventado: relatório agregado vira receita AGREGADA (sem canal, pedido ou forma); Stone sem pedido
 //     correspondente fica AGUARDANDO_EVIDENCIA; extrato vira movimentação sem receita nem despesa.
 import { createHash } from "node:crypto";
-import { CODIGO, falhar } from "../dominio/erros.js";
+import { CODIGO, ErroFinanceiro, falhar } from "../dominio/erros.js";
 import {
   CONFIANCA, ESTADO_DIVERGENCIA_FONTE, ESTADO_PROPOSTA as E, EVENTO_HISTORICO, OPERACAO_PROPOSTA as OP, RELACAO_CORRESPONDENCIA,
   SITUACAO_CORRESPONDENCIA, SITUACAO_MOVIMENTACAO, SITUACAO_REGISTRO_FONTE, SITUACAO_TITULO, SITUACAO_VENDA, TIPO,
@@ -334,11 +334,35 @@ export function operacoesDeFormacao(b) {
   };
 
   // ------------------------------------------------------------------------------------- persistência das propostas
-  async function persistir(tx, cx, imp, rascunho, contagem) {
+  /** Origem e chave de idempotência da proposta: só do rascunho (a barreira da abertura não os altera) — por isso podem ser calculadas antes. */
+  function identidadeDaProposta(imp, rascunho) {
     const registros = rascunho.registros ?? [rascunho.registro];
     const origemChave = rascunho.origemChave ?? (rascunho.operacao === OP.OBRIGACAO_ENTREGADOR ? `entregador:${rascunho.comando.entregador}:${imp.periodoInicio}:${imp.periodoFim}` : rascunho.registro.chaveIdempotencia);
     const conteudo = rascunho.conteudo ?? hash(registros.map((r) => r.impressao).join("|"));
-    const chave = `proposta:${rascunho.operacao}:${hash(origemChave)}:${conteudo}`;
+    return { registros, origemChave, chave: `proposta:${rascunho.operacao}:${hash(origemChave)}:${conteudo}` };
+  }
+
+  /**
+   * #267 — pré-carrega, em poucas consultas, o que `persistir` procuraria uma proposta por vez: as chaves de idempotência (uma
+   * consulta) e as propostas anteriores de cada origem ainda sem proposta (uma consulta por operação, em lotes). Só otimização de
+   * leitura: as regras e o resultado são os mesmos; sem o recurso (transação comum) cada proposta lê como antes.
+   */
+  async function precarregarParaPersistir(tx, cx, imp, rascunhos) {
+    if (!tx.carregarPorChaves || !tx.precarregarListasPorLista || !rascunhos.length) return;
+    const ident = rascunhos.map((r) => identidadeDaProposta(imp, r));
+    await tx.carregarPorChaves(cx, TIPO.PROPOSTA, ident.map((i) => i.chave));
+    const novas = new Map();
+    for (let i = 0; i < rascunhos.length; i += 1) {
+      if (await tx.buscarPorChave(cx, TIPO.PROPOSTA, ident[i].chave)) continue; // já existe: não precisa das anteriores
+      const lista = novas.get(rascunhos[i].operacao) ?? new Set();
+      lista.add(ident[i].origemChave);
+      novas.set(rascunhos[i].operacao, lista);
+    }
+    for (const [operacao, origens] of novas) await tx.precarregarListasPorLista(cx, TIPO.PROPOSTA, { operacao }, "origemChave", [...origens]);
+  }
+
+  async function persistir(tx, cx, imp, rascunho, contagem) {
+    const { registros, origemChave, chave } = identidadeDaProposta(imp, rascunho);
     const mesma = await tx.buscarPorChave(cx, TIPO.PROPOSTA, chave);
     if (mesma) {
       // REAVALIAÇÃO: proposta ainda não decidida acompanha evidência nova (ex.: venda que passou a casar com a transação).
@@ -482,6 +506,16 @@ export function operacoesDeFormacao(b) {
     return null;
   }
 
+  /** Aprovar + aplicar UMA proposta dentro da transação corrente (travas, leitura, aprovação e aplicação). Usada pela operação individual e pelo lote. */
+  async function aprovarEAplicarNaTransacao(cx, tx, c) {
+    await travarParaAplicar(cx, tx, c.propostaId);
+    const atual = await b.obterOuFalhar(tx, cx, TIPO.PROPOSTA, c.propostaId, "Proposta");
+    if (atual.estado === E.APLICADA || atual.estado === E.APROVADA) return aplicarNaTransacao(cx, tx, { ...c, justificativa: null }, { lida: atual });
+    // Aprovada agora, nesta transação: a barreira de corte acabou de ser conferida e o registro devolvido é o atual.
+    const aprovada = await aprovarNaTransacao(cx, tx, c, atual);
+    return aplicarNaTransacao(cx, tx, { ...c, justificativa: null }, { lida: aprovada, corteConferido: true });
+  }
+
   async function aplicar(tx, cx, p) {
     const n = nucleoNa(tx, cx);
     const c = p.comando;
@@ -547,7 +581,8 @@ export function operacoesDeFormacao(b) {
     /** Interpreta os registros de UMA importação concluída e cria propostas (sem nenhum efeito financeiro). */
     gerarPropostas(ctx, entrada) {
       const g = validarGeracao(entrada);
-      return b.executar(ctx, ACAO.REGISTRAR, async (cx, tx) => {
+      // Transação em lote (#267): leituras em cache e gravações agrupadas; sem isolamento por proposta (falhou, falha tudo, como antes).
+      return b.executarEmLote(ctx, ACAO.REGISTRAR, async (cx, tx) => {
         const imp = await b.obterOuFalhar(tx, cx, TIPO.IMPORTACAO, g.importacaoId, "Importação");
         if (!CONCLUIDAS.includes(imp.estado)) falhar(CODIGO.OPERACAO_INVALIDA, "Só uma importação concluída gera propostas.", { estado: imp.estado });
         await tx.travar(cx, `formacao:${imp.fonte}`, "EXCLUSIVA");
@@ -562,6 +597,7 @@ export function operacoesDeFormacao(b) {
         const rascunhos = porFonte[imp.fonte] ? await porFonte[imp.fonte]() : [];
         const contagem = { criadas: 0, existentes: 0, reavaliadas: 0, substituidas: 0, porEstado: {} };
         const abertura = await tx.buscarPorChave(cx, TIPO.ABERTURA, "abertura");
+        await precarregarParaPersistir(tx, cx, imp, rascunhos);
         for (const r of rascunhos) await persistir(tx, cx, imp, await barreiraDaAbertura(tx, cx, abertura, r), contagem);
         return { importacaoId: imp.id, ...contagem, semProposta: registros.length - new Set(rascunhos.flatMap((r) => (r.registros ?? [r.registro]).map((x) => x.id))).size };
       });
@@ -601,12 +637,52 @@ export function operacoesDeFormacao(b) {
       b.autorizarContexto(ctx, ACAO.APROVAR);
       return b.executar(ctx, ACAO.APLICAR, async (cx, tx) => {
         await b.exigirConcessaoVigente(tx, cx, ACAO.APROVAR);
-        await travarParaAplicar(cx, tx, c.propostaId);
-        const atual = await b.obterOuFalhar(tx, cx, TIPO.PROPOSTA, c.propostaId, "Proposta");
-        if (atual.estado === E.APLICADA || atual.estado === E.APROVADA) return aplicarNaTransacao(cx, tx, { ...c, justificativa: null }, { lida: atual });
-        // Aprovada agora, nesta transação: a barreira de corte acabou de ser conferida e o registro devolvido é o atual.
-        const aprovada = await aprovarNaTransacao(cx, tx, c, atual);
-        return aplicarNaTransacao(cx, tx, { ...c, justificativa: null }, { lida: aprovada, corteConferido: true });
+        return aprovarEAplicarNaTransacao(cx, tx, c);
+      });
+    },
+
+    /**
+     * 30/11/2026 — o MESMO que `aprovarEAplicarProposta`, para uma lista de propostas, numa transação EM LOTE: leituras em cache,
+     * travas não repetidas e gravações agrupadas (ver infra/postgres/txEmLote.js). Cada proposta roda com a MESMA lógica da
+     * operação individual (`aprovarEAplicarNaTransacao`) e com a falha ISOLADA: se uma falha, o que ela gravou é desfeito e as
+     * demais seguem. Devolve, por proposta, o resultado ou o erro de domínio. Erro que não é de domínio (ou disputa de
+     * concorrência) derruba o lote inteiro e o chamador refaz pelo caminho individual — nada fica pela metade.
+     */
+    aprovarEAplicarPropostasEmLote(ctx, entrada) {
+      semCamposDesconhecidos(entrada, ["propostaIds", "justificativa"], "lote de propostas");
+      if (!Array.isArray(entrada.propostaIds) || !entrada.propostaIds.length || entrada.propostaIds.length > 500) falhar(CODIGO.ENTRADA_INVALIDA, "O lote aceita de 1 a 500 propostas.");
+      const decisoes = entrada.propostaIds.map((propostaId) => validarDecisao({ propostaId, ...(entrada.justificativa ? { justificativa: entrada.justificativa } : {}) }));
+      b.autorizarContexto(ctx, ACAO.APROVAR);
+      return b.executarEmLote(ctx, ACAO.APLICAR, async (cx, tx, isolada) => {
+        await b.exigirConcessaoVigente(tx, cx, ACAO.APROVAR);
+        // Preparação do lote: as propostas numa consulta, TODAS as travas na mesma ordem das operações individuais (competências,
+        // depois dias, ambas crescentes) e as chaves de venda que serão procuradas — tudo antes do laço, para que o cache não seja
+        // descartado a cada trava nova.
+        const lidas = await tx.obterVarios(cx, TIPO.PROPOSTA, decisoes.map((d) => d.propostaId));
+        const competencias = new Set();
+        const dias = new Set();
+        for (const p of lidas) {
+          if ([OP.VENDA, OP.VENDA_AGREGADA, OP.PAGAMENTO_STONE].includes(p.operacao)) competencias.add(p.competencia);
+          dias.add(p.dataOperacao);
+        }
+        for (const comp of [...competencias].sort()) await tx.travar(cx, `formacao-competencia:${comp}`, "EXCLUSIVA");
+        for (const dia of [...dias].sort()) await tx.travar(cx, `formacao-dia:${dia}`, "EXCLUSIVA");
+        // trava compartilhada da competência (a que exigirCompetenciaEditavel toma): também antes, pela mesma razão
+        for (const comp of new Set(lidas.map((p) => p.competencia).filter(Boolean))) await tx.travar(cx, `competencia:${comp}`, "COMPARTILHADA");
+        // as travas descartam o cache: relê as propostas já com todas as travas tomadas
+        await tx.obterVarios(cx, TIPO.PROPOSTA, decisoes.map((d) => d.propostaId));
+        await tx.carregarPorChaves?.(cx, TIPO.VENDA, lidas.filter((p) => p.operacao === OP.VENDA && p.comando?.fonte?.idExterno).map((p) => b.chaveDe(p.comando.fonte)));
+        const resultados = [];
+        for (const c of decisoes) {
+          try {
+            const r = await isolada(() => aprovarEAplicarNaTransacao(cx, tx, c));
+            resultados.push({ propostaId: c.propostaId, aplicada: true, repetido: r.repetido === true, proposta: r.proposta });
+          } catch (e) {
+            if (!(e instanceof ErroFinanceiro) || e.repetivel) throw e;
+            resultados.push({ propostaId: c.propostaId, aplicada: false, erro: e });
+          }
+        }
+        return resultados;
       });
     },
 

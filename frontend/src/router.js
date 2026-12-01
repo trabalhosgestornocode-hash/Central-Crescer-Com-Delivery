@@ -18,7 +18,7 @@ import { renderChecklistOperacional } from "./checklistOperacional.js";
 import { renderAgente } from "./agente.js";
 import { sincronizarContextoPainel } from "./agentePainel.js";
 import { resetScrollLock } from "./scrollLock.js";
-import { ehPerfilExibicao, itemPermitidoAoPerfil, rotaInicialDoPerfil } from "./perfilExibicao.js";
+import { ehPerfilDedicado as ehPerfilExibicao, itemPermitidoAoPerfil, rotaInicialDoPerfil } from "./perfilExibicao.js";
 
 /**
  * Um item da sidebar está liberado para a empresa do contexto atual?
@@ -87,6 +87,10 @@ export function renderRotaAtual() {
     return;
   }
 
+  // Telas 2.0 (Produtos/CMV, Produção) não usam o canal/tabela globais do CMV antigo: esconde esses controles
+  // e o aviso "Tabela comercial não configurada", que ali só confundem (as telas antigas seguem iguais).
+  document.body.dataset.tela2 = (item.id === "produtos" && temModulo("products_cmv_v2")) || item.id === "producao" ? "1" : "";
+
   switch (item.tipo) {
     case "financeiro":
       renderPaginaFinanceira(item.id, { aoPerderAcesso: () => document.dispatchEvent(new CustomEvent("app:setor-perdido")) });
@@ -117,6 +121,9 @@ export function renderRotaAtual() {
       break;
     case "bonificacao-mensal":
       renderBonificacaoMensal();
+      break;
+    case "producao":
+      import("./producao.js").then((m) => m.renderProducao());
       break;
     case "checklist-operacional":
       renderChecklistOperacional();

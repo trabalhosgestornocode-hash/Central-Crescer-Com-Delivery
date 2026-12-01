@@ -6,12 +6,13 @@
 // idempotência, escopo da unidade, permissão própria, evidência do extrato e competência aberta. Nenhuma despesa nova,
 // nenhuma saída nova. "Pertencem ao mesmo pagamento" = liquidações válidas da mesma saída.
 // A reversão estorna TODAS as liquidações do grupo numa só transação, com o estorno auditável de cada uma.
+import { createHash } from "node:crypto";
 import { CODIGO, falhar } from "../dominio/erros.js";
-import { SITUACAO_LIQUIDACAO, SITUACAO_TITULO, TIPO } from "../dominio/catalogos.js";
+import { NATUREZA_MOVIMENTACAO, SENTIDO, SITUACAO_LIQUIDACAO, SITUACAO_TITULO, TIPO } from "../dominio/catalogos.js";
 import { ACAO } from "../dominio/contexto.js";
 import { somarLista, subtrair } from "../dominio/dinheiro.js";
 import { aceitaEscrita } from "../dominio/fechamento.js";
-import { competenciaDe } from "../dominio/tempo.js";
+import { competenciaDe, exigirData } from "../dominio/tempo.js";
 import { exigirInteiro, exigirLista, exigirTexto, exigirUuid, semCamposDesconhecidos } from "../dominio/validacao.js";
 import { baseNaTransacao } from "./base.js";
 import { antecipacaoDe, baixarSaidaNaTransacao, motivoDeSaidaInelegivel } from "./baixaPorExtrato.js";
@@ -99,7 +100,9 @@ export function operacoesDeBaixaAgrupada(b) {
             },
           };
         }
-        return { contas, somaCentavos, saidasElegiveis: elegiveis, escolhida, permissaoExigida: ACAO.VINCULAR_PAGAMENTO, voceTemPermissao: cx.permissoes.includes(ACAO.VINCULAR_PAGAMENTO) };
+        // Mesmas formas da baixa individual: "já saiu no extrato" (acima), "paguei pelo banco" e "paguei em dinheiro" (contas ativas).
+        const contasParaPagar = (await tx.listar(cx, TIPO.CONTA)).filter((x) => x.ativa).map((x) => ({ id: x.id, nome: x.nome, tipo: x.tipo }));
+        return { contas, somaCentavos, saidasElegiveis: elegiveis, escolhida, contasParaPagar, permissaoExigida: ACAO.VINCULAR_PAGAMENTO, voceTemPermissao: cx.permissoes.includes(ACAO.VINCULAR_PAGAMENTO), voceTemPermissaoDePagar: cx.permissoes.includes(ACAO.REGISTRAR) };
       });
     },
 
@@ -127,6 +130,39 @@ export function operacoesDeBaixaAgrupada(b) {
         }
         const r = await baixarSaidaNaTransacao(b, tx, cx, { movimentacaoId, versaoMovimentacao, alocacoes, documentoId, justificativa: `[Baixa agrupada: ${ids.length} contas] ${justificativa}`.slice(0, 500), confirmar: e.confirmar === true, pagamentoAntecipado: false, jurosCentavos: 0 });
         return { ...r, composicao: await composicaoDaSaida(tx, cx, movimentacaoId) };
+      });
+    },
+
+    /**
+     * PAGAR várias contas de uma vez (banco ou dinheiro): MESMA regra do pagamento individual (`pagarContaAPagar`), para N contas.
+     * Cria UMA saída da conta escolhida, de valor = soma dos saldos, e quita cada conta pelo saldo, tudo na MESMA transação
+     * (nunca sobra saída sem vínculo). Sem juros/multa aqui: o valor é sempre a soma exata (juros: pague a conta à parte).
+     * Idempotente: o mesmo grupo (contas, conta, data, soma) não se repete.
+     */
+    pagarContasAgrupadas(ctx, e = {}) {
+      semCamposDesconhecidos(e, ["obrigacaoIds", "contaId", "dataEfetiva", "documentoId"], "pagamentoAgrupado");
+      const ids = idsDeContas(e.obrigacaoIds);
+      const contaId = exigirUuid(e.contaId, "contaId");
+      const dataEfetiva = exigirData(e.dataEfetiva, "dataEfetiva");
+      const documentoId = e.documentoId ? exigirUuid(e.documentoId, "documentoId") : null;
+      return b.executar(ctx, ACAO.REGISTRAR, async (cx, tx) => {
+        const caixa = operacoesDeCaixa(baseNaTransacao(b, tx, cx));
+        const contas = [];
+        for (const id of [...ids].sort()) {
+          const o = await b.obterOuFalhar(tx, cx, TIPO.OBRIGACAO, id, "Conta a pagar");
+          if (o.situacao === SITUACAO_TITULO.CANCELADA || !(o.saldoCentavos > 0)) falhar(CODIGO.LIQUIDACAO_INCOMPATIVEL, "Conta cancelada ou já quitada na seleção: atualize a prévia.", { obrigacaoId: id });
+          contas.push(o);
+        }
+        const somaCentavos = somarLista(contas, (o) => o.saldoCentavos);
+        const grupo = createHash("sha256").update(contas.map((o) => o.id).join(",")).digest("hex").slice(0, 32);
+        const m = await caixa.registrarMovimentacao(cx, {
+          contaId, dataEfetiva, sentido: SENTIDO.SAIDA, valorCentavos: somaCentavos, natureza: NATUREZA_MOVIMENTACAO.PAGAMENTO,
+          descricao: `Pagamento agrupado: ${contas.length} contas a pagar`, ...(documentoId ? { documentoId } : {}),
+          fonte: { sistema: "MANUAL", idExterno: `PAGAR-AGRUPADO:${grupo}:${dataEfetiva}:${somaCentavos}` },
+        });
+        if (m.repetido && m.movimentacao.alocadoCentavos >= m.movimentacao.valorCentavos) return { movimentacao: m.movimentacao, repetido: true, composicao: await composicaoDaSaida(tx, cx, m.movimentacao.id) };
+        const l = await caixa.registrarLiquidacao(cx, { movimentacaoId: m.movimentacao.id, alocacoes: contas.map((o) => ({ alvoTipo: "OBRIGACAO", alvoId: o.id, valorCentavos: o.saldoCentavos })) });
+        return { movimentacao: l.movimentacao, liquidacoes: l.liquidacoes, titulos: l.titulos, repetido: false, composicao: await composicaoDaSaida(tx, cx, l.movimentacao.id) };
       });
     },
 

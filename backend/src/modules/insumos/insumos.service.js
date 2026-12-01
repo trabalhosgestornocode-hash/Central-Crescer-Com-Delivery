@@ -80,6 +80,7 @@ function paraApi(i) {
     fator_correcao: i.fator_correcao != null ? Number(i.fator_correcao) : 1,
     custo_unitario: custo,
     sem_custo: custo == null || custo <= 0,
+    custo_zero_declarado: i.custo_zero_declarado === true,
     preco_atualizado_em: i.preco_atualizado_em ?? i.updated_at ?? null,
     ativo: i.ativo !== false,
     updated_at: i.updated_at ?? null,

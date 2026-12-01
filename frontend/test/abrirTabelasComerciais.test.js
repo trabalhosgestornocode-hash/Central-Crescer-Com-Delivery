@@ -161,6 +161,7 @@ describe("CTA abre as Tabelas Comerciais da unidade analisada", () => {
     assert.match(app, /addEventListener\(EVENTO_ABRIR_TABELAS_OFICIAIS, \(e\) => abrirTabelasComerciaisDaUnidade\(e\.detail \?\? \{\}, \{/);
     assert.match(app, /trocarUnidade: \(unidadeId\) => trocarUnidadeDoContexto\(\{ unidadeId \}\)/);
     assert.match(app, /recarregarApp: \(\) => mostrarApp\(\{ rotaInicial: "configuracoes" \}\)/);
-    assert.match(app, /irPara\(rotaInicial \?\? primeiraRotaAcessivel\(\)\);\s*return carregar\(\);/);
+    // 2.1: sem rota pedida, um QR Code de ficha pendente (fichaQr.js) leva à Produção; senão, a primeira rota acessível.
+    assert.match(app, /irPara\(rotaInicial \?\? \(fichaPedida\(\) \? "producao" : primeiraRotaAcessivel\(\)\)\);\s*return carregar\(\);/);
   });
 });
