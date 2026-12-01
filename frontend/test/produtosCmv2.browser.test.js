@@ -158,7 +158,11 @@ before(async () => {
         for (const r of Object.values(d.recuperacao)) for (const x of r.dados.ingredientes) if (x.insumo_id && !vistos.has(x.insumo_id)) vistos.set(x.insumo_id, { id: x.insumo_id, nome: x.nome, unidade_medida: x.unidade_base, preco_unitario: x.custo_unitario_base ?? 0, tipo: x.categoria ?? "outro" });
         return json(res, 200, { data: [...vistos.values()] });
       }
-      if (c.startsWith("/api/v1/insumos")) return json(res, 200, { data: [{ id: "agua", nome: "AGUA", unidade_medida: "ml", preco_unitario: 0, tipo: "outro" }, { id: "lc", nome: "INSUMO A", unidade_medida: "g", preco_unitario: 0.015, tipo: "outro" }, { id: "cx", nome: "CAIXA KRAFT", unidade_medida: "un", preco_unitario: 1.2, tipo: "embalagem" }] });
+      // Formato REAL do backend (insumos.service paraApi): { data: { itens, stats } }, custo_unitario / unidade_base / categoria.
+      if (c.startsWith("/api/v1/insumos")) return json(res, 200, { data: { itens: [
+        { id: "agua", nome: "AGUA", unidade_base: "ml", custo_unitario: null, sem_custo: true, custo_zero_declarado: false, categoria: "outro" },
+        { id: "lc", nome: "INSUMO A", unidade_base: "g", custo_unitario: 0.015, sem_custo: false, custo_zero_declarado: false, categoria: "outro" },
+        { id: "cx", nome: "CAIXA KRAFT", unidade_base: "un", custo_unitario: 1.2, sem_custo: false, custo_zero_declarado: false, categoria: "embalagem" }], stats: { total: 3 } } });
       if ((m = c.match(/^\/api\/v1\/produtos\/([^/]+)\/historico$/))) return json(res, 200, { data: [] });
       if (c === "/api/v1/produtos/catalogo/fichas") return json(res, 200, { data: { resumo: { total: 0 }, itens: [] } });
       return json(res, 200, { data: [] });
@@ -240,7 +244,10 @@ describe("Produtos / CMV 2.0 — navegador real", { skip: PULAR, timeout: 600_00
       const ap = api.corpos.find((x) => x.chamada.endsWith("/rendimentos/aplicar"));
       assert.deepEqual(ap.corpo.itens, [{ produto_id: "cb", rendimento_atual: 2.6, rendimento_novo: 2600, justificativa: "lote pesado em 28/11: 2.6 g" }]);
       // custo zero: prévia mostra quantas continuariam com pendência; exige motivo
-      await area(pagina, "insumos"); await pagina.click('[data-acao="custo-zero"][data-id="agua"]'); await pagina.waitForSelector('[data-form="custo-zero"]');
+      await area(pagina, "insumos");
+      // a lista precisa carregar com o formato real da API (antes ficava no esqueleto para sempre)
+      { const t = await pagina.textContent("#c2-conteudo"); assert.match(t, /Insumos e embalagens/); assert.match(t, /INSUMO A/); assert.match(t, /CAIXA KRAFT/); assert.match(t, /R\$\s?1,20\/un/); assert.match(t, /Desconhecido/); }
+      await pagina.click('[data-acao="custo-zero"][data-id="agua"]'); await pagina.waitForSelector('[data-form="custo-zero"]');
       assert.match(await pagina.textContent("#c2-conteudo"), /70.*ficariam sem pendência.*7.*continuariam/s);
       // homologação: elegíveis × bloqueadas com motivo
       await area(pagina, "visao"); await pagina.click('[data-acao="homologacao"]'); await pagina.waitForSelector("#c2-hom-form");
