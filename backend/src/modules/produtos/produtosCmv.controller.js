@@ -10,6 +10,7 @@ const h = (fn) => asyncHandler(async (req, res) => res.json({ data: await fn(req
 
 export const saude = h((req) => s.saude({ organizacaoId: org(req) }));
 export const pendencias = h((req) => s.pendencias({ organizacaoId: org(req) }));
+export const catalogo = h((req) => s.catalogo({ organizacaoId: org(req) }));
 export const mentoria = h((req) => s.indicadoresMentoria({ organizacaoId: org(req) }));
 export const previaRendimentos = h((req) => s.previaRendimentos({ organizacaoId: org(req), sobrescritas: req.body?.sobrescritas }));
 export const aplicarRendimentos = h((req) => s.aplicarRendimentos({ organizacaoId: org(req), itens: req.body?.itens, usuario: identidadeOperacional(req) }));

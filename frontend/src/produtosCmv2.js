@@ -10,15 +10,21 @@ import {
   cmv2Saude, cmv2Pendencias, cmv2PreviaRendimentos, cmv2AplicarRendimentos, cmv2PreviaCustoZero, cmv2DefinirCustoZero,
   cmv2Rascunhos, cmv2SalvarRascunho, cmv2Rascunho, cmv2PreviaHomologacao, cmv2HomologarLote, cmv2CriarFicha,
   cmv2Recuperacao, cmv2Simular, cmv2DefinirPreco, cmv2ValidarAproveitamento, obterHistoricoProduto, listarInsumos,
-  atualizarProduto, adicionarComponente, listarPreparacoes,
+  atualizarProduto, adicionarComponente, listarPreparacoes, cmv2Catalogo,
 } from "./api.js";
+import { CANAL, categoriaDe, htmlIndicadores, htmlCard, htmlLinhaTabela, cabecalhoTabela, htmlAnalise, htmlBarras, variacaoDe, ilustracao, ORDEM_CATEGORIA } from "./produtosCmv2Catalogo.js";
 import {
   AREAS, SITUACAO, CRITICIDADE_ROTULO, CONFIANCA_ROTULO, ETAPA_ROTULO, NATUREZA, moeda, numero, pct, unidadeRend,
   segmentosSituacao, fraseSaude, filtrarProdutos, filtrarCausas, ajudaEtapa, progressoEtapas, leituraSimulacao,
 } from "./produtosCmv2Modelo.js";
 
 const E = escapeHtml;
-const st = { area: "visao", saude: null, pend: null, filtros: { busca: "", situacao: "todas", criticidade: "todas", codigo: "todos" }, ficha: null, rascunhos: [] };
+const guardado = (k, d) => { try { return localStorage.getItem(k) ?? d; } catch { return d; } };
+const guardar = (k, v) => { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch { /* modo privado */ } };
+const st = { area: "visao", saude: null, pend: null, cat: null, filtros: { busca: "", situacao: "todas", criticidade: "todas", codigo: "todos", categoria: "todas", ordem: "categoria" }, ficha: null, rascunhos: [],
+  // Preferências do usuário (neste navegador): modo de visualização do catálogo e meta de CMV para destacar revisões.
+  vis: guardado("c2.catalogo.visao", "cards"), meta: Number(guardado("c2.catalogo.meta", "")) || null, limite: 48, canalAnalise: null };
+const PASSO = 48;
 const podeEditar = () => pode("produtos.editar");
 const podeHomologar = () => pode("configuracoes.gerenciar");
 
@@ -42,13 +48,17 @@ export async function renderProdutosCmv2() {
 async function carregarBase(forcar = false) {
   if (st.saude && st.pend && !forcar) return;
   try {
-    [st.saude, st.pend, st.rascunhos] = await Promise.all([cmv2Saude(), cmv2Pendencias(), cmv2Rascunhos().catch(() => [])]);
+    [st.saude, st.pend, st.rascunhos, st.cat] = await Promise.all([cmv2Saude(), cmv2Pendencias(), cmv2Rascunhos().catch(() => []),
+      // Custos, preços e margens do catálogo: só para quem vê CMV (sem isso o catálogo mostra só situação e pendências).
+      pode("cmv.ver") ? cmv2Catalogo().catch(() => null) : null]);
+    // Catálogo é complementar: resposta ausente ou fora do formato não derruba a tela (cai para situação e pendências).
+    if (!Array.isArray(st.cat?.itens) || !st.cat?.indicadores) st.cat = null;
     st.erro = null;
   } catch (e) { st.erro = e; }
 }
 
 function irArea(area) {
-  st.area = area; st.ficha = null;
+  st.area = area; st.ficha = null; st.limite = PASSO;
   for (const b of document.querySelectorAll(".c2-nav-item")) b.setAttribute("aria-current", b.dataset.area === area ? "page" : "false");
   pintar();
   el("#c2-conteudo")?.focus({ preventScroll: true });
@@ -87,6 +97,8 @@ function telaVisao() {
     ${franquia ? "" : `<p class="c2-nota">Sem pendências não significa homologada: ${r.homologadas} homologada(s) e ${r.elegiveis_homologacao} pronta(s) para revisão.</p>`}
   </header>
 
+  ${secaoCardapio(franquia)}
+
   <section class="c2-secao" aria-labelledby="c2-dim">
     <h2 id="c2-dim" class="c2-h2">O que cada ficha já permite calcular</h2>
     <ol class="c2-escada">${dims.map(([t, n, d]) => `<li><span class="c2-escada-n">${n}</span><span class="c2-escada-t">${E(t)}</span><span class="c2-escada-d">${E(d)}</span></li>`).join("")}</ol>
@@ -104,6 +116,60 @@ function telaVisao() {
     <div><h2 class="c2-h2">Evolução das correções</h2>${s.evolucao_correcoes.length ? `<ul class="c2-evol">${s.evolucao_correcoes.map((m) => `<li><span>${E(m.mes)}</span><span class="c2-evol-barra" style="--w:${Math.min(100, m.correcoes * 5)}%"></span><span>${m.correcoes}</span></li>`).join("")}</ul>` : `<p class="c2-dado-sec">As correções feitas por aqui (rendimentos, custo zero) aparecem mês a mês.</p>`}</div>
   </section>
   ${!franquia && podeHomologar() ? `<section class="c2-secao"><button class="c2-btn" data-acao="homologacao">Revisar e homologar fichas</button> <button class="c2-btn c2-btn-sec" data-acao="nova-ficha">Nova ficha técnica</button></section>` : ""}`;
+}
+
+const PEND_CURTA = {
+  insumo_sem_custo: "Insumo sem custo", rendimento_unidade_suspeita: "Rendimento em unidade suspeita", rendimento_expansao_alta: "Rende mais que os ingredientes",
+  preparacao_comprometida: "Usa preparação com pendência", sem_componentes: "Ficha sem componentes", quantidade_invalida: "Quantidade inválida",
+  rendimento_sem_unidade: "Rendimento sem unidade", insumo_inativo: "Insumo inativo", pendencia_carga: "Importação a conferir",
+};
+
+/** Visão geral do cardápio: pendências, cobertura de custo/preço, CMV por categoria e quem precisa de revisão. */
+function secaoCardapio(franquia) {
+  const cat = st.cat; if (!cat) return "";
+  const ind = cat.indicadores;
+  const vend = cat.itens.filter((i) => i.vendavel && i.tipo !== "submontagem");
+  // Distribuição das pendências técnicas (produto pode ter mais de um tipo).
+  const cont = {};
+  for (const p of st.pend.produtos) for (const k of new Set(p.pendencias.map((x) => x.codigo).filter((k) => k !== "sem_preco_venda"))) cont[k] = (cont[k] ?? 0) + 1;
+  const pend = Object.entries(cont).sort((a, b) => b[1] - a[1]).slice(0, 6)
+    .map(([k, n]) => ({ rotulo: PEND_CURTA[k] ?? st.pend.catalogo[k]?.problema?.slice(0, 48) ?? k, valor: n, tom: ["critica"].includes(st.pend.catalogo[k]?.criticidade) ? "c2-bv-crit" : "c2-bv-alerta" }));
+  // Por categoria: CMV médio simples (com preço) ou, sem preços, a cobertura de custo conhecido.
+  const grupos = new Map();
+  for (const i of vend) { const g = grupos.get(i.tipo) ?? { n: 0, custo: 0, cmv: [] }; g.n++; if (i.custo != null) g.custo++; if (i.principal?.cmv_pct != null) g.cmv.push(i.principal.cmv_pct); grupos.set(i.tipo, g); }
+  const comCmv = [...grupos].filter(([, g]) => g.cmv.length);
+  const porCategoria = comCmv.length
+    ? comCmv.map(([k, g]) => ({ rotulo: `${categoriaDe(k)} (${g.cmv.length})`, valor: g.cmv.reduce((a, b) => a + b, 0) / g.cmv.length, tom: st.meta != null && g.cmv.reduce((a, b) => a + b, 0) / g.cmv.length > st.meta ? "c2-bv-alerta" : "" })).sort((a, b) => b.valor - a.valor)
+    : [...grupos].map(([k, g]) => ({ rotulo: `${categoriaDe(k)} (${g.n})`, valor: (g.custo / g.n) * 100 })).sort((a, b) => b.valor - a.valor);
+  const comMargem = vend.filter((i) => i.principal?.margem_contribuicao != null || i.principal?.margem_bruta != null);
+  const usaContrib = comMargem.some((i) => i.principal.margem_contribuicao != null);
+  const margemDe = (i) => (usaContrib ? i.principal.margem_contribuicao : i.principal.margem_bruta);
+  const top = [...comMargem].filter((i) => margemDe(i) != null).sort((a, b) => margemDe(b) - margemDe(a)).slice(0, 6);
+  const revisar = vend.filter((i) => i.canais.some((c) => c.margem_contribuicao < 0) || (st.meta != null && i.principal?.cmv_pct > st.meta))
+    .sort((a, b) => (b.principal?.cmv_pct ?? 0) - (a.principal?.cmv_pct ?? 0)).slice(0, 6);
+  const maioresCmv = !revisar.length ? vend.filter((i) => i.principal?.cmv_pct != null).sort((a, b) => b.principal.cmv_pct - a.principal.cmv_pct).slice(0, 6) : [];
+  const abrir = (i) => `data-acao="abrir-ficha" data-id="${E(i.id)}"`;
+  const kpi = (rot, val, sub) => `<div><dt>${rot}</dt><dd>${val}</dd><small>${sub}</small></div>`;
+  return `<section class="c2-secao" aria-labelledby="c2-card-t"><div class="c2-secao-topo"><h2 id="c2-card-t" class="c2-h2">Cardápio em números</h2><button class="c2-link" data-area-ir="produtos">Ver o catálogo</button></div>
+    <dl class="c2-kpis">
+      ${kpi("Custo conhecido", `${ind.custo_conhecido}<small> de ${ind.produtos}</small>`, "produtos com custo confiável")}
+      ${kpi("Com preço", `${ind.com_preco}<small> de ${ind.produtos}</small>`, ind.com_preco ? "preço oficial cadastrado" : "nenhum preço cadastrado")}
+      ${kpi("CMV médio", ind.cmv_medio_simples != null ? pct(ind.cmv_medio_simples, 1) : "—", ind.cmv_medio_simples != null ? `média simples de ${ind.cmv_medio_amostra} produtos` : "exige custo e preço")}
+      ${kpi("CMV ponderado pelas vendas", "—", "exige vendas por item ligadas às fichas")}
+      ${kpi("Margem negativa", ind.margem_negativa, ind.condicoes_configuradas ? "após taxas do canal" : "taxas dos canais não configuradas")}
+    </dl>
+    ${ind.cmv_medio_simples != null ? `<p class="c2-nota">A média simples trata todos os produtos igualmente. O CMV da empresa depende de quanto se vende de cada um; ele aparece quando as vendas por item estiverem ligadas às fichas.</p>` : ""}
+    <div class="c2-graficos">
+      ${pend.length ? `<figure class="c2-grafico"><figcaption>Onde estão as pendências <small>produtos afetados por tipo</small></figcaption>${htmlBarras(pend)}</figure>` : ""}
+      <figure class="c2-grafico"><figcaption>${comCmv.length ? "CMV por categoria <small>média simples dos produtos com preço</small>" : "Custo conhecido por categoria <small>% dos produtos de cada categoria</small>"}</figcaption>
+        ${htmlBarras(porCategoria.slice(0, 8), { fmt: (v) => pct(v, comCmv.length ? 1 : 0) })}</figure>
+      ${top.length ? `<figure class="c2-grafico"><figcaption>${usaContrib ? "Maiores margens de contribuição" : "Maiores margens brutas"} <small>por unidade vendida, canal principal</small></figcaption>
+        ${htmlBarras(top.map((i) => ({ rotulo: i.nome, valor: margemDe(i), acao: abrir(i), tom: "c2-bv-ok" })), { fmt: (v) => moeda(v) })}</figure>` : ""}
+      ${revisar.length || maioresCmv.length ? `<figure class="c2-grafico"><figcaption>${revisar.length ? `Precisam de revisão <small>${st.meta != null ? `CMV acima de ${pct(st.meta, 0)} ou margem negativa` : "margem de contribuição negativa"}</small>` : "Maior CMV <small>defina a meta de CMV no catálogo para destacar revisões</small>"}</figcaption>
+        ${htmlBarras((revisar.length ? revisar : maioresCmv).map((i) => ({ rotulo: i.nome, valor: i.principal.cmv_pct, acao: abrir(i), tom: "c2-bv-alerta" })), { fmt: (v) => pct(v, 1) })}</figure>`
+        : !ind.com_preco && !franquia ? `<figure class="c2-grafico c2-grafico-vazio"><figcaption>Margens e CMV</figcaption><p>Os gráficos de margem aparecem quando os preços praticados forem informados. O custo já calculado de ${ind.custo_conhecido} produtos fica pronto para isso.</p><button class="c2-btn c2-btn-sec" data-area-ir="precificacao">Ir para Precificação</button></figure>` : ""}
+    </div>
+  </section>`;
 }
 
 function linhaCausa(c) {
@@ -135,26 +201,62 @@ function estadoVazio(perfil) {
   </div>`;
 }
 
-// ================================================================== LISTAS
+// ================================================================== CATÁLOGO (cards e lista)
+const ORDENS = { categoria: "Categoria", nome: "Nome", pendencias: "Mais pendências", cmv: "Maior CMV", contribuicao: "Menor margem", custo: "Maior custo" };
+function ordenar(itens, mapa, ordem) {
+  const v = (p, f) => f(mapa?.get(p.id));
+  const nulosFim = (a, b, f, dir) => { const x = v(a, f), y = v(b, f); if (x == null && y == null) return 0; if (x == null) return 1; if (y == null) return -1; return dir * (x - y); };
+  const nPend = (p) => mapa?.get(p.id)?.pendencias ?? p.pendencias.filter((x) => x.codigo !== "sem_preco_venda").length;
+  const rank = (p) => { const i = ORDEM_CATEGORIA.indexOf(mapa?.get(p.id)?.tipo ?? p.tipo); return i < 0 ? 50 : i; };
+  const por = {
+    categoria: (a, b) => rank(a) - rank(b),
+    pendencias: (a, b) => nPend(b) - nPend(a),
+    cmv: (a, b) => nulosFim(a, b, (c) => c?.principal?.cmv_pct, -1),
+    contribuicao: (a, b) => nulosFim(a, b, (c) => c?.principal?.margem_contribuicao ?? c?.principal?.margem_bruta, 1),
+    custo: (a, b) => nulosFim(a, b, (c) => c?.custo, -1),
+  }[ordem] ?? (() => 0);
+  return [...itens].sort((a, b) => por(a, b) || a.nome.localeCompare(b.nome, "pt-BR"));
+}
+
 function telaLista(tipo) {
   const prep = tipo === "preparacao";
-  const itens = filtrarProdutos(st.pend.produtos, { busca: st.filtros.busca, situacao: st.filtros.situacao, tipo });
+  const mapa = st.cat ? new Map(st.cat.itens.map((i) => [i.id, i])) : null;
+  const tipoDe = (p) => mapa?.get(p.id)?.tipo ?? p.tipo;
   const todos = st.pend.produtos.filter((p) => (prep ? p.tipo === "submontagem" : p.tipo !== "submontagem"));
+  let itens = filtrarProdutos(st.pend.produtos, { busca: st.filtros.busca, situacao: st.filtros.situacao, tipo });
+  if (st.filtros.categoria !== "todas") itens = itens.filter((p) => tipoDe(p) === st.filtros.categoria);
+  itens = ordenar(itens, mapa, st.filtros.ordem);
   const sits = [...new Set(todos.map((p) => p.situacao))];
+  const cats = [...new Set(todos.map(tipoDe))].sort((a, b) => categoriaDe(a).localeCompare(categoriaDe(b), "pt-BR"));
+  const meta = st.meta;
+  // Acima da meta e ainda sem margem negativa (quem tem margem negativa já é contado à parte).
+  const acima = !prep && mapa && meta != null ? st.cat.itens.filter((i) => i.vendavel && i.tipo !== "submontagem" && i.principal?.cmv_pct > meta && !i.canais.some((c) => c.margem_contribuicao < 0)).length : 0;
+  const visiveis = itens.slice(0, st.limite);
+  const vis = st.vis === "lista" ? "lista" : "cards";
+  const ordens = Object.entries(ORDENS).filter(([k]) => (mapa || ["categoria", "nome", "pendencias"].includes(k)) && (!prep || !["cmv", "contribuicao"].includes(k)));
   return `
   <header class="c2-topo"><div><h1 class="c2-h1">${prep ? "Preparações intermediárias" : "Produtos"}</h1>
-    <p class="c2-dado-sec">${prep ? "Massas, recheios, bases e molhos feitos na casa e usados em outros produtos. Não exigem preço de venda." : "Itens vendidos no cardápio."}</p></div>
+    <p class="c2-dado-sec">${prep ? "Massas, recheios, bases e molhos feitos na casa e usados em outros produtos. Não exigem preço de venda." : "Custo, preço e margem de cada item do cardápio. O que ainda não tem dado suficiente aparece como indisponível, nunca como zero."}</p></div>
     ${podeEditar() && st.saude.perfil.recursos.assistente_receitas ? `<button class="c2-btn" data-acao="nova-ficha" data-natureza="${prep ? "preparacao" : "produto_final"}">Nova ${prep ? "preparação" : "ficha"}</button>` : ""}
   </header>
-  <div class="c2-filtros" role="search">
-    <label class="c2-campo"><span>Buscar</span><input type="search" id="c2-busca" value="${E(st.filtros.busca)}" placeholder="Nome do ${prep ? "preparo" : "produto"}" /></label>
+  ${!prep && st.cat ? htmlIndicadores(st.cat.indicadores, { meta, acima }) : ""}
+  <div class="c2-filtros c2-filtros-cat" role="search">
+    <label class="c2-campo c2-campo-busca"><span>Buscar</span><input type="search" id="c2-busca" value="${E(st.filtros.busca)}" placeholder="Nome do ${prep ? "preparo" : "produto"}" /></label>
     <label class="c2-campo"><span>Situação</span><select id="c2-sit"><option value="todas">Todas (${todos.length})</option>${sits.map((s) => `<option value="${s}" ${st.filtros.situacao === s ? "selected" : ""}>${E(SITUACAO[s]?.rotulo ?? s)} (${todos.filter((p) => p.situacao === s).length})</option>`).join("")}</select></label>
+    ${cats.length > 1 ? `<label class="c2-campo"><span>Categoria</span><select id="c2-cat"><option value="todas">Todas</option>${cats.map((k) => `<option value="${E(k)}" ${st.filtros.categoria === k ? "selected" : ""}>${E(categoriaDe(k))} (${todos.filter((p) => tipoDe(p) === k).length})</option>`).join("")}</select></label>` : ""}
+    <label class="c2-campo"><span>Ordenar</span><select id="c2-ordem">${ordens.map(([k, r]) => `<option value="${k}" ${st.filtros.ordem === k ? "selected" : ""}>${r}</option>`).join("")}</select></label>
+    ${!prep && mapa ? `<label class="c2-campo c2-campo-meta"><span>Meta de CMV (%)</span><input id="c2-meta" inputmode="decimal" value="${meta != null ? E(String(meta).replace(".", ",")) : ""}" placeholder="ex.: 30" /></label>` : ""}
+    <div class="c2-vis" role="group" aria-label="Visualização">
+      <button type="button" class="c2-vis-btn" data-vis="cards" aria-pressed="${vis === "cards"}"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="1.5" width="5.5" height="5.5" rx="1"/><rect x="9" y="1.5" width="5.5" height="5.5" rx="1"/><rect x="1.5" y="9" width="5.5" height="5.5" rx="1"/><rect x="9" y="9" width="5.5" height="5.5" rx="1"/></svg>Cards</button>
+      <button type="button" class="c2-vis-btn" data-vis="lista" aria-pressed="${vis === "lista"}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 3.5h12M2 8h12M2 12.5h12"/></svg>Lista</button>
+    </div>
   </div>
   ${rascunhosHtml(prep)}
-  ${itens.length ? `<ul class="c2-lista">${itens.map((p) => `<li><button class="c2-linha" data-acao="abrir-ficha" data-id="${E(p.id)}">
-      <span class="c2-linha-nome">${E(p.nome)}</span>${chip(p.situacao)}
-      <span class="c2-linha-info">${p.pendencias.filter((x) => x.codigo !== "sem_preco_venda").length ? `${p.pendencias.filter((x) => x.codigo !== "sem_preco_venda").length} pendência(s)` : prep ? `rende ${numero(p.rendimento, 3)} ${E(unidadeRend(p.unidade_rendimento, p.rendimento))}` : p.pendencias.some((x) => x.codigo === "sem_preco_venda") ? "sem preço de venda" : "pronta"}</span>
-    </button></li>`).join("")}</ul>` : `<p class="c2-vazio-curto">Nenhum item com esses filtros.</p>`}`;
+  <p class="c2-contagem" aria-live="polite">${itens.length} ${itens.length === 1 ? "item" : "itens"}${itens.length !== todos.length ? ` de ${todos.length}` : ""}</p>
+  ${!itens.length ? `<p class="c2-vazio-curto">Nenhum item com esses filtros.</p>`
+    : vis === "cards" ? `<ul class="c2-cards">${visiveis.map((p) => htmlCard(p, mapa?.get(p.id), { meta })).join("")}</ul>`
+      : `<div class="c2-tabela-envolve"><table class="c2-tabela c2-tabela-cat">${cabecalhoTabela(prep, !!mapa, !!st.cat?.indicadores.com_preco)}<tbody>${visiveis.map((p) => htmlLinhaTabela(p, mapa?.get(p.id), { meta, comPreco: !!st.cat?.indicadores.com_preco })).join("")}</tbody></table></div>`}
+  ${itens.length > visiveis.length ? `<div class="c2-mais"><button class="c2-btn c2-btn-sec" data-acao="mostrar-mais">Mostrar mais ${Math.min(PASSO, itens.length - visiveis.length)}</button><span class="c2-dado-sec">${visiveis.length} de ${itens.length}</span></div>` : ""}`;
 }
 
 function rascunhosHtml(prep) {
@@ -230,7 +332,7 @@ async function simular(form) {
   try {
     const r = await cmv2Simular(id, { preco, meta_cmv: meta != null ? meta / 100 : null, margem_contribuicao_alvo: alvo != null ? alvo / 100 : null });
     out.innerHTML = `<p class="c2-nota">${E(r.aviso)}</p>${r.canais.some((c) => c.canal === "sem_canal") ? `<p class="c2-aviso">Nenhum canal configurado nem preço cadastrado. Configure as condições comerciais (comissões, taxas) em Configurações para ver a margem de contribuição por canal.</p>` : ""}
-    <div class="c2-sim-canais">${r.canais.map((c) => `<article class="c2-canal"><h3 class="c2-h3">${c.canal === "sem_canal" ? "Sem canal configurado" : E(c.canal)}</h3>
+    <div class="c2-sim-canais">${r.canais.map((c) => `<article class="c2-canal"><h3 class="c2-h3">${c.canal === "sem_canal" ? "Sem canal configurado" : E(CANAL[c.canal] ?? c.canal)}</h3>
       ${!c.disponivel ? `<p class="c2-aviso">${E(c.motivo)}</p>` : `
       <p class="c2-canal-preco">${c.preco ? moeda(c.preco) : "sem preço"}<small>${c.preco_oficial ? `oficial ${moeda(c.preco_oficial)}${c.origem_preco ? ` (${E(c.origem_preco)})` : ""}` : "sem preço oficial"}</small></p>
       <dl class="c2-dl">
@@ -250,14 +352,17 @@ async function simular(form) {
 async function abrirFicha(id, aba = "composicao") {
   const c = el("#c2-conteudo"); c.innerHTML = esqueleto(8);
   try {
-    const [rec, hist] = await Promise.all([cmv2Recuperacao(id), obterHistoricoProduto(id).catch(() => []),
+    const verCustos = pode("cmv.ver");
+    const [rec, hist, , sim] = await Promise.all([cmv2Recuperacao(id), obterHistoricoProduto(id).catch(() => []),
       // Troca de aba com alterações não salvas mantém o rascunho (não recarrega do servidor).
-      op.fichaAberta()?.produtoId === id && op.temAlteracoes() ? null : op.carregarOperacional(id)]);
+      op.fichaAberta()?.produtoId === id && op.temAlteracoes() ? null : op.carregarOperacional(id),
+      // Indicadores por canal com o preço OFICIAL (nada é simulado nem gravado aqui); só para quem vê custos.
+      verCustos ? cmv2Simular(id, {}).catch(() => null) : null]);
     st.ficha = rec;
     const item = st.pend.produtos.find((p) => p.id === id);
     const prog = progressoEtapas(rec.etapas);
     const d = rec.dados; const prep = rec.natureza === "preparacao";
-    const verCustos = pode("cmv.ver");
+    for (const b of document.querySelectorAll(".c2-nav-item")) b.setAttribute("aria-current", b.dataset.area === (prep ? "preparacoes" : "produtos") ? "page" : "false");
     const lote = d.ingredientes.reduce((s, x) => s + (x.ativo !== false && x.custo_aplicado != null ? x.custo_aplicado : 0), 0);
     const semCusto = d.ingredientes.some((x) => x.custo_aplicado == null || (!x.custo_zero_declarado && x.tipo === "insumo" && !(x.custo_unitario_base > 0)));
     const usadoPor = st.pend.produtos.filter((p) => p.pendencias.some((x) => x.codigo === "preparacao_comprometida" && x.detalhe === id));
@@ -265,16 +370,38 @@ async function abrirFicha(id, aba = "composicao") {
     const histLista = (Array.isArray(h0) ? h0 : h0?.grupos ?? h0?.itens ?? []).slice(0, 20);
     const pendencias = rec.etapas.flatMap((e) => e.pendencias);
     const homolog = item?.homologacao;
-    const rendTxt = prep ? `O lote rende ${numero(d.porcionamento.rendimento, 3)} ${E(unidadeRend(d.porcionamento.unidade_rendimento, d.porcionamento.rendimento))}.` : `O lote rende ${numero(d.porcionamento.rendimento, 3)} porção(ões).`;
-    const abas = [["composicao", "Composição"], ["preparo", "Modo de preparo"], ["producao", "Rendimento e produção"], ...(verCustos ? [["custos", "Custos e margem"]] : []), ["apresentacao", "Apresentação"], ["historico", "Histórico"]];
+    const rendTxt = prep ? `O lote rende ${numero(d.porcionamento.rendimento, 3)} ${E(unidadeRend(d.porcionamento.unidade_rendimento, d.porcionamento.rendimento))}.` : `O lote rende ${numero(d.porcionamento.rendimento, 3)} ${Number(d.porcionamento.rendimento) === 1 ? "porção" : "porções"}.`;
+    const abas = [["composicao", "Composição"], ["preparo", "Modo de preparo"], ["producao", "Rendimento e produção"], ...(verCustos ? [["custos", "Custos e rentabilidade"]] : []), ["apresentacao", "Apresentação"], ["historico", "Histórico"]];
+    const ci = st.cat?.itens.find((x) => x.id === id) ?? null;
+    const variacao = variacaoDe(ci?.tamanho);
+    const custoConfiavel = !pendencias.some((p) => ["critica", "alta"].includes(p.criticidade)) && !semCusto;
+    const canais = (sim?.canais ?? []).filter((c) => c.canal !== "sem_canal" && c.disponivel && c.preco);
+    const principal = canais.find((c) => c.canal === "balcao") ?? canais[0] ?? null;
+    const dadosOp = op.dadosOperacionais();
+    const foto = dadosOp?.fotos?.oficial ?? null;
+    const unidadeCusto = prep ? unidadeRend(d.porcionamento.unidade_rendimento, 1) : "porção";
+    const totalAtivo = lote || 0;
+    const temBruto = d.ingredientes.some((x) => x.peso_bruto);
+    // Análise de rentabilidade: canais que o motor consegue calcular (com ou sem preço cadastrado).
+    const canaisAnalise = (sim?.canais ?? []).filter((c) => c.disponivel);
+    if (!canaisAnalise.some((c) => c.canal === st.canalAnalise)) st.canalAnalise = principal?.canal ?? canaisAnalise[0]?.canal ?? null;
+    st.analise = { id, canais: canaisAnalise, embalagem: ci?.custo_embalagem ?? null };
+    const rendPend = pendencias.some((x) => x.codigo?.startsWith("rendimento"));
 
     const painel = {
       composicao: () => `
-        ${pendencias.length ? `<section class="c2-secao"><h2 class="c2-h2">O que falta no custo</h2><ul class="c2-faltas">${pendencias.map((p) => `<li><div class="c2-causa-cab">${crit(p.criticidade)}<strong>${E(p.problema)}</strong></div><p class="c2-causa-p"><strong>Como corrigir:</strong> ${E(p.correcao)}</p>${p.detalhe?.sugestao ? `<p class="c2-dado-sec">Valor provável: ${numero(p.detalhe.sugestao, 0)} ${E(p.detalhe.unidade)}. Confirme pesando o lote antes de corrigir.</p>` : ""}</li>`).join("")}</ul></section>` : ""}
-        <section class="c2-secao"><h2 class="c2-h2">Composição do lote</h2>
-          <div class="c2-tabela-envolve"><table class="c2-tabela"><thead><tr><th scope="col">Componente</th><th scope="col">Quantidade</th>${verCustos ? `<th scope="col">Custo por unidade</th><th scope="col">No lote</th>` : ""}</tr></thead>
-          <tbody>${d.ingredientes.map((x) => `<tr class="${x.ativo === false ? "c2-inativa" : ""}"><td>${E(x.nome)}${x.tipo === "submontagem" ? ' <span class="c2-tag c2-tag-prep">preparação</span>' : ""}${verCustos && x.custo_zero_declarado ? ' <span class="c2-tag c2-tag-zero">zero declarado</span>' : ""}${x.peso_bruto ? `<br><small>bruto ${numero(x.peso_bruto)} · líquido ${numero(x.peso_liquido)}</small>` : ""}</td>
-            <td data-rotulo="Quantidade">${numero(x.quantidade, 3)} ${E(x.unidade)}</td>${verCustos ? `<td data-rotulo="Custo por unidade">${x.custo_unitario_base == null || (!x.custo_zero_declarado && !(x.custo_unitario_base > 0)) ? '<span class="c2-tag c2-tag-bad">desconhecido</span>' : moeda(x.custo_unitario_base, { unidade: x.unidade_base })}</td><td data-rotulo="No lote">${moeda(x.custo_aplicado)}</td>` : ""}</tr>`).join("")}</tbody></table></div>
+        <section class="c2-secao"><div class="c2-secao-topo"><h2 class="c2-h2">Composição do lote</h2><p class="c2-dado-sec">${E(rendTxt)}</p></div>
+          <div class="c2-tabela-envolve"><table class="c2-tabela c2-tabela-comp"><thead><tr><th scope="col">Componente</th><th scope="col">Quantidade</th>${temBruto ? `<th scope="col">Bruto → líquido</th>` : ""}${verCustos ? `<th scope="col">Custo por unidade</th><th scope="col">No lote</th><th scope="col"><span class="c2-sr">Participação no custo</span></th>` : ""}</tr></thead>
+          <tbody>${d.ingredientes.map((x) => {
+            const desconhecido = x.custo_unitario_base == null || (!x.custo_zero_declarado && x.tipo === "insumo" && !(x.custo_unitario_base > 0));
+            const part = verCustos && !desconhecido && totalAtivo > 0 && x.ativo !== false ? (x.custo_aplicado / totalAtivo) * 100 : null;
+            return `<tr class="${x.ativo === false ? "c2-inativa" : ""}"><td>${E(x.nome)}${x.tipo === "submontagem" ? ' <span class="c2-tag c2-tag-prep">preparação</span>' : ""}${verCustos && x.custo_zero_declarado ? ' <span class="c2-tag c2-tag-zero">zero declarado</span>' : ""}</td>
+            <td data-rotulo="Quantidade">${numero(x.quantidade, 3)} ${E(x.unidade)}</td>
+            ${temBruto ? `<td data-rotulo="Bruto → líquido">${x.peso_bruto ? `${numero(x.peso_bruto)} → ${numero(x.peso_liquido)} g <small class="c2-fc">FC ${numero(x.peso_bruto / x.peso_liquido, 2)} · aproveita ${pct((x.peso_liquido / x.peso_bruto) * 100, 0)}</small>` : '<span class="c2-dado-sec">—</span>'}</td>` : ""}
+            ${verCustos ? `<td data-rotulo="Custo por unidade">${desconhecido ? '<span class="c2-tag c2-tag-bad">desconhecido</span>' : moeda(x.custo_unitario_base, { unidade: x.unidade_base })}</td><td data-rotulo="No lote">${desconhecido ? "—" : moeda(x.custo_aplicado)}</td>
+            <td class="c2-part" data-rotulo="Participação">${part != null ? `<span class="c2-part-barra" style="--w:${Math.max(2, Math.min(100, part)).toFixed(1)}%"></span><span>${pct(part, 0)}</span>` : ""}</td>` : ""}</tr>`;
+          }).join("")}</tbody>
+          ${verCustos ? `<tfoot><tr><th scope="row">Total do lote</th><td></td>${temBruto ? "<td></td>" : ""}<td></td><td><strong>${moeda(lote)}</strong>${semCusto ? ' <span class="c2-tag c2-tag-bad">incompleto</span>' : ""}</td><td></td></tr></tfoot>` : ""}</table></div>
         </section>
         <section class="c2-secao"><h2 class="c2-h2">Dependências</h2>${usadoPor.length ? `<p class="c2-dado-sec">Afeta ${usadoPor.length} produto(s) enquanto tiver pendência:</p><ul class="c2-mini">${usadoPor.slice(0, 15).map((p) => `<li><button class="c2-link" data-acao="abrir-ficha" data-id="${E(p.id)}">${E(p.nome)}</button></li>`).join("")}</ul>` : `<p class="c2-dado-sec">${prep ? "Nenhum produto comprometido por esta preparação." : "Usa as preparações listadas na composição."}</p>`}</section>`,
       preparo: () => op.secaoPreparo(),
@@ -287,9 +414,25 @@ async function abrirFicha(id, aba = "composicao") {
           <span class="c2-regua-op" aria-hidden="true">=</span>
           <div class="c2-regua-termo c2-regua-res"><span class="c2-regua-n">${moeda(rec.custo_unitario)}</span><span class="c2-regua-r">por ${prep ? E(unidadeRend(d.porcionamento.unidade_rendimento, 1)) : "unidade"}${homolog === "homologada" ? " · homologado" : semCusto ? " · estimado, incompleto" : " · calculado, não homologado"}</span></div>
         </section>
-        ${!prep ? `<section class="c2-secao"><h2 class="c2-h2">Preços por canal</h2>${d.precos.length ? `<ul class="c2-precos">${d.precos.map((p) => `<li><span>${E(p.canal)}${p.tabela ? ` · tabela ${E(p.tabela)}` : ""}</span><strong>${moeda(p.preco)}</strong><small>${E(p.origem ?? "origem não registrada")}</small></li>`).join("")}</ul>` : `<p class="c2-aviso">Sem preço de venda: a ficha pode ser concluída, mas CMV % e margens ficam indisponíveis.</p>`}
-          ${podeEditar() ? `<form class="c2-preco-form" data-form="preco" data-id="${E(id)}"><label class="c2-campo"><span>Canal</span><select name="canal">${["balcao", "ifood", "app", "uber", "outro"].map((k) => `<option>${k}</option>`).join("")}</select></label><label class="c2-campo"><span>Preço praticado (R$)</span><input name="preco" inputmode="decimal" required placeholder="24,90" /></label><label class="c2-campo"><span>Origem</span><input name="origem" value="cardápio vigente" /></label><button class="c2-btn c2-btn-sec">Salvar preço</button></form>` : ""}
-          <p class="c2-dado-sec">Para simular margem por canal, use <button class="c2-link" data-area-ir="precificacao">Precificação</button>.</p></section>` : ""}`,
+        ${!prep ? `<section class="c2-secao" aria-labelledby="c2-an-t"><div class="c2-secao-topo"><h2 id="c2-an-t" class="c2-h2">Para onde vai o preço</h2>
+            ${canaisAnalise.length > 1 ? `<div class="c2-seg" role="group" aria-label="Canal">${canaisAnalise.map((c) => `<button type="button" class="c2-seg-btn" data-canal-analise="${E(c.canal)}" aria-pressed="${c.canal === st.canalAnalise}">${E(CANAL[c.canal] ?? c.canal)}</button>`).join("")}</div>` : ""}</div>
+          ${!custoConfiavel || !canaisAnalise.length ? `<p class="c2-aviso">A distribuição do preço aparece quando o custo da ficha estiver confiável. Corrija as pendências acima.</p>` : `
+          <div id="c2-analise-corpo">${htmlAnalise(canaisAnalise.find((c) => c.canal === st.canalAnalise), { embalagem: st.analise.embalagem })}</div>
+          <form class="c2-sim-inline" id="c2-sim-inline" data-id="${E(id)}"><label class="c2-campo"><span>Simular outro preço (R$)</span><input name="preco" id="c2-sim-preco" inputmode="decimal" placeholder="${principal ? E(String(principal.preco).replace(".", ",")) : "ex.: 29,90"}" autocomplete="off" /></label>
+            <p class="c2-dado-sec">O resultado muda na hora. Simulação: nenhum preço do cardápio é alterado.</p></form>`}
+        </section>
+        <section class="c2-secao"><div class="c2-secao-topo"><h2 class="c2-h2">Resultado por canal</h2><button class="c2-link" data-area-ir="precificacao">Simular outro preço</button></div>
+          ${!custoConfiavel ? `<p class="c2-aviso">O custo desta ficha ainda não é confiável: CMV e margens ficam indisponíveis até corrigir as pendências. Nenhum número parcial é mostrado como resultado.</p>` : ""}
+          ${canais.length ? `<div class="c2-tabela-envolve"><table class="c2-tabela c2-canais"><thead><tr><th scope="col">Canal</th><th scope="col">Preço</th><th scope="col">CMV</th><th scope="col">Margem bruta</th><th scope="col">Taxas do canal</th><th scope="col">Margem de contribuição</th></tr></thead><tbody>
+            ${canais.map((c) => `<tr><th scope="row">${E(CANAL[c.canal] ?? c.canal)}</th><td data-rotulo="Preço">${moeda(c.preco)}</td>
+              <td data-rotulo="CMV">${c.cmv_pct != null ? `<strong>${pct(c.cmv_pct, 1)}</strong>` : "—"}</td>
+              <td data-rotulo="Margem bruta"><span>${moeda(c.margem_bruta)} <small>${pct(c.margem_bruta_pct, 1)}</small></span></td>
+              <td data-rotulo="Taxas do canal">${c.condicao_configurada ? `${pct(c.deducoes_pct * 100, 1)}${c.deducoes_fixas ? ` + ${moeda(c.deducoes_fixas)}` : ""}` : '<span class="c2-dado-sec">não configuradas</span>'}</td>
+              <td data-rotulo="Margem de contribuição" class="${c.margem_contribuicao < 0 ? "c2-neg" : ""}">${c.condicao_configurada && c.margem_contribuicao != null ? `<span><strong>${moeda(c.margem_contribuicao)}</strong> <small>${pct(c.margem_contribuicao_pct, 1)}</small></span>` : "—"}</td></tr>`).join("")}
+          </tbody></table></div><p class="c2-nota">Preços oficiais cadastrados. Margem de contribuição = preço − CMV − taxas do canal; ainda não desconta despesas fixas (não é lucro).</p>`
+            : `<p class="c2-aviso">Sem preço de venda cadastrado: a ficha pode ser concluída, mas CMV % e margens ficam indisponíveis. Informe o preço praticado em cada canal.</p>`}
+          ${podeEditar() ? `<details class="c2-preco-det" ${canais.length ? "" : "open"}><summary>Informar preço praticado</summary><form class="c2-preco-form" data-form="preco" data-id="${E(id)}"><label class="c2-campo"><span>Canal</span><select name="canal">${["balcao", "ifood", "app", "uber", "outro"].map((k) => `<option value="${k}">${E(CANAL[k])}</option>`).join("")}</select></label><label class="c2-campo"><span>Preço praticado (R$)</span><input name="preco" inputmode="decimal" required placeholder="24,90" /></label><input type="hidden" name="origem" value="cardápio vigente" /><button class="c2-btn c2-btn-sec">Salvar preço</button></form></details>` : ""}
+          </section>` : ""}`,
       apresentacao: () => op.secaoApresentacao(),
       historico: () => `<section class="c2-secao"><h2 class="c2-h2">Histórico de alterações</h2>${histLista.length ? `<ul class="c2-hist">${histLista.map((h) => `<li><time>${E(fmtDataHora(h.created_at ?? h.quando ?? ""))}</time> ${E(h.usuario_nome ?? h.quem ?? "sistema")}: ${E((h.mudancas ?? [h]).map((m) => `${m.rotulo ?? m.campo} ${m.valor_anterior ?? ""} → ${m.valor_novo ?? ""}`).join("; "))}</li>`).join("")}</ul>` : `<p class="c2-dado-sec">Sem alterações registradas.</p>`}</section>`,
     };
@@ -298,19 +441,46 @@ async function abrirFicha(id, aba = "composicao") {
     c.innerHTML = `
     <nav class="c2-migalha"><button class="c2-link" data-area-ir="${prep ? "preparacoes" : "produtos"}">${prep ? "Preparações" : "Produtos"}</button><span aria-hidden="true">/</span><span>${E(rec.nome)}</span></nav>
     <header class="c2-ficha-cab">
-      <div><p class="c2-ficha-nat">${E(NATUREZA[rec.natureza]?.rotulo ?? "")}</p><h1 class="c2-h1">${E(rec.nome)}</h1>
-      <div class="c2-ficha-status">${chip(item?.situacao)}<span class="c2-dado-sec">${prog.ok} de ${prog.total} etapas do cadastro válidas</span></div></div>
+      <div class="c2-ficha-foto ${foto ? "" : "c2-ficha-foto-vazia"}">${foto ? `<img src="${E(foto)}" alt="Foto oficial de ${E(rec.nome)}" />` : `<span aria-hidden="true">${E(String(rec.nome).trim().charAt(0))}</span><button class="c2-link c2-ficha-foto-add" data-aba="apresentacao">Adicionar foto</button>`}</div>
+      <div class="c2-ficha-id"><p class="c2-ficha-nat">${E(NATUREZA[rec.natureza]?.rotulo ?? "")}${ci && !prep ? ` <span>${E(categoriaDe(ci.tipo))}</span>` : ""}${variacao ? ` <span>${E(variacao)}</span>` : ""}</p><h1 class="c2-ficha-nome">${E(rec.nome)}</h1>
+        <div class="c2-ficha-status">${chip(item?.situacao)}
+          <span class="c2-prog" title="Cadastro da ficha"><span class="c2-prog-barra"><span style="--p:${prog.total ? Math.round((prog.ok / prog.total) * 100) : 0}%"></span></span>cadastro ${prog.ok} de ${prog.total}</span>
+          ${dadosOp?.completude_operacional ? `<span class="c2-prog" title="Modo de preparo"><span class="c2-prog-barra"><span style="--p:${dadosOp.completude_operacional.total ? Math.round((dadosOp.completude_operacional.ok / dadosOp.completude_operacional.total) * 100) : 0}%"></span></span>preparo ${dadosOp.completude_operacional.ok} de ${dadosOp.completude_operacional.total}</span>` : ""}</div></div>
       <div class="c2-ficha-acoes">
+        ${podeEditar() && st.saude.perfil.recursos.assistente_receitas && !pendencias.length ? `<button class="c2-btn c2-btn-sec" data-acao="recuperar" data-id="${E(id)}">Editar com o assistente</button>` : ""}
         <button class="c2-btn c2-btn-sec" data-op="producao">Visão de produção</button>
-        ${podeEditar() && st.saude.perfil.recursos.assistente_receitas ? `<button class="c2-btn c2-btn-sec" data-acao="recuperar" data-id="${E(id)}">${pendencias.length ? "Corrigir com o assistente" : "Editar com o assistente"}</button>` : ""}
       </div>
     </header>
-    ${op.faixaCompletudes()}
+    <dl class="c2-numeros" aria-label="Números da ficha">
+      ${verCustos ? `<div class="${custoConfiavel ? "c2-num-destaque" : "c2-num-pend"}"><dt>Custo por ${E(unidadeCusto)}</dt><dd>${custoConfiavel ? moeda(rec.custo_unitario) : "Indisponível"}</dd><small>${custoConfiavel ? (homolog === "homologada" ? "homologado" : "calculado, não homologado") : "custo com pendência"}</small></div>
+      ${prep ? `<div><dt>Custo do lote</dt><dd>${semCusto ? "Incompleto" : moeda(lote)}</dd><small>${((n) => `${n} componente${n === 1 ? "" : "s"}`)(d.ingredientes.filter((x) => x.ativo !== false).length)}</small></div>`
+        : `<div><dt>Preço${principal ? ` · ${E(CANAL[principal.canal] ?? principal.canal)}` : ""}</dt><dd>${principal ? moeda(principal.preco) : "—"}</dd><small>${principal ? (canais.length > 1 ? `+ ${canais.length - 1} canal${canais.length > 2 ? "is" : ""}` : "preço oficial") : "sem preço cadastrado"}</small></div>`}` : ""}
+      ${prep || rendPend || Number(d.porcionamento.rendimento) !== 1 || !verCustos ? `<div class="${rendPend ? "c2-num-pend" : ""}"><dt>Rendimento</dt><dd>${numero(d.porcionamento.rendimento, 3)} <span>${E(prep ? unidadeRend(d.porcionamento.unidade_rendimento, d.porcionamento.rendimento) : Number(d.porcionamento.rendimento) === 1 ? "porção" : "porções")}</span></dd><small>${rendPend ? "confira pesando o lote" : "por lote"}</small></div>` : ""}
+      ${verCustos && !prep ? `<div><dt>CMV${principal ? ` · ${E(CANAL[principal.canal] ?? principal.canal)}` : ""}</dt><dd>${custoConfiavel && principal?.cmv_pct != null ? pct(principal.cmv_pct, 1) : "—"}</dd><small>${!principal ? "sem preço de venda" : !custoConfiavel ? "aguarda custo confiável" : "custo ÷ preço"}</small></div>
+      <div><dt>Margem de contribuição</dt><dd class="${principal?.margem_contribuicao < 0 ? "c2-neg" : ""}">${custoConfiavel && principal?.condicao_configurada && principal.margem_contribuicao != null ? moeda(principal.margem_contribuicao) : "—"}</dd><small>${!principal ? "sem preço de venda" : !principal.condicao_configurada ? "taxas do canal não configuradas" : !custoConfiavel ? "aguarda custo confiável" : `${pct(principal.margem_contribuicao_pct, 1)} do preço`}</small></div>` : ""}
+    </dl>
+    ${pendencias.length ? `<section class="c2-falta ${pendencias.some((p) => ["critica", "alta"].includes(p.criticidade)) ? "" : "c2-falta-leve"}" aria-labelledby="c2-falta-t"><h2 id="c2-falta-t" class="c2-h3">O que falta nesta ficha</h2><ul>${pendencias.map((p) => `<li>${crit(p.criticidade)}<div><strong>${E(p.problema)}</strong><p>${E(p.correcao)}${p.detalhe?.sugestao ? ` Valor provável: <strong>${numero(p.detalhe.sugestao, 0)} ${E(p.detalhe.unidade)}</strong> — confirme pesando o lote.` : ""}</p></div></li>`).join("")}</ul>
+      ${podeEditar() && st.saude.perfil.recursos.assistente_receitas ? `<button class="c2-btn" data-acao="recuperar" data-id="${E(id)}">Corrigir agora</button>` : ""}</section>` : ""}
     <nav class="c2-abas" role="tablist" aria-label="Seções da ficha">${abas.map(([k, r]) => `<button role="tab" class="c2-aba" data-aba="${k}" aria-selected="${k === aba}" ${k === aba ? "" : 'tabindex="-1"'}>${r}</button>`).join("")}</nav>
     <div class="c2-aba-painel" role="tabpanel" id="c2-painel">${painel[aba]()}</div>
     ${["preparo", "producao", "apresentacao"].includes(aba) ? op.barraSalvar() : ""}`;
     st.fichaAtual = { id, aba };
   } catch (e) { c.innerHTML = erroHtml(e); }
+}
+
+/** Atualiza só o bloco "Para onde vai o preço" (canal escolhido e/ou preço simulado pelo motor). */
+async function atualizarAnalise() {
+  const a = st.analise; const alvo = el("#c2-analise-corpo"); if (!a || !alvo) return;
+  const preco = numBR(el("#c2-sim-preco")?.value);
+  if (Number.isNaN(preco)) { alvo.innerHTML = `<p class="c2-aviso">Use números no formato 29,90.</p>`; return; }
+  if (preco == null || preco <= 0) { alvo.innerHTML = htmlAnalise(a.canais.find((c) => c.canal === st.canalAnalise), { embalagem: a.embalagem }); return; }
+  const seq = (st.simSeq = (st.simSeq ?? 0) + 1);
+  try {
+    const r = await cmv2Simular(a.id, { preco, canal: st.canalAnalise && st.canalAnalise !== "sem_canal" ? st.canalAnalise : undefined });
+    if (seq !== st.simSeq) return; // resposta antiga: o usuário já digitou outro valor
+    const c = r.canais.find((x) => x.canal === st.canalAnalise) ?? r.canais[0];
+    alvo.innerHTML = htmlAnalise(c, { embalagem: a.embalagem, simulado: true });
+  } catch (e) { alvo.innerHTML = erroHtml(e); }
 }
 
 // ================================================================== ASSISTENTE (nova ficha e recuperação)
@@ -367,7 +537,8 @@ function corpoEtapa(a) {
     case "porcionamento": return `${avisos}
       <div class="c2-linha-form"><label class="c2-campo"><span>Rendimento do lote</span><input data-campo="porcionamento.rendimento" inputmode="decimal" value="${E(String(a.dados.porcionamento?.rendimento ?? d?.porcionamento.rendimento ?? "").replace(".", ","))}" /></label>
       ${a.natureza === "preparacao" ? `<label class="c2-campo"><span>Unidade</span><select data-campo="porcionamento.unidade_rendimento">${["g", "kg", "ml", "l", "un"].map((u) => `<option ${(a.dados.porcionamento?.unidade_rendimento ?? d?.porcionamento.unidade_rendimento) === u ? "selected" : ""}>${u}</option>`).join("")}</select></label>` : ""}</div>
-      <p class="c2-dado-sec" id="c2-rend-eco"></p>`;
+      <p class="c2-dado-sec" id="c2-rend-eco"></p>
+      ${pend.find((p) => p.detalhe?.sugestao) ? ((p) => `<div class="c2-sugestao"><p>Pela soma dos ingredientes, o valor provável é <strong>${numero(p.detalhe.sugestao, 0)} ${E(p.detalhe.unidade ?? "")}</strong>. Só use se a pesagem do lote confirmar.</p><button type="button" class="c2-btn c2-btn-sec" data-acao="usar-sugestao" data-valor="${E(String(p.detalhe.sugestao))}">Usar ${numero(p.detalhe.sugestao, 0)} ${E(p.detalhe.unidade ?? "")}</button></div>`)(pend.find((p) => p.detalhe?.sugestao)) : ""}`;
     case "complementares": return `${avisos}<p class="c2-dado-sec">Embalagens entram como insumo do tipo embalagem na etapa de ingredientes. Mão de obra é registrada à parte e não entra no CMV.</p>`;
     case "precos": return `${avisos}${d?.precos?.length ? `<ul class="c2-precos">${d.precos.map((p) => `<li><span>${E(p.canal)}</span><strong>${moeda(p.preco)}</strong></li>`).join("")}</ul>` : `<p class="c2-dado-sec">Nenhum preço informado. Você pode concluir sem preço e voltar depois.</p>`}
       ${a.produtoId && podeEditar() ? `<form class="c2-preco-form" data-form="preco" data-id="${E(a.produtoId)}"><label class="c2-campo"><span>Canal</span><select name="canal">${["balcao", "ifood", "app", "uber", "outro"].map((k) => `<option>${k}</option>`).join("")}</select></label><label class="c2-campo"><span>Preço praticado (R$)</span><input name="preco" inputmode="decimal" required /></label><input type="hidden" name="origem" value="assistente" /><button class="c2-btn c2-btn-sec">Salvar preço</button></form>` : ""}`;
@@ -548,10 +719,14 @@ async function aoClicar(ev) {
     if (acaoOp === "salvar") { o.disabled = true; if (await op.salvar()) abrirFicha(fid, faba); else o.disabled = false; return; }
     if (op.acao(acaoOp, Number(o.dataset.i))) { abrirFicha(fid, faba); return; }
   }
+  const vb = ev.target.closest("[data-vis]"); if (vb) { st.vis = vb.dataset.vis; guardar("c2.catalogo.visao", st.vis); pintar(); return; }
+  const ca = ev.target.closest("[data-canal-analise]");
+  if (ca && st.analise) { st.canalAnalise = ca.dataset.canalAnalise; for (const x of document.querySelectorAll("[data-canal-analise]")) x.setAttribute("aria-pressed", String(x === ca)); atualizarAnalise(); return; }
   const b = ev.target.closest("[data-acao]"); if (!b) return;
   const id = b.dataset.id;
   switch (b.dataset.acao) {
     case "recarregar": await carregarBase(true); pintar(); break;
+    case "mostrar-mais": { const y = window.scrollY; st.limite += PASSO; pintar(); window.scrollTo(0, y); break; }
     case "abrir-ficha": if (id) abrirFicha(id); break;
     case "rendimentos": abrirRevisaoRendimentos(); break;
     case "rend-recalcular": { const s = {}; for (const x of lerFormRendimentos()) if (x.novo > 0) s[x.id] = x.novo; abrirRevisaoRendimentos(s); break; }
@@ -564,6 +739,7 @@ async function aoClicar(ev) {
     case "assist-avancar": avancar(1); break;
     case "assist-voltar": avancar(-1); break;
     case "assist-concluir": concluirAssistente(); break;
+    case "usar-sugestao": { const inp = document.querySelector('[data-campo="porcionamento.rendimento"]'); if (inp) { inp.value = String(b.dataset.valor).replace(".", ","); inp.dispatchEvent(new Event("input", { bubbles: true })); inp.focus(); toast("Valor preenchido. Confira com a pesagem e avance para gravar."); } break; }
     case "cadastro-insumos": (await import("./router.js")).irPara("insumos"); break;
     default: break;
   }
@@ -571,13 +747,18 @@ async function aoClicar(ev) {
 
 document.addEventListener("input", (ev) => {
   if (!el("#c2")) return;
-  if (ev.target.id === "c2-busca") { st.filtros.busca = ev.target.value; const pos = ev.target.selectionStart; pintar(); const n = el("#c2-busca"); n?.focus(); n?.setSelectionRange(pos, pos); return; }
+  if (ev.target.id === "c2-busca") { st.filtros.busca = ev.target.value; st.limite = PASSO; const pos = ev.target.selectionStart; pintar(); const n = el("#c2-busca"); n?.focus(); n?.setSelectionRange(pos, pos); return; }
+  if (ev.target.id === "c2-sim-preco") { clearTimeout(st.simTimer); st.simTimer = setTimeout(atualizarAnalise, 280); return; }
   op.aoMudar(ev.target); // campos da ficha operacional (rascunho local até "Salvar ficha")
 });
 document.addEventListener("change", async (ev) => {
   if (!el("#c2")) return;
-  const m = { "c2-sit": "situacao", "c2-crit": "criticidade", "c2-cod": "codigo" }[ev.target.id];
-  if (m) { st.filtros[m] = ev.target.value; pintar(); }
+  const m = { "c2-sit": "situacao", "c2-crit": "criticidade", "c2-cod": "codigo", "c2-cat": "categoria", "c2-ordem": "ordem" }[ev.target.id];
+  if (m) { st.filtros[m] = ev.target.value; st.limite = PASSO; pintar(); }
+  if (ev.target.id === "c2-meta") {
+    const n = numBR(ev.target.value); st.meta = n > 0 && n < 100 ? n : null; guardar("c2.catalogo.meta", st.meta == null ? null : String(st.meta));
+    if (Number.isNaN(n)) toast("Use números no formato 30 ou 32,5."); pintar();
+  }
   if (ev.target.id === "c2-hom-todas") for (const c of document.querySelectorAll('[name="hom"]')) c.checked = ev.target.checked;
   if (ev.target.dataset.confirmar || ev.target.tagName === "SELECT") op.aoMudar(ev.target);
   if ((ev.target.dataset.fotoEtapa || ev.target.dataset.fotoOficial !== undefined) && ev.target.type === "file" && st.fichaAtual) {
@@ -588,6 +769,7 @@ document.addEventListener("submit", async (ev) => {
   if (!el("#c2")) return;
   const f = ev.target;
   if (f.id === "c2-sim") { ev.preventDefault(); simular(f); return; }
+  if (f.id === "c2-sim-inline") { ev.preventDefault(); atualizarAnalise(); return; }
   if (f.id === "op-escalar") { ev.preventDefault(); op.escalar(f); return; }
   if (f.id === "c2-rend-form") { ev.preventDefault(); aplicarRendimentos(); return; }
   if (f.id === "c2-hom-form") {
