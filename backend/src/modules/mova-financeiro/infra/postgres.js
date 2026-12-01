@@ -622,6 +622,43 @@ export function criarArmazenamentoPostgres({ pool, gerarId = randomUUID }) {
       },
     }),
     /** 27/11 - metricas de atendimento (contagens; sem texto de conversa nem dado financeiro). */
+    /**
+     * 01/12 — INDICADORES DE QUALIDADE (somente leitura; só contagens). Por unidade (decisões, propostas, métricas, notificações, saída dos
+     * grupos da unidade); `geral` (permissão de configurar, decidida na rota) soma a empresa toda e inclui fila/aprovações/sem-entrega.
+     */
+    indicadores: Object.freeze({
+      /** Política de resposta GRAVADA dos grupos ativos (para conferir contra a configuração viva em memória, que só muda com reinício). */
+      async politicasGravadas() {
+        return (await q("select grupo_jid, politica_resposta from mova.grupo_autorizado where ativo and tipo = 'GRUPO'")).rows.map((r) => ({ grupoId: r.grupo_jid, politica: r.politica_resposta }));
+      },
+      async coletar({ unidadeId = null, desde, ate, geral = false }) {
+        const nova = await filaNova();
+        const u = geral ? null : unidadeId;
+        const [ev, dec, prop, agu, met, resp, not, apr, fila, sem] = await Promise.all([
+          q(`select count(*)::int as recebidos,
+                    count(*) filter (where exists (select 1 from mova.decisao d where d.evento_id = e.evento_id and ($3::uuid is null or d.unidade_id = $3)))::int as com_decisao
+               from mova.evento e where e.recebido_em >= $1::timestamptz and e.recebido_em < $2::timestamptz
+                and ($3::uuid is null or exists (select 1 from mova.decisao d where d.evento_id = e.evento_id and d.unidade_id = $3))`, [desde, ate, u]),
+          q(`select decisao, motivo, count(*)::int as n from mova.decisao where em >= $1::timestamptz and em < $2::timestamptz and ($3::uuid is null or unidade_id = $3) group by 1, 2`, [desde, ate, u]),
+          q(`select estado, count(*)::int as n from mova.proposta where criada_em >= $1::timestamptz and criada_em < $2::timestamptz and ($3::uuid is null or unidade_id = $3) group by 1`, [desde, ate, u]),
+          q(`select count(*)::int as total, count(*) filter (where criada_em < now() - interval '7 days')::int as antigas from mova.proposta where estado = 'AGUARDANDO_REVISAO' and ($1::uuid is null or unidade_id = $1)`, [u]),
+          u ? q(`select via, intencao, sum(respostas)::int as n from mova.atendimento_metrica where unidade_id = $1 and dia >= ($2::timestamptz)::date and dia < ($3::timestamptz)::date group by 1, 2`, [u, desde, ate])
+            : q(`select via, intencao, sum(respostas)::int as n from mova.atendimento_metrica where dia >= ($1::timestamptz)::date and dia < ($2::timestamptz)::date group by 1, 2`, [desde, ate]),
+          q(`select ${nova ? "categoria" : "'RESPOSTA'::text as categoria"}, estado, count(*)::int as n from mova.resposta r
+              where criada_em >= $1::timestamptz and criada_em < $2::timestamptz
+                and ($3::uuid is null or ${nova ? "r.unidade_id = $3 or " : ""}r.grupo_jid in (select grupo_jid from mova.grupo_unidade where unidade_id = $3)) group by 1, 2`, [desde, ate, u]),
+          q(`select estado, count(*)::int as n from mova.notificacao_pagamento where criado_em >= $1::timestamptz and criado_em < $2::timestamptz and ($3::uuid is null or unidade_id = $3) group by 1`, [desde, ate, u]),
+          geral ? q(`select acao, count(*)::int as n from mova.aprovacao where em >= $1::timestamptz and em < $2::timestamptz group by 1`, [desde, ate]) : { rows: [] },
+          geral ? q(`select count(*) filter (where estado = 'FALHOU')::int as falhou from mova.fila where atualizado_em >= $1::timestamptz and atualizado_em < $2::timestamptz`, [desde, ate]) : { rows: [{ falhou: 0 }] },
+          geral ? q(`select count(*)::int as n from mova.auditoria where acao = 'RESPOSTA_REENVIADA' and em >= $1::timestamptz and em < $2::timestamptz`, [desde, ate]) : { rows: [{ n: null }] },
+        ]);
+        return {
+          eventos: { recebidos: ev.rows[0].recebidos, comDecisao: ev.rows[0].com_decisao },
+          decisoes: dec.rows, propostas: prop.rows, aguardando: { total: agu.rows[0].total, antigas: agu.rows[0].antigas },
+          metricas: met.rows, respostas: resp.rows, notificacoes: not.rows, aprovacoes: apr.rows, filaTecnica: { falhou: fila.rows[0].falhou }, reenviosSemEntrega: sem.rows[0].n,
+        };
+      },
+    }),
     metricas: Object.freeze({
       async registrar({ dia: d, unidadeId, via, intencao, chamadasIa = 0, tokensEntrada = 0, tokensSaida = 0 }) {
         await q(`insert into mova.atendimento_metrica (dia, unidade_id, via, intencao, respostas, chamadas_ia, tokens_entrada, tokens_saida) values ($1,$2,$3,$4,1,$5,$6,$7)
@@ -692,16 +729,47 @@ export function criarArmazenamentoPostgres({ pool, gerarId = randomUUID }) {
      */
     avisos: Object.freeze({
       async obter({ grupoId, data, janela }) {
-        const r = await q("select situacao, resumo, resposta_id from mova.aviso_diario where grupo_jid = $1 and data = $2::date and janela = $3", [grupoId, data, janela]);
-        return r.rows[0] ? { situacao: r.rows[0].situacao, resumo: r.rows[0].resumo, respostaId: r.rows[0].resposta_id } : null;
+        const r = await q("select situacao, resumo, resposta_id, tentativas from mova.aviso_diario where grupo_jid = $1 and data = $2::date and janela = $3", [grupoId, data, janela]);
+        return r.rows[0] ? { situacao: r.rows[0].situacao, resumo: r.rows[0].resumo, respostaId: r.rows[0].resposta_id, tentativas: r.rows[0].tentativas } : null;
       },
-      async registrarEEnfileirar({ grupoId, data, janela, resumo, texto }) {
+      /** 01/12: a mensagem do aviso é gravada com VALIDADE (um aviso velho nunca sai depois de uma queda); sem a 0028, sem validade (como antes). */
+      async registrarEEnfileirar({ grupoId, data, janela, resumo, texto, validaAte = null }) {
+        const nova = await filaNova();
         return emTransacao(pool, async (tq) => {
           const ins = await tq(`insert into mova.aviso_diario (grupo_jid, data, janela, situacao, resumo) values ($1, $2::date, $3, 'RESERVADO', $4)
                                 on conflict (grupo_jid, data, janela) do nothing returning id`, [grupoId, data, janela, JSON.stringify(resumo ?? {})]);
           if (!ins.rows[0]) return { repetido: true, respostaId: null };
-          const respostaId = (await tq("insert into mova.resposta (grupo_jid, resposta_a, evento_id, texto) values ($1, null, null, $2) returning id", [grupoId, texto])).rows[0].id;
+          const respostaId = nova
+            ? (await tq("insert into mova.resposta (grupo_jid, resposta_a, evento_id, texto, valida_ate) values ($1, null, null, $2, $3) returning id", [grupoId, texto, validaAte])).rows[0].id
+            : (await tq("insert into mova.resposta (grupo_jid, resposta_a, evento_id, texto) values ($1, null, null, $2) returning id", [grupoId, texto])).rows[0].id;
           await tq("update mova.aviso_diario set situacao = 'ENVIADO', resposta_id = $2, atualizado_em = now() where id = $1", [ins.rows[0].id, respostaId]);
+          return { repetido: false, respostaId };
+        });
+      },
+      /**
+       * 01/12: aviso do dia cuja mensagem NÃO chegou a sair (expirada pela validade, falhada ou suprimida) volta a FALHOU: o próximo passo o
+       * REFAZ com consulta NOVA (nunca reenvia o texto/valores antigos). Devolve as janelas reabertas.
+       */
+      async invalidarNaoEntregues({ grupoId, data, agora = new Date() }) {
+        const nova = await filaNova();
+        const r = await q(`update mova.aviso_diario a set situacao = 'FALHOU', resposta_id = null, atualizado_em = now()
+                             from mova.resposta r
+                            where a.resposta_id = r.id and a.grupo_jid = $1 and a.data = $2::date and a.situacao = 'ENVIADO'
+                              and (r.estado in ('EXPIRADA','FALHOU','SUPRIMIDA')${nova ? " or (r.estado = 'PENDENTE' and r.valida_ate is not null and r.valida_ate <= $3::timestamptz)" : ""})
+                          returning a.janela`, nova ? [grupoId, data, agora.toISOString()] : [grupoId, data]);
+        return r.rows.map((x) => x.janela);
+      },
+      /** 01/12: refaz o aviso FALHOU (compare-and-swap: só uma instância refaz; no máximo 3 refações por janela). */
+      async refazerEEnfileirar({ grupoId, data, janela, resumo, texto, validaAte = null }) {
+        const nova = await filaNova();
+        return emTransacao(pool, async (tq) => {
+          const cas = await tq(`update mova.aviso_diario set situacao = 'RESERVADO', resumo = $4, tentativas = tentativas + 1, atualizado_em = now()
+                                 where grupo_jid = $1 and data = $2::date and janela = $3 and situacao = 'FALHOU' and tentativas < 3 returning id`, [grupoId, data, janela, JSON.stringify(resumo ?? {})]);
+          if (!cas.rows[0]) return { repetido: true, respostaId: null };
+          const respostaId = nova
+            ? (await tq("insert into mova.resposta (grupo_jid, resposta_a, evento_id, texto, valida_ate) values ($1, null, null, $2, $3) returning id", [grupoId, texto, validaAte])).rows[0].id
+            : (await tq("insert into mova.resposta (grupo_jid, resposta_a, evento_id, texto) values ($1, null, null, $2) returning id", [grupoId, texto])).rows[0].id;
+          await tq("update mova.aviso_diario set situacao = 'ENVIADO', resposta_id = $2, atualizado_em = now() where id = $1", [cas.rows[0].id, respostaId]);
           return { repetido: false, respostaId };
         });
       },
