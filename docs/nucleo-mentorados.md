@@ -111,6 +111,8 @@ Home/End, N notas, F tela cheia, I fontes, P PDF, Esc), notas privadas só no ap
 são tratadas como faturamento total; redução de custo proporcional não é apresentada como economia comprovada nem a
 mentoria como causa única. O snapshot continua imutável (`versaoSnapshot: 1`); a configuração é guardada à parte.
 
+O slide de eficiência traz o **saldo após taxas, comissões, serviços e promoções** (vendas − esses custos, calculado dinamicamente por período; antes × durante, diferença e %), sempre identificado como "não é lucro líquido".
+
 **Configurador** (`nucleoConfigurador.js`): período (padrão, predefinido ou personalizado), slides incluídos e ordem
 (botões ↑/↓), indicadores do resumo (até 5), ações executadas, explicação complementar por slide (aparece no slide), nota
 privada por slide (nunca vai ao PDF), observações/oportunidades/plano, prévia ao vivo do slide exato, partir de uma versão

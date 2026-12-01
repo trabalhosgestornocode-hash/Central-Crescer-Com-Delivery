@@ -95,3 +95,19 @@ describe("configurador — prévia fiel ao que será apresentado", () => {
     assert.doesNotMatch(s.html, /Segredo/);
   });
 });
+
+describe("slide de eficiência — saldo após taxas, comissões, serviços e promoções", () => {
+  test("o saldo vem das fontes (vendas − taxas − serviços), tem diferença e % e avisa que não é lucro", () => {
+    const snap = Cf.snapshotDePerfil(perfil);
+    const s = V.slides(snap, {}).find((x) => x.id === "eficiencia");
+    assert.ok(s, "slide disponível");
+    const c = analise.comparativos[analise.comparativoPrincipal];
+    const ag = (iv) => C.composicaoCustos(C.agregar(serie, iv.inicio, iv.fim));
+    const ref = ag(c.ciclo.referencia), atu = ag(c.ciclo);
+    const fmt = (v) => V.reais(v);
+    assert.ok(s.html.includes(fmt(ref.restante)) && s.html.includes(fmt(atu.restante)));
+    assert.ok(s.html.includes(fmt(atu.restante - ref.restante)));
+    assert.match(s.html, /Saldo após taxas, comissões, serviços e promoções/);
+    assert.match(s.html, /Não é lucro líquido/);
+  });
+});

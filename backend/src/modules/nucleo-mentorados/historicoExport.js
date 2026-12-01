@@ -35,7 +35,11 @@ export function montarAbasHistorico(perfil, { agrupamento = "mes", visao = "cale
   const total = calc.resumoAgregado(calc.agregar(perfil.serie, ivTotal.inicio, ivTotal.fim));
   const ciclos = visao === "ciclo" && per?.antes ? [per.antes, ...per.ciclos] : null;
   const grupos = ciclos
-    ? ciclos.map((c) => ({ rotulo: c.rotulo, parcial: !!c.parcial, agregado: calc.resumoAgregado(calc.agregar(perfil.serie, c.inicio, c.fim)) }))
+    // Ciclos recortados ao período pedido (e ao último mês fechado): o total do Excel sempre fecha com a soma dos grupos.
+    ? ciclos.map((c) => {
+      const i = c.inicio < ivTotal.inicio ? ivTotal.inicio : c.inicio, f = c.fim > ivTotal.fim ? ivTotal.fim : c.fim;
+      return i > f ? null : { rotulo: c.rotulo, parcial: !!c.parcial || i !== c.inicio || f !== c.fim, agregado: calc.resumoAgregado(calc.agregar(perfil.serie, i, f)) };
+    }).filter(Boolean)
     : calc.agruparSerie(perfil.serie, { ...(tipo === "mes" ? iv : ivTotal), tipo });
   
 

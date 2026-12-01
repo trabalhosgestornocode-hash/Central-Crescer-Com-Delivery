@@ -468,6 +468,11 @@ export function slides(snap, cfg = {}) {
       const eq = textoEquivalente(e, { vendasAtual: c.atuAgg.totais.valorVendas.total });
       const meses = K.listaMeses(c.periodos.atual.inicio, c.periodos.atual.fim);
       const linha = (rotulo, comp, cls) => `<div class="ap-r100-linha"><span>${rotulo}</span>${G.empilhada([{ valor: comp.pctTaxas, classe: "taxas", rotulo: "Taxas", texto: F.pct(comp.pctTaxas, 1) }, { valor: comp.pctServicos, classe: "servicos", rotulo: "Serviços", texto: F.pct(comp.pctServicos, 1) }, { valor: 100 - comp.pctTotal, classe: "resto", rotulo: "Demais", texto: `Demais · ${F.pct(100 - comp.pctTotal, 1)}` }], { alta: true })}<strong class="${cls}">${F.pct(comp.pctTotal)}</strong></div>`;
+      // Saldo após taxas, comissões, serviços e promoções (vendas − esses custos). NÃO é lucro: faltam insumos, equipe, aluguel etc.
+      const sv = K.variacao(ca.restante, cr.restante);
+      const saldo = `<div class="ap-saldo"><p class="ap-rot">Saldo após taxas, comissões, serviços e promoções</p>
+        <div class="ap-saldo__duo"><div><span>Antes</span><strong>${F.reais(cr.restante)}</strong></div><div><span>Durante</span><strong>${F.reais(ca.restante)}</strong></div><div class="is-bom"><span>Diferença</span><strong>${F.reais(sv.absoluta)}</strong><em>${F.pctSinal(sv.percentual)}</em></div></div>
+        <p class="ap-saldo__nota"><strong>Não é lucro líquido:</strong> ainda faltam insumos, equipe, aluguel, impostos e demais custos.${!cr.completo || !ca.completo ? ` Calculado só nos meses com vendas, taxas e serviços (${cr.meses}/${cr.mesesEsperados} antes; ${ca.meses}/${ca.mesesEsperados} durante).` : ""}</p></div>`;
       const mud = c.a.mudancas ?? [];
       html = `${cab({ eyebrow: periodoLinha(c), titulo: "Vendemos mais comprometendo menos?", resposta: `${v?.comparavel ? `Vendas <strong>${F.pctSinal(v.variacaoPercentual)}</strong> e, ao mesmo tempo, ` : ""}o peso de taxas, comissões, serviços e promoções caiu <strong>${ppAbs(e.pontosPercentuais)}</strong>.` })}
       <div class="ap-corpo ap-efi">
@@ -478,12 +483,13 @@ export function slides(snap, cfg = {}) {
         </section>
         <section class="ap-efi__r100"><p class="ap-rot">A cada R$ 100 vendidos</p>${linha("Antes", cr, "")}${linha("Durante", ca, "is-bom")}</section>
         <section class="ap-efi__graf"><p class="ap-rot">Peso mensal (período atual × mesmo mês do ano anterior)</p>${G.linhaMensal({ meses, series: [{ classe: "antes", pontos: e.serieAlinhada.map((x) => ({ mes: x.mesAtual, valor: x.referencia })) }, { classe: "mentoria", pontos: e.serieAlinhada.map((x) => ({ mes: x.mesAtual, valor: x.atual })) }], titulo: "Peso mensal de taxas, comissões, serviços e promoções", fmt: G.fmtPct, altura: 330, largura: 900, meta: snap.metas?.maximos?.taxasMaisServicos ?? null, destacar: false })}<div class="nm-dica" role="status" aria-live="polite" hidden></div></section>
-        <section class="ap-efi__eq"><p class="ap-rot">Em reais — simulação</p>
+        <section class="ap-efi__eq"><p class="ap-rot">Em reais — simulação e saldo</p>
           ${eq ? `<div class="ap-eq"><div><span>Se o peso fosse ${F.pct(e.referencia)}</span><strong>${F.reais(eq.aMesmaTaxa)}</strong></div><div><span>Peso realizado (${F.pct(e.atual)})</span><strong>${F.reais(eq.realizado)}</strong></div><div class="ap-eq__dif"><span>Diferença proporcional</span><strong>${F.reais(eq.diferenca)}</strong></div></div>` : ""}
-          <p class="ap-eq__nota"><strong>Não é economia comprovada:</strong> é a mesma regra de três aplicada às vendas do período. A economia real depende do que foi efetivamente pago.</p></section>
+          <p class="ap-eq__nota"><strong>Não é economia comprovada:</strong> é a mesma regra de três aplicada às vendas do período.</p>
+          ${saldo}</section>
       </div>
       ${mud.length ? `<p class="ap-ressalva ap-ressalva--base"><strong>Contexto operacional:</strong> ${esc(mud.map((m) => m.texto).join("; "))}. Os custos de entregadores não entram neste indicador e não são comparáveis entre os modelos.</p>` : ""}
-      ${fonteSlide(`${fonteBase(c)} ${formulaDe(c, "pctTaxasMaisServicos")} Redução relativa = (atual − referência) ÷ referência. Simulação = (referência % − atual %) × vendas do período atual.`)}`;
+      ${fonteSlide(`${fonteBase(c)} ${formulaDe(c, "pctTaxasMaisServicos")} Redução relativa = (atual − referência) ÷ referência. Simulação = (referência % − atual %) × vendas do período atual. Saldo = vendas − taxas e comissões − serviços e promoções, nos meses com os três valores (não é lucro).`)}`;
     }
     add("eficiencia", html, !!(e?.comparavel && cr && ca));
   }

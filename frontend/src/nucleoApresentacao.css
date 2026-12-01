@@ -226,6 +226,15 @@ svg:has(.nm-g-ponto.is-ativo) .gx-barra { opacity: .45; } .nm-g-ponto.is-ativo .
 .ap-r100-linha { display: grid; grid-template-columns: 8.6ch 1fr 9ch; align-items: center; gap: 1.2cqw; font-size: 2.3cqh; } .ap-r100-linha > span { font-weight: 800; color: var(--ap-suave); } .ap-r100-linha > strong { font-size: 3.4cqh; text-align: right; }
 .ap-r100-linha .gx-pilha { margin: .6cqh 0; height: 8.6cqh; } .ap-r100-linha .gx-pilha__seg { font-size: 1.85cqh; }
 .ap-efi__graf .gx { margin-top: .4cqh; }
+.ap-saldo { margin-top: 1cqh; padding-top: 1cqh; border-top: 1px solid var(--ap-linha); }
+.ap-saldo .ap-rot { margin: 0 0 .6cqh; font-size: 1.6cqh; }
+.ap-efi__eq .ap-eq__nota { margin-top: .8cqh; font-size: 1.75cqh; }
+.ap-saldo__duo { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1cqw; }
+.ap-saldo__duo > div { background: rgba(255,255,255,.05); border-radius: 1cqh; padding: .8cqh 1cqw; display: flex; flex-direction: column; gap: .3cqh; min-width: 0; }
+.ap-saldo__duo span { font-size: 1.7cqh; color: var(--ap-fraco); font-weight: 700; text-transform: uppercase; letter-spacing: .06em; }
+.ap-saldo__duo strong { font-size: 2.6cqh; line-height: 1.1; white-space: nowrap; } .ap-saldo__duo em { font-style: normal; font-size: 2cqh; font-weight: 800; }
+.ap-saldo__duo .is-bom strong, .ap-saldo__duo .is-bom em { color: var(--c-bom); }
+.ap-saldo__nota { margin: .8cqh 0 0; font-size: 1.7cqh; line-height: 1.35; color: var(--ap-suave); } .ap-saldo__nota strong { color: var(--c-aviso); }
 .ap-eq { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1.2cqw; } .ap-eq > div { background: rgba(255,255,255,.05); border-radius: 1cqh; padding: 1.2cqh 1cqw; display: flex; flex-direction: column; gap: .4cqh; } .ap-eq span { font-size: 1.75cqh; color: var(--ap-fraco); font-weight: 700; line-height: 1.2; } .ap-eq strong { font-size: 2.7cqh; } .ap-eq__dif { background: rgba(242,184,75,.14) !important; } .ap-eq__dif strong { color: var(--c-aviso); }
 .ap-eq__nota { margin: 1.2cqh 0 0; font-size: 1.95cqh; line-height: 1.35; color: var(--ap-suave); } .ap-eq__nota strong { color: var(--c-aviso); }
 

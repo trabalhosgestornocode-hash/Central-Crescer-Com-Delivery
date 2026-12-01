@@ -355,6 +355,27 @@ describe("Núcleo 2.0 — configuração do configurador e exportação do hist�
     assert.ok(aud);
     assert.equal(aud.detalhes.agrupamento, "trimestre");
   });
+  test("exportação com período personalizado: grupos e ciclos fecham com o total e com os meses", async () => {
+    const { deps } = cenario();
+    const buf = planilhaReferencia();
+    await S.confirmarImportacao({ organizacaoId: ORG_A, corpo: corpoArquivo(buf, { arquivoSha256: lerPlanilhaHistorico(buf).sha256 }), autor: AUTOR }, deps);
+    const XLSX = (await import("xlsx")).default;
+    for (const visao of ["calendario", "ciclo"]) {
+      const r = await S.exportarHistorico({ organizacaoId: ORG_A, corpo: { agrupamento: "trimestre", visao, inicio: "2025-04", fim: "2026-03" }, autor: AUTOR, hojeIso: HOJE }, deps);
+      assert.match(r.nome, /2025-04_2026-03/);
+      const wb = XLSX.read(Buffer.from(r.base64, "base64"), { type: "buffer" });
+      const resumo = XLSX.utils.sheet_to_json(wb.Sheets["Resumo por período"], { header: 1 });
+      const ini = resumo.findIndex((l) => l[0] === "Período") + 1;
+      const total = resumo.find((l) => l[0] === "Total do período");
+      const grupos = resumo.slice(ini).filter((l) => l[0] !== "Total do período");
+      assert.equal(total[1], 12, visao);
+      assert.equal(grupos.reduce((a, l) => a + l[1], 0), 12, `${visao}: meses dos grupos somam o período`);
+      assert.equal(Math.round(grupos.reduce((a, l) => a + l[3], 0) * 100), Math.round(total[3] * 100), `${visao}: vendas dos grupos somam o total`);
+      const mensal = XLSX.utils.sheet_to_json(wb.Sheets["Mensal"], { header: 1 });
+      assert.equal(mensal.length, 13, "cabeçalho + 12 meses");
+      assert.equal(Math.round(mensal.slice(1).reduce((a, l) => a + l[2], 0) * 100), Math.round(total[3] * 100), "aba Mensal soma o total");
+    }
+  });
   test("exportação valida agrupamento e período; empresa sem histórico não exporta", async () => {
     const { deps } = cenario();
     await assert.rejects(S.exportarHistorico({ organizacaoId: ORG_A, corpo: { agrupamento: "dia" }, autor: AUTOR, hojeIso: HOJE }, deps), /agrupamento inválido/);
