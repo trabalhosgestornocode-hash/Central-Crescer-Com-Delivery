@@ -30,11 +30,52 @@ function barrasDaArrecadacao(l) {
   return blocos.join("");
 }
 
+function barrasDeQualquer(d) {
+  if (d.length === 44) return barrasValidas(d) ? d : null;
+  if (d.length === 47) return barrasDoBancario(d);
+  if (d.length === 48 && d[0] === "8") return barrasDaArrecadacao(d);
+  return null;
+}
+const DIA = 86400000;
+/** Fator de vencimento (FEBRABAN): 1000 = 03/07/2000 no 1º ciclo; reiniciado em 1000 = 22/02/2025. Vale o ciclo mais próximo da referência. */
+function vencimentoDoFator(fator, referencia) {
+  if (!Number.isInteger(fator) || fator < 1000) return null;
+  const c1 = Date.UTC(1997, 9, 7) + fator * DIA;
+  const c2 = Date.UTC(2025, 1, 22) + (fator - 1000) * DIA;
+  const ref = Date.parse(`${referencia ?? new Date().toISOString().slice(0, 10)}T00:00:00Z`);
+  const melhor = Math.abs(c2 - ref) < Math.abs(c1 - ref) ? c2 : c1;
+  return new Date(melhor).toISOString().slice(0, 10);
+}
+/**
+ * 02/12 — o boleto PAGO num comprovante: código de barras (DVs conferidos), valor NOMINAL e vencimento impressos nele.
+ * Só boleto bancário traz vencimento; arrecadação traz valor só quando o identificador de valor é "real" (6 ou 8).
+ * Linha inválida ⇒ null (nunca palpite).
+ * @returns {{barras:string, valorNominalCentavos:number|null, vencimento:string|null}|null}
+ */
+export function boletoDaLinha(linha, { referencia = null } = {}) {
+  const d = String(linha ?? "").replace(/\D/g, "");
+  const barras = barrasDeQualquer(d);
+  if (!barras) return null;
+  if (barras[0] === "8") {
+    const valor = ["6", "8"].includes(barras[2]) ? Number(barras.slice(4, 15)) : null;
+    return Object.freeze({ barras, valorNominalCentavos: valor > 0 ? valor : null, vencimento: null });
+  }
+  const valor = Number(barras.slice(9, 19));
+  return Object.freeze({ barras, valorNominalCentavos: valor > 0 ? valor : null, vencimento: vencimentoDoFator(Number(barras.slice(5, 9)), referencia) });
+}
+
 /**
  * Chave canônica do documento ou null. BOLETO: código de barras (44). NOTA_FISCAL: chave de acesso (44, DV módulo 11).
  * Comprovante de PIX/TED usa o identificador da transação (Frente B), não esta chave.
  */
-export function chaveDoDocumento({ tipoDocumento, identificadorDocumento } = {}) {
+export function chaveDoDocumento({ tipoDocumento, identificadorDocumento, linhaDigitavel } = {}) {
+  // 02/12 (comprovantes do Banco do iFood): comprovante de pagamento de BOLETO não tem ID de transação Pix, mas traz a linha
+  // digitável do boleto pago. Com os DVs certos ela identifica O PAGAMENTO daquele boleto (prefixo próprio: nunca colide com o
+  // próprio boleto enviado antes para virar conta a pagar).
+  if (tipoDocumento === "COMPROVANTE_PAGAMENTO") {
+    const b = boletoDaLinha(linhaDigitavel);
+    return b ? `PAGAMENTO_BOLETO:${b.barras}` : null;
+  }
   const d = String(identificadorDocumento ?? "").replace(/\D/g, "");
   if (tipoDocumento === "BOLETO") {
     let barras = null;
