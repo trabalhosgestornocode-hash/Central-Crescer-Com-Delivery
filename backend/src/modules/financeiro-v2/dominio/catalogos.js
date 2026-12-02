@@ -11,6 +11,8 @@ export const TIPO = enumerar(
   "SALDO_CONTA", "SESSAO_CAIXA",
   "VERSAO_FECHAMENTO", "ATRIBUICAO_PENDENCIA", "CANAL_PROCESSADOR", "CONFIGURACAO_UNIDADE",
   "ABERTURA", "FECHAMENTO_CAIXA", "SEMANA_ENTREGADORES", "FECHAMENTO_ENTREGADOR", "EXTRA_ENTREGADOR", "INTERCOMPANY",
+  // Financeiro 3.0 (0038): dinheiro físico — envelope diário por frente de caixa e movimentos do cofre (depósito, pagamento em espécie).
+  "ENVELOPE_CAIXA", "MOVIMENTO_COFRE",
 );
 
 /** Conta financeira = onde o dinheiro DA EMPRESA está. Processadores (Stone, iFood, vales) NÃO são contas: geram recebíveis. */

@@ -188,6 +188,16 @@ export const ESQUEMA = Object.freeze({
     reembolsadoCentavos: c("reembolsado_centavos", "centavos"), saldoCentavos: c("saldo_centavos", "centavos"), vencimento: c("vencimento", "data"), situacao: c("situacao"),
     obrigacaoId: c("obrigacao_id", "uuid"), movimentacaoId: c("movimentacao_id", "uuid"), documentoIds: c("documento_ids", "uuids"), liquidacoes: c("liquidacoes", "json"),
   }),
+  // 0038 (Financeiro 3.0): envelope diário por dia × frente de caixa e movimentos do cofre (depósito / pagamento em espécie).
+  [TIPO.ENVELOPE_CAIXA]: tabela("fv2_envelope_caixa", {
+    data: c("data", "data"), caixa: c("caixa"), origem: c("origem"), fechamentoId: c("fechamento_id", "uuid"), declaradoCentavos: c("declarado_centavos", "centavos"),
+    esperadoCentavos: c("esperado_centavos", "centavos"), conferidoCentavos: c("conferido_centavos", "centavos"), situacao: c("situacao"), dados: c("dados", "json"),
+  }),
+  [TIPO.MOVIMENTO_COFRE]: tabela("fv2_movimento_cofre", {
+    tipo: c("tipo"), data: c("data", "data"), valorCentavos: c("valor_centavos", "centavos"), situacao: c("situacao"), alocacoes: c("alocacoes", "json"),
+    documentoIds: c("documento_ids", "uuids"), contaDestinoId: c("conta_destino_id", "uuid"), liquidacaoId: c("liquidacao_id", "uuid"), obrigacaoId: c("obrigacao_id", "uuid"),
+    descricao: c("descricao"), dados: c("dados", "json"),
+  }),
   [TIPO.ABERTURA]: tabela("fv2_abertura", {
     competenciaInicio: c("competencia_inicio"), dataDeCorte: c("data_de_corte", "data"), situacao: c("situacao"), observacao: c("observacao"),
   }),

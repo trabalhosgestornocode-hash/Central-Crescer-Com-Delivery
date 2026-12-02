@@ -6,6 +6,8 @@ import { criarBase } from "./base.js";
 import { operacoesDeAbertura } from "./abertura.js";
 import { operacoesDeTaxasContratadas } from "./taxasContratadas.js";
 import { operacoesDeFechamentoManual } from "./fechamentoManual.js";
+import { operacoesDeCaixaFisico } from "./caixaFisico.js";
+import { operacoesDeCoberturaDeImportacoes } from "./coberturaImportacoes.js";
 import { operacoesDoCanalSaipos } from "./canalSaipos.js";
 import { operacoesDeMovimentosDeCaixa } from "./movimentosDeCaixa.js";
 import { operacoesDeSangriasComoDespesa } from "./sangriasComoDespesa.js";
@@ -105,6 +107,8 @@ export function criarNucleoFinanceiro({
     ...operacoesDeAbertura(base),
     ...operacoesDeTaxasContratadas(base),
     ...operacoesDeFechamentoManual(base),
+    ...operacoesDeCaixaFisico(base), // Financeiro 3.0 (0038): envelope, conferência, cofre e depósitos
+    ...operacoesDeCoberturaDeImportacoes(base), // Financeiro 3.0: calendário de cobertura das importações
     ...operacoesDoCanalSaipos(base),
     ...operacoesDeMovimentosDeCaixa(base),
     ...operacoesDeSangriasComoDespesa(base),

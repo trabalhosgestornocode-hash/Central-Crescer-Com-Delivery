@@ -23,6 +23,7 @@ import {
 } from "../contratos/importacao.js";
 import { DIVERGENCIA, analisarArquivo, canonico, sha256 } from "../importacao/motor.js";
 import { proporCandidatas } from "../importacao/correspondencias.js";
+import { compararIncremental, itemAlterado, registrosComEfeito } from "../importacao/incremental.js";
 
 const CONCLUIDAS = [E.IMPORTADO, E.IMPORTADO_COM_PENDENCIAS];
 const LIMITE_LISTA = 200;
@@ -83,14 +84,25 @@ export function operacoesDeImportacao(b, { cofre, fontes, estabelecimentosDaUnid
       else if (existente.impressao === r.impressao) jaImportados.push(r);
       else conflitos.push(r);
     }
+    // Financeiro 3.0 — análise INCREMENTAL (período inteiro, registro a registro e data a data). Para todas as fontes ela só INFORMA
+    // (prévia e calendário de cobertura); a fonte que declara `incremental.aplicarModificados` passa a aplicar, registro a registro,
+    // as alterações sem efeito financeiro (as com efeito ficam bloqueadas como pendência de revisão, como antes).
+    const incremental = await analisarIncremental(tx, cx, imp, adaptador, analise.registros, gravados, conflitos.length > 0);
+    const aplicaModificados = adaptador.incremental?.aplicarModificados === true && !imp.substituiImportacaoId;
+    const modificar = aplicaModificados ? incremental.modificados : [];
+    const chavesModificar = new Set(modificar.map((m) => m.registro.chave));
+    const conflitosRestantes = conflitos.filter((r) => !chavesModificar.has(r.chave));
+    const ausentesComoDivergencia = aplicaModificados && !adaptador.conflitosComImportadas ? incremental.ausentes : [];
     const divergencias = [
       ...analise.divergencias,
-      ...conflitos.map((r) => ({ codigo: DIVERGENCIA.CONFLITO_COM_IMPORTADO, mensagem: `Linha ${r.linha}: esta origem já foi importada com conteúdo diferente (envie como versão corrigida).`, linha: r.linha })),
+      ...conflitosRestantes.map((r) => ({ codigo: DIVERGENCIA.CONFLITO_COM_IMPORTADO, mensagem: `Linha ${r.linha}: esta origem já foi importada com conteúdo diferente (envie como versão corrigida).`, linha: r.linha })),
       ...contradicoes.divergencias,
+      ...ausentesComoDivergencia.map((g) => ({ codigo: "REGISTRO_AUSENTE_NO_ARQUIVO", mensagem: `Registro de ${g.dataReferencia} gravado antes não aparece neste arquivo: confira se é cancelamento posterior ou arquivo incompleto (nada é apagado).`, linha: g.linha })),
     ];
     const impressao = sha256(canonico({
       importacao: imp.id, documento: imp.documentoId, erros: analise.erros, divergencias, substituir: contradicoes.ausentes.map((r) => r.id),
-      novos: novos.map((r) => [r.chave, r.impressao]), jaImportados: jaImportados.map((r) => r.chave), conflitos: conflitos.map((r) => r.chave),
+      novos: novos.map((r) => [r.chave, r.impressao]), jaImportados: jaImportados.map((r) => r.chave), conflitos: conflitosRestantes.map((r) => r.chave),
+      ...(modificar.length ? { modificar: modificar.map((m) => [m.anterior.id, m.registro.chave, m.registro.impressao]) } : {}),
     }));
     const resumo = {
       reconhecido: analise.reconhecido, compatibilidade: analise.compatibilidade,
@@ -99,12 +111,53 @@ export function operacoesDeImportacao(b, { cofre, fontes, estabelecimentosDaUnid
       controles: analise.controles,
       contagens: {
         linhasLidas: analise.controles.linhasLidas ?? 0, registros: analise.registros.length, novos: novos.length, jaImportados: jaImportados.length,
-        conflitos: conflitos.length, duplicadosNoArquivo: analise.duplicadosNoArquivo.length, substituiriam: contradicoes.ausentes.length,
+        conflitos: conflitosRestantes.length, duplicadosNoArquivo: analise.duplicadosNoArquivo.length, substituiriam: contradicoes.ausentes.length,
+        modificados: modificar.length,
+      },
+      incremental: {
+        aplicaModificados, contagens: incremental.contagens, resumoDatas: incremental.resumoDatas, impacto: incremental.impacto, arquivo: incremental.arquivo,
+        datas: incremental.datas.slice(0, 100),
+        alterados: [...incremental.modificados.map(itemAlterado), ...incremental.bloqueados.map(itemAlterado)].slice(0, LIMITE_LISTA),
+        ausentes: incremental.ausentes.slice(0, 50).map((g) => ({ data: g.dataReferencia, tipoRegistro: g.tipoRegistro, idExterno: g.idExterno ?? null, valorCentavos: g.valorCentavos, importacaoId: g.importacaoId })),
       },
       duplicadosNoArquivo: analise.duplicadosNoArquivo.slice(0, 50),
       amostra: analise.registros.slice(0, 10).map((r) => ({ linha: r.linha, tipoRegistro: r.tipoRegistro, idExterno: r.idExterno, data: r.data, valorCentavos: r.valorCentavos })),
     };
-    return { analise, novos, jaImportados, conflitos, divergencias, erros: analise.erros, paraSubstituir: contradicoes.ausentes, impressao, resumo };
+    return { analise, novos, jaImportados, conflitos: conflitosRestantes, modificar, incremental, divergencias, erros: analise.erros, paraSubstituir: contradicoes.ausentes, impressao, resumo };
+  }
+
+  /** Registros ATIVOS da fonte/relatório com data no período — o intervalo vai para o banco (nunca o histórico inteiro), em páginas. */
+  async function registrosAtivosNoPeriodo(tx, cx, fonte, tipoRelatorio, periodo) {
+    const saida = [];
+    for (let deslocamento = 0; ; deslocamento += 500) {
+      const { itens } = await tx.paginar(cx, TIPO.REGISTRO_FONTE, {
+        onde: { fonte, tipoRelatorio, situacao: SITUACAO_REGISTRO_FONTE.ATIVO }, desde: { dataReferencia: periodo.inicio }, ate: { dataReferencia: periodo.fim },
+        ordem: [{ campo: "dataReferencia" }, { campo: "id" }], limite: 500, deslocamento, contar: false,
+      });
+      saida.push(...itens);
+      if (itens.length < 500) return saida;
+    }
+  }
+
+  /** Lê o necessário para a comparação incremental, em poucas consultas (nunca uma por linha). */
+  async function analisarIncremental(tx, cx, imp, adaptador, registros, gravados, temConflitos) {
+    const periodo = imp.periodoInicio && imp.periodoFim ? { inicio: imp.periodoInicio, fim: imp.periodoFim } : null;
+    const anterioresDoPeriodo = periodo && !imp.substituiImportacaoId
+      ? (await registrosAtivosNoPeriodo(tx, cx, imp.fonte, imp.tipoRelatorio, periodo)).filter((r) => r.importacaoId !== imp.id)
+      : [];
+    let comEfeito = new Set();
+    const importacoes = new Map();
+    if (temConflitos) {
+      comEfeito = registrosComEfeito({
+        propostas: await tx.listar(cx, TIPO.PROPOSTA, { onde: { fonte: imp.fonte, tipoRelatorio: imp.tipoRelatorio } }),
+        divergencias: await tx.listar(cx, TIPO.DIVERGENCIA_FONTE), correspondencias: await tx.listar(cx, TIPO.CORRESPONDENCIA),
+      });
+      const ids = new Set(registros.map((r) => gravados.get(r.chave)?.importacaoId).filter(Boolean));
+      for (const id of ids) { const i = await tx.obter(cx, TIPO.IMPORTACAO, id); if (i) importacoes.set(id, i); }
+    }
+    const comparacao = compararIncremental({ registros, gravados, anterioresDoPeriodo, comEfeito, importacoes, periodo, detectarAusentes: !adaptador.conflitosComImportadas });
+    // Substituição explícita: o que a versão anterior tinha sai inteiro; a análise por data continua valendo como informação.
+    return comparacao;
   }
 
   // A 1ª tentativa mantém a chave de sempre (as já gravadas não mudam); as seguintes, só após uma tentativa rejeitada, levam o número.
@@ -244,15 +297,21 @@ export function operacoesDeImportacao(b, { cofre, fontes, estabelecimentosDaUnid
           await b.alterar(tx, cx, TIPO.REGISTRO_FONTE, r, { situacao: SITUACAO_REGISTRO_FONTE.SUBSTITUIDO, substituidoPorImportacaoId: imp.id, chaveIdempotencia: `substituido:${r.id}` }, EVENTO_HISTORICO.SUBSTITUICAO, c.justificativa);
           substituidos += 1;
         }
+        // Financeiro 3.0 — alterações sem efeito financeiro: SÓ o registro alterado é substituído (o anterior fica no histórico).
+        for (const m of previa.modificar) {
+          await b.alterar(tx, cx, TIPO.REGISTRO_FONTE, m.anterior, { situacao: SITUACAO_REGISTRO_FONTE.SUBSTITUIDO, substituidoPorImportacaoId: imp.id, chaveIdempotencia: `substituido:${m.anterior.id}` }, EVENTO_HISTORICO.SUBSTITUICAO, "Relatório posterior alterou este registro (sem efeito financeiro gravado).");
+          substituidos += 1;
+        }
         // Em lote, na MESMA transação: uma falha desfaz tudo (nada fica gravado pela metade) e a chave única barra duplicidade.
-        await b.criarVarios(tx, cx, TIPO.REGISTRO_FONTE, previa.novos.map((r) => ({
+        await b.criarVarios(tx, cx, TIPO.REGISTRO_FONTE, [...previa.novos, ...previa.modificar.map((m) => m.registro)].map((r) => ({
             importacaoId: imp.id, documentoId: documento.id, fonte: imp.fonte, tipoRelatorio: imp.tipoRelatorio, tipoRegistro: r.tipoRegistro,
             idExterno: r.idExterno, identificacao: r.identificacao, linha: r.linha, dataReferencia: r.data, competencia: r.competencia,
             valorCentavos: r.valorCentavos, dados: r.dados, original: r.original, conferencia: CONFERENCIA_REGISTRO.NAO_CONFERIDO,
             situacao: SITUACAO_REGISTRO_FONTE.ATIVO, substituidoPorImportacaoId: null, chaveIdempotencia: r.chave, impressao: r.impressao,
           })));
         const relatorio = {
-          inseridos: previa.novos.length, jaImportados: previa.jaImportados.length, conflitosNaoGravados: previa.conflitos.length,
+          inseridos: previa.novos.length, jaImportados: previa.jaImportados.length, conflitosNaoGravados: previa.conflitos.length, modificadosAplicados: previa.modificar.length,
+          incremental: { datasNovas: previa.incremental.resumoDatas.novas, datasAlteradas: [...new Set([...previa.incremental.resumoDatas.alteradasRetroativamente, ...previa.modificar.map((m) => m.registro.data)])].sort(), datasComBloqueio: previa.incremental.resumoDatas.comBloqueio, impacto: previa.incremental.impacto },
           duplicadosNoArquivo: previa.analise.duplicadosNoArquivo.length, divergencias: previa.divergencias.length,
           registrosSubstituidos: substituidos, controles: previa.analise.controles,
           ...(adaptador.guardarConflitos ? { conflitos: previa.conflitos.map((r) => ({ chave: r.chave, impressao: r.impressao, data: r.data, valorCentavos: r.valorCentavos, tipoRegistro: r.tipoRegistro, idExterno: r.idExterno, identificacao: r.identificacao, linha: r.linha, dados: r.dados, original: r.original })) } : {}),

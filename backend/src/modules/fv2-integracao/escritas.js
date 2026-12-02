@@ -17,6 +17,8 @@ export const id = (v) => (typeof v === "string" && UUID.test(v) ? v.toLowerCase(
 const chave = (v) => String(v ?? "").slice(0, 400);
 /** "1.234,56" → 123456 (estrito; sem ponto flutuante). Inválido segue como texto e o núcleo recusa. */
 export const centavos = (v) => { const t = String(v ?? "").trim().replace(/\./g, ""); const m = /^(\d{1,9})(?:,(\d{1,2}))?$/.exec(t); return m ? Number(m[1]) * 100 + Number((m[2] ?? "0").padEnd(2, "0")) : t; };
+/** Lista de ids separados por vírgula (formulário) ou já em lista; cada um conferido como UUID. */
+const listaDeIds = (v) => (Array.isArray(v) ? v : String(v ?? "").split(",")).map((x) => String(x).trim()).filter(Boolean).slice(0, 60).map(id);
 const inteiro = (v) => (/^\d{1,9}$/.test(String(v ?? "")) ? Number(v) : v);
 const marcado = (v) => v === true || v === "on" || v === "true";
 /** Metodologia 25/11: retiradas importadas do PDV entram PAGAS no calendário, sem confirmação individual (só as NOVAS; nada duplica). */
@@ -417,6 +419,21 @@ export const ESCRITAS = Object.freeze({
   }) },
   // Fase 04 (doc 42): fechamento manual de UM caixa num dia (conferência; nunca receita). Grade fixa de formas (GRADE_FECHAMENTO).
   "/fechamento-manual/registrar": { campos: CAMPOS_FECHAMENTO, fazer: (n, c, b) => n.registrarFechamentoManual(c, corpoDoFechamento(b)) },
+  // Financeiro 3.0 (0038) — dinheiro físico: fundo fixo com vigência, envelope do fechamento, conferência, depósito, pagamento em espécie.
+  // O fechamento lido das IMAGENS do grupo não tem rota de formulário: entra pelo leitor do MOVA (desligado até a homologação).
+  "/caixa-fisico/fundo-fixo": { campos: ["caixa", "valor", "vigenteDesde", "justificativa"], fazer: (n, c, b) => n.definirFundoFixo(c, { ...(b.caixa ? { caixa: b.caixa } : {}), valorCentavos: centavos(b.valor), vigenteDesde: b.vigenteDesde, justificativa: b.justificativa }) },
+  "/caixa-fisico/envelope": { campos: ["data", "caixa"], fazer: (n, c, b) => n.registrarEnvelopeDoFechamento(c, { data: b.data, caixa: b.caixa }) },
+  "/caixa-fisico/conferir": { campos: ["envelope", "valor", "justificativa"], fazer: (n, c, b) => n.conferirEnvelope(c, { envelopeId: id(b.envelope), valorConferidoCentavos: centavos(b.valor), ...(b.justificativa ? { justificativa: b.justificativa } : {}) }) },
+  "/caixa-fisico/deposito": { campos: ["chave", "data", "valor", "envelopes", "conta", "documentos", "descricao"], fazer: (n, c, b) => n.registrarDeposito(c, {
+    chave: chave(b.chave), data: b.data, valorCentavos: centavos(b.valor), envelopeIds: listaDeIds(b.envelopes), ...(b.conta ? { contaDestinoId: id(b.conta) } : {}),
+    ...(b.documentos ? { documentoIds: listaDeIds(b.documentos) } : {}), ...(b.descricao ? { descricao: b.descricao } : {}),
+  }) },
+  "/caixa-fisico/comprovar-deposito": { campos: ["movimento", "documentos"], fazer: (n, c, b) => n.comprovarDeposito(c, { movimentoId: id(b.movimento), documentoIds: listaDeIds(b.documentos) }) },
+  "/caixa-fisico/pagamento-especie": { campos: ["chave", "data", "valor", "envelopes", "liquidacao", "documentos", "descricao"], fazer: (n, c, b) => n.registrarPagamentoEmEspecie(c, {
+    chave: chave(b.chave), data: b.data, valorCentavos: centavos(b.valor), envelopeIds: listaDeIds(b.envelopes), ...(b.liquidacao ? { liquidacaoId: id(b.liquidacao) } : {}),
+    ...(b.documentos ? { documentoIds: listaDeIds(b.documentos) } : {}), ...(b.descricao ? { descricao: b.descricao } : {}),
+  }) },
+  "/caixa-fisico/estornar": { campos: ["movimento", "justificativa"], fazer: (n, c, b) => n.estornarMovimentoDoCofre(c, { movimentoId: id(b.movimento), justificativa: b.justificativa }) },
   // Fase 08 (doc 44): faturamento manual PROVISÓRIO (ação explícita, separada do fechamento) e a substituição auditada.
   "/faturamento-manual/registrar": { campos: CAMPOS_FATURAMENTO, fazer: (n, c, b) => n.registrarFaturamentoManual(c, corpoDoFaturamento(b)) },
   // Fase 10 (doc 47): dias (ou dias da semana) sem operação de um canal, com justificativa e histórico.

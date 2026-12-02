@@ -167,6 +167,9 @@ export const CONSULTAS = Object.freeze({
   // Fase 10 (doc 47): calendário de controle de faturamento — UMA consulta mensal consolidada por canal.
   "/calendario-faturamento": (n, c, p) => n.consultarCalendarioDeFaturamento(c, { canal: p.canal, mes: p.mes }),
   // Sangrias, reforços e transferências em dinheiro importados da SAIPOS (nunca faturamento): totais por dia e a lista que os compõe.
+  // Financeiro 3.0: calendário do dinheiro físico (vermelho/amarelo/verde) e calendário de COBERTURA das importações (cinza/verde/azul/amarelo/vermelho).
+  "/caixa-fisico": (n, c, p) => n.consultarCaixaFisico(c, { periodoInicio: p.periodoInicio, periodoFim: p.periodoFim }),
+  "/cobertura-importacoes": (n, c, p) => n.consultarCoberturaDeImportacoes(c, { fonte: p.fonte, tipoRelatorio: p.tipoRelatorio, periodoInicio: p.periodoInicio, periodoFim: p.periodoFim }),
   "/movimentos-caixa": (n, c, p) => n.consultarMovimentosDeCaixa(c, { periodoInicio: p.periodoInicio, periodoFim: p.periodoFim }),
   // Prévia do lançamento das retiradas como despesas pagas em dinheiro (o que é NOVO × o que já foi lançado à mão ou pela importação).
   "/sangrias-despesa": (n, c, p) => n.previaSangriasComoDespesa(c, { periodoInicio: p.periodoInicio, periodoFim: p.periodoFim }),

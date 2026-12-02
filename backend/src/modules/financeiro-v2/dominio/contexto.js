@@ -68,6 +68,9 @@ export const ACAO = Object.freeze({
   AJUSTAR_CONTA_A_PAGAR: "financeiro_v2.ajustar_conta_a_pagar",                   // valor correto ⇒ ajuste documentado (nunca sobrescreve)
   MOVER_COMPETENCIA_CONTA_A_PAGAR: "financeiro_v2.mover_competencia_conta_a_pagar", // competência da compra entre períodos abertos
   CANCELAR_CONTA_A_PAGAR: "financeiro_v2.cancelar_conta_a_pagar",                 // compra inteira ou uma parcela (com ajuste auditado)
+  // Financeiro 3.0 (0038) — CONFERIR O DINHEIRO FÍSICO: conferência do envelope pela gerência, depósito, comprovante e pagamento em
+  // espécie a partir do cofre (patrimonial; nunca receita/despesa). Nenhuma concessão anterior a recebe.
+  CONFERIR_CAIXA_FISICO: "financeiro_v2.conferir_caixa_fisico",
 });
 const ACOES = Object.freeze(Object.values(ACAO));
 

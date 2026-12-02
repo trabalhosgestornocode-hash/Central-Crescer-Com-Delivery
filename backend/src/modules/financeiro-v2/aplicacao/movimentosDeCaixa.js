@@ -137,7 +137,12 @@ export function dinheiroDoDia({ resumo, fechamentos = [], vendasEmDinheiroCentav
     if (situacao === "SO_MANUAL") return { valorCentavos: manualCentavos, origem: "MANUAL" };
     return { valorCentavos: 0, origem: null };
   };
-  const c = resumo?.conferenciaComFechamento ?? { retiradas: null, reforcos: null, transferencias: null };
+  // Sem relatório de movimentos importado no dia, o que o fechamento informa vale sozinho (antes, as sangrias digitadas no
+  // fechamento eram ignoradas e o dinheiro esperado saía maior do que o real).
+  const c = resumo?.conferenciaComFechamento ?? {
+    retiradas: compararComFechamento(0, manual("retiradasCentavos")), reforcos: compararComFechamento(0, manual("reforcosCentavos")),
+    transferencias: compararComFechamento(0, manual("transferenciasCentavos")),
+  };
   const ret = escolher(resumo?.retiradas.totalCentavos ?? 0, manual("retiradasCentavos"), c.retiradas);
   const ref = escolher(resumo?.reforcos.totalCentavos ?? 0, manual("reforcosCentavos"), c.reforcos);
   const tra = escolher(resumo?.transferencias.totalCentavos ?? 0, manual("transferenciasCentavos"), c.transferencias);
