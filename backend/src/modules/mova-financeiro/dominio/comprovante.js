@@ -8,6 +8,8 @@
 //   PIX_CONCLUIDO · PIX_AGENDADO · TRANSFERENCIA_PENDENTE · TRANSACAO_CANCELADA · DOCUMENTO_ILEGIVEL · DOCUMENTO_INCONSISTENTE ·
 //   COMPROVANTE_DUPLICADO · DOCUMENTO_SUSPEITO (integridade do arquivo) · NAO_E_COMPROVANTE.
 
+import { boletoDaLinha } from "./documentos.js";
+
 export const SITUACAO_TRANSACAO = Object.freeze(["CONCLUIDA", "AGENDADA", "PENDENTE", "CANCELADA", "NAO_IDENTIFICADA"]);
 
 export const SITUACAO_COMPROVANTE = Object.freeze({
@@ -30,7 +32,10 @@ export const SITUACAO_COMPROVANTE = Object.freeze({
  *          `apto` = pode servir de evidência para baixa documental (ainda sujeita à política, ao limite e à duplicidade no Financeiro).
  */
 export function avaliarComprovante(leitura, { hoje, duplicado = false, integridadeOk = true } = {}) {
-  const r = (situacao, motivos = []) => Object.freeze({ situacao, apto: situacao === SITUACAO_COMPROVANTE.PIX_CONCLUIDO && motivos.length === 0, comIdentificador: Boolean(leitura?.idTransacao), motivos: Object.freeze(motivos) });
+  // 02/12: comprovante de BOLETO (ex.: Banco do iFood) não tem ID Pix; a linha digitável com DVs válidos identifica o pagamento
+  // daquele boleto (e é a chave de duplicidade PAGAMENTO_BOLETO). Linha recortada/inválida não conta.
+  const comIdentificador = Boolean(leitura?.idTransacao) || (leitura?.tipoDocumento === "COMPROVANTE_PAGAMENTO" && Boolean(boletoDaLinha(leitura?.linhaDigitavel)));
+  const r = (situacao, motivos = []) => Object.freeze({ situacao, apto: situacao === SITUACAO_COMPROVANTE.PIX_CONCLUIDO && motivos.length === 0, comIdentificador, motivos: Object.freeze(motivos) });
   if (!leitura || leitura.tipoDocumento !== "COMPROVANTE_PAGAMENTO") return r(SITUACAO_COMPROVANTE.NAO_E_COMPROVANTE, ["NAO_E_COMPROVANTE"]);
   if (!integridadeOk) return r(SITUACAO_COMPROVANTE.DOCUMENTO_SUSPEITO, ["INTEGRIDADE_DO_ARQUIVO"]);
   if (duplicado) return r(SITUACAO_COMPROVANTE.COMPROVANTE_DUPLICADO, ["DUPLICADO"]);

@@ -14,7 +14,7 @@
 // Nunca: grava no Financeiro, paga, exclui, classifica em definitivo, age em competência que não esteja ABERTA, presume a
 // unidade pelo histórico do participante. Comprovante de obrigação existente = proposta de BAIXA (nunca despesa nova).
 import { camposAlterados, podeConfirmarPendencia, versaoDaConta } from "../dominio/confirmacao.js";
-import { chaveDoDocumento } from "../dominio/documentos.js";
+import { boletoDaLinha, chaveDoDocumento } from "../dominio/documentos.js";
 import { esclarecerIncertezas } from "../dominio/esclarecimento.js";
 import { SITUACAO_COMPROVANTE, avaliarComprovante } from "../dominio/comprovante.js";
 import { grupoAutorizado, mascarar, normalizar, requisitosParaOperacao } from "../dominio/configuracao.js";
@@ -1218,6 +1218,14 @@ O identificador da transação está cortado na imagem: envie o comprovante comp
     const periodo = evento.midia ? periodoDaLegenda(legenda, saida.dataPagamento) : null;
     const noPeriodo = (t) => contaCompativelComPeriodo(t, periodo);
     let candidatas = (saida.favorecido ? abertas.filter((t) => fornecedorCompativel(saida.favorecido, t)) : abertas.filter((t) => t.saldoCentavos === valor || (composicao && t.saldoCentavos === composicao.principalCentavos))).filter(noPeriodo);
+    // 02/12 (comprovantes do Banco do iFood): o favorecido do comprovante pode ser o BENEFICIÁRIO do boleto (ex.: transportadora
+    // que cobra pelo fornecedor), que não bate com o fornecedor da conta. Sem candidata pelo favorecido, vale o boleto impresso:
+    // conta em aberto com saldo = valor NOMINAL e vencimento = vencimento do código de barras (ambos com DVs conferidos).
+    // Nunca escolhe sozinho entre várias; valor pago maior que o nominal segue o fluxo de juros (pergunta ou composição impressa).
+    const boletoPago = evento.midia && saida.tipoDocumento === "COMPROVANTE_PAGAMENTO" ? boletoDaLinha(saida.linhaDigitavel, { referencia: saida.dataPagamento }) : null;
+    if (!candidatas.length && boletoPago?.valorNominalCentavos && boletoPago.vencimento) {
+      candidatas = abertas.filter((t) => t.saldoCentavos === boletoPago.valorNominalCentavos && t.vencimento === boletoPago.vencimento).filter(noPeriodo);
+    }
     let forcarNova = false; let contaEscolhida = null; let parcialConfirmado = false; let competenciaInformada = null;
     // Pagamento COM encargo de uma conta existente: um só caminho (resposta "são juros" ou composição comprovada no comprovante).
     const propostaComEncargo = (conta, encargo, confirmadoPor, comp = null) => criarProposta(ctx, {
