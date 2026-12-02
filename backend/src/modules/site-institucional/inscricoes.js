@@ -7,7 +7,7 @@
 // proprietário pode inscrever restaurantes DIFERENTES), validação e normalização de cada resposta, limites de tamanho.
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { ApiError } from "../../shared/ApiError.js";
-import { PERGUNTAS, FORMULARIO_VERSAO, faixaFaturamento, FAIXAS, PRIORIDADE_CURTA } from "./formulario.js";
+import { PERGUNTAS, ETAPAS, FORMULARIO_VERSAO, faixaFaturamento, FAIXAS, PRIORIDADE_CURTA } from "./formulario.js";
 import { texto, uuidOuNulo } from "./esquemas.js";
 
 export const STATUS = Object.freeze({
@@ -235,7 +235,8 @@ export async function obter({ id }, deps) {
   const r = (await deps.supabase.from("site_inscricoes").select("*").eq("id", iid).maybeSingle()).data;
   if (!r || (r.demonstrativa && deps.modo !== "previa")) throw ApiError.notFound("Inscrição não encontrada.");
   const ev = (await deps.supabase.from("site_inscricoes_eventos").select("id, tipo, dados, ator_nome, em").eq("inscricao_id", iid).order("id", { ascending: false }).limit(200)).data ?? [];
-  const respostas = PERGUNTAS.map((p) => ({ id: p.id, etapa: p.etapa, pergunta: p.rotulo, resposta: r.respostas?.[p.id] ?? null }));
+  const tituloEtapa = Object.fromEntries(ETAPAS.map((e) => [e.id, e.titulo]));
+  const respostas = PERGUNTAS.map((p) => ({ id: p.id, etapa: tituloEtapa[p.etapa] ?? p.etapa, pergunta: p.rotulo, resposta: r.respostas?.[p.id] ?? null }));
   const { respostas: _bruto, ip_hmac: _ip, dedupe_hash: _h, chave_idempotencia: _k, ...resto } = r;
   return { ...resto, faixaRotulo: FAIXAS[r.faixa_faturamento] ?? null, desafioRotulo: PRIORIDADE_CURTA[r.prioridade] ?? null, respostas, eventos: ev, statusRotulo: STATUS[r.status] };
 }

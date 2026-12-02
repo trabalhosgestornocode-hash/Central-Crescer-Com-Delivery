@@ -15,6 +15,7 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 const pode = (...p) => p.some((x) => st.eu?.permissoes?.includes(x));
 const CONTEUDO = ["site.conteudo.editar", "site.conteudo.revisar", "site.conteudo.publicar"];
 const fmtData = (iso) => (iso ? new Date(iso).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" }) : "—");
+const fmtValor = (v, unidade) => v == null ? "—" : unidade === "reais" ? `R$ ${Number(v).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : unidade === "percentual" ? `${Number(v).toLocaleString("pt-BR", { maximumFractionDigits: 1 })}%` : Math.round(v).toLocaleString("pt-BR");
 const fmtDia = (iso) => (iso ? new Date(`${String(iso).slice(0, 10)}T12:00:00Z`).toLocaleDateString("pt-BR", { timeZone: "UTC" }) : "—");
 
 async function chamar(rota, opcoes = {}) {
@@ -25,6 +26,7 @@ async function chamar(rota, opcoes = {}) {
   }
 }
 async function bruto(rota) {
+  if (api?.siteBruto) return api.siteBruto(rota);   // homologação local injeta o transporte
   const token = await tokenAtual();
   const r = await fetch(`${API_BASE}/api/v1/administrativo/site-institucional${rota}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
   if (!r.ok) throw new Error(`${r.status}`);
@@ -101,7 +103,7 @@ export function sairSiteInstitucional() {
   host.onclick = host.onsubmit = host.onchange = host.ondragstart = host.ondragover = host.ondragleave = host.ondrop = null;
   for (const url of st.miniaturas.values()) URL.revokeObjectURL(url);
   st.miniaturas.clear();
-  document.querySelector(".si-modal, .si-gaveta, .si-gaveta-fundo")?.remove();
+  document.querySelectorAll(".si-modal, .si-gaveta, .si-gaveta-fundo").forEach((n) => n.remove());
   host = null;
 }
 
@@ -221,10 +223,10 @@ async function desenharEditor() {
 
 function construtorHtml(item) {
   const ind = item.dados?.indicadores;
-  const atual = ind ? `<p class="si-sub">Indicadores gravados: ${esc(ind.periodoAntes?.rotulo)} → ${esc(ind.periodoDepois?.rotulo)} · gerado em ${fmtData(ind.geradoEm)} · ${esc(ind.fonte)}</p><table class="si-ind"><tr><th>Indicador</th><th>Antes</th><th>Depois</th><th>Variação</th></tr>${ind.itens.map((i) => `<tr><td>${esc(i.rotulo)}</td><td class="si-num">${esc(i.antes)}</td><td class="si-num">${esc(i.depois)}</td><td class="si-num">${esc(i.variacaoPercentual != null ? `${i.variacaoPercentual}%` : `${i.pontosPercentuais} p.p.`)}</td></tr>`).join("")}</table>` : '<p class="si-sub">Ainda sem indicadores.</p>';
+  const atual = ind ? `<p class="si-sub">Indicadores gravados: ${esc(ind.periodoAntes?.rotulo)} → ${esc(ind.periodoDepois?.rotulo)} · gerado em ${fmtData(ind.geradoEm)} · ${esc(ind.fonte)}</p><table class="si-ind"><tr><th>Indicador</th><th>Antes</th><th>Depois</th><th>Variação</th></tr>${ind.itens.map((i) => `<tr><td>${esc(i.rotulo)}</td><td class="si-num">${esc(fmtValor(i.antes, i.unidade))}</td><td class="si-num">${esc(fmtValor(i.depois, i.unidade))}</td><td class="si-num">${esc(i.variacaoPercentual != null ? `${i.variacaoPercentual.toLocaleString("pt-BR")}%` : `${i.pontosPercentuais.toLocaleString("pt-BR")} p.p.`)}</td></tr>`).join("")}</table>` : '<p class="si-sub">Ainda sem indicadores.</p>';
   const a = st.analise;
   const opcoes = (st.participantes?.itens ?? []).map((p) => `<option value="${esc(p.organizacaoId)}"${a?.org === p.organizacaoId ? " selected" : ""}>${esc(p.empresa)}${p.dataEntrada ? ` · entrada ${fmtDia(p.dataEntrada)}` : ""}</option>`).join("");
-  const tabela = a?.resultado?.analise ? `<table class="si-ind"><tr><th>Divulgar</th><th>Indicador</th><th>Antes</th><th>Depois</th><th>Situação</th></tr>${a.resultado.analise.itens.map((i) => `<tr><td><input type="checkbox" name="ind" value="${i.chave}"${i.situacao !== "disponivel" ? " disabled" : ""} aria-label="Divulgar ${esc(i.rotulo)}" /></td><td>${esc(i.rotulo)}</td><td class="si-num">${esc(i.antes ?? "—")}</td><td class="si-num">${esc(i.depois ?? "—")}</td><td>${i.situacao === "disponivel" ? '<span class="si-chip si-chip--ok">Comparável</span>' : `<span class="si-chip si-chip--arquivado">${esc(i.situacao.replace("_", " "))}</span><br /><span class="si-sub">${esc(i.motivo)}</span>`}</td></tr>`).join("")}</table>
+  const tabela = a?.resultado?.analise ? `<table class="si-ind"><tr><th>Divulgar</th><th>Indicador</th><th>Antes</th><th>Depois</th><th>Situação</th></tr>${a.resultado.analise.itens.map((i) => `<tr><td><input type="checkbox" name="ind" value="${i.chave}"${i.situacao !== "disponivel" ? " disabled" : ""} aria-label="Divulgar ${esc(i.rotulo)}" /></td><td>${esc(i.rotulo)}</td><td class="si-num">${esc(fmtValor(i.antes, i.unidade))}</td><td class="si-num">${esc(fmtValor(i.depois, i.unidade))}</td><td>${i.situacao === "disponivel" ? '<span class="si-chip si-chip--ok">Comparável</span>' : `<span class="si-chip si-chip--arquivado">${esc(i.situacao.replace("_", " "))}</span><br /><span class="si-sub">${esc(i.motivo)}</span>`}</td></tr>`).join("")}</table>
     <p class="si-sub">Fonte por mês: ${Object.entries(a.resultado.analise.fontesPorMes).map(([m, f]) => `${m}: ${f ? `${f.financeiro ?? "—"}/${f.desempenho ?? "—"}` : "sem dado"}`).join(" · ")}</p>
     ${a.resultado.analise.divergenciasPendentes ? `<p class="si-aviso">${a.resultado.analise.divergenciasPendentes} divergência(s) de fonte não resolvida(s) no Núcleo Mentorados nesses meses.</p>` : ""}
     <button type="button" class="si-btn si-btn--primario" data-acao="gravar-indicadores">Gravar indicadores no estudo</button>` : "";
@@ -332,7 +334,7 @@ async function abrirDetalhe(id) {
   ins.detalhe = id;
   const d = await chamar(`/inscricoes/${id}`);
   if (pode("site.inscricoes.gerir") && !ins.responsaveis) ins.responsaveis = await chamar("/inscricoes/responsaveis").catch(() => []);
-  document.querySelector(".si-gaveta, .si-gaveta-fundo")?.remove();
+  document.querySelectorAll(".si-gaveta, .si-gaveta-fundo").forEach((n) => n.remove());
   const gerir = pode("site.inscricoes.gerir") && !d.anonimizada_em;
   const etapas = [...new Set(d.respostas.map((r) => r.etapa))];
   const fundo = document.createElement("div"); fundo.className = "si-gaveta-fundo"; fundo.dataset.fecharGaveta = "1";
@@ -357,7 +359,7 @@ async function abrirDetalhe(id) {
   g.onkeydown = (e) => { if (e.key === "Escape") fecharGaveta(); };
   g.querySelector("#si-gaveta-t").focus();
 }
-function fecharGaveta() { st.inscricoes.detalhe = null; document.querySelector(".si-gaveta")?.remove(); document.querySelector(".si-gaveta-fundo")?.remove(); }
+function fecharGaveta() { st.inscricoes.detalhe = null; document.querySelectorAll(".si-gaveta, .si-gaveta-fundo").forEach((n) => n.remove()); }
 
 // ---------------------------------------------------------------------------
 // Visão geral, Hotmart, configurações, analytics
@@ -370,10 +372,10 @@ async function telaVisao(corpo) {
   const maxSem = Math.max(1, ...v.evolucao.map((e) => e.total));
   corpo.innerHTML = `<form class="si-filtros" data-form-periodo><label>De<input type="date" name="de" value="${esc(f.de ?? "")}" /></label><label>Até<input type="date" name="ate" value="${esc(f.ate ?? "")}" /></label><label><span class="si-sr">Aplicar</span><button type="submit" class="si-btn">Aplicar período</button></label></form>
     <div class="si-kpis">${kpi("Visualizações da landing", v.visualizacoes, "não são pessoas únicas")}${kpi("Inscrições recebidas", v.inscricoes)}${kpi("Qualificadas", v.qualificadas)}${kpi("Conclusão do formulário", v.taxaConclusao == null ? "Sem dados" : `${v.taxaConclusao}%`, "formulário interno", v.taxaConclusao == null)}${kpi("Conversão", v.taxaConversao == null ? "Sem dados" : `${v.taxaConversao}%`, "convertidos ÷ inscrições", v.taxaConversao == null)}${kpi("Reuniões agendadas", v.reunioesAgendadas)}${kpi("Mentorados convertidos", v.convertidos)}${kpi("Cliques no botão da Hotmart", v.cliquesHotmart, "não são vendas")}${kpi("Vendas na Hotmart", "Sem integração", "não estimado", true)}</div>
-    <div class="si-duas-col"><div class="si-bloco"><h3>Evolução das aplicações (por semana)</h3>${v.evolucao.length ? `<div class="si-colunas">${v.evolucao.map((e) => `<div title="${esc(e.semanaDe)}: ${e.total}"><span class="si-num">${e.total}</span><i style="--v:${(e.total / maxSem) * 100}%"></i><span>${esc(e.semanaDe.slice(5))}</span></div>`).join("")}</div>` : '<p class="si-sub">Sem dados no período.</p>'}</div>
+    <div class="si-duas-col"><div class="si-bloco"><h3>Evolução das aplicações (por semana)</h3>${v.evolucao.length ? `<div class="si-colunas">${v.evolucao.map((e) => `<div title="${esc(e.semanaDe)}: ${e.total}"><span class="si-num">${e.total}</span><i style="height:${Math.max(2, Math.round((e.total / maxSem) * 96))}px"></i><span>${esc(fmtDia(e.semanaDe).slice(0, 5))}</span></div>`).join("")}</div>` : '<p class="si-sub">Sem dados no período.</p>'}</div>
       <div class="si-bloco"><h3>Origem das inscrições</h3>${barras(v.origem)}</div><div class="si-bloco"><h3>Principais desafios</h3>${barras(v.desafios)}</div>
       <div class="si-bloco"><h3>Distribuição por região (UF)</h3>${barras(v.regiao)}</div><div class="si-bloco"><h3>Faixa de faturamento (calculada internamente)</h3>${barras(v.faixas)}</div>
-      <div class="si-bloco"><h3>Funil por status</h3>${barras(Object.fromEntries(Object.entries(v.status).filter(([, n]) => n)))}</div></div>`;
+      <div class="si-bloco"><h3>Funil por status</h3>${barras(Object.fromEntries(Object.entries(v.status).filter(([, n]) => n).map(([s, n]) => [st.eu.status?.[s] ?? s, n])))}</div></div>`;
 }
 
 async function telaHotmart(corpo) {
@@ -566,7 +568,7 @@ async function aoEnviar(e) {
   if (f.matches("[data-form-periodo]")) { st.periodo = Object.fromEntries([...fd.entries()].filter(([, v]) => v)); return desenhar(); }
   if (f.dataset.formGestao) {
     const id = f.dataset.formGestao;
-    try { await chamar(`/inscricoes/${id}`, { method: "PUT", json: { status: fd.get("status"), responsavelId: fd.get("responsavelId") || null, prioridade: fd.get("prioridade") || null, dataRetorno: fd.get("dataRetorno") || null, proximaAcao: fd.get("proximaAcao") || null } }); await abrirDetalhe(id); await desenharSemPerderGaveta(); }
+    try { await chamar(`/inscricoes/${id}`, { method: "PUT", json: { status: fd.get("status"), responsavelId: fd.get("responsavelId") || null, prioridade: fd.get("prioridade") || null, dataRetorno: fd.get("dataRetorno") || null, proximaAcao: fd.get("proximaAcao") || null } }); await desenharSemPerderGaveta(); }
     catch (er) { window.alert(er.message); }
     return;
   }

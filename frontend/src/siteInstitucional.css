@@ -89,8 +89,10 @@
 .si-coluna.alvo { border-color: var(--verde); }
 .si-coluna h3 { margin: 0 0 8px; font-size: 13px; display: flex; justify-content: space-between; }
 .si-cartao { background: var(--card); border: 1px solid var(--linha); border-radius: var(--raio-sm); padding: 10px; display: grid; gap: 6px; margin-bottom: 8px; font-size: 13px; cursor: grab; }
+.si-cartao { min-width: 0; overflow-wrap: anywhere; }
 .si-cartao strong { font-size: 13.5px; }
-.si-cartao select { min-height: 30px; font-size: 12px; border-radius: 8px; border: 1px solid var(--linha); background: var(--campo-bg); color: var(--texto); }
+.si-cartao .si-btn { white-space: normal; text-align: left; height: auto; padding: 4px 0; min-height: 0; justify-content: flex-start; }
+.si-cartao select { width: 100%; max-width: 100%; min-height: 30px; font-size: 12px; border-radius: 8px; border: 1px solid var(--linha); background: var(--campo-bg); color: var(--texto); }
 
 .si-gaveta { position: fixed; top: 0; right: 0; bottom: 0; width: min(720px, 100%); z-index: 180; background: var(--bg); box-shadow: var(--sombra-lg); overflow: auto; padding: 22px; }
 .si-gaveta-fundo { position: fixed; inset: 0; z-index: 170; background: rgba(10,6,8,.4); }
@@ -110,7 +112,7 @@
 .si-barra i { display: block; height: 10px; border-radius: 5px; background: var(--verde); width: var(--v); min-width: 2px; }
 .si-colunas { display: flex; align-items: flex-end; gap: 6px; height: 140px; padding-top: 8px; }
 .si-colunas div { flex: 1; display: grid; justify-items: center; gap: 4px; font-size: 11px; color: var(--cinza); height: 100%; align-content: end; }
-.si-colunas i { width: 100%; max-width: 36px; background: var(--verde); border-radius: 4px 4px 0 0; height: var(--v); min-height: 2px; }
+.si-colunas i { width: 100%; max-width: 36px; background: var(--verde); border-radius: 4px 4px 0 0; min-height: 2px; }
 .si-duas-col { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; }
 .si-ind { width: 100%; border-collapse: collapse; font-size: 13px; }
 .si-ind td, .si-ind th { padding: 8px; border-bottom: 1px solid var(--linha); text-align: left; }
