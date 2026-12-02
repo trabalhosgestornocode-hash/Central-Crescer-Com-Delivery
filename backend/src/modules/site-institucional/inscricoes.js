@@ -143,7 +143,8 @@ export async function receber({ corpo = {}, ip, agora = new Date() }, deps) {
   const desde = new Date(agora.getTime() - JANELA_DUPLICIDADE_DIAS * 864e5).toISOString();
   const anteriores = (await db.from("site_inscricoes").select("protocolo, created_at, anonimizada_em").eq("dedupe_hash", hash).order("created_at", { ascending: false }).limit(5)).data ?? [];
   const recente = anteriores.find((a) => !a.anonimizada_em && a.created_at >= desde);
-  if (recente) return { protocolo: recente.protocolo, duplicada: true };
+  // Não devolve o protocolo existente: quem soubesse o restaurante e o WhatsApp de outra pessoa descobriria a aplicação dela.
+  if (recente) return { duplicada: true };
 
   const { cidade, uf } = cidadeUfDoEndereco(r.endereco);
   const retencaoMeses = Number(deps.retencaoMeses ?? 24);

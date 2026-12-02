@@ -27,8 +27,26 @@ function servir(env) {
     });
   });
 }
-const PRODUCAO = { NODE_ENV: "production" };
+const PRODUCAO = { NODE_ENV: "production", SITE_PUBLICO_ATIVO: "1" };
+const PRODUCAO_SEM_FLAG = { NODE_ENV: "production" };
 const PREVIA = { NODE_ENV: "development" };
+
+describe("flag da landing (SITE_PUBLICO_ATIVO)", () => {
+  test("produção sem a flag: '/' entrega o sistema EXATAMENTE como hoje, sem encaminhamento, e /casos fica fora", async () => {
+    const get = servir(PRODUCAO_SEM_FLAG);
+    const r = await get("/");
+    assert.equal(r.status, 200);
+    assert.equal(r.corpo, SISTEMA);
+    assert.doesNotMatch(r.corpo, /encaminhamento\.js/);
+    assert.equal((await get("/casos/qualquer")).status, 404);
+    assert.equal((await get("/entrar")).corpo, SISTEMA, "/entrar continua funcionando");
+    assert.equal((await servir({ ...PRODUCAO_SEM_FLAG, APP_URL_PUBLICA: "https://exemplo.test" })("/sitemap.xml")).status, 404);
+  });
+  test("flag '0' desliga até na prévia; '1' liga em produção", async () => {
+    assert.equal((await servir({ ...PREVIA, SITE_PUBLICO_ATIVO: "0" })("/")).corpo, SISTEMA);
+    assert.match((await servir(PRODUCAO)("/")).corpo, /data-site-modo="publico"/);
+  });
+});
 
 describe("modo do site (fail-closed)", () => {
   test("sem NODE_ENV, ou em produção, é público", () => {

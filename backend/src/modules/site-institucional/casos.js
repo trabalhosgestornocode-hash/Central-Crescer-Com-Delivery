@@ -34,13 +34,14 @@ function periodo(p, nome) {
 /** Indicador nos meses dados: valor do período, série mensal e o que falta. Unidades: reais (centavos → reais), %, quantidade. */
 function medir(def, mesesSerie, lista) {
   const porMes = new Map(mesesSerie.map((m) => [m.mes, m]));
-  const faltando = [];
+  const faltando = [], negativos = [];
   const serie = [];
   let soma = 0, num = 0, den = 0;
   for (const mes of lista) {
     const m = porMes.get(mes);
     const ok = m && def.campos.every((c) => m[c] != null);
     if (!ok) { faltando.push(mes); continue; }
+    if (def.campos.some((c) => Number(m[c]) < 0)) negativos.push(mes);   // estorno/ajuste: não vira média nem razão
     if (def.tipo === "media") { soma += m[def.campos[0]]; serie.push({ mes, valor: def.unidade === "reais" ? m[def.campos[0]] / 100 : m[def.campos[0]] }); }
     else {
       const n = def.num.reduce((s, c) => s + m[c], 0), d = m[def.den];
@@ -49,10 +50,10 @@ function medir(def, mesesSerie, lista) {
       serie.push({ mes, valor: v == null ? null : Math.round(v * 100) / 100 });
     }
   }
-  if (faltando.length) return { faltando, serie };
+  if (faltando.length) return { faltando, negativos, serie };
   const valor = def.tipo === "media" ? (def.unidade === "reais" ? soma / 100 / lista.length : soma / lista.length)
-    : def.tipo === "pct" ? calc.pct(num, den) : den ? (num / 100) / den : null;
-  return { faltando: [], serie, valor: valor == null ? null : Math.round(valor * 100) / 100 };
+    : den > 0 ? (def.tipo === "pct" ? calc.pct(num, den) : (num / 100) / den) : null;   // base zero: sem divisão
+  return { faltando: [], negativos, serie, valor: valor == null || !Number.isFinite(valor) ? null : Math.round(valor * 100) / 100 };
 }
 
 /** Análise completa (Painel): o que pode e o que não pode ser divulgado, e por quê. */
@@ -69,6 +70,8 @@ export function analisar({ serie, divergencias = [], mudancas = [], antes, depoi
     const divergente = pendentes.some((p) => p.grupo === def.grupo && def.campos.includes(p.campo));
     let situacao = "disponivel", motivo = null;
     if (a.faltando.length || d.faltando.length) { situacao = "incompleto"; motivo = `Sem dado em ${[...a.faltando, ...d.faltando].map(calc.rotuloMes).join(", ")}.`; }
+    else if (a.negativos.length || d.negativos.length) { situacao = "inconsistente"; motivo = `Valor negativo na fonte em ${[...a.negativos, ...d.negativos].map(calc.rotuloMes).join(", ")}: revise no Núcleo Mentorados.`; }
+    else if (a.valor == null || d.valor == null || (def.unidade !== "percentual" && a.valor === 0)) { situacao = "sem_base"; motivo = "Base zero no período: a comparação dividiria por zero."; }
     else if (divergente) { situacao = "divergente"; motivo = "Há divergência de fonte não resolvida no Núcleo Mentorados nesses meses."; }
     else if (def.custo && mudouModelo.length) { situacao = "nao_comparavel"; motivo = "O modelo operacional mudou dentro da janela: a estrutura de custos não é a mesma."; }
     const base = situacao === "disponivel" ? a.valor : null;

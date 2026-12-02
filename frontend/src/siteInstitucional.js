@@ -452,7 +452,7 @@ async function aoClicar(e) {
     let motivo = null;
     if (a.motivo) { motivo = window.prompt(`Motivo para "${a.rotulo}":`); if (!motivo) return; }
     if (ds.transicao === "publicar" && !window.confirm("Publicar esta versão no site? Ela substitui a versão que está no ar.")) return;
-    return seguro(() => chamar(`/conteudos/${st.editor.id}/acoes/${ds.transicao}`, { method: "POST", json: { motivo } }), `${a.rotulo}: feito.`);
+    return seguro(() => chamar(`/conteudos/${st.editor.id}/acoes/${ds.transicao}`, { method: "POST", json: { motivo, versao: st.editor.item?.versao } }), `${a.rotulo}: feito.`);
   }
   if (ds.acao === "carregar-participantes") { return seguro(async () => { st.participantes = await chamar("/casos/participantes"); }); }
   if (ds.acao === "gravar-indicadores") {

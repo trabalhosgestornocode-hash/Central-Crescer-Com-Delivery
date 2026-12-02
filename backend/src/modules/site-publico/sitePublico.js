@@ -136,7 +136,14 @@ export function criarSitePublico({ frontendDir, env = process.env, conteudo = nu
   // Os modelos crus nunca são servidos pelo static (trariam as marcações pendentes mesmo em produção).
   router.use((req, res, next) => (/^\/site\/[^/]*\.html$/i.test(req.path) || /^\/site\/?$/i.test(req.path) ? res.redirect(301, "/") : next()));
 
-  router.get("/", async (_req, res) => html(res, renderizarLanding(modelo("landing.html"), { modo, origem, dados: await obter() })));
+  // FLAG DA LANDING (retorno rápido à experiência anterior): sem SITE_PUBLICO_ATIVO=1 em produção, "/" entrega o sistema
+  // EXATAMENTE como hoje (mesmo index.html, sem encaminhamento) e /casos fica fora do ar. /entrar funciona nos dois casos.
+  // Na prévia (desenvolvimento/teste) vem ligada, salvo SITE_PUBLICO_ATIVO=0 explícito.
+  const ativo = env.SITE_PUBLICO_ATIVO != null && String(env.SITE_PUBLICO_ATIVO).trim() !== "" ? String(env.SITE_PUBLICO_ATIVO).trim() === "1" : modo === "previa";
+  router.get("/", async (_req, res) => {
+    if (!ativo) { res.setHeader("Cache-Control", "no-cache"); res.sendFile(path.join(frontendDir, "index.html")); return; }
+    html(res, renderizarLanding(modelo("landing.html"), { modo, origem, dados: await obter() }));
+  });
 
   router.get("/site/previa", async (req, res) => {
     if (!conferirPrevia || !conferirPrevia(String(req.query.t ?? ""))) { res.status(403).type("text/plain").send("Prévia expirada ou inválida. Gere outra no Site Institucional."); return; }
@@ -145,6 +152,7 @@ export function criarSitePublico({ frontendDir, env = process.env, conteudo = nu
 
   router.get(["/casos/:slug", "/site/previa/casos/:slug"], async (req, res, next) => {
     const previa = req.path.startsWith("/site/previa/");
+    if (!previa && !ativo) return next();
     if (previa && (!conferirPrevia || !conferirPrevia(String(req.query.t ?? "")))) { res.status(403).type("text/plain").send("Prévia expirada ou inválida."); return; }
     const dados = await obter(previa ? "previa" : "publicado");
     const caso = dados?.pacote?.casos?.find((c) => c.slug === String(req.params.slug));
@@ -167,7 +175,7 @@ export function criarSitePublico({ frontendDir, env = process.env, conteudo = nu
   router.get("/robots.txt", (_req, res) => res.type("text/plain").send(textoRobots({ modo, origem })));
 
   router.get("/sitemap.xml", async (_req, res, next) => {
-    if (modo === "previa" || !origem) return next();   // sem domínio confirmado não há sitemap (404 pelo notFound)
+    if (modo === "previa" || !origem || !ativo) return next();   // sem domínio confirmado (ou landing desligada) não há sitemap
     const dados = await obter();
     res.type("application/xml").send(textoSitemap(origem, dados?.pacote?.casos ?? []));
   });

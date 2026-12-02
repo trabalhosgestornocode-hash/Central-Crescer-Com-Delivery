@@ -206,7 +206,8 @@ midiaRouter.get("/site/midia/:id/:variante", d(async (req, res, deps) => {
   const a = await midias.arquivoPublico({ id: req.params.id, variante: req.params.variante === "miniatura" ? "miniatura" : "original" }, deps).catch(() => null);
   if (!a) { res.status(404).type("text/plain").send("Não encontrado."); return; }
   if (req.headers["if-none-match"] === `"${a.sha}"`) { res.status(304).end(); return; }
-  res.setHeader("Cache-Control", "public, max-age=86400");
+  // Revalida a cada acesso (304 barato pelo ETag): retirar a mídia do ar vale na hora, sem cópia pública em cache.
+  res.setHeader("Cache-Control", "public, no-cache");
   res.setHeader("ETag", `"${a.sha}"`);
   res.type(a.mime).send(a.buffer);
 }));

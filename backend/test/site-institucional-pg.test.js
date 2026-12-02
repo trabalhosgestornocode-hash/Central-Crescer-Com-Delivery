@@ -73,8 +73,15 @@ describe("Site Institucional (Postgres local + migration 175)", { skip: motivoPu
     assert.equal(p.faq[0].resposta, "Preencha a aplicação.", "a versão no ar continua a publicada");
     assert.equal((await conteudo.pacote({ fonte: "previa", incluirDemonstrativo: true }, deps)).faq[0].resposta, "TEXTO NOVO", "a prévia mostra o rascunho");
     await assert.rejects(conteudo.editar({ id: f.id, corpo: { dados: { pergunta: "x", resposta: "y" }, versao: 1 }, autor: autor1 }, deps), /alterado por outra pessoa/);
+    // concorrência: revisor com a tela da v1 aberta tenta agir depois da edição (v2) → recusado, nada publicado errado
+    await assert.rejects(conteudo.transicionar({ id: f.id, acao: "enviar_revisao", corpo: { versao: 1 }, autor: autor1, perms: TODAS }, deps), /mudou desde que você abriu/);
+    // dois editores salvando ao mesmo tempo sobre a mesma versão: só um vence
+    const corrida = await Promise.allSettled([1, 2].map((k) => conteudo.editar({ id: f.id, corpo: { dados: { pergunta: "Como participar?", resposta: `Editor ${k}` }, versao: 2 }, autor: autor1 }, deps)));
+    assert.equal(corrida.filter((x) => x.status === "fulfilled").length, 1);
+    assert.match(String(corrida.find((x) => x.status === "rejected").reason?.message), /alterado por outra pessoa/);
     const h = await conteudo.obter({ id: f.id }, deps);
-    assert.deepEqual(h.historico.map((x) => x.acao).reverse(), ["criado", "enviado_revisao", "aprovado", "publicado", "editado"]);
+    assert.deepEqual(h.historico.map((x) => x.acao).reverse(), ["criado", "enviado_revisao", "aprovado", "publicado", "editado", "editado"]);
+    assert.equal((await conteudo.pacote({}, deps)).faq.find((x) => x.pergunta === "Como participar?").resposta, "Preencha a aplicação.", "a corrida não mexeu no que está no ar");
   });
 
   test("retirar do ar: some do público na hora e a auditoria interna fica", async () => {
@@ -143,6 +150,14 @@ describe("Site Institucional (Postgres local + migration 175)", { skip: motivoPu
     const div = casos.analisar({ ...s, divergencias: [{ mes: s.meses[7], campo: "qtdPedidos", grupo: "desempenho", resolvidaPor: null }], antes: s.sugestao.antes, depois: s.sugestao.depois, hojeYm: "2026-12" });
     assert.equal(div.itens.find((i) => i.chave === "pedidos").situacao, "divergente");
     assert.equal(div.itens.find((i) => i.chave === "vendas").situacao, "disponivel");
+    const zerada = s.serie.map((m, i) => (i < 6 ? { ...m, qtdPedidos: 0 } : m));
+    const z = casos.analisar({ serie: zerada, antes: s.sugestao.antes, depois: s.sugestao.depois, hojeYm: "2026-12" });
+    assert.equal(z.itens.find((i) => i.chave === "ticket").situacao, "sem_base", "ticket com zero pedidos não divide por zero");
+    assert.equal(z.itens.find((i) => i.chave === "pedidos").situacao, "sem_base", "crescimento sobre base zero não vira percentual");
+    const negativa = s.serie.map((m, i) => (i === 7 ? { ...m, valorVendas: -50000 } : m));
+    const n = casos.analisar({ serie: negativa, antes: s.sugestao.antes, depois: s.sugestao.depois, hojeYm: "2026-12" });
+    assert.equal(n.itens.find((i) => i.chave === "vendas").situacao, "inconsistente");
+    assert.ok(n.itens.every((i) => [i.antes, i.depois, i.variacaoPercentual, i.pontosPercentuais].every((v) => v == null || Number.isFinite(v))), "nada de NaN/Infinity");
     const mud = casos.analisar({ ...s, mudancas: [{ mes: s.meses[8], de: "marketplace", para: "full_service" }], antes: s.sugestao.antes, depois: s.sugestao.depois, hojeYm: "2026-12" });
     assert.equal(mud.itens.find((i) => i.chave === "custos_ifood").situacao, "nao_comparavel");
   });
@@ -154,7 +169,7 @@ describe("Site Institucional (Postgres local + migration 175)", { skip: motivoPu
     assert.match(r1.protocolo, /^CR-[0-9A-Z]{6}$/);
     assert.deepEqual(await inscricoes.receber({ corpo, ip: "200.1.2.3" }, deps), { protocolo: r1.protocolo, repetido: true });
     const r3 = await inscricoes.receber({ corpo: { ...corpo, chaveIdempotencia: uuid(), respostas: { ...RESPOSTAS(), restaurante: "açaí  EXEMPLO centro" } } }, deps);
-    assert.deepEqual(r3, { protocolo: r1.protocolo, duplicada: true });
+    assert.deepEqual(r3, { duplicada: true }, "duplicidade não revela o protocolo de outra pessoa");
     const r4 = await inscricoes.receber({ corpo: { ...corpo, chaveIdempotencia: uuid(), respostas: { ...RESPOSTAS(), restaurante: "Pizzaria Outra" } } }, deps);
     assert.notEqual(r4.protocolo, r1.protocolo);
     const linha = JSON.parse(sql(banco.url, `select row_to_json(i) from site_inscricoes i where protocolo = '${r1.protocolo}'`));

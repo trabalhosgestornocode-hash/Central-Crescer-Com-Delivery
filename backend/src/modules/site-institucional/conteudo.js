@@ -109,6 +109,10 @@ export async function transicionar({ id, acao, corpo = {}, autor, perms, req }, 
   if (!t) throw ApiError.badRequest("Ação desconhecida.");
   if (!perms?.has(t.perm)) throw ApiError.forbidden("Você não tem permissão para esta ação no Site Institucional.", { codigo: "SITE_SEM_PERMISSAO", precisa: [t.perm] });
   const atual = await obterLinha(db, id);
+  // Concorrência: quem age sobre uma versão que mudou desde que abriu a tela não aprova/publica a versão errada.
+  if (corpo.versao != null && Number(corpo.versao) !== atual.versao) {
+    throw new ApiError(409, "Este conteúdo mudou desde que você abriu. Recarregue para ver a versão atual antes de continuar.", { codigo: "VERSAO_DESATUALIZADA", versaoAtual: atual.versao });
+  }
   if (t.exigePublicado && !atual.publicado) throw new ApiError(409, "Este item não está no ar.", { codigo: "NAO_PUBLICADO" });
   if (!t.de.includes(atual.status)) throw new ApiError(409, `Não é possível ${acao.replace("_", " ")} um item em "${atual.status}".`, { codigo: "TRANSICAO_INVALIDA", status: atual.status });
   const motivo = corpo.motivo == null ? null : String(corpo.motivo).trim().slice(0, 1000);

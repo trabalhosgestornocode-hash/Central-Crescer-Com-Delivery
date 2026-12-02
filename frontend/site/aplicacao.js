@@ -108,7 +108,7 @@ function telaConcluida(r) {
   raiz.innerHTML = `<section class="apl-ok" tabindex="-1"><span class="apl-ok-luz" aria-hidden="true"></span>
     <h2>${r.duplicada ? "Já recebemos a aplicação deste restaurante" : "Aplicação recebida"}</h2>
     <p>${r.duplicada ? "Encontramos uma aplicação recente para este mesmo restaurante e WhatsApp. Não é preciso enviar de novo: a equipe já tem as suas respostas." : "Obrigado. A equipe vai analisar o momento do seu delivery e falar com você pelo WhatsApp informado."}</p>
-    <p class="apl-protocolo">Protocolo <strong>${esc(r.protocolo)}</strong></p>
+    ${r.protocolo ? `<p class="apl-protocolo">Protocolo <strong>${esc(r.protocolo)}</strong></p>` : ""}
     <p class="apl-dica">Tem outro restaurante? Envie uma nova aplicação para ele: 1 formulário = 1 restaurante.</p>
     <div class="apl-acoes"><a class="btn-sec" href="/?site">Voltar ao site</a><a class="btn-brilho" href="/aplicacao">Nova aplicação</a></div></section>`;
   raiz.querySelector(".apl-ok").focus();
