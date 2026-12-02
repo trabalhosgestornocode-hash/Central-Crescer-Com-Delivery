@@ -14,8 +14,8 @@
 //
 // Manifesto: { saida, relogio?, sequencias: [{ nome, plano: "ACAITERIA"|"SUBWAY", tipoRelatorio, competencia, lojasSwf?, caixa?,
 //   classificarIfood?: [{ descricao: regex, categoria }]  (decisões declaradas para valores sem regra; nunca automáticas)
-//   passos: [{ cenario, arquivo, periodoInicio, periodoFim, unidade?: "B", variante?, aplicar?: "ifood"|"propostas"|"mova-fechamento",
-//              substituiAnterior?, leituraMova? }] }] }
+//   passos: [{ cenario, arquivo, periodoInicio, periodoFim, unidade?: "B", variante?, aplicar?: "ifood"|"99food"|"propostas"|"mova-fechamento",
+//              decisao99Food?: "ADOTAR"|"MANTER", aceitarDiferencaDeRepasse?, substituiAnterior?, leituraMova? }] }] }
 // variante (gerada em memória a partir do arquivo real, nunca gravada): { coluna, ateDia?, deDia?, removerLinhas?: [i], alterar?: [{ linha, coluna, valor }] }.
 import { test } from "node:test";
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
@@ -38,7 +38,8 @@ export function variante(bytes, v) {
     if (cab < 0) return { nome: aba.nome, linhas };
     const ci = (nome) => linhas[cab].indexOf(nome);
     const dados = linhas.slice(cab + 1);
-    const dia = (l) => Number(String(l[ci(v.coluna)] ?? "").slice(0, 2));
+    // dd/mm/aaaa (SAIPOS/SWF) ou aaaa-mm-dd (99Food).
+    const dia = (l) => { const t = String(l[ci(v.coluna)] ?? ""); return Number(/^\d{4}-/.test(t) ? t.slice(8, 10) : t.slice(0, 2)); };
     for (const a of v.alterar ?? []) dados[a.linha][ci(a.coluna)] = a.valor;
     const remover = new Set(v.removerLinhas ?? []);
     const ficam = dados.filter((l, i) => !remover.has(i) && (v.ateDia == null || dia(l) <= v.ateDia) && (v.deDia == null || dia(l) >= v.deDia));
@@ -131,6 +132,23 @@ async function rodarSequencia(seq, modo, relogio) {
             }
           }
           if (p.aplicar === "ifood") { const [ap, t] = await ms(() => ESCRITAS["/importacao/ifood-conciliacao/aplicar"].fazer(n, c, { importacao: rec.importacao.id, justificativa: JUST })); saida.tempos.aplicacaoMs = t; saida.aplicacao = { lancamentos: ap.lancamentos?.length ?? ap.lancados ?? null, resumo: JSON.stringify(ap).slice(0, 300) }; }
+          if (p.aplicar === "99food") {
+            // 99Food: vincula a loja do relatório (uma só), decide as correções de dias JÁ aplicados conforme o manifesto
+            // (decisao99Food: "ADOTAR" | "MANTER"; sem decisão declarada a aplicação fica bloqueada, como em produção) e aplica.
+            const id99 = rec.importacao.id;
+            let pv = await n.previaDoRelatorio99Food(c, { importacaoId: id99 });
+            if (!pv.lojaVinculada && pv.loja?.id) await ESCRITAS["/importacao/99food/vincular-loja"].fazer(n, c, { importacao: id99, lojaId: pv.loja.id, justificativa: JUST });
+            saida.correcoes99Food = [];
+            for (const x of pv.correcoesPendentes ?? []) {
+              if (!p.decisao99Food) { saida.correcoes99Food.push({ data: x.data, decisao: null }); continue; }
+              await ESCRITAS["/importacao/99food/decidir-correcao"].fazer(n, c, { importacao: id99, data: x.data, decisao: p.decisao99Food, justificativa: JUST });
+              saida.correcoes99Food.push({ data: x.data, decisao: p.decisao99Food });
+            }
+            pv = await n.previaDoRelatorio99Food(c, { importacaoId: id99 });
+            saida.previa99Food = { bloqueios: (pv.bloqueios ?? []).map((x) => x.codigo), lancamentos: pv.lancamentos };
+            const [ap, t] = await ms(() => ESCRITAS["/importacao/99food/aplicar"].fazer(n, c, { importacao: id99, justificativa: JUST, aceitarDiferencaDeRepasse: p.aceitarDiferencaDeRepasse === true }));
+            saida.tempos.aplicacaoMs = t; saida.aplicacao = { resumo: JSON.stringify(ap).slice(0, 300) };
+          }
           if (p.aplicar === "propostas") {
             const [g, t1] = await ms(() => ESCRITAS["/propostas/gerar"].fazer(n, c, { importacao: rec.importacao.id }));
             const [ap, t2] = await ms(() => ESCRITAS["/propostas/aprovar-e-aplicar-prontas"].fazer(n, c, { importacao: rec.importacao.id }));
