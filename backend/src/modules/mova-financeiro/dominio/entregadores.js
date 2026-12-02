@@ -113,6 +113,12 @@ export function mensagemCobrancaNota(f, hoje) {
     : `Lembrete: envie a nota fiscal da semana ${dataBr(f.semanaInicio)} (${reais(f.valorCentavos)}) até ${dataBr(f.prazoDaNota)}. Envie o PDF por aqui.`;
 }
 
+/** Aviso ao ENTREGADOR (privado) de que o pagamento da semana foi liberado. Só informa; a baixa continua sendo do Financeiro. */
+export function mensagemLiberacaoAoEntregador(f, { empresa = null, unidade = null } = {}) {
+  const nome = empresa ?? unidade;
+  return `Seu pagamento da semana ${dataBr(f.semanaInicio)} a ${dataBr(f.semanaFim)}${nome ? ` (${nome})` : ""} foi liberado: ${reais(f.valorCentavos)}, com vencimento em ${dataBr(f.vencimento)}. A nota foi conferida; o pagamento sai na data do vencimento.`;
+}
+
 /**
  * Nota recebida no privado do entregador ⇒ pendência para o Centro Financeiro anexar pelo serviço oficial.
  * Só PDF; só para o fechamento do PRÓPRIO entregador que ainda aceite nota.
