@@ -2,7 +2,7 @@
 //
 //   node scripts/homologacao/site-institucional-local.mjs <url-postgres-local> [porta]
 //
-// Sobe: o router REAL do módulo (admin + público + mídia) sobre um Postgres LOCAL com a migration 167 REAL, a landing,
+// Sobe: o router REAL do módulo (admin + público + mídia) sobre um Postgres LOCAL com a migration 175 REAL, a landing,
 // /casos, /aplicacao e uma página de homologação do Painel (/homologacao/painel) que carrega a MESMA tela do Painel
 // Administrativo (siteInstitucional.js). A identidade é escolhida na própria página (Editora × Revisor) para exercitar
 // a revisão independente. Recusa host não local e NODE_ENV=production. Não há login aqui: a autenticação real do
@@ -44,11 +44,11 @@ if (!sql(urlAdmin, `select 1 from pg_database where datname = '${BANCO}'`)) {
     create function set_updated_at() returns trigger language plpgsql as $f$ begin new.updated_at = now(); return new; end $f$;
     insert into perfis values ('${EDITORA}', 'Editora (homologação)', 'editora@exemplo.test'), ('${REVISOR}', 'Revisor (homologação)', 'revisor@exemplo.test');
     insert into painel_administrativo_usuarios values ('${EDITORA}', true), ('${REVISOR}', true);`);
-  sql(URL_BANCO, null, { arquivo: path.join(RAIZ, "database/migrations/167_site_institucional.sql") });
+  sql(URL_BANCO, null, { arquivo: path.join(RAIZ, "database/migrations/175_site_institucional.sql") });
   sql(URL_BANCO, `insert into site_permissoes (usuario_id, permissoes) values
     ('${EDITORA}', array['site.conteudo.editar','site.midias.gerir','site.inscricoes.ver','site.inscricoes.gerir','site.inscricoes.exportar','site.indicadores.ver','site.comercial.configurar']),
     ('${REVISOR}', array['site.conteudo.revisar','site.conteudo.publicar','site.inscricoes.ver','site.indicadores.ver'])`);
-  console.log(`banco ${BANCO} criado com a migration 167`);
+  console.log(`banco ${BANCO} criado com a migration 175`);
 }
 
 const supabase = criarClientePg(URL_BANCO);
@@ -84,7 +84,7 @@ app.use(criarSitePublico({ frontendDir: FRONT, env: { NODE_ENV: "development" },
 app.get("/homologacao/painel", (_req, res) => res.type("html").send(`<!DOCTYPE html><html lang="pt-BR"><head><meta charset="UTF-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Homologação — Site Institucional (Painel)</title><link rel="stylesheet" href="/src/styles.css" /><link rel="stylesheet" href="/src/siteInstitucional.css" />
 <style>body{background:var(--bg);margin:0;font-family:Inter,system-ui,sans-serif}.hb{display:flex;gap:12px;align-items:center;padding:10px 20px;background:#1b0a0d;color:#fff;font-size:13px;flex-wrap:wrap}.hb select{padding:4px 8px}main{padding:24px}</style></head>
-<body><div class="hb"><strong>Homologação local do Painel → Site Institucional</strong><label>Identidade: <select id="quem"><option value="editora">Editora (editar, mídias, inscrições, comercial)</option><option value="revisor">Revisor (revisar, publicar)</option><option value="super">SuperAdmin</option></select></label><span>Banco: Postgres local · migration 167 real · nada remoto</span></div>
+<body><div class="hb"><strong>Homologação local do Painel → Site Institucional</strong><label>Identidade: <select id="quem"><option value="editora">Editora (editar, mídias, inscrições, comercial)</option><option value="revisor">Revisor (revisar, publicar)</option><option value="super">SuperAdmin</option></select></label><span>Banco: Postgres local · migration 175 real · nada remoto</span></div>
 <main id="padm-view"></main><script type="module" src="/homologacao/painel.js"></script></body></html>`));
 app.get("/homologacao/painel.js", (_req, res) => res.type("application/javascript").send(`
 import { renderSiteInstitucional } from "/src/siteInstitucional.js";

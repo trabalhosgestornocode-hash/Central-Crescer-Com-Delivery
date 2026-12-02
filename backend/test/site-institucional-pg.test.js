@@ -1,4 +1,4 @@
-// Site Institucional contra um Postgres LOCAL e DESCARTÁVEL com a migration 167 REAL (checks, índices únicos,
+// Site Institucional contra um Postgres LOCAL e DESCARTÁVEL com a migration 175 REAL (checks, índices únicos,
 // gatilhos de somente-inserção). Serviços reais; Storage, auditoria e métricas falsos em memória.
 //   CHECKLIST_PERFIL_PG_URL=postgresql://postgres@127.0.0.1:<porta>/postgres node --test test/site-institucional-pg.test.js
 // Sem a variável (ou com host não local) o arquivo é PULADO — não é falha.
@@ -17,7 +17,7 @@ import * as configuracoes from "../src/modules/site-institucional/configuracoes.
 import { renderizarLanding } from "../src/modules/site-publico/sitePublico.js";
 
 const RAIZ = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-const MIGRACAO = path.join(RAIZ, "database/migrations/167_site_institucional.sql");
+const MIGRACAO = path.join(RAIZ, "database/migrations/175_site_institucional.sql");
 const MODELO = readFileSync(path.join(RAIZ, "frontend/site/landing.html"), "utf8");
 const U1 = "11111111-1111-4111-8111-111111111111", U2 = "22222222-2222-4222-8222-222222222222";
 const SEGREDO = "s".repeat(48);
@@ -37,7 +37,7 @@ const RESPOSTAS = () => ({
 const abertura = () => inscricoes.emitirAbertura(SEGREDO, Date.now() - 10_000);
 const uuid = () => crypto.randomUUID();
 
-describe("Site Institucional (Postgres local + migration 167)", { skip: motivoPular }, () => {
+describe("Site Institucional (Postgres local + migration 175)", { skip: motivoPular }, () => {
   before(() => {
     banco = criarBancoDescartavel("site167");
     sql(banco.url, `create extension if not exists pgcrypto;

@@ -23,7 +23,7 @@ export async function permissoesDe(db, usuario) {
   const { data, error } = await db.from("site_permissoes").select("permissoes").eq("usuario_id", usuario.id).maybeSingle();
   if (error) {
     if (/does not exist|schema cache|could not find|site_permissoes/i.test(error.message ?? "")) {
-      throw new ApiError(503, "O Site Institucional ainda não está instalado neste ambiente (migration 167 não aplicada). Nenhum dado foi alterado.", { codigo: "SITE_NAO_INSTALADO" });
+      throw new ApiError(503, "O Site Institucional ainda não está instalado neste ambiente (migration 175 não aplicada). Nenhum dado foi alterado.", { codigo: "SITE_NAO_INSTALADO" });
     }
     throw ApiError.internal("Falha ao ler as permissões do Site Institucional.");
   }

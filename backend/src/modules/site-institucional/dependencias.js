@@ -38,7 +38,7 @@ export async function depsDe(req) {
 
 // ---------------------------------------------------------------------------
 // Cache do pacote publicado (a landing é montada no servidor). Invalidado a cada publicação neste processo; TTL curto
-// cobre outra instância. Sem tabelas (ambiente sem a 167), devolve vazio: a landing continua como está.
+// cobre outra instância. Sem tabelas (ambiente sem a 175), devolve vazio: a landing continua como está.
 // ---------------------------------------------------------------------------
 const cache = new Map();
 aoPublicar(() => cache.clear());

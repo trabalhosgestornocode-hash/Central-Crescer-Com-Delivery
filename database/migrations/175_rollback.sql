@@ -1,4 +1,4 @@
--- Rollback da 167 — Site Institucional. Remove SÓ o que a 167 criou. Apaga conteúdos, inscrições e métricas do site:
+-- Rollback da 175 — Site Institucional. Remove SÓ o que a 175 criou. Apaga conteúdos, inscrições e métricas do site:
 -- exporte antes se houver dado real. O bucket site-midias só é removido se estiver vazio.
 begin;
 drop table if exists public.site_metricas_diarias;

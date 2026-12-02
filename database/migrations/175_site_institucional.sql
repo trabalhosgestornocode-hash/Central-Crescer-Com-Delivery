@@ -1,4 +1,4 @@
--- 167 — Site Institucional (camada pública da Crescer com Delivery + central comercial).
+-- 175 — Site Institucional (camada pública da Crescer com Delivery + central comercial).
 --
 -- ADITIVA e ISOLADA: só tabelas NOVAS com prefixo site_; nenhuma tabela, coluna, policy ou dado existente muda.
 -- Não lê nem escreve mentoria_* (Núcleo Mentorados): um estudo de caso guarda o SEU próprio retrato aprovado dos números.
@@ -15,7 +15,7 @@
 --   site_metricas_diarias        contadores anônimos por dia/evento/origem (sem IP, sem identificador de pessoa)
 --
 -- Acesso: RLS ligado e SEM policy; anon/authenticated sem grant. Só o backend (service_role) lê e escreve.
--- Rollback: 167_rollback.sql.
+-- Rollback: 175_rollback.sql.
 
 begin;
 set local lock_timeout = '5s';
