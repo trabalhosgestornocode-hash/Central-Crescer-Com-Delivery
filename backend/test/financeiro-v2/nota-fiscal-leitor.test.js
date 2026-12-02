@@ -91,11 +91,45 @@ test("liberação automática NÃO acontece se algo não confere: fica para a co
     assert.equal(r.situacaoDocumental, "NF_RECEBIDA", JSON.stringify(opcoes));
     assert.ok(r.leituraDaNota.motivos.some((m) => motivo.test(m)), r.leituraDaNota.motivos.join(" | "));
   }
-  // sem a permissão de conferir, quem anexa não libera
+  // sem a permissão de conferir e sem nota aprovada antes (tomador e emitente nunca confirmados), não libera
   const { n, c } = await montar();
   const semConferir = { ...c, permissoes: c.permissoes.filter((p) => p !== "financeiro_v2.conciliar") };
   const r = await n.anexarDocumentoDoEntregador(semConferir, { inicio: SEG, entregador: "fulano", tipoAnexo: "NOTA_FISCAL", arquivo: arquivo(danfse()) });
   assert.equal(r.situacaoDocumental, "NF_RECEBIDA");
+  assert.ok(r.leituraDaNota.motivos.some((m) => /primeira é conferida à mão/.test(m)) && r.leituraDaNota.motivos.some((m) => /emitente/.test(m)), r.leituraDaNota.motivos.join(" | "));
+});
+
+// 02/12: nota pelo WhatsApp (MOVA) = identidade técnica sem "conciliar". Antes NUNCA liberava; agora libera com tomador e emitente já aprovados.
+const SEG2 = "2026-11-09";
+const semanaDosDias = (inicio) => Array.from({ length: 7 }, (_, i) => ({ data: `2026-11-${String(Number(inicio.slice(8)) + i).padStart(2, "0")}`, fonte: "foody", provisorio: false, aberto: false, triagem: 0 }));
+async function montarDuasSemanas() {
+  const repositorio = EM_POSTGRES ? repositorioPostgresDeTeste(ESCOPOS_PADRAO) : criarRepositorioMemoria();
+  const cofre = criarCofreMemoria();
+  const n = criarNucleoFinanceiro({ repositorio, escoposAutorizados: ESCOPOS_PADRAO, relogio: () => new Date("2026-11-16T12:00:00.000Z"), cofre, entregadores: { fonte: { apurar: async ({ inicio }) => ({ disponivel: true, dias: semanaDosDias(inicio), entregas: [{ ...entrega(inicio === SEG ? 1 : 2, 123450), id: `pedido:${inicio}`, data: semanaDosDias(inicio)[1].data }] }) }, inicioDaOperacao: SEG, cofreDeNotas: cofre } });
+  const c = ctx(ORG_A, UNI_A, TODAS);
+  await n.implantarPlanoDeContas(c, { modelo: "ACAITERIA" });
+  await n.fecharSemanaDeEntregadores(c, { inicio: SEG });
+  await n.fecharSemanaDeEntregadores(c, { inicio: SEG2 });
+  return { n, c, tecnico: { ...c, permissoes: c.permissoes.filter((p) => p !== "financeiro_v2.conciliar") } };
+}
+const notaDaSemana2 = (opcoes = {}) => danfse({ numero: "124", chave: "3".repeat(50), descricao: "Referente aos serviços de entrega dos dias 09/11/2026 a 15/11/2026", ...opcoes }).map((l) => l.replace("08/11/2026 09/11/2026 10:30:15", "15/11/2026 16/11/2026 10:30:15"));
+
+test("nota anexada sem a permissão de conferir (WhatsApp) LIBERA quando tomador e emitente já foram aprovados antes", async () => {
+  const { n, c, tecnico } = await montarDuasSemanas();
+  const r1 = await n.anexarDocumentoDoEntregador(c, { inicio: SEG, entregador: "fulano", tipoAnexo: "NOTA_FISCAL", arquivo: arquivo(danfse()) });
+  assert.equal(r1.situacaoDocumental, "LIBERADO_PAGAMENTO", r1.leituraDaNota.motivos.join(" | "));
+  const r2 = await n.anexarDocumentoDoEntregador(tecnico, { inicio: SEG2, entregador: "fulano", tipoAnexo: "NOTA_FISCAL", arquivo: arquivo(notaDaSemana2(), "whatsapp.pdf") });
+  assert.deepEqual([r2.leituraDaNota.liberadaAutomaticamente, r2.leituraDaNota.motivos, r2.situacaoDocumental], [true, [], "LIBERADO_PAGAMENTO"]);
+});
+
+test("sem a permissão de conferir: emitente com CNPJ novo (mesmo nome) ou tomador diferente continuam manuais", async () => {
+  for (const [troca, motivo] of [[["11.222.333/0001- 81", "99.888.777/0001- 66"], /emitente/], [["44.555.666/0001- 99", "77.666.555/0001- 44"], /tomador é diferente/]]) {
+    const { n, c, tecnico } = await montarDuasSemanas();
+    await n.anexarDocumentoDoEntregador(c, { inicio: SEG, entregador: "fulano", tipoAnexo: "NOTA_FISCAL", arquivo: arquivo(danfse()) });
+    const r = await n.anexarDocumentoDoEntregador(tecnico, { inicio: SEG2, entregador: "fulano", tipoAnexo: "NOTA_FISCAL", arquivo: arquivo(notaDaSemana2().map((l) => l.replace(...troca)), "whatsapp.pdf") });
+    assert.equal(r.situacaoDocumental, "NF_RECEBIDA", troca.join(" → "));
+    assert.ok(r.leituraDaNota.motivos.some((m) => motivo.test(m)), r.leituraDaNota.motivos.join(" | "));
+  }
 });
 
 test("emitente diferente do entregador: 1ª vez manual; aprovado uma vez, passa a ser reconhecido", async () => {
