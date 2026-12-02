@@ -1048,6 +1048,7 @@ function wireEventos() {
       toast("Senha definida. Bem-vindo!");
       await encaminhar();   // a flag caiu → segue para seleção/painel/app
     } catch (err) {
+      if (err.voltarAoLogin) { mostrarLogin(); toast(err.message); return; }
       mostrarErroSenha(err.message);
     } finally {
       btn.classList.remove("carregando");
@@ -1101,7 +1102,14 @@ function wireEventos() {
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") fecharMenusUsuario(); });
 
   // Sessão expirada (401): o login caiu, volta para o login.
-  document.addEventListener("app:sessao-expirada", async () => { await logout(); mostrarLogin(); });
+  // Trava de reentrada (mesmo princípio da conta inativa logo abaixo): vários 401 em voo, ou um 401 durante o próprio
+  // encerramento, disparam o evento de novo — sem a trava, cada um abria outro logout.
+  let encerrandoSessao = false;
+  document.addEventListener("app:sessao-expirada", async () => {
+    if (encerrandoSessao) return;
+    encerrandoSessao = true;
+    try { await logout(); mostrarLogin(); } finally { encerrandoSessao = false; }
+  });
 
   // Conta BLOQUEADA no meio do uso (403 CONTA_INATIVA): nada de reentrada automática. Encerra o contexto (app:logout fecha o
   // Modo TV e tira os dados da tela; o servidor revoga o que ainda der), derruba o login local e mostra o login com o motivo.
