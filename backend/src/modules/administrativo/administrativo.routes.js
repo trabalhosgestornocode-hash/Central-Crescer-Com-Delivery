@@ -2,6 +2,7 @@ import { Router } from "express";
 import { performanceRouter } from './performance/performance.routes.js';
 import { desenvolvimentoRouter } from '../desenvolvimento/desenvolvimento.routes.js';
 import { nucleoMentoradosRouter } from '../nucleo-mentorados/routes.js';
+import { adminRouter as siteInstitucionalRouter } from '../site-institucional/rotas.js';
 import * as c from "./administrativo.controller.js";
 import * as cc from "./administrativo.comunicacao.controller.js";
 import { m3Controller } from "../notificacoes/notificacoes.routes.js";
@@ -39,6 +40,8 @@ administrativoRouter.use(limiteDeTaxa({ escopo: "administrativo", ...RATE_LIMIT.
 // ---- Fase B: sanidade da cadeia de autorização
 administrativoRouter.get("/ping", c.ping);
 administrativoRouter.use('/performance', performanceRouter);
+// Site Institucional (landing pública + central comercial): cada ação exige permissão própria (site_permissoes).
+administrativoRouter.use('/site-institucional', siteInstitucionalRouter);
 
 // ---- Fase F: monitoramento cross-tenant (monitor "Dashboard iFood").
 // Somente leitura. O universo monitorado (unidades elegíveis) e os

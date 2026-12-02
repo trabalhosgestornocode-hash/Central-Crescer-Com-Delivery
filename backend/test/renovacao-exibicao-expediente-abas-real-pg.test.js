@@ -188,9 +188,11 @@ describe("EXPEDIENTE 11h–04h (17 h): limite absoluto de 20 h desde a AUTENTICA
       await contexto.clock.install({ time: Date.now() });
       await contexto.addInitScript(({ jwt, id, email }) => {
         window.__sessao = { access_token: jwt, user: { id, email } };
+        // como o supabase-js de verdade: a sessão fica guardada no localStorage (é o que a landing em "/" usa para mandar ao sistema)
+        try { localStorage.setItem("sb-teste-auth-token", JSON.stringify({ access_token: jwt, refresh_token: "r", user: { id, email } })); } catch { /* */ }
         const canal = { on() { return canal; }, subscribe(cb) { try { cb?.("SUBSCRIBED"); } catch { /* */ } return canal; }, unsubscribe() {}, send() {} };
         window.supabase = { createClient: () => ({ auth: {
-          getSession: async () => ({ data: { session: window.__sessao } }), signOut: async () => { window.__sessao = null; return { error: null }; },
+          getSession: async () => ({ data: { session: window.__sessao } }), signOut: async () => { window.__sessao = null; try { localStorage.removeItem("sb-teste-auth-token"); } catch { /* */ } return { error: null }; },
           onAuthStateChange: () => ({ data: { subscription: { unsubscribe() {} } } }), getUser: async () => ({ data: { user: window.__sessao?.user ?? null } }) },
         realtime: { setAuth() {}, connect() {}, disconnect() {} }, channel: () => canal, removeChannel: async () => {} }) };
       }, { jwt, id: c.id, email: c.email });
