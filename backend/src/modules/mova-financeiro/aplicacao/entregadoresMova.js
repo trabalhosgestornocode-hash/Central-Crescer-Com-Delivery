@@ -5,8 +5,9 @@
 //   - conversa privada do entregador (lista fechada por unidade; identidade = número/LID cadastrado, nunca o nome digitado);
 //   - ele vê SÓ o próprio fechamento (consulta pela chave cadastrada, nunca pelo que ele digitar);
 //   - a NFS-e em PDF vira anexo OFICIAL (anexarDocumentoDoEntregador) pela identidade OPERACIONAL, se houver concessão; sem ela,
-//     fica PENDENTE_ANEXO para o Centro Financeiro. A conferência/liberação continua sendo a do Financeiro (exige "conciliar",
-//     que a porta operacional não leva);
+//     fica PENDENTE_ANEXO para o Centro Financeiro. A conferência/liberação continua sendo a do Financeiro: sem "conciliar"
+//     (a porta operacional não leva), a liberação automática no anexo só acontece com tomador e emitente já aprovados antes
+//     (02/12); o resto fica para a conferência manual;
 //   - rotina: segunda-feira no horário configurado, a mensagem da semana fechada; depois, a cobrança da nota perto do prazo.
 //     Cada envio tem chave única (nunca repete); automação ausente ou pausada não envia nada. A saída passa pelo enviador de
 //     sempre (mova.controle, marco de envio, destinos permitidos).
