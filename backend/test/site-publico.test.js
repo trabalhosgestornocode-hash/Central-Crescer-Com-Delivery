@@ -41,6 +41,8 @@ describe("flag da landing (SITE_PUBLICO_ATIVO)", () => {
     assert.equal((await get("/casos/qualquer")).status, 404);
     assert.equal((await get("/entrar")).corpo, SISTEMA, "/entrar continua funcionando");
     assert.equal((await servir({ ...PRODUCAO_SEM_FLAG, APP_URL_PUBLICA: "https://exemplo.test" })("/sitemap.xml")).status, 404);
+    assert.equal((await get("/robots.txt")).status, 404, "como antes: não havia robots.txt");
+    assert.equal((await get("/aplicacao")).status, 404, "como antes: rota inexistente");
   });
   test("flag '0' desliga até na prévia; '1' liga em produção", async () => {
     assert.equal((await servir({ ...PREVIA, SITE_PUBLICO_ATIVO: "0" })("/")).corpo, SISTEMA);

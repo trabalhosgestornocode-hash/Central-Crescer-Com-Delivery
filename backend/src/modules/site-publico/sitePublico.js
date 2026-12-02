@@ -160,7 +160,8 @@ export function criarSitePublico({ frontendDir, env = process.env, conteudo = nu
     html(res, renderizarCaso(modelo("caso.html"), { modo: previa ? "previa" : modo, origem: previa ? null : origem, caso, midias: dados.midias, publicas: dados.publicas }), { privado: previa });
   });
 
-  router.get("/aplicacao", async (_req, res) => {
+  router.get("/aplicacao", async (_req, res, next) => {
+    if (!ativo) return next();   // landing desligada: rota inexistente, como antes
     const dados = await obter();
     const interno = modo === "previa" || dados?.publicas?.formulario?.destino === "interno";
     if (!interno) { res.redirect(302, dados?.publicas?.formulario?.urlExterna || FORM_EXTERNO); return; }
@@ -172,7 +173,7 @@ export function criarSitePublico({ frontendDir, env = process.env, conteudo = nu
     res.sendFile(path.join(frontendDir, "index.html"));
   });
 
-  router.get("/robots.txt", (_req, res) => res.type("text/plain").send(textoRobots({ modo, origem })));
+  router.get("/robots.txt", (_req, res, next) => (ativo ? res.type("text/plain").send(textoRobots({ modo, origem })) : next()));
 
   router.get("/sitemap.xml", async (_req, res, next) => {
     if (modo === "previa" || !origem || !ativo) return next();   // sem domínio confirmado (ou landing desligada) não há sitemap
