@@ -590,6 +590,7 @@ img { height: auto; }
 .caso-periodo { margin: 10px 0 8px; color: var(--cinza); }
 .caso-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); border-top: 1px solid var(--linha); margin-bottom: 32px; }
 .kpi-delta--neutro { color: var(--cinza); }
+.kpi-so-variacao { flex-basis: 100%; font-size: 12px; color: var(--cinza-2); }
 .caso-texto { margin-top: clamp(64px, 9vw, 104px); display: grid; gap: 48px; max-width: 760px; }
 .caso-bloco p { margin-top: 14px; color: var(--cinza); font-size: 1.08rem; }
 .caso-linha { margin-top: 18px; display: grid; gap: 18px; border-left: 1px solid var(--linha-forte); padding-left: 24px; }
