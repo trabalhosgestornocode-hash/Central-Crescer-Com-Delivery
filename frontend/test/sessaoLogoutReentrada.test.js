@@ -77,6 +77,52 @@ test("troca obrigatória de senha: entra de novo com a senha nova antes de recar
   assert.ok(!eventos.includes("app:sessao-expirada"));
 });
 
+test("dois logouts ao mesmo tempo (duas abas/dois 401 em voo): no máximo um encerramento por chamada e nenhum aviso em cadeia", async () => {
+  sessaoAtual = { access_token: "a.b.c", user: { id: "u1" } };
+  await Promise.all([sessao.logout(), sessao.logout()]);
+  assert.ok(chamadas.filter((c) => c.u.includes("/sessao/encerrar")).length <= 2);
+  assert.ok(!eventos.includes("app:sessao-expirada"));
+  assert.equal(sessaoAtual, null);
+});
+
+test("falha de rede no encerramento: o logout termina localmente, sem repetir nem avisar", async () => {
+  sessaoAtual = { access_token: "a.b.c", user: { id: "u1" } };
+  const original = globalThis.fetch;
+  globalThis.fetch = async (url) => { if (String(url).includes("/api/config")) return original(url); throw new TypeError("Failed to fetch"); };
+  try { await sessao.logout(); } finally { globalThis.fetch = original; }
+  assert.equal(sessaoAtual, null, "a credencial local é apagada mesmo sem rede");
+  assert.ok(!eventos.includes("app:sessao-expirada"));
+});
+
+test("403 (sem permissão / conta inativa) nunca dispara o logout por sessão expirada", async () => {
+  sessaoAtual = { access_token: "a.b.c", user: { id: "u1" } };
+  respostas = { "/api/v1/me": 403 };
+  await assert.rejects(sessao.carregarIdentidade());
+  assert.ok(!eventos.includes("app:sessao-expirada"));
+});
+
+test("sessão revogada com várias chamadas em voo: cada 401 avisa, mas o logout em si não gera novos avisos", async () => {
+  sessaoAtual = { access_token: "revogado.x.y", user: { id: "u1" } };
+  await Promise.allSettled([sessao.carregarIdentidade(), sessao.carregarIdentidade(), sessao.carregarIdentidade()]);
+  const avisosAntes = eventos.filter((e) => e === "app:sessao-expirada").length;
+  assert.equal(avisosAntes, 3, "o app.js recebe 3 avisos e a trava de reentrada atende só o primeiro");
+  await sessao.logout();
+  assert.equal(eventos.filter((e) => e === "app:sessao-expirada").length, 3, "o encerramento não acrescentou nenhum");
+});
+
+test("troca de senha: se o novo login falhar, não mantém token inválido — pede para entrar de novo", async () => {
+  sessaoAtual = { access_token: "a.b.c", user: { id: "u1" } };
+  state.sessao.usuario = { id: "u1", email: "a@exemplo.test", senhaProvisoria: true };
+  respostas = { "/sessao/senha": 200 };
+  const cliente = globalThis.window.supabase.createClient;
+  const { getSupabase } = await import("../src/supabaseClient.js");
+  const sb = await getSupabase();
+  const original = sb.auth.signInWithPassword;
+  sb.auth.signInWithPassword = async () => ({ data: null, error: { message: "Invalid login credentials" } });
+  try { await assert.rejects(sessao.definirNovaSenha("NovaSenha123"), /Entre novamente/); } finally { sb.auth.signInWithPassword = original; globalThis.window.supabase.createClient = cliente; }
+  assert.ok(!chamadas.some((c) => c.u.includes("/api/v1/me")), "não tenta usar a sessão derrubada");
+});
+
 test("o tratador de app:sessao-expirada em app.js tem trava de reentrada", () => {
   const app = readFileSync(new URL("../src/app.js", import.meta.url), "utf8");
   assert.match(app, /let encerrandoSessao = false;\s*document\.addEventListener\("app:sessao-expirada", async \(\) => \{\s*if \(encerrandoSessao\) return;/);
