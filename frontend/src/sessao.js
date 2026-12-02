@@ -70,7 +70,7 @@ async function cabecalhos(extra = {}) {
  * Tratar os dois como 401 expulsaria o usuário do sistema a cada contexto
  * expirado, que é o erro mais comum e o menos grave.
  */
-async function chamar(url, opcoes = {}) {
+async function chamar(url, opcoes = {}, { avisar401 = true } = {}) {
   // Geração do contexto no momento do ENVIO — ver o comentário longo em
   // api.js#tratar: um 409 de uma requisição do contexto ANTERIOR, chegando
   // depois de o usuário já ter entrado em outra unidade, não pode apagar o
@@ -90,7 +90,9 @@ async function chamar(url, opcoes = {}) {
       e.codigo = "MFA_REQUERIDA"; e.status = 401;
       throw e;
     }
-    document.dispatchEvent(new CustomEvent("app:sessao-expirada"));
+    // `avisar401: false` só no próprio encerramento (logout): avisar ali disparava app:sessao-expirada → logout() →
+    // encerrar → 401 → … — um laço que, sem token, não termina (medido: dezenas a centenas de milhares de chamadas).
+    if (avisar401) document.dispatchEvent(new CustomEvent("app:sessao-expirada"));
     throw new Error("Sessão expirada. Faça login novamente.");
   }
   const corpo = await r.json().catch(() => ({}));
@@ -165,7 +167,16 @@ export function precisaDefinirSenha() {
  */
 export async function definirNovaSenha(senha) {
   if (!senha || senha.length < 8) throw new Error("A senha deve ter ao menos 8 caracteres.");
+  const email = state.sessao.usuario?.email;
   await post("/api/v1/sessao/senha", { senha });
+  // O backend troca a senha pelo Admin API do Supabase, que ENCERRA TODAS as sessões da conta no Auth — inclusive esta
+  // (homologado em 02/12: 0 sessões logo após a troca). Sem entrar de novo, o /me seguinte voltava 401 e a pessoa caía no
+  // login logo depois de definir a senha. Entra com a senha recém-definida (só em memória, nunca guardada).
+  if (email) {
+    const sb = await getSupabase();
+    const { error } = await sb.auth.signInWithPassword({ email, password: senha });
+    if (error) throw new Error("Senha definida. Entre novamente com a nova senha.");
+  }
   await carregarIdentidade();
 }
 
@@ -187,7 +198,13 @@ export async function logout() {
   // Revoga o contexto no servidor ANTES de derrubar o login: depois do signOut
   // não haveria mais Access Token para autenticar a chamada, e a sessão de
   // contexto ficaria viva até expirar.
-  try { await post("/api/v1/sessao/encerrar"); } catch { /* sessão já pode ter caído */ }
+  // Sem Access Token não há o que encerrar (e a chamada só voltaria 401). Com token, um 401 aqui NÃO avisa
+  // app:sessao-expirada: estamos justamente saindo — avisar reabria o logout em laço.
+  try {
+    if (await tokenAtual()) {
+      await chamar("/api/v1/sessao/encerrar", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }, { avisar401: false });
+    }
+  } catch { /* sessão já pode ter caído */ }
   limparContexto();
   try {
     const sb = await getSupabase();
