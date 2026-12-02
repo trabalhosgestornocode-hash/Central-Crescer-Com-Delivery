@@ -102,8 +102,24 @@ async function revogar() {
   console.log("sessões da conta principal revogadas (global).");
 }
 
+/** Reconstrói o registro de uma conta descartável pela TAG (se o arquivo local se perdeu). Só casa o padrão exato
+ *  criado por este script: e-mails homolog-*-<tag>@exemplo.test e empresas "Homologação Site <tag> — Empresa N". */
+async function registroPorTag(tag) {
+  if (!/^[0-9a-f]{6}$/.test(tag)) throw new Error("tag inválida");
+  const usuarios = [];
+  for (let pagina = 1; pagina < 50; pagina++) {
+    const { data } = await admin.auth.admin.listUsers({ page: pagina, perPage: 200 });
+    const lista = data?.users ?? [];
+    for (const u of lista) if (new RegExp(`^homolog-[a-z]+-${tag}@exemplo\\.test$`).test(u.email ?? "")) usuarios.push(u.id);
+    if (lista.length < 200) break;
+  }
+  const { data: orgs } = await admin.from("organizacoes").select("id, nome").like("nome", `Homologação Site ${tag} — Empresa %`);
+  return { tag, usuarios, orgs: (orgs ?? []).map((o) => o.id) };
+}
+
 async function remover() {
-  const reg = JSON.parse(readFileSync(arquivo, "utf8"));
+  const reg = arquivo.startsWith("tag:") ? await registroPorTag(arquivo.slice(4)) : JSON.parse(readFileSync(arquivo, "utf8"));
+  if (arquivo.startsWith("tag:")) console.log(`encontrado pela tag: ${reg.usuarios.length} conta(s), ${reg.orgs.length} empresa(s)`);
   const r = [];
   if (reg.conviteId) r.push(["convite", await admin.from("usuarios_convites").delete().eq("id", reg.conviteId)]);
   for (const u of reg.usuarios) {
@@ -121,7 +137,7 @@ async function remover() {
     r.push(["empresa", await admin.from("organizacoes").delete().eq("id", o)]);
   }
   const falhas = r.filter(([, x]) => x?.error).map(([n, x]) => `${n}: ${x.error.message}`);
-  writeFileSync(arquivo, JSON.stringify({ tag: reg.tag, removidoEm: new Date().toISOString(), falhas }, null, 2));
+  if (!arquivo.startsWith("tag:")) writeFileSync(arquivo,JSON.stringify({ tag: reg.tag, removidoEm: new Date().toISOString(), falhas }, null, 2));
   console.log(falhas.length ? `remoção com pendências:\n${falhas.join("\n")}` : `removido: tag ${reg.tag} (contas, vínculos, empresas, unidades e convite). Credenciais apagadas do arquivo local.`);
 }
 
