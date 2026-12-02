@@ -4,7 +4,7 @@
 import { dataBR, esc, moeda, oSistemaDeLoja, percentual, sistemaDeLoja } from "./formatar.js";
 import { calendarioCanal } from "./telasCalendarioCanais.js";
 import { conferenciaDoDinheiro, movimentosDoDia } from "./telasMovimentosCaixa.js";
-import { importacoesDoCanal } from "./telasImportacoesCanais.js";
+import { coberturaDaFonte, importacoesDoCanal } from "./telasImportacoesCanais.js";
 import { ABAS_99FOOD, ABAS_IFOOD, gavetaDiaPlataforma, plataformaNova } from "./telasFontePlataforma.js";
 import { abasFonte, cabecalhoFonte, carregando as carregandoFonte, filtroDePeriodo } from "./telasFontes.js";
 import { ABAS_SAIPOS_NOVAS, gavetaDiaSaipos, saiposNova } from "./telasFonteSaipos.js";
@@ -25,7 +25,7 @@ export function cascaDaFonte(rota, ctx, corpo) {
   const semFiltro = aba === "importacoes" || aba === "conciliacao" || (rota === "swf");
   const filtro = semFiltro ? "" : filtroDePeriodo(rota, aba, f, rota === "saipos" ? null : ctx.competencia);
   const extra = aba === "importacoes" && (ctx.calendario || ctx.calendarioErro || ctx.importacoes || ctx.importacoesErro)
-    ? `${calendarioCanal(ctx.calendario, { selecionado: ctx.calDia ?? null, erro: ctx.calendarioErro ?? null })}${importacoesDoCanal(ctx.importacoes, { erro: ctx.importacoesErro ?? null })}` : "";
+    ? `${calendarioCanal(ctx.calendario, { selecionado: ctx.calDia ?? null, erro: ctx.calendarioErro ?? null })}${coberturaDaFonte(ctx)}${importacoesDoCanal(ctx.importacoes, { erro: ctx.importacoesErro ?? null })}` : "";
   return `${cabecalhoFonte({ titulo, subtitulo: "" })}${abasFonte(abas, aba, titulo)}${filtro}<div class="fonte-corpo" data-fonte="${esc(rota)}" data-aba="${esc(aba)}">${corpo}${extra}</div>`;
 }
 export const cascaCarregando = (rota, ctx) => cascaDaFonte(rota, ctx, carregandoFonte("Carregando…"));

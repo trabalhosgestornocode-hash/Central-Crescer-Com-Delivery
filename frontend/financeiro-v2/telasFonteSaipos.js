@@ -3,7 +3,7 @@
 // Ausência de dado nunca é zero: dia sem venda importada aparece como "sem informação".
 import { dataBR, esc, moeda } from "./formatar.js";
 import { calendarioCanal } from "./telasCalendarioCanais.js";
-import { importacoesDoCanal } from "./telasImportacoesCanais.js";
+import { coberturaDaFonte, importacoesDoCanal } from "./telasImportacoesCanais.js";
 import { diasSemInformacao, faixas } from "./telasFontePlataforma.js";
 import {
   abasFonte, alertas, ausenciaDeCobertura, cabecalhoFonte, comparacaoFonte, composicao, faixaKpis, filtroDePeriodo, gaveta, graficoEvolucao, kpi, pc, selo, semDados, tabela, valor,
@@ -166,7 +166,7 @@ export function saiposNova(d, ctx, aux) {
   let corpo;
   if (aba === "fechamento") return `${topo}${filtro}${aux.fechamentoManual(d, ctx)}`;
   if (aba === "sangrias") corpo = sangrias(ctx.movimentos, f);
-  else if (aba === "importacoes") corpo = `${calendarioCanal(ctx.calendario, { selecionado: ctx.calDia ?? null, erro: ctx.calendarioErro ?? null })}${importacoesDoCanal(ctx.importacoes, { erro: ctx.importacoesErro ?? null, periodoPadrao: { inicio: f.inicio, fim: f.fim } })}`;
+  else if (aba === "importacoes") corpo = `${calendarioCanal(ctx.calendario, { selecionado: ctx.calDia ?? null, erro: ctx.calendarioErro ?? null })}${coberturaDaFonte(ctx)}${importacoesDoCanal(ctx.importacoes, { erro: ctx.importacoesErro ?? null, periodoPadrao: { inicio: f.inicio, fim: f.fim } })}`;
   else if (aba === "diario") corpo = diario(d, f, contexto);
   else if (aba === "canais") corpo = canais(d, f, contexto);
   else if (aba === "formas") corpo = formas(d, aux, f);

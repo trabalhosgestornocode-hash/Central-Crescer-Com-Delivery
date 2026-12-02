@@ -1,6 +1,7 @@
 // Centro de Importação compartilhado — APRESENTAÇÃO (30/11/2026). Mesmo componente nas quatro fontes (SAIPOS, SWF, iFood, 99Food).
 // Só desenha o estado da fila que a lógica (importacaoLote.js) e o controlador (centroImportacao.js) mantêm; nenhum valor é calculado aqui.
 import { dataBR, esc, moeda } from "./formatar.js";
+import { previaIncremental } from "./telasCaixaFisico.js";
 import { ETAPA, ROTULO_ETAPA, APLICACAO_PROPRIA, consolidarPrevias, duracao, ehFinal, progressoDoItem, validarItem } from "./importacaoLote.js";
 
 const NOME = Object.freeze({ SAIPOS: "SAIPOS", SWF: "SWF", IFOOD: "iFood", NOVENTA_E_NOVE_FOOD: "99Food" });
@@ -51,7 +52,7 @@ function celulaPrevia(it) {
   const p = it.previa;
   if (!p) return it.retomado ? '<span class="nota">Prévia já gerada no servidor</span>' : "—";
   const c = p.contagens ?? {};
-  return `<span class="nota">${c.registros ?? 0} registro(s): ${c.novos ?? 0} novo(s), ${c.jaImportados ?? 0} já importado(s)${c.conflitos ? `, <strong>${c.conflitos} conflito(s)</strong>` : ""}${p.totalErros ? `, <strong>${p.totalErros} erro(s)</strong>` : ""}${p.totalDivergencias ? `, ${p.totalDivergencias} divergência(s)` : ""}</span>`;
+  return `<span class="nota">${c.registros ?? 0} registro(s): ${c.novos ?? 0} novo(s), ${c.jaImportados ?? 0} já importado(s)${c.conflitos ? `, <strong>${c.conflitos} conflito(s)</strong>` : ""}${p.totalErros ? `, <strong>${p.totalErros} erro(s)</strong>` : ""}${p.totalDivergencias ? `, ${p.totalDivergencias} divergência(s)` : ""}${p.incremental?.contagens?.modificados ? `, ${p.incremental.contagens.modificados} alterado(s)` : ""}</span>${p.incremental ? `<details class="centro-incremental"><summary>O que esta importação muda</summary>${previaIncremental(p.incremental)}</details>` : ""}`;
 }
 
 /** Fila de arquivos (tabela em cartões no celular). */
