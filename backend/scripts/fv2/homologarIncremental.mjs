@@ -15,7 +15,7 @@
 // Manifesto: { saida, relogio?, sequencias: [{ nome, plano: "ACAITERIA"|"SUBWAY", tipoRelatorio, competencia, lojasSwf?, caixa?,
 //   classificarIfood?: [{ descricao: regex, categoria }]  (decisões declaradas para valores sem regra; nunca automáticas)
 //   passos: [{ cenario, arquivo, periodoInicio, periodoFim, unidade?: "B", variante?, aplicar?: "ifood"|"99food"|"propostas"|"mova-fechamento",
-//              decisao99Food?: "ADOTAR"|"MANTER", aceitarDiferencaDeRepasse?, substituiAnterior?, leituraMova? }] }] }
+//              tipoRelatorio? (outro relatório de apoio, ex.: o 45 antes do 76), decisao99Food?: "ADOTAR"|"MANTER", aceitarDiferencaDeRepasse?, substituiAnterior?, leituraMova? }] }] }
 // variante (gerada em memória a partir do arquivo real, nunca gravada): { coluna, ateDia?, deDia?, removerLinhas?: [i], alterar?: [{ linha, coluna, valor }] }.
 import { test } from "node:test";
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
@@ -99,7 +99,7 @@ async function rodarSequencia(seq, modo, relogio) {
         let bytes = readFileSync(p.arquivo);
         if (p.variante) bytes = variante(bytes, p.variante);
         const [rec, tPrevia] = await ms(() => ESCRITAS["/importacao/receber"].fazer(n, c, {
-          tipoRelatorio: seq.tipoRelatorio, periodoInicio: p.periodoInicio, periodoFim: p.periodoFim, arquivoBase64: Buffer.from(bytes).toString("base64"), nomeArquivo: p.nomeArquivo ?? "relatorio.xlsx",
+          tipoRelatorio: p.tipoRelatorio ?? seq.tipoRelatorio, periodoInicio: p.periodoInicio, periodoFim: p.periodoFim, arquivoBase64: Buffer.from(bytes).toString("base64"), nomeArquivo: p.nomeArquivo ?? "relatorio.xlsx",
           ...(p.substituiAnterior && importadas.length ? { substitui: importadas.at(-1) } : {}),
         }));
         const pv = rec.previa;

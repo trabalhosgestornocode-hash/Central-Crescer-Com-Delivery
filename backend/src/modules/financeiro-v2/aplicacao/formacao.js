@@ -20,6 +20,7 @@ import { somar, subtrair } from "../dominio/dinheiro.js";
 import { CATEGORIA_DE_VENDA, CATEGORIA_DESCONTO_A_CLASSIFICAR, CATEGORIA_VENDA_AGREGADA } from "../dominio/planoDeContas.js";
 import { exigirCentavos } from "../dominio/dinheiro.js";
 import { exigirData } from "../dominio/tempo.js";
+const proximoDia = (d) => { const x = new Date(`${d}T12:00:00Z`); x.setUTCDate(x.getUTCDate() + 1); return x.toISOString().slice(0, 10); };
 import { exigirLista, exigirTexto, exigirUuid, semCamposDesconhecidos, uuidOpcional } from "../dominio/validacao.js";
 import { baseNaTransacao } from "./base.js";
 import { operacoesDeCaixa } from "./caixa.js";
@@ -179,23 +180,102 @@ export function operacoesDeFormacao(b) {
     // doc 34: TOTAL DO PERÍODO POR CANAL (relatório de canais / desempenho por atendente). Uma receita agregada por canal,
     // datada no último dia do período, sem pedido nem forma de pagamento inventados. Nunca convive com pedidos do mesmo
     // canal nem com o agregado diário (sem canal) no período — a aplicação recusa (conflitoDeGranularidade).
-    for (const r of registros.filter((x) => x.tipoRegistro === "TOTAL_CANAL")) {
+    const totaisPorCanal = registros.filter((x) => x.tipoRegistro === "TOTAL_CANAL");
+    // Financeiro 3.0 (02/12): o 76 do SWF NÃO imprime o período — vale o período declarado na importação. Prova pelo 45
+    // (análise de faturamento POR DIA, todos os canais): Σ "Total" do 45 nos dias declarados = total do arquivo 76.
+    const prova76 = totaisPorCanal.some((x) => x.dados?.sistema === "SWF") ? await provaDoPeriodo76(tx, cx, totaisPorCanal.filter((x) => x.dados?.sistema === "SWF")) : null;
+    const aplicadasPorPeriodo = prova76 ? (await tx.listar(cx, TIPO.PROPOSTA, { onde: { operacao: OP.VENDA_AGREGADA, estado: E.APLICADA } }))
+      .filter((x) => x.comando?.metodologia === "TOTAL_DO_PERIODO_POR_CANAL" && x.tipoRelatorio === SWF_CANAIS) : [];
+    for (const r of totaisPorCanal) {
       if (CANAIS_SO_PELA_FONTE_OFICIAL.includes(r.dados.canal)) continue; // iFood/99Food: só pela fonte oficial (doc 38/39)
       const d = r.dados;
-      const inicio = d.periodoInicio ?? r.dataReferencia;
+      let inicio = d.periodoInicio ?? r.dataReferencia;
       const fim = d.periodoFim ?? r.dataReferencia;
+      let valor = r.valorCentavos;
       const divergencias = [{ codigo: "TOTAL_DO_PERIODO_SEM_PEDIDOS", mensagem: `Total de ${inicio} a ${fim} por canal: valor como informado pela fonte (líquido de descontos quando a fonte assim o apura); sem pedidos, formas ou descontos por canal.` }];
       if (d.canalDeduzidoDoAtendente) divergencias.push({ codigo: "CANAL_DEDUZIDO_DO_ATENDENTE", mensagem: `Atendente "${d.canalOriginal}" sem integração: tratado como Balcão.` });
       if (!d.canal) divergencias.push({ codigo: "CANAL_NAO_RECONHECIDO", mensagem: `Canal "${d.canalOriginal}" não reconhecido.` });
+      let revisar = !d.canal;
+      let complementoDe = null;
+      if (prova76 && d.sistema === "SWF") {
+        if (prova76.situacao === "NAO_CONFERE") { revisar = true; divergencias.push({ codigo: "PERIODO_DECLARADO_NAO_CONFERE", mensagem: prova76.mensagem }); }
+        else if (prova76.situacao === "NAO_COMPROVADO") divergencias.push({ codigo: "PERIODO_DECLARADO_NAO_COMPROVADO", mensagem: prova76.mensagem });
+        // Relatório ACUMULADO: o mesmo canal já tem receita aplicada de períodos contíguos começando no mesmo dia → só a diferença
+        // entra, como complemento dos dias novos. Nada é cancelado (baixas, conciliações e documentos da receita anterior ficam).
+        const cadeia = cadeiaAplicada(aplicadasPorPeriodo.filter((x) => x.comando.canal === d.canal), inicio);
+        if (cadeia) {
+          if (cadeia.ate >= fim) {
+            if (cadeia.ate === fim && cadeia.valorCentavos === valor) continue; // mesmo período e mesmo valor: já reconhecido
+            revisar = true;
+            divergencias.push({ codigo: cadeia.ate === fim ? "ALTERACAO_RETROATIVA" : "RELATORIO_DESATUALIZADO", mensagem: cadeia.ate === fim
+              ? `O período ${inicio} a ${fim} já tem ${(cadeia.valorCentavos / 100).toFixed(2)} reconhecidos e o relatório traz ${(valor / 100).toFixed(2)}: alteração retroativa — decidir antes de aplicar.`
+              : `Já há receita reconhecida até ${cadeia.ate}: este relatório (até ${fim}) é mais antigo e não altera nada sem decisão.` });
+          } else {
+            complementoDe = { periodoInicio: inicio, periodoFim: cadeia.ate, valorReconhecidoCentavos: cadeia.valorCentavos, propostas: cadeia.ids };
+            valor = valor - cadeia.valorCentavos;
+            inicio = proximoDia(cadeia.ate);
+            if (valor < 0) { revisar = true; divergencias.push({ codigo: "ALTERACAO_RETROATIVA", mensagem: `O acumulado é menor que o já reconhecido até ${cadeia.ate}: houve alteração retroativa — decidir antes de aplicar.` }); }
+            const anterior = prova76.anteriorAte?.(cadeia.ate);
+            if (anterior === false) { revisar = true; divergencias.push({ codigo: "ALTERACAO_RETROATIVA", mensagem: `Os dias ${complementoDe.periodoInicio} a ${cadeia.ate} mudaram na análise de faturamento (45) depois de reconhecidos: decidir antes de aplicar o complemento.` }); }
+            divergencias.push({ codigo: "COMPLEMENTO_DE_PERIODO_ACUMULADO", mensagem: `Relatório acumulado ${complementoDe.periodoInicio} a ${fim}: entra só a diferença dos dias ${inicio} a ${fim} (já reconhecido até ${cadeia.ate}).` });
+          }
+        }
+      }
+      if (valor === 0 && complementoDe) continue;
       saida.push({
-        operacao: OP.VENDA_AGREGADA, registro: r, competencia: r.competencia, dataOperacao: fim, natureza: "RECEITA", valorCentavos: r.valorCentavos,
+        operacao: OP.VENDA_AGREGADA, registro: r, competencia: r.competencia, dataOperacao: fim, natureza: "RECEITA", valorCentavos: valor,
         categoriaSugerida: d.canal ? CATEGORIA_DE_VENDA[d.canal] : CATEGORIA_VENDA_AGREGADA,
-        comando: { data: fim, periodoInicio: inicio, periodoFim: fim, canal: d.canal ?? null, metodologia: "TOTAL_DO_PERIODO_POR_CANAL", receitaBrutaCentavos: r.valorCentavos, descontosCentavos: 0, valorCentavos: r.valorCentavos, quantidadeVendas: d.quantidade ?? null },
-        extras: {}, divergencias, confianca: d.canal ? CONFIANCA.MEDIA : CONFIANCA.BAIXA, estado: d.canal ? E.PROPOSTA : E.AGUARDANDO_REVISAO,
-        justificativa: "Relatório de TOTAIS POR CANAL do período: uma receita agregada por canal, sem pedidos; substituível pelos pedidos quando houver o relatório detalhado.",
+        comando: { data: fim, periodoInicio: inicio, periodoFim: fim, canal: d.canal ?? null, metodologia: "TOTAL_DO_PERIODO_POR_CANAL", receitaBrutaCentavos: valor, descontosCentavos: 0, valorCentavos: valor, quantidadeVendas: complementoDe ? null : d.quantidade ?? null, ...(complementoDe ? { complementoDe } : {}) },
+        extras: {}, divergencias, confianca: d.canal && !revisar ? CONFIANCA.MEDIA : CONFIANCA.BAIXA, estado: revisar ? E.AGUARDANDO_REVISAO : E.PROPOSTA,
+        justificativa: complementoDe
+          ? "Relatório ACUMULADO de totais por canal: só a diferença sobre o período já reconhecido vira receita (dias novos); a receita anterior fica como está."
+          : "Relatório de TOTAIS POR CANAL do período: uma receita agregada por canal, sem pedidos; substituível pelos pedidos quando houver o relatório detalhado.",
       });
     }
     return saida;
+  }
+
+  /** Receita já aplicada do canal em períodos CONTÍGUOS a partir de `inicio` → { ate, valorCentavos, ids } ou null. */
+  function cadeiaAplicada(aplicadas, inicio) {
+    const porInicio = new Map();
+    for (const x of aplicadas) { const k = x.comando.periodoInicio; (porInicio.get(k) ?? porInicio.set(k, []).get(k)).push(x); }
+    let dia = inicio; let ate = null; let valor = 0; const ids = [];
+    for (;;) {
+      const lista = porInicio.get(dia);
+      if (!lista?.length) break;
+      if (lista.length > 1) return null; // dois reconhecimentos começando no mesmo dia: ambíguo, nada é presumido
+      const x = lista[0];
+      ate = x.comando.periodoFim; valor += x.comando.receitaBrutaCentavos; ids.push(x.id);
+      dia = proximoDia(ate);
+    }
+    return ate ? { ate, valorCentavos: valor, ids } : null;
+  }
+
+  /**
+   * Prova do período declarado do 76 (o arquivo não traz datas): Σ "Total" do 45 ativo nos dias declarados × Σ do 76 (todos os canais).
+   * COMPROVADO (confere ao centavo) · NAO_CONFERE (bloqueia: período declarado errado ou relatório de outra loja/período) ·
+   * NAO_COMPROVADO (falta o 45 de algum dia — segue como hoje, com o aviso). anteriorAte(dia): o 76 do período já reconhecido
+   * ainda confere com o 45 até `dia`? (false = os dias antigos mudaram depois do reconhecimento).
+   */
+  async function provaDoPeriodo76(tx, cx, regs) {
+    const inicio = regs[0].dados.periodoInicio; const fim = regs[0].dados.periodoFim;
+    const total76 = regs.reduce((t, x) => t + x.valorCentavos, 0);
+    const dias45 = new Map();
+    for (const x of await tx.listar(cx, TIPO.REGISTRO_FONTE, { onde: { tipoRegistro: "TOTAL_DIA_TODOS_CANAIS", situacao: SITUACAO_REGISTRO_FONTE.ATIVO } })) {
+      if (x.dados?.totalCentavos != null) dias45.set(x.dataReferencia, x.dados.totalCentavos);
+    }
+    const soma45 = (de, ate) => { let t = 0; for (let d = de; d <= ate; d = proximoDia(d)) { if (!dias45.has(d)) return null; t += dias45.get(d); } return t; };
+    const s = soma45(inicio, fim);
+    const brl = (c) => (c / 100).toFixed(2);
+    const anteriores = await tx.listar(cx, TIPO.REGISTRO_FONTE, { onde: { tipoRegistro: "TOTAL_CANAL", situacao: SITUACAO_REGISTRO_FONTE.ATIVO } });
+    const anteriorAte = (ate) => {
+      const doPeriodo = anteriores.filter((x) => x.dados?.sistema === "SWF" && x.dados.periodoInicio === inicio && x.dados.periodoFim === ate);
+      const s45 = soma45(inicio, ate);
+      return !doPeriodo.length || s45 === null ? null : doPeriodo.reduce((t, x) => t + x.valorCentavos, 0) === s45;
+    };
+    if (s === null) return { situacao: "NAO_COMPROVADO", total76, anteriorAte, mensagem: `Sem a análise de faturamento (45) de todos os dias de ${inicio} a ${fim}: o período declarado do 76 não pôde ser comprovado.` };
+    if (s !== total76) return { situacao: "NAO_CONFERE", total76, soma45: s, anteriorAte, mensagem: `O 76 soma ${brl(total76)} e a análise de faturamento (45) de ${inicio} a ${fim} soma ${brl(s)}: o período declarado não confere com o arquivo (confira as datas informadas na importação).` };
+    return { situacao: "COMPROVADO", total76, soma45: s, anteriorAte, mensagem: null };
   }
 
   async function propostasStone(tx, cx, registros) {
