@@ -288,7 +288,8 @@ publicação) e aparece sozinha. Retirar do ar vale na hora.
 **Requisitos mínimos antes da ativação pública (`SITE_PUBLICO_ATIVO=1`):**
 1. PR 1 publicado e validado (TV e primeiro acesso).
 2. Homologação física da TV.
-3. Domínio definitivo em `APP_URL_PUBLICA` (canonical, `og:url` e sitemap).
+3. Domínio: **o atual do sistema** (decisão de 02/12), `centralcrescercomdelivery.com.br`. A landing usa
+   `APP_URL_PUBLICA`, que os convites de usuário já usam; basta conferir que ela aponta para esse domínio.
 4. **Privacidade:** a versão inicial não coleta dados pessoais (a inscrição é no Google Forms; as métricas são
    anônimas, sem cookie e sem IP guardado). Recomendo ter o link da política de privacidade da empresa no rodapé. Se
    não houver texto aprovado, ativar sem ele é aceitável **só** enquanto o formulário interno estiver desligado.
@@ -296,7 +297,7 @@ publicação) e aparece sozinha. Retirar do ar vale na hora.
    - o hero;
    - as 4 fases (tiradas da página da Hotmart);
    - as respostas do FAQ;
-   - o WhatsApp de suporte (86) 99843-1113.
+   - o WhatsApp de suporte (86) 99843-1113, que é o mesmo informado no Google Forms oficial.
 6. Destinos dos botões conferidos: Google Forms oficial e `/entrar`.
 7. Segurança e desempenho: já medidos (32/32 sondas, LCP móvel 1,22 s).
 8. Migração 175 aplicada em produção antes do deploy do PR 2. Sem ela, a landing funciona, mas o Painel do site
