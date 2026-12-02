@@ -1,6 +1,6 @@
 # Correção: laço de logout (app:sessao-expirada ↔ /sessao/encerrar) e queda após a troca obrigatória de senha
 
-Branch local `fix/sessao-expirada-reentrada` (base `main` 4726bfe). Entrega **independente** da landing pública.
+Branch `fix/sessao-expirada-reentrada` (base `main` 3040623). Entrega **independente** da landing pública.
 Não mesclada, não publicada.
 
 ## Problema (existe hoje em produção)
@@ -18,7 +18,7 @@ Não mesclada, não publicada.
 |---|---|
 | `frontend/src/sessao.js` → `logout()` | Só chama `encerrar` se houver Access Token. Ali, um 401 **não** dispara o evento (`avisar401: false`). |
 | `frontend/src/app.js` | Trava de reentrada no tratador de `app:sessao-expirada`, no mesmo padrão da conta inativa. |
-| `frontend/src/sessao.js` → `definirNovaSenha()` | Depois que o servidor troca a senha, entra de novo com a senha recém-definida (só em memória) antes do `/me`. Se esse login falhar, pede para entrar de novo; nunca reaproveita o token derrubado. |
+| `frontend/src/sessao.js` → `definirNovaSenha()` | Depois que o servidor troca a senha, entra de novo com a senha recém-definida (só em memória) antes do `/me`. Se esse login falhar, **apaga a sessão derrubada do navegador** e manda para o login; nunca reaproveita o token derrubado. |
 
 **Política de sessões preservada:** as outras sessões da conta continuam invalidadas pela troca (medido: o token do
 "outro aparelho" deixa de valer). Nenhum token inválido é mantido. Nada muda no backend, no Supabase nem nas regras de
@@ -40,6 +40,23 @@ sua conta descartável, já removida. Números = chamadas a `/sessao/encerrar` n
 | E. Sessão revogada (signOut global) | 2 | 1 → login |
 | F. Sem rede ao sair | 1, sessão local apagada | 1, sessão local apagada |
 | G. Conta desativada (403) | 1 → login | 1 → login |
+
+## TV do Checklist (navegador real × backend real, perfil de exibição real)
+
+`backend/test/checklist-tv-sessao-real-pg.test.js`: `createApp` + Postgres local descartável com as migrações 112/113
+reais + Auth local + conta com o papel `display_operator` + Chrome. A sessão fica no localStorage, como no supabase-js.
+
+| Cenário | `main` sem a correção | Com a correção |
+|---|---|---|
+| Sessão persistida → Modo TV com pedidos | ✔ | ✔ |
+| F5 no Modo TV (sem 2ª sessão de contexto) | ✔ | ✔ |
+| Reinício do navegador | ✔ | ✔ |
+| Desligada por muito tempo (contexto vencido) → reentra pela política normal | ✔ | ✔ |
+| **Login do Supabase vencido** → login, sessão local apagada | ✖ **675 chamadas** a `/sessao/encerrar` | ✔ **≤ 1** |
+| Sem rede e reconexão: não sai do Checklist nem apaga a sessão | ✔ | ✔ |
+
+As suítes reais de exibição já existentes (expiração do contexto, painel do Operador de Exibição, expediente e duas
+abas) continuam como na `main` — ver o PR.
 
 ## Testes automatizados
 
