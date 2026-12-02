@@ -107,7 +107,7 @@ export function criarNucleoFinanceiro({
     ...operacoesDeAbertura(base),
     ...operacoesDeTaxasContratadas(base),
     ...operacoesDeFechamentoManual(base),
-    ...operacoesDeCaixaFisico(base), // Financeiro 3.0 (0038): envelope, conferência, cofre e depósitos
+    ...operacoesDeCaixaFisico(base, { cofre }), // Financeiro 3.0 (0038): envelope, conferência, cofre e depósitos
     ...operacoesDeCoberturaDeImportacoes(base), // Financeiro 3.0: calendário de cobertura das importações
     ...operacoesDoCanalSaipos(base),
     ...operacoesDeMovimentosDeCaixa(base),

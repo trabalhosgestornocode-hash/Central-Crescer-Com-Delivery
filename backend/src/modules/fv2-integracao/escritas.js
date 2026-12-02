@@ -21,24 +21,21 @@ export const centavos = (v) => { const t = String(v ?? "").trim().replace(/\./g,
 const listaDeIds = (v) => (Array.isArray(v) ? v : String(v ?? "").split(",")).map((x) => String(x).trim()).filter(Boolean).slice(0, 60).map(id);
 const inteiro = (v) => (/^\d{1,9}$/.test(String(v ?? "")) ? Number(v) : v);
 const marcado = (v) => v === true || v === "on" || v === "true";
-/** Metodologia 25/11: retiradas importadas do PDV entram PAGAS no calendário, sem confirmação individual (só as NOVAS; nada duplica). */
+/** Metodologia 25/11 (SUBSTITUÍDA em 02/12/2026): retiradas importadas do PDV entravam PAGAS como despesa automaticamente. */
 export const JUSTIFICATIVA_RETIRADAS_AUTOMATICAS = "Retiradas do relatório oficial do PDV lançadas como pagas em dinheiro (metodologia de 25/11/2026).";
+/**
+ * 02/12/2026 (decisão do dono): sangria NÃO é despesa automática. Ao confirmar o relatório de sangrias/movimentações do PDV, cada retirada
+ * vira uma SANGRIA com destino pendente no Caixa Físico (transferência ao cofre, conta existente, despesa em dinheiro, retirada patrimonial…).
+ * Lançar como despesa continua possível, mas só pela ação EXPLÍCITA ("Lançar como despesa") — nunca na importação.
+ */
 export async function lancarRetiradasImportadas(n, c, imp) {
-  const tipo = imp?.tipoRelatorio; const periodo = { periodoInicio: imp?.periodoInicio, periodoFim: imp?.periodoFim };
-  if (!periodo.periodoInicio || !periodo.periodoFim || !["SAIPOS_MOVIMENTOS_CAIXA", "SWF_SANGRIAS"].includes(tipo)) return null;
+  const tipo = imp?.tipoRelatorio;
+  if (!imp?.id || !["SAIPOS_MOVIMENTOS_CAIXA", "SWF_SANGRIAS"].includes(tipo)) return null;
   try {
-    if (tipo === "SAIPOS_MOVIMENTOS_CAIXA") {
-      const r = await n.lancarSangriasComoDespesa(c, { ...periodo, justificativa: JUSTIFICATIVA_RETIRADAS_AUTOMATICAS, confirmar: true });
-      return { situacao: "FEITO", lancadas: r.lancadas?.length ?? 0, falhas: r.falhas ?? [] };
-    }
-    const p = await n.previaSangriasSwf(c, periodo);
-    const registros = (p.itens ?? []).filter((i) => i.podeLancar && !i.competenciaAConfirmar).map((i) => i.registroId);
-    const pendentes = (p.itens ?? []).filter((i) => i.situacao === "NOVA" && !(i.podeLancar && !i.competenciaAConfirmar)).map((i) => ({ registroId: i.registroId, motivo: i.pendencia ?? (i.competenciaAConfirmar ? "Escolha a competência." : null) }));
-    if (!registros.length) return { situacao: "FEITO", lancadas: 0, falhas: [], pendentes };
-    const r = await n.lancarSangriasSwf(c, { ...periodo, registros, justificativa: JUSTIFICATIVA_RETIRADAS_AUTOMATICAS, confirmar: true });
-    return { situacao: "FEITO", lancadas: r.lancadas?.length ?? 0, falhas: [...(r.falhas ?? []), ...(r.recusadas ?? [])], pendentes };
+    const r = await n.registrarSangriasDoRelatorio(c, { importacaoId: imp.id });
+    return { situacao: "SANGRIAS_PENDENTES", ...r, lancadas: 0, observacao: "Retiradas registradas como sangrias com destino pendente no Caixa Físico. Nenhuma despesa foi lançada." };
   } catch (e) {
-    return { situacao: "NAO_LANCADAS", motivo: e?.message ?? String(e), codigo: e?.codigo ?? null };
+    return { situacao: "NAO_REGISTRADAS", motivo: e?.message ?? String(e), codigo: e?.codigo ?? null };
   }
 }
 
@@ -433,6 +430,16 @@ export const ESCRITAS = Object.freeze({
     chave: chave(b.chave), data: b.data, valorCentavos: centavos(b.valor), envelopeIds: listaDeIds(b.envelopes), ...(b.liquidacao ? { liquidacaoId: id(b.liquidacao) } : {}),
     ...(b.documentos ? { documentoIds: listaDeIds(b.documentos) } : {}), ...(b.descricao ? { descricao: b.descricao } : {}),
   }) },
+  "/caixa-fisico/comprovante": { campos: ["movimento", "sangria", "descricao", "arquivoBase64", "nomeArquivo", "tipoMime"], fazer: (n, c, b) => n.anexarComprovanteDoCaixaFisico(c, {
+    ...(b.movimento ? { movimentoId: id(b.movimento) } : {}), ...(b.sangria ? { sangriaId: id(b.sangria) } : {}), ...(b.descricao ? { descricao: b.descricao } : {}),
+    arquivo: { conteudo: arquivoDoBase64(b.arquivoBase64), nome: b.nomeArquivo, tipoMime: b.tipoMime },
+  }) },
+  "/caixa-fisico/sangria": { campos: ["chave", "data", "caixa", "valor", "descricao"], fazer: (n, c, b) => n.registrarSangria(c, { chave: b.chave, data: b.data, caixa: b.caixa, valorCentavos: centavos(b.valor), origem: "MANUAL", ...(b.descricao ? { descricao: b.descricao } : {}) }) },
+  "/caixa-fisico/sangria/classificar": { campos: ["sangria", "destino", "lancamento", "liquidacao", "envelope", "justificativa"], fazer: (n, c, b) => n.classificarSangria(c, {
+    sangriaId: id(b.sangria), destino: b.destino, ...(b.lancamento ? { lancamentoId: id(b.lancamento) } : {}), ...(b.liquidacao ? { liquidacaoId: id(b.liquidacao) } : {}),
+    ...(b.envelope ? { envelopeId: id(b.envelope) } : {}), ...(b.justificativa ? { justificativa: b.justificativa } : {}),
+  }) },
+  "/caixa-fisico/sangria/cancelar": { campos: ["sangria", "justificativa"], fazer: (n, c, b) => n.cancelarSangria(c, { sangriaId: id(b.sangria), justificativa: b.justificativa }) },
   "/caixa-fisico/estornar": { campos: ["movimento", "justificativa"], fazer: (n, c, b) => n.estornarMovimentoDoCofre(c, { movimentoId: id(b.movimento), justificativa: b.justificativa }) },
   // Fase 08 (doc 44): faturamento manual PROVISÓRIO (ação explícita, separada do fechamento) e a substituição auditada.
   "/faturamento-manual/registrar": { campos: CAMPOS_FATURAMENTO, fazer: (n, c, b) => n.registrarFaturamentoManual(c, corpoDoFaturamento(b)) },

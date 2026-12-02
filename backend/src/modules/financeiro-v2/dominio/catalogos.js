@@ -12,7 +12,7 @@ export const TIPO = enumerar(
   "VERSAO_FECHAMENTO", "ATRIBUICAO_PENDENCIA", "CANAL_PROCESSADOR", "CONFIGURACAO_UNIDADE",
   "ABERTURA", "FECHAMENTO_CAIXA", "SEMANA_ENTREGADORES", "FECHAMENTO_ENTREGADOR", "EXTRA_ENTREGADOR", "INTERCOMPANY",
   // Financeiro 3.0 (0038): dinheiro físico — envelope diário por frente de caixa e movimentos do cofre (depósito, pagamento em espécie).
-  "ENVELOPE_CAIXA", "MOVIMENTO_COFRE",
+  "ENVELOPE_CAIXA", "MOVIMENTO_COFRE", "SANGRIA_CAIXA",
 );
 
 /** Conta financeira = onde o dinheiro DA EMPRESA está. Processadores (Stone, iFood, vales) NÃO são contas: geram recebíveis. */
@@ -99,6 +99,7 @@ export const TIPO_DOCUMENTO = enumerar(
 export const VINCULAVEIS = Object.freeze([
   TIPO.LANCAMENTO, TIPO.VENDA, TIPO.OBRIGACAO, TIPO.RECEBIVEL, TIPO.MOVIMENTACAO, TIPO.LIQUIDACAO, TIPO.TRANSFERENCIA,
   TIPO.AJUSTE, TIPO.CORRESPONDENCIA, TIPO.COMPETENCIA, TIPO.PAGAMENTO_VENDA, TIPO.ESTORNO, TIPO.IMPORTACAO, TIPO.REGISTRO_FONTE, TIPO.PROPOSTA, TIPO.DIVERGENCIA_FONTE,
+  TIPO.MOVIMENTO_COFRE, TIPO.SANGRIA_CAIXA, // 0038: comprovante de depósito/pagamento em espécie e prestação de contas da sangria
 ]);
 
 export const SITUACAO_CORRESPONDENCIA = enumerar("CANDIDATA", "CONFIRMADA", "DIVERGENTE", "REJEITADA", "AGUARDANDO_DOCUMENTO");

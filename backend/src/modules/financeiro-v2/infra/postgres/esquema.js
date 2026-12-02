@@ -198,6 +198,11 @@ export const ESQUEMA = Object.freeze({
     documentoIds: c("documento_ids", "uuids"), contaDestinoId: c("conta_destino_id", "uuid"), liquidacaoId: c("liquidacao_id", "uuid"), obrigacaoId: c("obrigacao_id", "uuid"),
     descricao: c("descricao"), dados: c("dados", "json"),
   }),
+  [TIPO.SANGRIA_CAIXA]: tabela("fv2_sangria_caixa", {
+    data: c("data", "data"), caixa: c("caixa"), valorCentavos: c("valor_centavos", "centavos"), origem: c("origem"), destino: c("destino"),
+    registroFonteId: c("registro_fonte_id", "uuid"), envelopeId: c("envelope_id", "uuid"), lancamentoId: c("lancamento_id", "uuid"),
+    liquidacaoId: c("liquidacao_id", "uuid"), obrigacaoId: c("obrigacao_id", "uuid"), documentoIds: c("documento_ids", "uuids"), descricao: c("descricao"), dados: c("dados", "json"),
+  }),
   [TIPO.ABERTURA]: tabela("fv2_abertura", {
     competenciaInicio: c("competencia_inicio"), dataDeCorte: c("data_de_corte", "data"), situacao: c("situacao"), observacao: c("observacao"),
   }),

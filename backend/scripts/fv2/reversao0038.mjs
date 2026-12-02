@@ -26,13 +26,15 @@ export function reversaoDa0038() {
   return `-- REVERSÃO da 0038 (gerada; não editar à mão).
 set local search_path = financeiro_v2;
 do $$ begin
-  if exists (select 1 from fv2_envelope_caixa) or exists (select 1 from fv2_movimento_cofre) then
+  if exists (select 1 from fv2_envelope_caixa) or exists (select 1 from fv2_movimento_cofre) or exists (select 1 from fv2_sangria_caixa) then
     raise exception '0038 reversão: há envelopes ou movimentos do cofre gravados — nada foi feito';
   end if;
   if exists (select 1 from fv2_concessao where acoes ? 'financeiro_v2.conferir_caixa_fisico') then
     raise exception '0038 reversão: há concessão com financeiro_v2.conferir_caixa_fisico — revogue antes; nada foi feito';
   end if;
 end $$;
+drop table fv2_sangria_caixa;
+drop function fv2_sangria_caixa_imutavel();
 drop table fv2_movimento_cofre;
 drop table fv2_envelope_caixa;
 drop function fv2_movimento_cofre_imutavel();

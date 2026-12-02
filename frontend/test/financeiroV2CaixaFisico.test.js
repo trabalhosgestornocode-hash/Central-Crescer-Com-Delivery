@@ -102,3 +102,36 @@ test("CF-UI-7 rotas do servidor existem para tudo o que as telas chamam", () => 
     for (const c of campos) assert.ok(ESCRITAS[rota].campos.includes(c), `${rota} aceita o campo ${c} que a tela envia`);
   }
 });
+
+test("CF-UI-8 dia completo: esperado/informado/sobra-falta, sangria pendente com classificar (sem criar despesa), comprovante e duplicidade", () => {
+  const dados = payloadCaixa();
+  const dia = dados.dias.find((d) => d.data === "2026-12-01");
+  Object.assign(dia, {
+    dinheiro: { aberturaCentavos: 10600, origemDaAbertura: "FUNDO_FIXO", esperadoCentavos: 35600, informadoCentavos: 35400, diferencaCentavos: -200, situacao: "FALTA" },
+    sangrias: { totalCentavos: 5000, pendentesCentavos: 5000, possivelDuplicidade: true, itens: [{ id: "s1", caixa: "1", valorCentavos: 5000, origem: "MOVA_PRINT", destino: "SANGRIA_DESTINO_NAO_IDENTIFICADO", rotuloDestino: "Destino pendente de identificação", documentoIds: ["d1"], alertas: [] }] },
+    fechamentos: [{ id: "f1", caixa: "1", origem: "MOVA_PRINT", mensagens: 2, situacaoLeitura: "VALIDA", registradoPor: "u1" }],
+  });
+  const html = cf.diaDoCaixaFisico(dia, { permissoes: ["financeiro_v2.conferir_caixa_fisico"] });
+  for (const t of ["Esperado na gaveta", "Informado (contado)", "Sobra / falta", "Falta", "o PDV já desconta as sangrias", "Destino pendente de identificação", "nenhuma despesa nova é criada", "mesma retirada vista duas vezes", "imagens do grupo (2 imagens)"]) assert.ok(html.includes(t), t);
+  assert.ok(html.includes('data-acao="/api/fv2/acoes/caixa-fisico/sangria/classificar"'));
+  assert.ok(html.includes('data-documento-ver="d1"'));
+  assert.match(html, /data-acao="\/api\/fv2\/acoes\/caixa-fisico\/comprovante" data-recarregar="lista" data-envio-evidencia/);
+  const leitura = cf.diaDoCaixaFisico(dia, { permissoes: [] });
+  assert.ok(!leitura.includes("sangria/classificar"), "sem permissão, sem ações");
+});
+
+test("CF-UI-9 cofre: depósito em trânsito com anexar-e-confirmar e estorno; fundo fixo com histórico e sem valor presumido", () => {
+  const dados = { ...payloadCaixa(), movimentos: [{ id: "m9", tipo: "DEPOSITO", data: "2026-12-02", valorCentavos: 20000, situacao: "EM_TRANSITO", alocacoes: [{ envelopeId: "e2", valorCentavos: 20000 }], documentoIds: [] }],
+    fundosFixos: { vigentes: [{ caixa: null, valorCentavos: 10600, vigenteDesde: "2026-11-01" }, { caixa: null, valorCentavos: 12000, vigenteDesde: "2026-12-10" }], legadoCentavos: null } };
+  const html = cf.caixaFisico(dados, { permissoes: ["financeiro_v2.conferir_caixa_fisico", "financeiro_v2.configurar"] });
+  assert.ok(html.includes("Anexar e confirmar") && html.includes('data-acao="/api/fv2/acoes/caixa-fisico/estornar"'));
+  assert.ok(html.indexOf("10/12/2026") < html.indexOf("01/11/2026"), "vigência mais recente primeiro");
+  assert.ok(html.includes('data-acao="/api/fv2/acoes/caixa-fisico/fundo-fixo"'));
+  assert.ok(html.includes('id="visualizador"'));
+  const sem = cf.caixaFisico({ ...dados, fundosFixos: { vigentes: [], legadoCentavos: null } }, { permissoes: [] });
+  assert.match(sem, /Fundo fixo não configurado/);
+  assert.ok(!sem.includes("caixa-fisico/fundo-fixo"));
+  for (const [rota, campos] of [["/caixa-fisico/comprovante", ["movimento", "sangria", "arquivoBase64"]], ["/caixa-fisico/sangria/classificar", ["sangria", "destino", "lancamento", "liquidacao", "envelope", "justificativa"]], ["/caixa-fisico/sangria/cancelar", ["sangria", "justificativa"]], ["/caixa-fisico/estornar", ["movimento", "justificativa"]], ["/caixa-fisico/fundo-fixo", ["valor", "vigenteDesde", "caixa", "justificativa"]]]) {
+    for (const c of campos) assert.ok(ESCRITAS[rota]?.campos.includes(c), `${rota} aceita ${c}`);
+  }
+});

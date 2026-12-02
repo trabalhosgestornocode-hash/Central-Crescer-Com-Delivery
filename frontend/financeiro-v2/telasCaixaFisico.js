@@ -44,41 +44,135 @@ function grade({ dias, mapa, atributo, selecionado, rotuloDoDia, conteudoDoDia, 
 
 const podeConferir = (permissoes) => (permissoes ?? []).includes("financeiro_v2.conferir_caixa_fisico");
 
-function formulario({ url, titulo, campos, rotulo, aviso }) {
-  return `<form class="acao acao--embutida" data-acao="${esc(url)}" data-recarregar="lista" aria-label="${esc(titulo)}">${campos}
+function formulario({ url, titulo, campos, rotulo, aviso, arquivo = false }) {
+  return `<form class="acao acao--embutida" data-acao="${esc(url)}" data-recarregar="lista"${arquivo ? " data-envio-evidencia" : ""} aria-label="${esc(titulo)}">${campos}
 <label class="caixa-marcar"><input type="checkbox" name="confirmar" required> ${esc(aviso)}</label>
 <button type="submit" class="botao">${esc(rotulo)}</button><p class="resultado-acao" role="status" aria-live="polite"></p></form>`;
 }
 const chaveNova = (prefixo) => `${prefixo}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 
-/** Painel de UM dia: envelopes, vendas em dinheiro, sangrias, e as ações (conferir, depositar, pagar) quando há permissão. */
+const ORIGEM_ENVELOPE = { MOVA_PRINT: "imagens do grupo (MOVA)", MANUAL: "fechamento digitado" };
+const ORIGEM_SANGRIA = { MOVA_PRINT: "imagem do fechamento", FECHAMENTO_MANUAL: "fechamento digitado", RELATORIO_PDV: "relatório do PDV", MANUAL: "registro manual" };
+const SITUACAO_DINHEIRO = { SOBRA: "Sobra", FALTA: "Falta", CONFERE: "Confere", BATE: "Confere" };
+const TIPO_MOVIMENTO = { DEPOSITO: "Depósito", PAGAMENTO_EM_ESPECIE: "Pagamento em espécie" };
+const SITUACAO_MOVIMENTO = { EM_TRANSITO: "Em trânsito (sem comprovante)", COMPROVADO: "Comprovado", ESTORNADO: "Estornado" };
+const DESTINOS = [
+  ["COFRE", "Transferência ao cofre", ""], ["ENVELOPE", "Guardada no envelope do dia", "envelope"],
+  ["PAGAMENTO_DE_OBRIGACAO_EXISTENTE", "Pagamento de conta já existente (baixa)", "liquidacao"], ["PAGAMENTO_DE_DESPESA", "Despesa realizada em dinheiro (lançamento existente)", "lancamento"],
+  ["RETIRADA_PATRIMONIAL", "Retirada patrimonial (exige justificativa)", ""], ["AJUSTE", "Outra movimentação válida (exige justificativa)", ""],
+  ["SANGRIA_DESTINO_NAO_IDENTIFICADO", "Voltar a pendente (exige justificativa)", ""],
+];
+const verDocumentos = (ids) => (ids ?? []).map((d, i) => `<button type="button" class="link" data-documento-ver="${esc(d)}">Ver comprovante${ids.length > 1 ? ` ${i + 1}` : ""}</button>`).join(" ");
+const campoArquivo = '<label>Arquivo (PDF ou imagem, até 10 MiB) <input type="file" name="arquivo" accept="application/pdf,image/png,image/jpeg" required></label>';
+
+/** Uma sangria do dia: destino (pendente ≠ despesa), origem, vínculos, comprovantes e — com permissão — classificar/anexar/cancelar. */
+function sangriaDoDia(x, pode) {
+  const pendente = x.destino === "SANGRIA_DESTINO_NAO_IDENTIFICADO";
+  const cancelada = x.destino === "CANCELADA";
+  const cor = cancelada ? "NEUTRO" : pendente ? "VERMELHO" : "VERDE";
+  const acoes = !pode || cancelada ? "" : `<details class="acoes-sangria"><summary>${pendente ? "Classificar o destino" : "Reclassificar ou anexar"}</summary>
+${formulario({
+    url: "/api/fv2/acoes/caixa-fisico/sangria/classificar", titulo: "Classificar sangria", rotulo: "Salvar destino",
+    aviso: "Classificar só VINCULA a sangria: nenhuma despesa nova é criada (despesa e baixa usam registros que já existem).",
+    campos: `<input type="hidden" name="sangria" value="${esc(x.id)}"><label>Destino <select name="destino" required>${DESTINOS.map(([v, r]) => `<option value="${v}"${v === x.destino ? " selected" : ""}>${esc(r)}</option>`).join("")}</select></label>
+<label>Baixa da conta existente (id da liquidação) <input name="liquidacao" maxlength="36" placeholder="só para pagamento de conta"></label>
+<label>Lançamento da despesa (id) <input name="lancamento" maxlength="36" placeholder="só para despesa em dinheiro"></label>
+<label>Envelope (id) <input name="envelope" maxlength="36" placeholder="só para envelope do dia"></label>
+<label>Justificativa <input name="justificativa" maxlength="500"></label>`,
+  })}
+${formulario({ url: "/api/fv2/acoes/caixa-fisico/comprovante", titulo: "Anexar prestação de contas da sangria", rotulo: "Anexar", arquivo: true, aviso: "O arquivo é o comprovante ou a prestação de contas desta retirada.",
+    campos: `<input type="hidden" name="sangria" value="${esc(x.id)}">${campoArquivo}<label>Descrição <input name="descricao" maxlength="200"></label>` })}
+${formulario({ url: "/api/fv2/acoes/caixa-fisico/sangria/cancelar", titulo: "Cancelar sangria", rotulo: "Cancelar sangria", aviso: "Esta sangria foi registrada por engano (o cancelamento fica na auditoria e é definitivo).",
+    campos: `<input type="hidden" name="sangria" value="${esc(x.id)}"><label>Justificativa <input name="justificativa" maxlength="500" required></label>` })}
+</details>`;
+  return `<li class="sangria">${selo(CORES_CAIXA, cor, x.rotuloDestino ?? x.destino)} <strong>${esc(moeda(x.valorCentavos))}</strong> · frente ${esc(x.caixa === "NAO_IDENTIFICADA" ? "não informada" : x.caixa)} · <span class="nota">${esc(ORIGEM_SANGRIA[x.origem] ?? x.origem)}${x.descricao ? ` — ${esc(x.descricao)}` : ""}</span>
+${(x.alertas ?? []).map((a) => `<p class="aviso aviso--alerta">${esc(a)}</p>`).join("")}${verDocumentos(x.documentoIds)}${acoes}</li>`;
+}
+
+/** Painel de UM dia: dinheiro da frente de caixa, sangrias, envelopes (detalhe e composição), evidências, responsáveis e ações. */
 export function diaDoCaixaFisico(d, { permissoes = [] } = {}) {
-  if (!d) return '<p class="nota">Escolha um dia para ver os envelopes, as sangrias e as ações.</p>';
+  if (!d) return '<p class="nota">Escolha um dia para ver o dinheiro da frente de caixa, os envelopes, as sangrias e as ações.</p>';
   const pode = podeConferir(permissoes);
-  const envelopes = d.envelopes.map((e) => `<li class="envelope">
-  <div class="envelope-topo">${selo(CORES_CAIXA, e.cor, e.rotulo)} <strong>Frente ${esc(e.caixa)}</strong> <span class="nota">origem: ${esc(e.origem === "MOVA_PRINT" ? "imagens do grupo (MOVA)" : e.origem === "MANUAL" ? "fechamento digitado" : e.origem)}</span></div>
+  const din = d.dinheiro;
+  const envelopes = d.envelopes.map((e) => {
+    const k = e.composicao;
+    const conf = e.conferencia;
+    return `<li class="envelope">
+  <div class="envelope-topo">${selo(CORES_CAIXA, e.cor, e.rotulo)} ${e.rotuloDetalhe && e.rotuloDetalhe !== e.rotulo ? `<span class="nota">${esc(e.rotuloDetalhe)}</span>` : ""} <strong>Frente ${esc(e.caixa)}</strong> <span class="nota">origem: ${esc(ORIGEM_ENVELOPE[e.origem] ?? e.origem)}</span></div>
   <dl class="ficha ficha--compacta">
-    <dt>Declarado (contado − fundo fixo)</dt><dd>${valor(e.declaradoCentavos)}</dd>
-    <dt>Conferido pela gerência</dt><dd>${e.conferidoCentavos === null ? '<span class="nota">Ainda não conferido</span>' : valor(e.conferidoCentavos)}</dd>
-    <dt>Pago em espécie</dt><dd>${valor(e.pagoCentavos)}</dd>
-    <dt>Depositado (comprovado)</dt><dd>${valor(e.depositadoCentavos)}</dd>
-    ${e.emTransitoCentavos ? `<dt>Depósito em trânsito</dt><dd>${valor(e.emTransitoCentavos)} <span class="nota">aguardando comprovante</span></dd>` : ""}
-    <dt>Disponível no cofre</dt><dd>${valor(e.disponivelCentavos)}</dd>
+    <dt>Envelope calculado (contado − fundo fixo)</dt><dd>${valor(e.declaradoCentavos)}${e.fundoFixo ? ` <span class="nota">fundo fixo ${esc(moeda(e.fundoFixo.valorCentavos))}</span>` : ""}</dd>
+    <dt>Conferido pela gerência</dt><dd>${e.conferidoCentavos === null ? '<span class="nota">Ainda não conferido</span>' : `${valor(e.conferidoCentavos)}${conf?.diferencaCentavos ? ` <span class="nota">diferença ${esc(moeda(conf.diferencaCentavos))}${conf.justificativa ? ` — ${esc(conf.justificativa)}` : ""}</span>` : ""}`}</dd>
+    ${k && (k.pagoCentavos || k.depositadoCentavos || k.emTransitoCentavos) ? `<dt>Composição</dt><dd>pago em espécie ${esc(moeda(k.pagoCentavos))} · depositado ${esc(moeda(k.depositadoCentavos))}${k.emTransitoCentavos ? ` · em trânsito ${esc(moeda(k.emTransitoCentavos))}` : ""} · no cofre ${esc(moeda(k.disponivelCentavos))}</dd>` : ""}
+    <dt>Pendente de depósito</dt><dd>${valor(e.pendenteDeDepositoCentavos ?? e.disponivelCentavos)}</dd>
+    ${conf?.porUsuario ? `<dt>Conferido por</dt><dd><span class="nota">${esc(conf.porUsuario)}${conf.em ? ` em ${esc(dataBR(String(conf.em).slice(0, 10)))}` : ""}</span></dd>` : ""}
+    ${(e.movimentos ?? []).length ? `<dt>Movimentos</dt><dd>${e.movimentos.map((m) => `${esc(TIPO_MOVIMENTO[m.tipo] ?? m.tipo)} ${esc(moeda(m.valorCentavos))} (${esc(SITUACAO_MOVIMENTO[m.situacao] ?? m.situacao)}) ${verDocumentos(m.documentoIds)}`).join("<br>")}</dd>` : ""}
   </dl>
+  ${(e.alertas ?? []).map((a) => `<p class="aviso aviso--alerta">${esc(a)}</p>`).join("")}
   ${pode && e.situacao === "A_CONFERIR" ? formulario({
     url: "/api/fv2/acoes/caixa-fisico/conferir", titulo: `Conferir envelope da frente ${e.caixa}`, rotulo: "Registrar conferência", aviso: "Contei o dinheiro deste envelope pessoalmente.",
     campos: `<input type="hidden" name="envelope" value="${esc(e.id)}"><label>Valor contado <input name="valor" inputmode="decimal" required placeholder="0,00" value="${esc(e.declaradoCentavos === null ? "" : moeda(e.declaradoCentavos).replace(/^R\$\s?/, ""))}"></label>
 <label>Justificativa (obrigatória se diferente do declarado) <input name="justificativa" maxlength="500"></label>`,
   }) : ""}
-</li>`).join("");
+</li>`;
+  }).join("");
+  const sg = d.sangrias;
+  const fechamentos = (d.fechamentos ?? []).map((f) => `<li>Frente ${esc(f.caixa)} · ${esc(f.origem === "MOVA_PRINT" ? `imagens do grupo${f.mensagens ? ` (${f.mensagens} imagens)` : ""}` : "digitado")}${f.situacaoLeitura ? ` · leitura ${esc(f.situacaoLeitura.toLowerCase())}` : ""}${f.registradoPor ? ` · por ${esc(f.registradoPor)}` : ""}</li>`).join("");
   return `<h3>${esc(dataBR(d.data))}</h3>
+<div class="grade-2">
+<section aria-label="Dinheiro da frente de caixa"><h4>Frente de caixa</h4>
 <dl class="ficha ficha--compacta">
-  <dt>Vendas em dinheiro</dt><dd>${valor(d.vendasEmDinheiroCentavos)}</dd>
-  <dt>Sangrias</dt><dd>${valor(d.sangriasCentavos)} <span class="nota">retiradas da frente de caixa — destino a confirmar, nunca despesa presumida</span></dd>
+  <dt>Vendas em dinheiro</dt><dd>${valor(d.vendasEmDinheiroCentavos)} <span class="nota">entram no faturamento</span></dd>
+  <dt>Fundo fixo (abertura)</dt><dd>${valor(din?.aberturaCentavos)}${din?.origemDaAbertura ? ` <span class="nota">${esc(din.origemDaAbertura.toLowerCase().replaceAll("_", " "))}</span>` : ""}</dd>
+  <dt>Sangrias (PDV)</dt><dd>${valor(d.sangriasCentavos)}</dd>
   <dt>Reforços</dt><dd>${valor(d.reforcosCentavos)}</dd>
+  <dt>Esperado na gaveta</dt><dd>${valor(din?.esperadoCentavos)} <span class="nota">o PDV já desconta as sangrias</span></dd>
+  <dt>Informado (contado)</dt><dd>${valor(din?.informadoCentavos)}</dd>
+  <dt>Sobra / falta</dt><dd>${din ? `${valor(din.diferencaCentavos)} <span class="nota">${esc(SITUACAO_DINHEIRO[din.situacao] ?? din.situacao ?? "")}</span>` : valor(null)}</dd>
 </dl>
+${fechamentos ? `<p class="nota">Evidências do fechamento:</p><ul class="lista-simples">${fechamentos}</ul>` : ""}
+</section>
+<section aria-label="Sangrias do dia"><h4>Sangrias</h4>
+${sg ? `<p class="nota">Total ${esc(moeda(sg.totalCentavos))} · pendentes ${esc(moeda(sg.pendentesCentavos))}. Destino a confirmar, nunca despesa presumida: cada sangria é classificada pelo destino.</p>
+${sg.possivelDuplicidade ? '<p class="aviso aviso--alerta">A mesma frente tem o total do fechamento e linhas do relatório do PDV: provavelmente é a mesma retirada vista duas vezes. Cancele uma delas.</p>' : ""}
+<ul class="lista-sangrias">${sg.itens.map((x) => sangriaDoDia(x, pode)).join("")}</ul>` : '<p class="nota">Nenhuma sangria registrada neste dia. Retirada da frente de caixa: destino a confirmar, nunca despesa presumida.</p>'}
+</section>
+</div>
 ${d.aviso ? `<p class="aviso aviso--alerta">${esc(d.aviso)}</p>` : ""}
+<h4>Envelopes</h4>
 ${envelopes ? `<ul class="lista-envelopes">${envelopes}</ul>` : '<p class="nota">Nenhum envelope neste dia.</p>'}`;
+}
+
+/** Fundo fixo: vigências (histórico append-only) e o formulário de nova vigência. Sem valor configurado, nada é presumido. */
+function fundoFixo(dados, permissoes) {
+  const f = dados.fundosFixos ?? { vigentes: [], legadoCentavos: null };
+  const linhas = [...f.vigentes].sort((a, b) => b.vigenteDesde.localeCompare(a.vigenteDesde) || String(a.caixa ?? "").localeCompare(String(b.caixa ?? "")))
+    .map((x) => `<tr><td>${esc(dataBR(x.vigenteDesde))}</td><td>${esc(x.caixa ?? "Todas as frentes")}</td><td>${valor(x.valorCentavos)}</td><td>${esc(x.registradoPor ?? "—")}</td></tr>`).join("");
+  const pode = (permissoes ?? []).includes("financeiro_v2.configurar");
+  return `${linhas ? `<table class="tabela"><caption class="sr">Vigências do fundo fixo</caption><thead><tr><th scope="col">Vigente desde</th><th scope="col">Frente</th><th scope="col">Valor</th><th scope="col">Registrado por</th></tr></thead><tbody>${linhas}</tbody></table>`
+    : `<p class="aviso aviso--alerta">Fundo fixo não configurado${f.legadoCentavos !== null ? ` (há um valor antigo de ${esc(moeda(f.legadoCentavos))} na configuração, sem vigência)` : ""}: o envelope não é calculado sem ele.</p>`}
+${pode ? formulario({
+    url: "/api/fv2/acoes/caixa-fisico/fundo-fixo", titulo: "Nova vigência do fundo fixo", rotulo: "Registrar vigência", aviso: "As datas anteriores continuam com o fundo antigo (o histórico não é reescrito).",
+    campos: `<label>Valor <input name="valor" inputmode="decimal" required placeholder="0,00"></label><label>Vigente desde <input type="date" name="vigenteDesde" required></label>
+<label>Frente de caixa (vazio = todas) <input name="caixa" maxlength="40"></label><label>Justificativa <input name="justificativa" maxlength="500" required></label>`,
+  }) : '<p class="nota">Alterar o fundo fixo exige a permissão de configurar.</p>'}`;
+}
+
+/** Depósitos e pagamentos do período (e todo depósito ainda em trânsito): comprovantes, confirmação pelo comprovante e estorno auditado. */
+function movimentosDoCofre(dados, permissoes) {
+  const pode = podeConferir(permissoes);
+  const lista = (dados.movimentos ?? []).slice().sort((a, b) => (a.situacao === "EM_TRANSITO" ? -1 : 0) - (b.situacao === "EM_TRANSITO" ? -1 : 0) || b.data.localeCompare(a.data));
+  if (!lista.length) return '<p class="nota">Nenhum depósito ou pagamento em espécie neste período.</p>';
+  return `<ul class="lista-movimentos">${lista.map((m) => {
+    const cor = m.situacao === "ESTORNADO" ? "NEUTRO" : m.situacao === "EM_TRANSITO" ? "AMARELO" : "VERDE";
+    const acoes = !pode || m.situacao === "ESTORNADO" ? "" : `<details><summary>${m.situacao === "EM_TRANSITO" ? "Anexar comprovante e confirmar" : "Anexar ou estornar"}</summary>
+${formulario({ url: "/api/fv2/acoes/caixa-fisico/comprovante", titulo: "Anexar comprovante", rotulo: m.situacao === "EM_TRANSITO" ? "Anexar e confirmar" : "Anexar", arquivo: true,
+      aviso: m.situacao === "EM_TRANSITO" ? "Este é o comprovante do depósito: com ele, o depósito fica confirmado." : "Este arquivo comprova este movimento.",
+      campos: `<input type="hidden" name="movimento" value="${esc(m.id)}">${campoArquivo}<label>Descrição <input name="descricao" maxlength="200"></label>` })}
+${formulario({ url: "/api/fv2/acoes/caixa-fisico/estornar", titulo: "Estornar movimento", rotulo: "Estornar", aviso: "O movimento não aconteceu como registrado. O estorno fica na auditoria e o valor volta ao envelope.",
+      campos: `<input type="hidden" name="movimento" value="${esc(m.id)}"><label>Justificativa <input name="justificativa" maxlength="500" required></label>` })}
+</details>`;
+    return `<li>${selo(CORES_CAIXA, cor, SITUACAO_MOVIMENTO[m.situacao] ?? m.situacao)} ${esc(TIPO_MOVIMENTO[m.tipo] ?? m.tipo)} · ${esc(dataBR(m.data))} · <strong>${esc(moeda(m.valorCentavos))}</strong> · ${(m.alocacoes ?? []).length} envelope(s)${m.descricao ? ` · ${esc(m.descricao)}` : ""}${m.registradoPor ? ` <span class="nota">por ${esc(m.registradoPor)}</span>` : ""} ${verDocumentos(m.documentoIds)}${acoes}</li>`;
+  }).join("")}</ul>`;
 }
 
 /** Depósito agrupado/parcial e pagamento em espécie: escolhe envelopes CONFERIDOS com saldo (seleção múltipla). */
@@ -122,13 +216,18 @@ ${cartao("Saldo confirmado no cofre", esc(moeda(c.saldoConfirmadoCentavos)), "S�
 ${cartao("Depósitos em trânsito", esc(moeda(c.depositosEmTransitoCentavos)), "Saíram do cofre, aguardando comprovante.")}
 ${cartao("Depositado (comprovado)", esc(moeda(c.depositadoCentavos)))}
 ${cartao("Pago em espécie", esc(moeda(c.pagoEmEspecieCentavos)))}
+${cartao("Pendente de depósito", esc(moeda(c.pendenteDeDepositoCentavos ?? 0)), "Conferido, ainda não usado em pagamento nem depositado.")}
+${dados.sangriasPendentes?.quantidade ? cartao("Sangrias com destino pendente", esc(moeda(dados.sangriasPendentes.totalCentavos)), `${dados.sangriasPendentes.quantidade} sangria(s): não são despesa nem dinheiro confirmado no cofre.`) : ""}
 ${c.divergenciasConferenciaCentavos ? cartao("Diferenças na conferência", esc(moeda(c.divergenciasConferenciaCentavos)), "Conferido − declarado, com justificativa registrada.") : ""}
 </section>
 <nav class="abas abas--botoes" aria-label="Visualização"><button type="button" data-cf-visao="mes"${visao !== "lista" ? ' aria-current="page"' : ""}>Mês</button><button type="button" data-cf-visao="lista"${visao === "lista" ? ' aria-current="page"' : ""}>Lista</button></nav>
 ${legenda(CORES_CAIXA, "Legenda do calendário do dinheiro físico")}
 ${visao === "lista" ? lista : grade({ dias: dados.dias, mapa: CORES_CAIXA, atributo: "data-cf-dia", selecionado, rotuloDoDia, conteudoDoDia, titulo: `Dinheiro físico — ${nomeDoMes(dados.inicio.slice(0, 7))}` })}
 <section id="cf-dia-detalhe" class="card" aria-live="polite" aria-label="Detalhe do dia">${diaDoCaixaFisico(sel, { permissoes })}</section>
-<section class="card" aria-label="Depósitos e pagamentos em espécie"><h3>Depósitos e pagamentos em espécie</h3>${acoesDoCofre(dados, permissoes)}</section>
+<section class="card" aria-label="Depósitos e pagamentos em espécie"><h3>Depósitos e pagamentos em espécie</h3>${acoesDoCofre(dados, permissoes)}
+<h4>Movimentos do cofre</h4>${movimentosDoCofre(dados, permissoes)}</section>
+<section class="card" aria-label="Fundo fixo"><h3>Fundo fixo</h3>${fundoFixo(dados, permissoes)}</section>
+<div id="visualizador" class="visualizador" aria-live="polite"></div>
 </section>`;
 }
 

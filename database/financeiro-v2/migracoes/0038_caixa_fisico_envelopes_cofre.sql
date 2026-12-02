@@ -6,6 +6,7 @@
 -- O que muda (e o que NÃO muda):
 --   * fv2_envelope_caixa: um por dia × frente de caixa. Declarado = dinheiro contado − fundo fixo (o fundo nunca é receita).
 --     Conferido = o que a gerência contou fisicamente (só ele entra no saldo confirmado do cofre).
+--   * fv2_sangria_caixa: cada retirada da frente de caixa, com destino PENDENTE até ser classificada (só vínculos; nunca despesa nova).
 --   * fv2_movimento_cofre: DEPÓSITO (em trânsito até o comprovante) e PAGAMENTO_EM_ESPECIE, cada um com as alocações por envelope.
 --     Pagamento de conta existente REFERENCIA a liquidação feita pelo motor oficial de baixa (liquidacao_id único): nunca despesa nova.
 --   * Nada disso é receita, despesa ou lançamento: é patrimonial e fica FORA da DRE. Nenhuma tabela existente é alterada (só o
@@ -146,6 +147,78 @@ create policy fv2_movimento_cofre_alterar on fv2_movimento_cofre as restrictive 
   with check ((select fv2_tem_acao(array['financeiro_v2.conferir_caixa_fisico'])));
 grant select, insert, update on fv2_movimento_cofre to fv2_app;
 
+-- 3b) Sangrias (retiradas da frente de caixa). Toda sangria nasce com DESTINO PENDENTE: nunca despesa presumida nem dinheiro no cofre.
+-- A classificação posterior só VINCULA (envelope, lançamento de despesa já existente, baixa do motor oficial, comprovantes): não cria
+-- lançamento, despesa nem baixa. O valor e a origem são imutáveis (corrigir = cancelar com justificativa e registrar outra).
+create table fv2_sangria_caixa (
+  seq                bigint generated always as identity,
+  id                 uuid not null primary key,
+  organizacao_id     uuid not null,
+  unidade_id         uuid not null,
+  versao             integer not null check (versao >= 1),
+  criado_em          timestamptz not null,
+  criado_por         uuid not null,
+  atualizado_em      timestamptz not null,
+  atualizado_por     uuid not null,
+  chave_idempotencia text not null check (length(chave_idempotencia) between 8 and 400),
+  impressao          text,
+  extras             jsonb not null default '{}'::jsonb check (jsonb_typeof(extras) = 'object'),
+  data               date not null,
+  caixa              text not null check (length(caixa) between 1 and 40),
+  valor_centavos     bigint not null check (valor_centavos > 0),
+  origem             text not null check (origem in ('MOVA_PRINT', 'FECHAMENTO_MANUAL', 'RELATORIO_PDV', 'MANUAL')),
+  destino            text not null check (destino in ('SANGRIA_DESTINO_NAO_IDENTIFICADO', 'ENVELOPE', 'COFRE', 'PAGAMENTO_DE_DESPESA',
+                       'PAGAMENTO_DE_OBRIGACAO_EXISTENTE', 'RETIRADA_PATRIMONIAL', 'AJUSTE', 'CANCELADA')),
+  registro_fonte_id  uuid,
+  envelope_id        uuid,
+  lancamento_id      uuid,
+  liquidacao_id      uuid,
+  obrigacao_id       uuid,
+  documento_ids      uuid[] not null default '{}',
+  descricao          text,
+  dados              jsonb not null default '{}'::jsonb check (jsonb_typeof(dados) = 'object'),
+  unique (organizacao_id, unidade_id, id),
+  check (atualizado_em >= criado_em),
+  check (destino <> 'PAGAMENTO_DE_OBRIGACAO_EXISTENTE' or liquidacao_id is not null),
+  check (destino <> 'PAGAMENTO_DE_DESPESA' or lancamento_id is not null),
+  check (destino <> 'ENVELOPE' or envelope_id is not null)
+);
+alter table fv2_sangria_caixa add constraint fv2_sangria_caixa_escopo_fk foreign key (organizacao_id, unidade_id) references fv2_escopo;
+create unique index fv2_sangria_caixa_chave_uq on fv2_sangria_caixa (organizacao_id, unidade_id, chave_idempotencia);
+-- Uma baixa ou um lançamento de despesa só justificam UMA sangria (nunca a mesma despesa duas vezes).
+create unique index fv2_sangria_caixa_liquidacao_uq on fv2_sangria_caixa (organizacao_id, unidade_id, liquidacao_id) where liquidacao_id is not null and destino <> 'CANCELADA';
+create unique index fv2_sangria_caixa_lancamento_uq on fv2_sangria_caixa (organizacao_id, unidade_id, lancamento_id) where lancamento_id is not null and destino <> 'CANCELADA';
+create index fv2_sangria_caixa_data on fv2_sangria_caixa (organizacao_id, unidade_id, data);
+create index fv2_sangria_caixa_pendente on fv2_sangria_caixa (organizacao_id, unidade_id, data) where destino = 'SANGRIA_DESTINO_NAO_IDENTIFICADO';
+create trigger fv2_sangria_caixa_sem_delete before delete on fv2_sangria_caixa for each row execute function fv2_proibir_exclusao();
+create trigger fv2_sangria_caixa_sem_truncate before truncate on fv2_sangria_caixa for each statement execute function fv2_proibir_exclusao();
+create trigger fv2_sangria_caixa_versao before update on fv2_sangria_caixa for each row execute function fv2_guardar_versao();
+create constraint trigger fv2_sangria_caixa_historico after insert or update on fv2_sangria_caixa deferrable initially deferred
+  for each row execute function fv2_exigir_historico('SANGRIA_CAIXA');
+create or replace function fv2_sangria_caixa_imutavel() returns trigger language plpgsql as $f$
+begin
+  if tg_op = 'UPDATE' and (new.data, new.caixa, new.valor_centavos, new.origem, new.registro_fonte_id, new.chave_idempotencia)
+     is distinct from (old.data, old.caixa, old.valor_centavos, old.origem, old.registro_fonte_id, old.chave_idempotencia) then
+    raise exception 'FV2: data, frente, valor e origem da sangria são imutáveis (cancele e registre outra).' using errcode = 'check_violation';
+  end if;
+  if tg_op = 'UPDATE' and old.destino = 'CANCELADA' then
+    raise exception 'FV2: sangria cancelada não muda mais.' using errcode = 'check_violation';
+  end if;
+  return new;
+end $f$;
+create trigger fv2_sangria_caixa_fato before update on fv2_sangria_caixa for each row execute function fv2_sangria_caixa_imutavel();
+alter table fv2_sangria_caixa enable row level security;
+alter table fv2_sangria_caixa force row level security;
+create policy fv2_sangria_caixa_escopo on fv2_sangria_caixa
+  using (organizacao_id = (select fv2_org()) and unidade_id = (select fv2_uni()))
+  with check (organizacao_id = (select fv2_org()) and unidade_id = (select fv2_uni()));
+create policy fv2_sangria_caixa_ler on fv2_sangria_caixa as restrictive for select using ((select fv2_sessao_operacional()));
+create policy fv2_sangria_caixa_incluir on fv2_sangria_caixa as restrictive for insert with check ((select fv2_tem_acao(array['financeiro_v2.registrar'])));
+create policy fv2_sangria_caixa_alterar on fv2_sangria_caixa as restrictive for update
+  using ((select fv2_tem_acao(array['financeiro_v2.conferir_caixa_fisico'])))
+  with check ((select fv2_tem_acao(array['financeiro_v2.conferir_caixa_fisico'])));
+grant select, insert, update on fv2_sangria_caixa to fv2_app;
+
 -- 4) Tipos do histórico.
 create or replace function fv2_tabela_do_tipo(p_tipo text) returns regclass language sql immutable as $$
   select case p_tipo
@@ -163,6 +236,6 @@ create or replace function fv2_tabela_do_tipo(p_tipo text) returns regclass lang
     when 'ABERTURA' then 'fv2_abertura' when 'FECHAMENTO_CAIXA' then 'fv2_fechamento_caixa'
     when 'SEMANA_ENTREGADORES' then 'fv2_semana_entregadores' when 'FECHAMENTO_ENTREGADOR' then 'fv2_fechamento_entregador'
     when 'EXTRA_ENTREGADOR' then 'fv2_extra_entregador' when 'INTERCOMPANY' then 'fv2_intercompany'
-    when 'ENVELOPE_CAIXA' then 'fv2_envelope_caixa' when 'MOVIMENTO_COFRE' then 'fv2_movimento_cofre'
+    when 'ENVELOPE_CAIXA' then 'fv2_envelope_caixa' when 'MOVIMENTO_COFRE' then 'fv2_movimento_cofre' when 'SANGRIA_CAIXA' then 'fv2_sangria_caixa'
   end::regclass
 $$;

@@ -16,10 +16,11 @@ import { exigirTexto, semCamposDesconhecidos } from "../dominio/validacao.js";
 import { calcularFechamento, validarFechamentoManual } from "../dominio/fechamentoManual.js";
 import { SITUACAO_EXTRACAO, consolidarSessao, envelopeDeclarado, paraFechamentoManual } from "../dominio/fechamentoPorImagem.js";
 import {
-  SITUACAO_ENVELOPE, SITUACAO_MOVIMENTO_COFRE, TIPO_MOVIMENTO_COFRE, calendarioDoCaixaFisico, estadoDoEnvelope, fundoFixoVigente,
-  planejarAlocacao, posicaoDoCofre, validarConferencia, validarNovoFundoFixo,
+  DESTINO_SANGRIA, ROTULO_DESTINO_SANGRIA, SITUACAO_ENVELOPE, SITUACAO_MOVIMENTO_COFRE, TIPO_MOVIMENTO_COFRE, calendarioDoCaixaFisico, estadoDoEnvelope,
+  fundoFixoVigente, planejarAlocacao, posicaoDoCofre, resumoDeSangrias, validarConferencia, validarDestinoDeSangria, validarNovaSangria, validarNovoFundoFixo,
 } from "../dominio/caixaFisico.js";
 import { diasDeFechamento } from "./fechamentoManual.js";
+import { operacoesDeEvidencias } from "./evidencias.js";
 
 export const chaveDoFechamento = (data, caixa) => `fechamento-caixa:${data}:${caixa.trim().toUpperCase()}`;
 const chaveDoEnvelope = (data, caixa) => `envelope:${data}:${caixa.trim().toUpperCase()}`;
@@ -38,7 +39,8 @@ async function fundoNaData(tx, cx, caixa, data) {
   return fundoFixoVigente({ fundos: fundosDe(cfg), legado: Number.isInteger(cfg?.fundoFixoCaixaCentavos) ? cfg.fundoFixoCaixaCentavos : null }, { caixa, data });
 }
 
-export function operacoesDeCaixaFisico(b) {
+export function operacoesDeCaixaFisico(b, { cofre = null } = {}) {
+  const evidencias = operacoesDeEvidencias(b, { cofre });
   /** Cria (ou atualiza, se ainda não conferido) o envelope declarado do dia × frente. Envelope já conferido nunca é reescrito. */
   async function garantirEnvelope(tx, cx, { data, caixa, origem, fechamentoId, declaradoCentavos, esperadoCentavos, fundo, alertas = [] }) {
     const chave = chaveDoEnvelope(data, caixa);
@@ -112,6 +114,32 @@ export function operacoesDeCaixaFisico(b) {
     });
   }
 
+  /**
+   * Grava UMA sangria com destino pendente. `chave` identifica a retirada na origem (linha do relatório, sessão do fechamento): a mesma
+   * retirada com o mesmo valor nunca entra duas vezes; com outro valor (imagem/relatório corrigido) a ativa pendente é cancelada e a nova
+   * é registrada; se a ativa já foi classificada, nada é trocado: fica um alerta para revisão.
+   */
+  async function gravarSangria(tx, cx, { chave, registroFonteId = null, descricao = null, documentoIds = [], ...e }) {
+    const v = validarNovaSangria(e);
+    const todas = await tx.listar(cx, TIPO.SANGRIA_CAIXA, { predicado: (x) => x.dados?.chaveBase === chave });
+    const ativas = todas.filter((x) => x.destino !== "CANCELADA");
+    const igual = ativas.find((x) => x.valorCentavos === v.valorCentavos && x.data === v.data && x.caixa === v.caixa);
+    if (igual) return { sangria: igual, repetida: true };
+    const classificada = ativas.find((x) => x.destino !== DESTINO_SANGRIA.SANGRIA_DESTINO_NAO_IDENTIFICADO);
+    if (classificada) {
+      const atual = await b.alterar(tx, cx, TIPO.SANGRIA_CAIXA, classificada, { dados: { ...classificada.dados, alertas: [...(classificada.dados.alertas ?? []), `A origem informou outro valor (${v.valorCentavos} centavos) depois da classificação.`] } }, EVENTO_HISTORICO.CORRECAO, "Valor da sangria divergente na origem.");
+      return { sangria: atual, repetida: false, divergente: true };
+    }
+    for (const x of ativas) await b.alterar(tx, cx, TIPO.SANGRIA_CAIXA, x, { destino: "CANCELADA", dados: { ...x.dados, canceladaPor: "CORRECAO_NA_ORIGEM" } }, EVENTO_HISTORICO.CORRECAO, "Sangria substituída por valor corrigido na origem.");
+    if (documentoIds.length) await b.exigirDocumentos(tx, cx, documentoIds);
+    const sangria = await b.criar(tx, cx, TIPO.SANGRIA_CAIXA, {
+      ...v, registroFonteId, envelopeId: null, lancamentoId: null, liquidacaoId: null, obrigacaoId: null, documentoIds,
+      descricao: descricao ? String(descricao).slice(0, 200) : null, dados: { chaveBase: chave, registradaPor: cx.usuarioId, classificacoes: [] },
+      chaveIdempotencia: `${chave}:${todas.length + 1}`.slice(0, 400), impressao: JSON.stringify({ ...v, registroFonteId }),
+    });
+    return { sangria, repetida: false, substituidas: ativas.length };
+  }
+
   return {
     /** Nova vigência de fundo fixo (por unidade ou por frente de caixa). Append-only: as datas antigas continuam com o fundo antigo. */
     definirFundoFixo(ctx, e = {}) {
@@ -167,7 +195,12 @@ export function operacoesDeCaixaFisico(b) {
             envelope = await garantirEnvelope(tx, cx, { data, caixa, origem: "MOVA_PRINT", fechamentoId: fechamento.id, declaradoCentavos: env.pelaContagemCentavos, esperadoCentavos: env.esperadoCentavos, fundo, alertas: [env.alerta].filter(Boolean) });
           }
         }
-        return { situacao: efeito, fechamento, envelope, sessao, ignoradas };
+        // Sangrias da sessão: registradas com destino PENDENTE (o PDV já as descontou do dinheiro esperado: não entram de novo no envelope).
+        let sangria = null;
+        if (Number.isInteger(sessao.dinheiro.sangriasCentavos) && sessao.dinheiro.sangriasCentavos > 0) {
+          ({ sangria } = await gravarSangria(tx, cx, { chave: `sangria:fechamento:${data}:${caixa.toUpperCase()}`, data, caixa, valorCentavos: sessao.dinheiro.sangriasCentavos, origem: "MOVA_PRINT", descricao: "Total de sangrias da sessão (lido das imagens)." }));
+        }
+        return { situacao: efeito, fechamento, envelope, sangria, sessao, ignoradas };
       });
     },
 
@@ -227,6 +260,40 @@ export function operacoesDeCaixaFisico(b) {
     },
 
     /**
+     * Comprovante (arquivo) de um movimento do cofre ou da prestação de contas de uma sangria: guarda no cofre documental privado
+     * (formato conferido, hash lido de volta, idempotente pelo conteúdo), vincula ao registro e, se for depósito em trânsito, o
+     * confirma. Exige as permissões de enviar documento e de conferir o dinheiro físico.
+     */
+    async anexarComprovanteDoCaixaFisico(ctx, e = {}) {
+      semCamposDesconhecidos(e, ["movimentoId", "sangriaId", "arquivo", "descricao"], "comprovante");
+      if (Boolean(e.movimentoId) === Boolean(e.sangriaId)) falhar(CODIGO.ENTRADA_INVALIDA, "Informe o movimento do cofre OU a sangria.", { campo: "movimentoId" });
+      const alvo = e.movimentoId ? { registroTipo: TIPO.MOVIMENTO_COFRE, registroId: e.movimentoId } : { registroTipo: TIPO.SANGRIA_CAIXA, registroId: e.sangriaId };
+      const registro = await b.consultar(ctx, async (cx, tx) => {
+        if (!cx.permissoes.includes(ACAO.CONFERIR_CAIXA_FISICO)) falhar(CODIGO.PERMISSAO_INSUFICIENTE, "Anexar comprovante do caixa físico exige conferir o dinheiro físico.", { acao: ACAO.CONFERIR_CAIXA_FISICO });
+        return b.obterOuFalhar(tx, cx, alvo.registroTipo, alvo.registroId, e.movimentoId ? "Movimento do cofre" : "Sangria");
+      });
+      const envio = await evidencias.enviarEvidencia(ctx, {
+        arquivo: e.arquivo, tipo: "COMPROVANTE", descricao: exigirTexto(e.descricao, "descricao", { max: 200, opcional: true }) ?? (e.movimentoId ? "Comprovante de depósito / pagamento em espécie" : "Prestação de contas da sangria"),
+        competencia: competenciaDe(registro.data), vinculo: alvo,
+      });
+      const documentoId = envio.documento.id;
+      return b.executar(ctx, ACAO.CONFERIR_CAIXA_FISICO, async (cx, tx) => {
+        const atual = await b.obterOuFalhar(tx, cx, alvo.registroTipo, alvo.registroId, "Registro");
+        if ((atual.documentoIds ?? []).includes(documentoId)) return { registro: atual, documentoId, repetido: true };
+        const documentoIds = [...(atual.documentoIds ?? []), documentoId];
+        if (alvo.registroTipo === TIPO.MOVIMENTO_COFRE) {
+          if (atual.situacao === SITUACAO_MOVIMENTO_COFRE.ESTORNADO) falhar(CODIGO.OPERACAO_INVALIDA, "Movimento estornado.", { motivo: "ESTORNADO" });
+          const confirma = atual.tipo === TIPO_MOVIMENTO_COFRE.DEPOSITO && atual.situacao === SITUACAO_MOVIMENTO_COFRE.EM_TRANSITO;
+          const r = await b.alterar(tx, cx, TIPO.MOVIMENTO_COFRE, atual, { documentoIds, ...(confirma ? { situacao: SITUACAO_MOVIMENTO_COFRE.COMPROVADO } : {}), dados: { ...atual.dados, comprovantePendente: false } },
+            EVENTO_HISTORICO.CONCILIACAO, confirma ? "Comprovante do depósito anexado: depósito confirmado." : "Comprovante anexado.");
+          return { registro: r, documentoId, depositoConfirmado: confirma, repetido: false };
+        }
+        const r = await b.alterar(tx, cx, TIPO.SANGRIA_CAIXA, atual, { documentoIds }, EVENTO_HISTORICO.CONCILIACAO, "Prestação de contas da sangria anexada.");
+        return { registro: r, documentoId, repetido: false };
+      });
+    },
+
+    /**
      * Pagamento feito com dinheiro do cofre. Para conta existente, informe a baixa já feita pelo motor oficial (`liquidacaoId`):
      * aqui só se registra de qual envelope saiu o dinheiro. Sem baixa, o vínculo fica pendente (nenhuma despesa é criada).
      */
@@ -246,6 +313,95 @@ export function operacoesDeCaixaFisico(b) {
       });
     },
 
+    /** Registra uma sangria (manual, do fechamento digitado ou de uma linha do relatório do PDV) sempre com destino PENDENTE. */
+    registrarSangria(ctx, e = {}) {
+      semCamposDesconhecidos(e, ["chave", "data", "caixa", "valorCentavos", "origem", "registroFonteId", "descricao", "documentoIds"], "sangria");
+      const chave = exigirChave(e.chave);
+      const documentoIds = lista(e.documentoIds, "documentoIds", 20);
+      return b.executar(ctx, ACAO.REGISTRAR, async (cx, tx) => {
+        b.exigirNaoFutura(exigirData(e.data, "data"), "data");
+        if (e.registroFonteId) await b.obterOuFalhar(tx, cx, TIPO.REGISTRO_FONTE, e.registroFonteId, "Linha do relatório");
+        return gravarSangria(tx, cx, { ...e, chave, documentoIds });
+      });
+    },
+
+    /**
+     * Sangrias de um relatório do PDV já importado (SAIPOS "Movimentações de Frente de Caixa" ou SWF "Sangrias"): cada retirada vira
+     * uma sangria com destino PENDENTE (regra confirmada em 02/12/2026: sangria NÃO é despesa automática). Reimportar não duplica;
+     * linha corrigida substitui a pendente. A sugestão do SWF (regras por motivo) fica só como SUGESTÃO para quem classificar.
+     * O relatório não informa a frente de caixa: fica "NAO_IDENTIFICADA" (nunca inventada).
+     */
+    registrarSangriasDoRelatorio(ctx, e = {}) {
+      semCamposDesconhecidos(e, ["importacaoId"], "sangriasDoRelatorio");
+      return b.executar(ctx, ACAO.REGISTRAR, async (cx, tx) => {
+        const imp = await b.obterOuFalhar(tx, cx, TIPO.IMPORTACAO, e.importacaoId, "Importação");
+        if (!["SAIPOS_MOVIMENTOS_CAIXA", "SWF_SANGRIAS"].includes(imp.tipoRelatorio)) falhar(CODIGO.OPERACAO_INVALIDA, "Só relatórios de sangrias/movimentações de caixa.", { motivo: "RELATORIO_SEM_SANGRIAS" });
+        const registros = (await tx.listar(cx, TIPO.REGISTRO_FONTE, { onde: { importacaoId: imp.id } })).filter((r) => r.situacao === "ATIVO");
+        const retiradas = imp.tipoRelatorio === "SAIPOS_MOVIMENTOS_CAIXA" ? registros.filter((r) => r.dados?.natureza === "SANGRIA" && r.dados?.considerar) : registros;
+        const resultado = { registradas: 0, repetidas: 0, substituidas: 0, divergentes: 0, ignoradas: registros.length - retiradas.length };
+        for (const r of retiradas) {
+          const valor = Math.abs(r.dados?.valorAbsolutoCentavos ?? r.valorCentavos ?? 0);
+          if (!valor) { resultado.ignoradas += 1; continue; }
+          const sugestao = imp.tipoRelatorio === "SWF_SANGRIAS" ? { natureza: r.dados?.naturezaSugerida ?? null, categoria: r.dados?.categoriaSugerida ?? null, motivo: r.dados?.motivoDaSugestao ?? r.dados?.naturezaMotivo ?? null } : { natureza: r.dados?.natureza ?? null, motivo: r.dados?.naturezaMotivo ?? null };
+          const g = await gravarSangria(tx, cx, {
+            chave: `sangria:pdv:${r.chaveIdempotencia ?? r.id}`.slice(0, 380), data: r.dataReferencia, caixa: r.dados?.caixa ? String(r.dados.caixa) : "NAO_IDENTIFICADA",
+            valorCentavos: valor, origem: "RELATORIO_PDV", registroFonteId: r.id, descricao: r.dados?.descricaoOriginal ?? r.dados?.motivoOriginal ?? null,
+          });
+          if (!g.repetida && sugestao.natureza && !g.divergente) await b.alterar(tx, cx, TIPO.SANGRIA_CAIXA, g.sangria, { dados: { ...g.sangria.dados, sugestao } }, EVENTO_HISTORICO.CORRECAO, "Sugestão de destino pelas regras do relatório (não é decisão).");
+          if (g.repetida) resultado.repetidas += 1; else if (g.divergente) resultado.divergentes += 1; else resultado.registradas += 1;
+          resultado.substituidas += g.substituidas ?? 0;
+        }
+        return resultado;
+      });
+    },
+
+    /**
+     * Classifica (ou reclassifica) o destino de uma sangria. Só vínculos: lançamento de despesa JÁ registrado, baixa do motor oficial,
+     * envelope, comprovantes. Uma baixa/lançamento justifica UMA sangria só. Histórico completo de classificações.
+     */
+    classificarSangria(ctx, e = {}) {
+      semCamposDesconhecidos(e, ["sangriaId", "destino", "lancamentoId", "liquidacaoId", "envelopeId", "documentoIds", "justificativa"], "classificacao");
+      const documentoIds = lista(e.documentoIds, "documentoIds", 20);
+      return b.executar(ctx, ACAO.CONFERIR_CAIXA_FISICO, async (cx, tx) => {
+        const s = await b.obterOuFalhar(tx, cx, TIPO.SANGRIA_CAIXA, e.sangriaId, "Sangria");
+        if (s.destino === "CANCELADA") falhar(CODIGO.OPERACAO_INVALIDA, "Sangria cancelada.", { motivo: "SANGRIA_CANCELADA" });
+        let obrigacaoId = null;
+        if (e.liquidacaoId) {
+          const liq = await b.obterOuFalhar(tx, cx, TIPO.LIQUIDACAO, e.liquidacaoId, "Baixa da conta");
+          if (liq.situacao === "ESTORNADA") falhar(CODIGO.OPERACAO_INVALIDA, "Esta baixa foi estornada.", { motivo: "BAIXA_ESTORNADA" });
+          obrigacaoId = liq.alvoTipo === TIPO.OBRIGACAO ? liq.alvoId : null;
+          if (!obrigacaoId) falhar(CODIGO.OPERACAO_INVALIDA, "A baixa informada não é de uma conta a pagar.", { motivo: "BAIXA_SEM_CONTA" });
+        }
+        const d = validarDestinoDeSangria({ destino: e.destino, liquidacaoId: e.liquidacaoId ?? null, obrigacaoId, envelopeId: e.envelopeId ?? null, lancamentoId: e.lancamentoId ?? null, justificativa: e.justificativa ?? null });
+        if (d.lancamentoId) {
+          const l = await b.obterOuFalhar(tx, cx, TIPO.LANCAMENTO, d.lancamentoId, "Lançamento da despesa");
+          if (l.natureza && l.natureza !== "DESPESA") falhar(CODIGO.OPERACAO_INVALIDA, "O lançamento informado não é uma despesa.", { motivo: "NAO_E_DESPESA" });
+        }
+        if (d.envelopeId) await b.obterOuFalhar(tx, cx, TIPO.ENVELOPE_CAIXA, d.envelopeId, "Envelope");
+        const outras = await tx.listar(cx, TIPO.SANGRIA_CAIXA, { predicado: (x) => x.id !== s.id && x.destino !== "CANCELADA" });
+        if (d.lancamentoId && outras.some((x) => x.lancamentoId === d.lancamentoId)) falhar(CODIGO.OPERACAO_INVALIDA, "Este lançamento já justifica outra sangria.", { motivo: "LANCAMENTO_JA_VINCULADO" });
+        if (d.liquidacaoId && outras.some((x) => x.liquidacaoId === d.liquidacaoId)) falhar(CODIGO.OPERACAO_INVALIDA, "Esta baixa já justifica outra sangria.", { motivo: "BAIXA_JA_VINCULADA" });
+        if (documentoIds.length) await b.exigirDocumentos(tx, cx, documentoIds);
+        const registro = { destino: d.destino, porUsuario: cx.usuarioId, em: b.agora(), justificativa: d.justificativa };
+        return b.alterar(tx, cx, TIPO.SANGRIA_CAIXA, s, {
+          destino: d.destino, lancamentoId: d.lancamentoId, liquidacaoId: d.liquidacaoId, obrigacaoId: d.obrigacaoId, envelopeId: d.envelopeId,
+          documentoIds: [...new Set([...(s.documentoIds ?? []), ...documentoIds])],
+          dados: { ...s.dados, classificacoes: [...(s.dados.classificacoes ?? []), registro] },
+        }, EVENTO_HISTORICO.CONCILIACAO, d.justificativa ?? `Sangria classificada: ${ROTULO_DESTINO_SANGRIA[d.destino]}.`);
+      });
+    },
+
+    /** Cancela uma sangria registrada por engano (com justificativa; nunca apaga). */
+    cancelarSangria(ctx, e = {}) {
+      semCamposDesconhecidos(e, ["sangriaId", "justificativa"], "cancelamento");
+      const justificativa = exigirTexto(e.justificativa, "justificativa", { max: 500 });
+      return b.executar(ctx, ACAO.CONFERIR_CAIXA_FISICO, async (cx, tx) => {
+        const s = await b.obterOuFalhar(tx, cx, TIPO.SANGRIA_CAIXA, e.sangriaId, "Sangria");
+        if (s.destino === "CANCELADA") return s;
+        return b.alterar(tx, cx, TIPO.SANGRIA_CAIXA, s, { destino: "CANCELADA", dados: { ...s.dados, canceladaPor: cx.usuarioId } }, EVENTO_HISTORICO.ESTORNO, justificativa);
+      });
+    },
+
     /** Calendário do dinheiro físico + posição do cofre + detalhe de cada dia (vendas em dinheiro e sangrias do fechamento). */
     consultarCaixaFisico(ctx, e = {}) {
       semCamposDesconhecidos(e, ["periodoInicio", "periodoFim"], "consulta");
@@ -256,15 +412,39 @@ export function operacoesDeCaixaFisico(b) {
       return b.consultar(ctx, async (cx, tx) => {
         const { envelopes, movimentos } = await envelopesEMovimentos(tx, cx);
         const dias = await diasDeFechamento(tx, cx, inicio, fim);
-        const porDia = new Map(dias.map((d) => [d.data, {
-          vendasEmDinheiroCentavos: d.dinheiroDoDia?.vendasEmDinheiroCentavos ?? null, sangriasCentavos: d.dinheiroDoDia?.retiradasCentavos ?? null, reforcosCentavos: d.dinheiroDoDia?.reforcosCentavos ?? null,
-        }]));
+        const sangrias = (await tx.listar(cx, TIPO.SANGRIA_CAIXA)).filter((x) => x.data >= inicio && x.data <= fim);
+        const cfg = await configuracao(tx, cx);
+        const porDia = new Map(dias.map((d) => {
+          const x = d.dinheiroDoDia;
+          return [d.data, {
+            vendasEmDinheiroCentavos: x?.vendasEmDinheiroCentavos ?? null, sangriasCentavos: x?.retiradasCentavos ?? null, reforcosCentavos: x?.reforcosCentavos ?? null,
+            // Valores do PDV, sem recálculo: o esperado já desconta as sangrias (o envelope nunca as desconta de novo).
+            dinheiro: x ? { aberturaCentavos: x.aberturaCentavos, origemDaAbertura: x.origemDaAbertura, transferenciasCentavos: x.transferenciasCentavos, esperadoCentavos: x.esperadoCentavos, informadoCentavos: x.informadoCentavos, diferencaCentavos: x.diferencaCentavos, situacao: x.situacao } : null,
+            fechamentos: d.fechamentos.map((f) => ({ id: f.id, caixa: f.caixa, origem: f.dados?.origem ?? "MANUAL", registradoPor: f.dados?.registradoPor ?? null, mensagens: f.dados?.extraido?.mensagens?.length ?? null, situacaoLeitura: f.dados?.extraido?.validacao?.situacao ?? null })),
+          }];
+        }));
+        for (const sg of sangrias) if (!porDia.has(sg.data)) porDia.set(sg.data, { vendasEmDinheiroCentavos: null, sangriasCentavos: null, reforcosCentavos: null, dinheiro: null, fechamentos: [] });
+        const sangriasDoDia = (data) => sangrias.filter((x) => x.data === data);
+        for (const [data, info] of porDia) {
+          const lista = sangriasDoDia(data);
+          const porCaixa = new Map();
+          for (const x of lista.filter((y) => y.destino !== "CANCELADA")) { const k = x.caixa; porCaixa.set(k, new Set([...(porCaixa.get(k) ?? []), x.origem === "RELATORIO_PDV" ? "LINHA" : "TOTAL"])); }
+          info.sangrias = {
+            ...resumoDeSangrias(lista),
+            itens: lista.map((x) => ({ id: x.id, caixa: x.caixa, valorCentavos: x.valorCentavos, origem: x.origem, destino: x.destino, rotuloDestino: ROTULO_DESTINO_SANGRIA[x.destino], descricao: x.descricao, documentoIds: x.documentoIds, lancamentoId: x.lancamentoId, liquidacaoId: x.liquidacaoId, envelopeId: x.envelopeId, classificacoes: x.dados?.classificacoes ?? [], alertas: x.dados?.alertas ?? [] })),
+            // Total da sessão (imagem/fechamento) e linhas do relatório do PDV na MESMA frente: são a mesma retirada vista duas vezes.
+            possivelDuplicidade: [...porCaixa.values()].some((t) => t.size > 1),
+          };
+        }
         const doPeriodo = envelopes.filter((x) => x.data >= inicio && x.data <= fim);
+        const pendentes = (await tx.listar(cx, TIPO.SANGRIA_CAIXA)).filter((x) => x.destino === DESTINO_SANGRIA.SANGRIA_DESTINO_NAO_IDENTIFICADO);
         return {
+          fundosFixos: { vigentes: fundosDe(cfg), legadoCentavos: Number.isInteger(cfg?.fundoFixoCaixaCentavos) ? cfg.fundoFixoCaixaCentavos : null },
+          sangriasPendentes: { quantidade: pendentes.length, totalCentavos: pendentes.reduce((t, x) => t + x.valorCentavos, 0) },
           ...calendarioDoCaixaFisico({ inicio, fim, envelopes: doPeriodo, movimentos, porDia }),
           cofre: posicaoDoCofre(envelopes, movimentos),
-          movimentos: movimentos.filter((m) => m.data >= inicio && m.data <= fim).map((m) => ({ id: m.id, tipo: m.tipo, data: m.data, valorCentavos: m.valorCentavos, situacao: m.situacao, alocacoes: m.alocacoes, descricao: m.descricao, vinculoPendente: m.dados?.vinculoPendente ?? false, comprovantePendente: m.dados?.comprovantePendente ?? false })),
-          observacao: "Dinheiro físico é patrimonial: envelope, cofre e depósito não entram na DRE. Vermelho = à conferir; amarelo = conferido; verde = depósito comprovado do valor destinado ao banco.",
+          movimentos: movimentos.filter((m) => m.data >= inicio && m.data <= fim || m.situacao === SITUACAO_MOVIMENTO_COFRE.EM_TRANSITO).map((m) => ({ id: m.id, tipo: m.tipo, data: m.data, valorCentavos: m.valorCentavos, situacao: m.situacao, alocacoes: m.alocacoes, descricao: m.descricao, documentoIds: m.documentoIds ?? [], liquidacaoId: m.liquidacaoId, registradoPor: m.criadoPor ?? null, vinculoPendente: m.dados?.vinculoPendente ?? false, comprovantePendente: m.dados?.comprovantePendente ?? false })),
+          observacao: "As vendas em dinheiro entram no faturamento normalmente; o que fica fora da DRE é só o dinheiro mudando de lugar (frente de caixa → envelope → cofre → banco, reforços e fundo fixo). Vermelho = à conferir; amarelo = conferido; verde = depósito comprovado do valor destinado ao banco.",
         };
       });
     },

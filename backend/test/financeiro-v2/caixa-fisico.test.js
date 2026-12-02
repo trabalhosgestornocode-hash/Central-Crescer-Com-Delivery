@@ -245,8 +245,111 @@ test("CF-16 domínio: alocação nunca passa do disponível nem usa envelope nã
   const estados = new Map(es.map((e) => [e.id, estadoDoEnvelope(e, [])]));
   assert.throws(() => planejarAlocacao({ valorCentavos: 100, envelopes: es, estados }), /ainda não foi conferido/);
   assert.throws(() => planejarAlocacao({ valorCentavos: 1001, envelopes: [es[0]], estados }), /passa do disponível/);
-  assert.deepEqual(posicaoDoCofre(es, []), { envelopesEmTransitoCentavos: 1000, envelopesEmTransitoQuantidade: 1, conferidoCentavos: 1000, pagoEmEspecieCentavos: 0, depositosEmTransitoCentavos: 0, depositadoCentavos: 0, saldoConfirmadoCentavos: 1000, divergenciasConferenciaCentavos: 0 });
+  assert.deepEqual(posicaoDoCofre(es, []), { envelopesEmTransitoCentavos: 1000, envelopesEmTransitoQuantidade: 1, conferidoCentavos: 1000, pagoEmEspecieCentavos: 0, depositosEmTransitoCentavos: 0, depositadoCentavos: 0, saldoConfirmadoCentavos: 1000, divergenciasConferenciaCentavos: 0, pendenteDeDepositoCentavos: 1000 });
   const cal = calendarioDoCaixaFisico({ inicio: "2026-12-01", fim: "2026-12-03", envelopes: es, movimentos: [], porDia: new Map([["2026-12-03", { vendasEmDinheiroCentavos: 500 }]]) });
   assert.deepEqual(cal.dias.map((d) => d.cor), ["AMARELO", "VERMELHO", "NEUTRO"]);
   assert.match(cal.dias[2].aviso, /sem envelope/);
+});
+
+// ───────────────────────────── 02/12 — detalhe do amarelo, sangrias, painel do dia e comprovantes ─────────────────────────────
+const pdfDoComprovante = (t) => new TextEncoder().encode(`%PDF-1.4\n% comprovante ${t}\n1 0 obj << /Type /Catalog >> endobj\n%%EOF\n`);
+
+test("CF-17 detalhe sem quarta cor: aguardando, parcialmente utilizado, integralmente utilizado (fora da pendência de depósito), em trânsito, parcial, depositado", () => {
+  const env = { id: "e", conferidoCentavos: 10000, situacao: "CONFERIDO" };
+  const est = (movs) => estadoDoEnvelope(env, movs);
+  const pag = (v) => ({ tipo: "PAGAMENTO_EM_ESPECIE", situacao: "COMPROVADO", alocacoes: [{ envelopeId: "e", valorCentavos: v }] });
+  const dep = (v, situacao = "COMPROVADO") => ({ tipo: "DEPOSITO", situacao, alocacoes: [{ envelopeId: "e", valorCentavos: v }] });
+  const casos = [
+    [[], "CONFERIDO_AGUARDANDO_DEPOSITO", "AMARELO", 10000],
+    [[pag(3000)], "CONFERIDO_PARCIALMENTE_UTILIZADO", "AMARELO", 7000],
+    [[pag(10000)], "INTEGRALMENTE_UTILIZADO_EM_PAGAMENTOS", "AMARELO", 0],
+    [[pag(3000), dep(7000, "EM_TRANSITO")], "DEPOSITO_EM_TRANSITO", "AMARELO", 0],
+    [[pag(3000), dep(2000)], "PARCIALMENTE_DEPOSITADO", "AMARELO", 5000],
+    [[pag(3000), dep(7000)], "DEPOSITADO", "VERDE", 0],
+  ];
+  for (const [movs, detalhe, cor, pendente] of casos) {
+    const e = est(movs);
+    assert.deepEqual([e.detalhe, e.cor, e.pendenteDeDepositoCentavos], [detalhe, cor, pendente], detalhe);
+    const k = e.composicao;
+    assert.equal(k.pagoCentavos + k.depositadoCentavos + k.emTransitoCentavos + k.disponivelCentavos, k.conferidoCentavos, "composição fecha com o conferido");
+  }
+  assert.equal(posicaoDoCofre([env], [pag(10000)]).pendenteDeDepositoCentavos, 0, "integralmente usado não é pendência de depósito");
+});
+
+test("CF-18 sangria das imagens: nasce PENDENTE; imagem repetida não duplica; valor corrigido substitui a pendente; classificada recebe alerta", async () => {
+  const n = await preparar();
+  const r = await n.registrarFechamentoPorImagem(c, { leituras: [IMG1, IMG2] });
+  assert.deepEqual([r.sangria.valorCentavos, r.sangria.destino, r.sangria.origem], [4000, "SANGRIA_DESTINO_NAO_IDENTIFICADO", "MOVA_PRINT"]);
+  await n.registrarFechamentoPorImagem(c, { leituras: [IMG1, IMG2] });
+  const ativas = async () => (await n.consultarRegistros(c, { tipo: "SANGRIA_CAIXA" })).filter((x) => x.destino !== "CANCELADA");
+  assert.equal((await ativas()).length, 1);
+  const corrigida = clone(IMG1, { mensagemId: "msg-0010", hashImagem: "z".repeat(64), recebidoEm: "2026-12-01T23:55:00.000Z", dinheiro: { ...IMG1.dinheiro, sangriasCentavos: 4500, esperadoCentavos: 24550, diferencaCentavos: 850 } });
+  await n.registrarFechamentoPorImagem(c, { leituras: [IMG1, IMG2, corrigida] });
+  assert.deepEqual((await ativas()).map((x) => x.valorCentavos), [4500], "a pendente de 40,00 foi substituída");
+  const [s] = await ativas();
+  await n.classificarSangria(c, { sangriaId: s.id, destino: "COFRE" });
+  const outra = clone(corrigida, { mensagemId: "msg-0011", hashImagem: "y".repeat(64), recebidoEm: "2026-12-01T23:58:00.000Z", dinheiro: { ...corrigida.dinheiro, sangriasCentavos: 4700, esperadoCentavos: 24350, diferencaCentavos: 1050 } });
+  await n.registrarFechamentoPorImagem(c, { leituras: [IMG1, IMG2, corrigida, outra] });
+  const depois = await ativas();
+  assert.deepEqual(depois.map((x) => [x.valorCentavos, x.destino]), [[4500, "COFRE"]], "classificada não é trocada sozinha");
+  assert.match(depois[0].dados.alertas[0], /outro valor \(4700/);
+});
+
+test("CF-19 classificação só vincula: despesa exige lançamento existente; mesma despesa/baixa não justifica duas sangrias; sem destino exige justificativa; cancelamento auditado", async () => {
+  const n = await preparar();
+  const s1 = (await n.registrarSangria(c, { chave: "sangria-manual-1", data: "2026-12-01", caixa: "1", valorCentavos: 2000, origem: "MANUAL" })).sangria;
+  const s2 = (await n.registrarSangria(c, { chave: "sangria-manual-2", data: "2026-12-01", caixa: "1", valorCentavos: 2000, origem: "MANUAL" })).sangria;
+  assert.equal((await n.registrarSangria(c, { chave: "sangria-manual-1", data: "2026-12-01", caixa: "1", valorCentavos: 2000, origem: "MANUAL" })).repetida, true);
+  await rejeita(n.classificarSangria(c, { sangriaId: s1.id, destino: "PAGAMENTO_DE_DESPESA" }), CODIGO.ENTRADA_INVALIDA);
+  await rejeita(n.classificarSangria(c, { sangriaId: s1.id, destino: "RETIRADA_PATRIMONIAL" }), CODIGO.ENTRADA_INVALIDA);
+  const lanc = (await n.consultarRegistros(c, { tipo: "LANCAMENTO" }))[0];
+  if (lanc) {
+    await n.classificarSangria(c, { sangriaId: s1.id, destino: "PAGAMENTO_DE_DESPESA", lancamentoId: lanc.id });
+    await rejeita(n.classificarSangria(c, { sangriaId: s2.id, destino: "PAGAMENTO_DE_DESPESA", lancamentoId: lanc.id }), CODIGO.OPERACAO_INVALIDA);
+  }
+  const antes = (await n.consultarRegistros(c, { tipo: "LANCAMENTO" })).length;
+  await n.classificarSangria(c, { sangriaId: s2.id, destino: "COFRE" });
+  assert.equal((await n.consultarRegistros(c, { tipo: "LANCAMENTO" })).length, antes, "classificar não cria lançamento");
+  await n.cancelarSangria(c, { sangriaId: s2.id, justificativa: "Registrada em duplicidade (teste)." });
+  await rejeita(n.classificarSangria(c, { sangriaId: s2.id, destino: "COFRE" }), CODIGO.OPERACAO_INVALIDA);
+  const semPermissao = ctx(undefined, undefined, Object.values(ACAO).filter((a) => a !== ACAO.CONFERIR_CAIXA_FISICO));
+  await rejeita(n.classificarSangria(semPermissao, { sangriaId: s1.id, destino: "COFRE" }), CODIGO.PERMISSAO_INSUFICIENTE);
+});
+
+test("CF-20 painel do dia: fundo, esperado, informado, sobra/falta, envelope, conferido, sangrias e responsáveis — sangrias NÃO descontadas duas vezes", async () => {
+  const n = await preparar();
+  await n.registrarFechamentoManual(c, { data: "2026-12-01", caixa: "1", dinheiro: { aberturaCentavos: 10600, vendasCentavos: 30000, retiradasCentavos: 5000, informadoCentavos: 35400 } });
+  const env = await n.registrarEnvelopeDoFechamento(c, { data: "2026-12-01", caixa: "1" });
+  // contado 354,00 − fundo 106,00 = 248,00. As sangrias (50,00) já saíram do caixa antes da contagem: NÃO são abatidas de novo.
+  assert.equal(env.declaradoCentavos, 24800);
+  await n.conferirEnvelope(c, { envelopeId: env.id, valorConferidoCentavos: 24800 });
+  await n.registrarSangria(c, { chave: "sangria-dia-1", data: "2026-12-01", caixa: "1", valorCentavos: 5000, origem: "FECHAMENTO_MANUAL" });
+  const cal = await n.consultarCaixaFisico(c, { periodoInicio: "2026-12-01", periodoFim: "2026-12-01" });
+  const d = cal.dias[0];
+  assert.deepEqual([d.dinheiro.esperadoCentavos, d.dinheiro.informadoCentavos, d.dinheiro.diferencaCentavos, d.dinheiro.situacao], [35600, 35400, -200, "FALTA"]);
+  assert.equal(d.sangriasCentavos, 5000);
+  assert.deepEqual([d.sangrias.totalCentavos, d.sangrias.pendentesCentavos], [5000, 5000]);
+  assert.equal(d.envelopes[0].fundoFixo.valorCentavos, 10600);
+  assert.equal(d.envelopes[0].conferencia.porUsuario, c.usuarioId, "responsável pela conferência");
+  assert.equal(d.envelopes[0].detalhe, "CONFERIDO_AGUARDANDO_DEPOSITO");
+  assert.deepEqual([cal.sangriasPendentes.quantidade, cal.sangriasPendentes.totalCentavos], [1, 5000]);
+  assert.equal(cal.fundosFixos.vigentes[0].valorCentavos, 10600);
+});
+
+test("CF-21 comprovante: anexar ao depósito em trânsito guarda no cofre documental e confirma (verde); repetir não duplica; sangria recebe prestação de contas", async () => {
+  const n = await preparar();
+  const { envelope } = await n.registrarFechamentoPorImagem(c, { leituras: [IMG1, IMG2] });
+  await n.conferirEnvelope(c, { envelopeId: envelope.id, valorConferidoCentavos: 14800 });
+  const dep = await n.registrarDeposito(c, { chave: "dep-com-arquivo", data: "2026-12-02", valorCentavos: 14800, envelopeIds: [envelope.id] });
+  assert.equal(dep.movimento.situacao, "EM_TRANSITO");
+  const arquivo = { conteudo: pdfDoComprovante("deposito"), nome: "deposito.pdf", tipoMime: "application/pdf" };
+  const r = await n.anexarComprovanteDoCaixaFisico(c, { movimentoId: dep.movimento.id, arquivo });
+  assert.equal(r.depositoConfirmado, true);
+  assert.equal((await n.anexarComprovanteDoCaixaFisico(c, { movimentoId: dep.movimento.id, arquivo })).repetido, true);
+  const cal = await n.consultarCaixaFisico(c, { periodoInicio: "2026-12-01", periodoFim: "2026-12-01" });
+  assert.deepEqual([cal.dias[0].cor, cal.dias[0].envelopes[0].detalhe, cal.dias[0].envelopes[0].movimentos[0].documentoIds.length], ["VERDE", "DEPOSITADO", 1]);
+  const s = (await n.consultarRegistros(c, { tipo: "SANGRIA_CAIXA" }))[0];
+  const rs = await n.anexarComprovanteDoCaixaFisico(c, { sangriaId: s.id, arquivo: { ...arquivo, conteudo: pdfDoComprovante("sangria") } });
+  assert.equal(rs.registro.documentoIds.length, 1);
+  await rejeita(n.anexarComprovanteDoCaixaFisico(c, { arquivo }), CODIGO.ENTRADA_INVALIDA);
 });
