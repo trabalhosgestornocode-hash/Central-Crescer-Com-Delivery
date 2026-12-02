@@ -126,3 +126,17 @@ test("RP-6 MOVA (sangrias_registradas): depois do lançamento EXPLÍCITO, locali
   assert.deepEqual([it.data, it.paga, it.classificacaoProvisoria], ["2026-11-19", true, true]);
   assert.ok(r.fatos.some((f) => f.valorCentavos === 1500 && f.significado === "PAGO" && f.periodo === "2026-11-19"));
 });
+
+test("RP-7 retirada que SUMIU do relatório mais novo do mesmo período: a sangria continua (nunca cancelada sozinha) e ganha alerta", async () => {
+  const u = await saipos();
+  await u.importar([ret("19", 15), ret("19", 150), ret("21", 40)]);
+  const r = await u.importar([ret("19", 15), ret("21", 40), ["22/11/2026", "22/11/2026", "22/11/2026", "Cofre", null, "Frente de Caixa", 7, "Sim", null, "Retirada de Frente de Caixa"]]);
+  assert.equal(r.retiradasLancadasComoPagas.ausentesNoRelatorio, 1);
+  const s = await sangrias(u.n);
+  assert.equal(s.length, 4, "3 anteriores + 1 nova; nenhuma cancelada");
+  const ausente = s.find((x) => x.valorCentavos === 15000);
+  assert.equal(ausente.destino, "SANGRIA_DESTINO_NAO_IDENTIFICADO");
+  assert.match(ausente.dados.alertas.at(-1), /não aparece no relatório mais recente/);
+  assert.equal(s.filter((x) => x.dados?.ausenteNoRelatorio).length, 1, "só a ausente é marcada");
+
+});

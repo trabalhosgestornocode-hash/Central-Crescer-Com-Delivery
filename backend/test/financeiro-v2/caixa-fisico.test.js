@@ -353,3 +353,12 @@ test("CF-21 comprovante: anexar ao depósito em trânsito guarda no cofre docume
   assert.equal(rs.registro.documentoIds.length, 1);
   await rejeita(n.anexarComprovanteDoCaixaFisico(c, { arquivo }), CODIGO.ENTRADA_INVALIDA);
 });
+
+test("CF-22 mesma retirada vista no total da imagem (frente 90000001) e na linha do relatório do PDV (frente não informada): sinalizada como possível duplicidade", async () => {
+  const n = await preparar();
+  await n.registrarFechamentoPorImagem(c, { leituras: [IMG1, IMG2] });
+  await n.registrarSangria(c, { chave: "sangria:pdv:linha-1", data: "2026-12-01", caixa: "NAO_IDENTIFICADA", valorCentavos: 4000, origem: "RELATORIO_PDV" });
+  const cal = await n.consultarCaixaFisico(c, { periodoInicio: "2026-12-01", periodoFim: "2026-12-01" });
+  assert.equal(cal.dias[0].sangrias.possivelDuplicidade, true);
+  assert.equal(cal.dias[0].sangrias.totalCentavos, 8000, "as duas continuam visíveis até alguém cancelar uma");
+});

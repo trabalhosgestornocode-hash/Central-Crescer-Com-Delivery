@@ -56,6 +56,13 @@ function validarFontes(f, i) {
 }
 
 /**
+ * Financeiro 3.0 (02/12/2026): ROTINA dedicada de um grupo. Sem `rotina` (padrão), o grupo segue o fluxo de sempre (Contas a Pagar,
+ * consultas, comprovantes). FECHAMENTO_SAIPOS_IMAGENS: o grupo só recebe os prints do fechamento SAIPOS de UMA unidade — exige uma
+ * unidade, política GRUPO_FINANCEIRO e grupo (não conversa privada). A rotina só funciona se for montada (desligada por padrão).
+ */
+export const ROTINA = Object.freeze({ FECHAMENTO_SAIPOS_IMAGENS: "FECHAMENTO_SAIPOS_IMAGENS" });
+
+/**
  * @param {object} c
  * @returns {Readonly<object>} configuração normalizada e congelada
  */
@@ -114,7 +121,9 @@ export function validarConfiguracao(c) {
     exigir(g.multiempresa == null || typeof g.multiempresa === "boolean", `${campo}.multiempresa`);
     // (unidade cadastrada SEM grupo dentro de um grupo é recusada adiante, com o motivo próprio "unidades.semGrupo")
     exigir(orgsDoGrupo.size === 1 || g.multiempresa === true || !g.grupoId.endsWith("@g.us") || doGrupo.some((x) => unidades.find((u) => u.unidadeId === x)?.semGrupo), `${campo}.multiempresa`);
-    return Object.freeze({ grupoId: g.grupoId, unidades: Object.freeze(doGrupo), acesso, participantes, multiempresa: orgsDoGrupo.size > 1, consultasNoGrupo: Object.freeze([...consultasNoGrupo]), politicaResposta, privada: !g.grupoId.endsWith("@g.us"), derivada: false });
+    exigir(g.rotina == null || Object.values(ROTINA).includes(g.rotina), `${campo}.rotina`);
+    if (g.rotina === ROTINA.FECHAMENTO_SAIPOS_IMAGENS) exigir(g.grupoId.endsWith("@g.us") && doGrupo.length === 1 && politicaResposta === POLITICA_RESPOSTA.GRUPO_FINANCEIRO, `${campo}.rotina`);
+    return Object.freeze({ grupoId: g.grupoId, unidades: Object.freeze(doGrupo), acesso, participantes, rotina: g.rotina ?? null, multiempresa: orgsDoGrupo.size > 1, consultasNoGrupo: Object.freeze([...consultasNoGrupo]), politicaResposta, privada: !g.grupoId.endsWith("@g.us"), derivada: false });
   });
   exigir(new Set(grupos.map((g) => g.grupoId)).size === grupos.length, "gruposAutorizados.duplicados");
   exigir(unidades.every((u) => !u.semGrupo || (operacao && !grupos.some((g) => g.unidades.includes(u.unidadeId)))), "unidades.semGrupo");

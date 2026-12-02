@@ -90,7 +90,7 @@ export function validarLeitura(l) {
   for (const k of ["mensagemId", "hashImagem", "recebidoEm"]) if (typeof l[k] !== "string" || !l[k].trim()) falhar(CODIGO.ENTRADA_INVALIDA, `${k}: obrigatório.`, { campo: k });
   if (Number.isNaN(Date.parse(l.recebidoEm))) falhar(CODIGO.ENTRADA_INVALIDA, "recebidoEm: data/hora ISO.", { campo: "recebidoEm" });
   const cab = l.cabecalho ?? {};
-  const cabecalho = Object.fromEntries(CAMPOS_CABECALHO.map((k) => [k, cab[k] === undefined || cab[k] === "" ? null : String(cab[k]).trim()]));
+  const cabecalho = Object.fromEntries(CAMPOS_CABECALHO.map((k) => [k, cab[k] == null || cab[k] === "" ? null : String(cab[k]).trim()]));
   if (cabecalho.data !== null && !/^\d{4}-\d{2}-\d{2}$/.test(cabecalho.data)) falhar(CODIGO.ENTRADA_INVALIDA, "cabecalho.data: AAAA-MM-DD.", { campo: "cabecalho.data" });
   const d = l.dinheiro ?? {};
   const t = l.totais ?? {};

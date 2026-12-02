@@ -351,6 +351,18 @@ export function operacoesDeCaixaFisico(b, { cofre = null } = {}) {
           if (g.repetida) resultado.repetidas += 1; else if (g.divergente) resultado.divergentes += 1; else resultado.registradas += 1;
           resultado.substituidas += g.substituidas ?? 0;
         }
+        // Retirada que SUMIU do relatório mais novo do mesmo período (registro de origem substituído e não reapresentado): a sangria
+        // NUNCA é cancelada sozinha (ausência não é exclusão); ganha um alerta para a gerência conferir.
+        const substituidos = new Set((await tx.listar(cx, TIPO.REGISTRO_FONTE, { onde: { tipoRelatorio: imp.tipoRelatorio, situacao: "SUBSTITUIDO" } })).map((r) => r.id));
+        const reapresentadas = new Set(retiradas.map((r) => `sangria:pdv:${r.chaveIdempotencia ?? r.id}`.slice(0, 380)));
+        resultado.ausentesNoRelatorio = 0;
+        const doPeriodo = (d) => (!imp.periodoInicio || d >= imp.periodoInicio) && (!imp.periodoFim || d <= imp.periodoFim);
+        for (const x of await tx.listar(cx, TIPO.SANGRIA_CAIXA, { predicado: (y) => y.origem === "RELATORIO_PDV" && y.destino !== "CANCELADA" && substituidos.has(y.registroFonteId) && doPeriodo(y.data) })) {
+          if (reapresentadas.has(x.dados?.chaveBase) || x.dados?.ausenteNoRelatorio) continue;
+          await b.alterar(tx, cx, TIPO.SANGRIA_CAIXA, x, { dados: { ...x.dados, ausenteNoRelatorio: imp.id, alertas: [...(x.dados?.alertas ?? []), "A retirada não aparece no relatório mais recente deste período: confira se foi excluída na origem (nada foi cancelado)."] } },
+            EVENTO_HISTORICO.CORRECAO, "Retirada ausente no relatório mais recente.");
+          resultado.ausentesNoRelatorio += 1;
+        }
         return resultado;
       });
     },
@@ -433,7 +445,9 @@ export function operacoesDeCaixaFisico(b, { cofre = null } = {}) {
             ...resumoDeSangrias(lista),
             itens: lista.map((x) => ({ id: x.id, caixa: x.caixa, valorCentavos: x.valorCentavos, origem: x.origem, destino: x.destino, rotuloDestino: ROTULO_DESTINO_SANGRIA[x.destino], descricao: x.descricao, documentoIds: x.documentoIds, lancamentoId: x.lancamentoId, liquidacaoId: x.liquidacaoId, envelopeId: x.envelopeId, classificacoes: x.dados?.classificacoes ?? [], alertas: x.dados?.alertas ?? [] })),
             // Total da sessão (imagem/fechamento) e linhas do relatório do PDV na MESMA frente: são a mesma retirada vista duas vezes.
-            possivelDuplicidade: [...porCaixa.values()].some((t) => t.size > 1),
+            // O relatório do PDV não informa a frente ("NAO_IDENTIFICADA"): a linha dele pode ser a mesma retirada do total de QUALQUER frente.
+            possivelDuplicidade: [...porCaixa.values()].some((t) => t.size > 1)
+              || (porCaixa.get("NAO_IDENTIFICADA")?.has("LINHA") === true && [...porCaixa.entries()].some(([k, t]) => k !== "NAO_IDENTIFICADA" && t.has("TOTAL"))),
           };
         }
         const doPeriodo = envelopes.filter((x) => x.data >= inicio && x.data <= fim);
