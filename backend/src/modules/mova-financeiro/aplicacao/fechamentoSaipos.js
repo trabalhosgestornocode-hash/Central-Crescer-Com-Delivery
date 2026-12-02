@@ -47,7 +47,10 @@ export function mensagemConsolidada({ sessao, registro, incompletas = 0, ignorad
     `Dinheiro: esperado ${R(d.esperadoCentavos)} · contado ${R(d.contadoCentavos)} · ${Number.isInteger(d.diferencaCentavos) ? (d.diferencaCentavos === 0 ? "confere" : `${d.diferencaCentavos > 0 ? "sobra" : "falta"} ${R(d.diferencaCentavos)}`) : "diferença não legível"}`,
     registro?.envelope ? `Envelope para conferência: ${R(registro.envelope.declaradoCentavos)} (contado − fundo fixo)` : "Envelope: não registrado (falta contagem ou fundo fixo).",
     Number.isInteger(d.sangriasCentavos) && d.sangriasCentavos > 0 ? `Sangrias: ${R(d.sangriasCentavos)} — destino a confirmar (não é despesa).` : null,
-    falhas.length ? `Conferência das formas: ${falhas.length} diferença(s) para revisar.` : v.situacao === "COMPLETA" ? "Conferência das formas: tudo confere." : "Conferência das formas: faltam valores legíveis.",
+    // Parte da tela fora das imagens (homologação real 02/12): pede a imagem que falta, com o valor que não apareceu — sem inventar a linha.
+    Number.isInteger(v.modalidadeNaoVisivelCentavos) || Number.isInteger(v.modalidadeNaoVisivelEsperadoCentavos)
+      ? `Falta parte da tela: ${R(Math.abs(v.modalidadeNaoVisivelCentavos ?? v.modalidadeNaoVisivelEsperadoCentavos))} das formas de pagamento não aparece nas imagens. Envie o print da parte do meio da lista.`
+      : falhas.length ? `Conferência das formas: ${falhas.length} diferença(s) para revisar.` : v.situacao === "COMPLETA" ? "Conferência das formas: tudo confere." : "Conferência das formas: faltam valores legíveis.",
     `Imagens: ${sessao.mensagens.length} lida(s)${ignoradas ? ` · ${ignoradas} repetida(s) ignorada(s)` : ""}${incompletas ? ` · ${incompletas} incompleta(s)` : ""}.`,
   ];
   return linhas.filter(Boolean).join("\n");

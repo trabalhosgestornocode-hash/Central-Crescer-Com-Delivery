@@ -210,7 +210,11 @@ export function validarSessao(s) {
   // Modalidade invisível: as contas do total só fecham se TODAS as modalidades foram lidas. Se faltam exatamente X, a diferença
   // aparece aqui — e a extração não é considerada completa (nunca se inventa a modalidade que falta).
   const tot = verif.find((x) => x.codigo === "TOTAL_INFORMADO");
+  const totEsp = verif.find((x) => x.codigo === "TOTAL_ESPERADO");
   const naoVisivelCentavos = tot.ok === false ? tot.diferencaCentavos : null;
+  // Tela real (homologação 02/12): linha fora da imagem com ESPERADO e nada EM CAIXA — o total informado fecha, o esperado não.
+  // Também é modalidade não visível (falta a parte da tela), nunca "leitura errada" nem valor a inventar.
+  const naoVisivelEsperadoCentavos = totEsp.ok === false ? totEsp.diferencaCentavos : null;
   const baixaConfianca = Object.entries(s.confianca ?? {}).filter(([, c]) => c < CONFIANCA_MINIMA).map(([campo, c]) => ({ campo, confianca: c }));
   const algumaFalhou = verif.some((x) => x.ok === false);
   const algumaNaoFeita = verif.some((x) => x.ok === null);
@@ -218,12 +222,12 @@ export function validarSessao(s) {
   // fecham, o mais provável é modalidade fora da imagem (INCOMPLETA); se o dinheiro não fecha, é leitura errada (DIVERGENTE).
   const dinheiroFalhou = verif.filter((x) => x.codigo.startsWith("DINHEIRO") || x.codigo === "DIFERENCA_DINHEIRO").some((x) => x.ok === false);
   const situacao = dinheiroFalhou ? SITUACAO_EXTRACAO.DIVERGENTE
-    : ausentes.length || algumaNaoFeita || naoVisivelCentavos !== null ? SITUACAO_EXTRACAO.INCOMPLETA
+    : ausentes.length || algumaNaoFeita || naoVisivelCentavos !== null || naoVisivelEsperadoCentavos !== null ? SITUACAO_EXTRACAO.INCOMPLETA
     : algumaFalhou ? SITUACAO_EXTRACAO.DIVERGENTE : SITUACAO_EXTRACAO.COMPLETA;
 
   const porGrupo = (g) => soma(s.modalidades.filter((m) => m.grupo === g).map((m) => m.informadoCentavos ?? 0));
   return {
-    situacao, verificacoes: verif, ausentes, baixaConfianca, modalidadeNaoVisivelCentavos: naoVisivelCentavos,
+    situacao, verificacoes: verif, ausentes, baixaConfianca, modalidadeNaoVisivelCentavos: naoVisivelCentavos, modalidadeNaoVisivelEsperadoCentavos: naoVisivelEsperadoCentavos,
     pendencias: s.modalidades.filter((m) => m.pendente).map((m) => ({ modalidade: m.nome, valorCentavos: m.informadoCentavos, motivo: m.pendente })),
     resumo: {
       dinheiroEsperadoCentavos: esperadoUsado, dinheiroContadoCentavos: d.contadoCentavos,
