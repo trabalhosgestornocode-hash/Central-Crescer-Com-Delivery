@@ -134,7 +134,9 @@ export async function transicionar({ id, acao, corpo = {}, autor, perms, req }, 
   if (acao === "aprovar") Object.assign(mudanca, { aprovado_em: agora, aprovado_por: autor?.id ?? null, aprovado_por_nome: autor?.nome ?? null });
   if (acao === "publicar") Object.assign(mudanca, { publicado: tipo.publico(atual.dados), publicado_versao: atual.versao, publicado_em: agora, publicado_por: autor?.id ?? null, publicado_por_nome: autor?.nome ?? null, retirado_em: null, retirado_por: null });
   if (acao === "retirar" || acao === "arquivar") Object.assign(mudanca, { publicado: null, publicado_versao: null, ...(atual.publicado ? { retirado_em: agora, retirado_por: autor?.id ?? null } : {}) });
-  const r = await db.from("site_conteudos").update(mudanca).eq("id", atual.id).eq("versao", atual.versao).select("*");
+  // Compara e grava: mudar de status não muda a versão, então a condição inclui o STATUS lido. Duas ações simultâneas
+  // sobre o mesmo item (dois cliques, duas abas, duas pessoas) → só a primeira grava; a outra recebe 409.
+  const r = await db.from("site_conteudos").update(mudanca).eq("id", atual.id).eq("versao", atual.versao).eq("status", atual.status).select("*");
   const linha = dados(r, "atualizar o conteúdo")?.[0];
   if (!linha) throw new ApiError(409, "Este conteúdo foi alterado por outra pessoa. Recarregue.", { codigo: "VERSAO_DESATUALIZADA" });
   await historico(db, linha, t.hist, autor, { de: atual.status, para: t.para, motivo });

@@ -84,6 +84,18 @@ describe("Site Institucional (Postgres local + migration 175)", { skip: motivoPu
     assert.equal((await conteudo.pacote({}, deps)).faq.find((x) => x.pergunta === "Como participar?").resposta, "Preencha a aplicação.", "a corrida não mexeu no que está no ar");
   });
 
+  test("transições simultâneas no mesmo item (homologação no projeto de teste, 02/12): só uma grava, sem histórico em dobro", async () => {
+    const f = await conteudo.criar({ corpo: { tipo: "faq", dados: { pergunta: "Corrida de transições?", resposta: "Só uma vence." } }, autor: autor1 }, deps);
+    const envio = await Promise.allSettled([1, 2].map(() => conteudo.transicionar({ id: f.id, acao: "enviar_revisao", corpo: { versao: f.versao }, autor: autor1, perms: TODAS }, deps)));
+    assert.equal(envio.filter((x) => x.status === "fulfilled").length, 1, "uma vence");
+    assert.match(String(envio.find((x) => x.status === "rejected").reason?.message), /alterado por outra pessoa/);
+    await conteudo.transicionar({ id: f.id, acao: "aprovar", autor: autor2, perms: TODAS }, deps);
+    const pub = await Promise.allSettled([1, 2].map(() => conteudo.transicionar({ id: f.id, acao: "publicar", autor: autor2, perms: TODAS }, deps)));
+    assert.equal(pub.filter((x) => x.status === "fulfilled").length, 1, "uma só publicação");
+    const h = await conteudo.obter({ id: f.id }, deps);
+    assert.deepEqual(h.historico.map((x) => x.acao).reverse(), ["criado", "enviado_revisao", "aprovado", "publicado"], "nenhum passo em dobro");
+  });
+
   test("retirar do ar: some do público na hora e a auditoria interna fica", async () => {
     const f = await conteudo.criar({ corpo: { tipo: "faq", dados: { pergunta: "Retirar?", resposta: "Sim." } }, autor: autor1 }, deps);
     for (const [acao, a] of [["enviar_revisao", autor1], ["aprovar", autor2], ["publicar", autor2]]) await conteudo.transicionar({ id: f.id, acao, autor: a, perms: TODAS }, deps);
