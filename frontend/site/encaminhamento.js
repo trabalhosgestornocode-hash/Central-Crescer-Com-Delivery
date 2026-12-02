@@ -8,8 +8,9 @@
  *
  * Regras, nesta ordem:
  *   1. ?site na URL            → fica na landing (mesmo logado).
- *   2. ?ficha / ?setor / ?checklist → vai ao sistema SEMPRE, com a query e o fragmento intactos
- *      (QR impresso das fichas técnicas, atalhos do Financeiro v2, demonstração do Checklist).
+ *   2. ?ficha / ?setor / ?checklist ou fragmento "#/…" → vai ao sistema SEMPRE, com a query e o fragmento intactos
+ *      (QR impresso das fichas técnicas, atalhos do Financeiro v2, demonstração do Checklist, favoritos do Painel
+ *      Administrativo "#/painel-adm/…"). As âncoras da landing nunca começam com "#/".
  *   3. sessão do Supabase com formato válido no localStorage → vai ao sistema (usuários e a TV do Checklist).
  *   4. nada disso → fica na landing.
  */
@@ -51,6 +52,7 @@
     var params = lerParams(loc.search);
     if (params.site) return null;
     var resto = String(loc.search || "") + String(loc.hash || "");
+    if (/^#\//.test(String(loc.hash || ""))) return "/entrar" + resto;   // rotas internas do sistema (#/painel-adm/…)
     for (var i = 0; i < PARAMS_DO_SISTEMA.length; i++) if (params[PARAMS_DO_SISTEMA[i]]) return "/entrar" + resto;
     return sessaoPlausivel(storage) ? "/entrar" + resto : null;
   }

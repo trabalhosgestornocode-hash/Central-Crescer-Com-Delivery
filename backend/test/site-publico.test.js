@@ -171,7 +171,7 @@ describe("HTTP", () => {
 
   test("arquivos da landing (css/js/imagens) continuam servidos", async () => {
     const get = servir(PRODUCAO);
-    for (const p of ["/site/site.css", "/site/site.js", "/site/encaminhamento.js", "/site/config.js", "/assets/logo-crescer-central.jpeg"]) assert.equal((await get(p)).status, 200, p);
+    for (const p of ["/site/site.css", "/site/site.js", "/site/encaminhamento.js", "/site/aplicacao.js", "/assets/logo-crescer-central.jpeg"]) assert.equal((await get(p)).status, 200, p);
   });
 
   test("páginas privadas servidas pelo static levam noindex", async () => {

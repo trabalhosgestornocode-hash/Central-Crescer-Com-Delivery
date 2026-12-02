@@ -1,31 +1,36 @@
 // Comportamento da landing pública. Sem dependências: só o que o HTML já declara.
 // Nada aqui fala com a API do sistema nem lê dados de mentorados.
-import { SITE } from "./config.js";
-
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
 const reduzido = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 document.documentElement.classList.add("js");
 
-/* ---------- Eventos de medição (Etapa F): só emite no navegador, não envia a lugar nenhum ---------- */
+/* ---------- Medição ANÔNIMA: contadores por dia/evento/origem no próprio servidor. Sem cookie, sem identificador de
+   pessoa, sem dado de formulário. Os destinos dos CTAs (formulário externo/interno, Hotmart) já vêm do servidor. ---------- */
+const MEDIDOS = new Set(["visualizacao_pagina", "visualizacao_caso", "clique_quero_crescer", "clique_entrar", "clique_hotmart", "reproducao_video"]);
+const origemUtm = new URLSearchParams(location.search).get("utm_source") || undefined;
 function registrar(nome, extra = {}) {
   document.dispatchEvent(new CustomEvent("crescer:evento", { detail: { nome, ...extra } }));
+  if (!MEDIDOS.has(nome) || document.documentElement.dataset.siteModo === undefined) return;
+  try {
+    const corpo = JSON.stringify({ evento: nome, origem: origemUtm });
+    if (!navigator.sendBeacon?.("/api/publico/site/eventos", new Blob([corpo], { type: "application/json" }))) {
+      fetch("/api/publico/site/eventos", { method: "POST", headers: { "Content-Type": "application/json" }, body: corpo, keepalive: true }).catch(() => {});
+    }
+  } catch { /* medir nunca atrapalha a página */ }
 }
-registrar("visualizacao_pagina");
+registrar($("[data-pagina='caso']") ? "visualizacao_caso" : "visualizacao_pagina");
 document.addEventListener("click", (e) => {
   const a = e.target.closest("[data-evento]");
   if (a) registrar(a.dataset.evento, { origem: a.dataset.origem || null });
 });
-
-/* ---------- Configuração comercial ---------- */
-$$('[data-cta="formulario"]').forEach((a) => { a.href = SITE.formulario; });
-const hotmart = $('[data-cta="hotmart"]');
-if (hotmart && SITE.hotmart.habilitado && /^https:\/\/(pay\.)?hotmart\.com\//.test(SITE.hotmart.url)) {
-  hotmart.href = SITE.hotmart.url;
-  hotmart.textContent = SITE.hotmart.rotulo;
-  hotmart.hidden = false;
-}
 $$("[data-ano]").forEach((n) => { n.textContent = String(new Date().getFullYear()); });
+
+/* ---------- Página de estudo de caso: um gráfico por indicador ---------- */
+$$("[data-caso-chip]").forEach((b) => b.addEventListener("click", () => {
+  $$("[data-caso-chip]").forEach((o) => o.setAttribute("aria-pressed", String(o === b)));
+  $$("[data-caso-grafico]").forEach((g) => { g.hidden = g.dataset.casoGrafico !== b.dataset.casoChip; });
+}));
 
 /* ---------- Navbar: estado rolado, menu móvel, seção atual ---------- */
 const topo = $(".topo");

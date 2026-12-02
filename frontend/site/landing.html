@@ -18,8 +18,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Manrope:wght@500;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/site/site.css?v=1" />
-  <script type="module" src="/site/site.js?v=1"></script>
+  <link rel="stylesheet" href="/site/site.css?v=2" />
+  <script type="module" src="/site/site.js?v=2"></script>
 </head>
 <body>
   <a class="pular" href="#conteudo">Ir para o conteúdo</a>
@@ -39,11 +39,11 @@
         <span class="marca-texto" aria-hidden="true"><span>Crescer<em>com</em></span><span>Delivery</span></span>
       </a>
       <ul class="nav-links" id="nav-links">
-        <!-- pendente:inicio --><li><a href="#historia">Nossa história</a></li><!-- pendente:fim -->
-        <!-- pendente:inicio --><li><a href="#resultados">Resultados</a></li><!-- pendente:fim -->
+        <!-- se:historia --><li><a href="#historia">Nossa história</a></li><!-- /se:historia -->
+        <!-- se:resultados --><li><a href="#resultados">Resultados</a></li><!-- /se:resultados -->
         <li><a href="#metodologia">Metodologia</a></li>
         <li><a href="#tecnologia">Tecnologia</a></li>
-        <!-- pendente:inicio --><li><a href="#eventos">Eventos</a></li><!-- pendente:fim -->
+        <!-- se:eventos --><li><a href="#eventos">Eventos</a></li><!-- /se:eventos -->
       </ul>
       <div class="nav-acoes">
         <a class="btn-entrar" href="/entrar" data-evento="clique_entrar">
@@ -51,7 +51,7 @@
           <span>Entrar<span class="so-leitor"> na plataforma (mentorados)</span></span>
         </a>
         <a class="btn-brilho btn-brilho--nav" href="https://docs.google.com/forms/d/e/1FAIpQLSfw73v9xzh8ERnMbCEthBYavyA3IdZVAuycD6k2TCMUZ99dSg/viewform" target="_blank" rel="noopener" data-cta="formulario" data-evento="clique_quero_crescer" data-origem="navbar">
-          <span>Seja mentorado<span class="so-leitor"> (abre o formulário em nova aba)</span></span>
+          <span>Seja mentorado<span class="so-leitor" data-nova-aba> (abre o formulário em nova aba)</span></span>
         </a>
         <button class="nav-menu" type="button" aria-expanded="false" aria-controls="menu-movel" aria-label="Abrir menu">
           <span></span><span></span>
@@ -60,11 +60,11 @@
     </nav>
     <div class="menu-movel" id="menu-movel" hidden>
       <ul>
-        <!-- pendente:inicio --><li><a href="#historia">Nossa história</a></li><!-- pendente:fim -->
-        <!-- pendente:inicio --><li><a href="#resultados">Resultados</a></li><!-- pendente:fim -->
+        <!-- se:historia --><li><a href="#historia">Nossa história</a></li><!-- /se:historia -->
+        <!-- se:resultados --><li><a href="#resultados">Resultados</a></li><!-- /se:resultados -->
         <li><a href="#metodologia">Metodologia</a></li>
         <li><a href="#tecnologia">Tecnologia</a></li>
-        <!-- pendente:inicio --><li><a href="#eventos">Eventos</a></li><!-- pendente:fim -->
+        <!-- se:eventos --><li><a href="#eventos">Eventos</a></li><!-- /se:eventos -->
         <li><a href="#perguntas">Perguntas frequentes</a></li>
       </ul>
       <a class="btn-brilho" href="https://docs.google.com/forms/d/e/1FAIpQLSfw73v9xzh8ERnMbCEthBYavyA3IdZVAuycD6k2TCMUZ99dSg/viewform" target="_blank" rel="noopener" data-cta="formulario" data-evento="clique_quero_crescer" data-origem="menu-movel"><span>Seja mentorado</span></a>
@@ -85,14 +85,12 @@
             <span class="hero-l1">Não basta vender mais.</span>
             <span class="hero-l2">É preciso crescer.</span>
           </h1>
-          <p class="hero-sub">Mentoria, inteligência de negócios e tecnologia para transformar a gestão do seu delivery.</p>
+          <p class="hero-sub"><!-- slot:hero-sub -->Mentoria, inteligência de negócios e tecnologia para transformar a gestão do seu delivery.<!-- /slot:hero-sub --></p>
           <div class="hero-ctas">
             <a class="btn-brilho btn-brilho--grande" href="https://docs.google.com/forms/d/e/1FAIpQLSfw73v9xzh8ERnMbCEthBYavyA3IdZVAuycD6k2TCMUZ99dSg/viewform" target="_blank" rel="noopener" data-cta="formulario" data-evento="clique_quero_crescer" data-origem="hero">
-              <span>Quero crescer<span class="so-leitor"> (abre o formulário de aplicação em nova aba)</span></span>
+              <span>Quero crescer<span class="so-leitor" data-nova-aba> (abre o formulário de aplicação em nova aba)</span></span>
             </a>
-            <!-- pendente:inicio -->
-            <a class="btn-sec" href="#resultados" data-evento="clique_conhecer_resultados">Conhecer resultados</a>
-            <!-- pendente:fim -->
+            <!-- se:resultados --><a class="btn-sec" href="#resultados" data-evento="clique_conhecer_resultados">Conhecer resultados</a><!-- /se:resultados -->
           </div>
         </div>
       </div>
@@ -103,7 +101,7 @@
     </section>
 
     <!-- ============ 02 NOSSA HISTÓRIA ============ -->
-    <!-- pendente:inicio -->
+    <!-- slot:historia --><!-- pendente:inicio -->
     <section class="historia" id="historia" aria-labelledby="historia-titulo">
       <div class="largura">
         <div class="historia-topo">
@@ -143,10 +141,10 @@
         </div>
       </div>
     </section>
-    <!-- pendente:fim -->
+    <!-- pendente:fim --><!-- /slot:historia -->
 
     <!-- ============ 03 CRESCER STORIES ============ -->
-    <!-- pendente:inicio -->
+    <!-- slot:resultados --><!-- pendente:inicio -->
     <section class="stories" id="resultados" aria-labelledby="stories-titulo">
       <div class="largura">
         <div class="stories-topo">
@@ -189,14 +187,14 @@
         <p class="ressalva">Os estudos publicados aqui terão sempre autorização do mentorado, período e fonte dos dados. Nenhum resultado individual representa garantia de crescimento.</p>
       </div>
     </section>
-    <!-- pendente:fim -->
+    <!-- pendente:fim --><!-- /slot:resultados -->
 
     <!-- ============ 04 METODOLOGIA ============ -->
     <section class="metodo" id="metodologia" aria-labelledby="metodo-titulo">
       <div class="largura">
         <div class="metodo-topo">
           <h2 id="metodo-titulo" class="titulo-xl">Quatro fases para vender de novo, e de novo.</h2>
-          <p class="metodo-intro">O método de vendas apresentado na oferta da mentoria na Hotmart organiza o crescimento do delivery em quatro fases, do primeiro contato ao cliente que volta.</p>
+          <p class="metodo-intro"><!-- slot:metodo-intro -->O método de vendas apresentado na oferta da mentoria na Hotmart organiza o crescimento do delivery em quatro fases, do primeiro contato ao cliente que volta.<!-- /slot:metodo-intro --></p>
         </div>
         <div class="metodo-palco" data-metodo>
           <div class="metodo-diagrama" aria-hidden="true">
@@ -217,7 +215,7 @@
               <span class="ma-nome" data-metodo-nome>Atração</span>
             </div>
           </div>
-          <ol class="fases">
+          <!-- slot:fases --><ol class="fases">
             <li class="fase" data-fase="1">
               <span class="fase-n" aria-hidden="true">1</span>
               <h3>Atração</h3>
@@ -242,7 +240,7 @@
               <blockquote class="fase-oficial"><p>Vender várias vezes para esse mesmo cliente.</p></blockquote>
               <!-- pendente:inicio --><p class="pendente">Como a mentoria trabalha esta fase na prática. <span class="pendente-tag">a confirmar</span></p><!-- pendente:fim -->
             </li>
-          </ol>
+          </ol><!-- /slot:fases -->
         </div>
         <p class="fonte">Descrições das fases conforme a página da oferta na Hotmart.</p>
         <div class="alem">
@@ -258,7 +256,7 @@
     </section>
 
     <!-- ============ 05 CRESCER EM MOVIMENTO ============ -->
-    <!-- pendente:inicio -->
+    <!-- slot:eventos --><!-- pendente:inicio -->
     <section class="eventos" id="eventos" aria-labelledby="eventos-titulo">
       <div class="largura eventos-topo">
         <h2 id="eventos-titulo" class="titulo-xl">Onde o futuro do delivery acontece.</h2>
@@ -281,7 +279,7 @@
         </div>
       </div>
     </section>
-    <!-- pendente:fim -->
+    <!-- pendente:fim --><!-- /slot:eventos -->
 
     <!-- ============ 06 ECOSSISTEMA ============ -->
     <section class="eco" id="tecnologia" aria-labelledby="eco-titulo">
@@ -289,7 +287,7 @@
         <div class="eco-topo">
           <h2 id="eco-titulo" class="titulo-xl">Muito além de uma mentoria.</h2>
           <div>
-            <p class="eco-intro">A Crescer tem uma plataforma própria de gestão. Os números de cada operação ficam no mesmo lugar em que a mentoria acontece.</p>
+            <p class="eco-intro"><!-- slot:eco-intro -->A Crescer tem uma plataforma própria de gestão. Os números de cada operação ficam no mesmo lugar em que a mentoria acontece.<!-- /slot:eco-intro --></p>
             <ul class="legenda-status" aria-label="Legenda de disponibilidade">
               <li><span class="status status--ok">Disponível</span></li>
               <li><span class="status status--restrito">Disponibilidade restrita</span></li>
@@ -411,7 +409,7 @@
     </section>
 
     <!-- ============ 07 DEPOIMENTOS ============ -->
-    <!-- pendente:inicio -->
+    <!-- slot:depoimentos --><!-- pendente:inicio -->
     <section class="depo" id="depoimentos" aria-labelledby="depo-titulo">
       <div class="largura depo-grade">
         <div class="depo-texto">
@@ -432,7 +430,7 @@
         </div>
       </div>
     </section>
-    <!-- pendente:fim -->
+    <!-- pendente:fim --><!-- /slot:depoimentos -->
 
     <!-- ============ 08 JORNADA ============ -->
     <section class="jornada" id="jornada" aria-labelledby="jornada-titulo">
@@ -471,7 +469,7 @@
           <h2 id="faq-titulo" class="titulo-l">Perguntas frequentes</h2>
           <p class="faq-apoio">Não achou a sua dúvida? O suporte atende pelo WhatsApp (86) 99843-1113.</p>
         </div>
-        <div class="faq-lista">
+        <div class="faq-lista"><!-- slot:faq -->
           <details>
             <summary>Já sou mentorado. Onde acesso a plataforma?</summary>
             <p>Use o botão <a href="/entrar">Entrar</a>, no topo da página. O acesso e a senha são os mesmos de sempre.</p>
@@ -501,7 +499,7 @@
             <summary>Quais são o valor e as condições?</summary>
             <p class="pendente">Resposta depende da política comercial vigente. <span class="pendente-tag">a confirmar</span></p>
           </details>
-          <!-- pendente:fim -->
+          <!-- pendente:fim --><!-- /slot:faq -->
         </div>
       </div>
     </section>
@@ -510,14 +508,15 @@
     <section class="final" id="inscricao" aria-labelledby="final-titulo">
       <div class="final-luz" aria-hidden="true"><span></span></div>
       <div class="largura final-int">
-        <h2 id="final-titulo" class="final-titulo">Conte como está o seu delivery hoje.</h2>
-        <p class="final-sub">O formulário de aplicação é o primeiro passo. É com ele que a equipe entende o seu momento.</p>
+        <h2 id="final-titulo" class="final-titulo"><!-- slot:final-titulo -->Conte como está o seu delivery hoje.<!-- /slot:final-titulo --></h2>
+        <p class="final-sub"><!-- slot:final-sub -->O formulário de aplicação é o primeiro passo. É com ele que a equipe entende o seu momento.<!-- /slot:final-sub --></p>
         <div class="final-ctas">
           <a class="btn-brilho btn-brilho--grande" href="https://docs.google.com/forms/d/e/1FAIpQLSfw73v9xzh8ERnMbCEthBYavyA3IdZVAuycD6k2TCMUZ99dSg/viewform" target="_blank" rel="noopener" data-cta="formulario" data-evento="clique_quero_crescer" data-origem="cta-final">
-            <span>Quero crescer<span class="so-leitor"> (abre o formulário de aplicação em nova aba)</span></span>
+            <span>Quero crescer<span class="so-leitor" data-nova-aba> (abre o formulário de aplicação em nova aba)</span></span>
           </a>
           <a class="btn-sec" href="#" target="_blank" rel="noopener" data-cta="hotmart" data-evento="clique_hotmart" hidden></a>
         </div>
+        <!-- hotmart:condicoes -->
         <p class="final-aviso">Abre o formulário oficial em uma nova aba.</p>
       </div>
     </section>
@@ -533,7 +532,7 @@
       <nav aria-label="Rodapé">
         <h2 class="rodape-titulo">Navegação</h2>
         <ul>
-          <!-- pendente:inicio --><li><a href="#historia">Nossa história</a></li><li><a href="#resultados">Resultados</a></li><!-- pendente:fim -->
+          <!-- se:historia --><li><a href="#historia">Nossa história</a></li><!-- /se:historia --><!-- se:resultados --><li><a href="#resultados">Resultados</a></li><!-- /se:resultados -->
           <li><a href="#metodologia">Metodologia</a></li>
           <li><a href="#tecnologia">Tecnologia</a></li>
           <li><a href="#perguntas">Perguntas frequentes</a></li>
@@ -548,10 +547,10 @@
       </div>
       <div>
         <h2 class="rodape-titulo">Contato</h2>
-        <ul>
+        <!-- slot:contato --><ul>
           <li>Suporte pelo WhatsApp<br />(86) 99843-1113</li>
           <!-- pendente:inicio --><li class="pendente">Política de privacidade <span class="pendente-tag">a confirmar</span></li><!-- pendente:fim -->
-        </ul>
+        </ul><!-- /slot:contato -->
       </div>
     </div>
     <div class="rodape-palavra" aria-hidden="true">

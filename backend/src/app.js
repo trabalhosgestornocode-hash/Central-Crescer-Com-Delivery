@@ -18,6 +18,9 @@ import { montarWhatsappGatewayRouter } from "./modules/comunicacao/gateway/whats
 import { criarRouterMovaIsolado, estadoMova } from "./modules/fv2-integracao/mova.js";
 import { lerEstadoEvents } from "./modules/ifood/ifoodEventsEstado.js";
 import { criarSitePublico } from "./modules/site-publico/sitePublico.js";
+import { publicoRouter as publicoRouterSite, midiaRouter as midiaRouterSite, conferirPrevia } from "./modules/site-institucional/rotas.js";
+import { conteudoDoSite } from "./modules/site-institucional/publicacao.js";
+import { segredoDoSite } from "./modules/site-institucional/dependencias.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const frontendDir = path.resolve(__dirname, "../../frontend");
@@ -83,6 +86,9 @@ export function createApp() {
   app.use(/^\/api\/v1\/administrativo\/nucleo-mentorados\/[^/]+\/importacoes/, express.json({ limit: LIMITES_CORPO.nucleoMentoradosImportacao }));
   // Produtos / CMV 2.1: só o envio da foto da ficha técnica (imagem até 3 MB em base64).
   app.use(/^\/api\/v1\/produtos\/cmv\/fichas\/[^/]+\/fotos$/, express.json({ limit: LIMITES_CORPO.fichaFoto }));
+  // Site Institucional: envio de imagem já otimizada no navegador (até 5 MB + miniatura, em base64) e o formulário público (pequeno).
+  app.use("/api/v1/administrativo/site-institucional/midias", express.json({ limit: "8mb" }));
+  app.use("/api/publico/site", express.json({ limit: "64kb" }));
   app.use(express.json({ limit: LIMITES_CORPO.padrao }));
 
   app.use(morgan(emProducao ? "combined" : "dev", {
@@ -91,7 +97,10 @@ export function createApp() {
 
   // Camada pública do site: "/" vira a landing e "/entrar" entrega o sistema (o mesmo index.html). Precisa vir ANTES do
   // static, que serviria frontend/index.html em "/". Também marca as páginas privadas com X-Robots-Tag: noindex.
-  app.use(criarSitePublico({ frontendDir }));
+  // O conteúdo PUBLICADO vem do Site Institucional (retratos aprovados); sem as tabelas (antes da 167), a landing segue igual.
+  app.use(midiaRouterSite);
+  const segredoSite = segredoDoSite();
+  app.use(criarSitePublico({ frontendDir, conteudo: conteudoDoSite, conferirPrevia: (t) => conferirPrevia(segredoSite, t) }));
 
   // Frontend estático (shell público — a proteção real está na API de dados).
   // `.js`/`.html` nunca ficam em cache sem revalidar: os módulos do frontend
@@ -134,6 +143,8 @@ export function createApp() {
   // 🔒 A PARTIR DAQUI: toda rota de dados exige autenticação real (JWT do Supabase).
   // Central de Notificações — rotas PÚBLICAS do titular (sem conta): fora do requireAuth, com limite por IP e só POST.
   app.use("/api/publico/notificacoes", titularRouter);
+  // Site Institucional — formulário interno (só quando ativado) e métricas anônimas. Fora do requireAuth, com limite por IP.
+  app.use("/api/publico/site", publicoRouterSite);
 
   app.use("/api/v1", requireAuth);
   // Teto grosseiro de requisições por CONTA autenticada — barra abuso/automação

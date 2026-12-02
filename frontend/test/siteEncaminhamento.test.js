@@ -77,6 +77,11 @@ test("QR impresso das fichas (?ficha=) e atalhos do Financeiro v2 (?setor=) vão
   assert.equal(rodar({ search: "?checklist=demonstracao", hash: "#x" }).destino, "/entrar?checklist=demonstracao#x");
 });
 
+test("favoritos do Painel Administrativo (#/painel-adm/…) vão ao sistema mesmo sem sessão; âncoras da landing não", () => {
+  assert.equal(rodar({ hash: "#/painel-adm/nucleo-mentorados" }).destino, "/entrar#/painel-adm/nucleo-mentorados");
+  assert.equal(rodar({ hash: "#metodologia" }).destino, null);
+});
+
 test("UTM e fragmento acompanham o encaminhamento de quem está logado", () => {
   assert.equal(rodar({ search: "?utm_source=insta", hash: "#tecnologia", itens: { "sb-abc-auth-token": sessao() } }).destino, "/entrar?utm_source=insta#tecnologia");
 });
