@@ -9,6 +9,9 @@ import { texto, urlHttps, uuidOuNulo } from "./esquemas.js";
 
 export const LIMITES = Object.freeze({ bytes: 5 * 1024 * 1024, miniatura: 400 * 1024, lado: 4000 });
 export const BUCKET = "site-midias";
+// O tipo servido de cada arquivo vem da extensão que o PRÓPRIO servidor gravou (derivada dos bytes, nunca do nome enviado).
+const MIME_POR_EXT = { webp: "image/webp", jpg: "image/jpeg", png: "image/png" };
+const mimeDoCaminho = (caminho, padrao) => MIME_POR_EXT[String(caminho).split(".").pop()] ?? padrao;
 const FINALIDADES = ["historia", "fundadores", "equipe", "eventos", "casos", "depoimentos", "institucional"];
 const ACAO = { ENVIADA: "site.midia.enviada", ALTERADA: "site.midia.alterada" };
 
@@ -122,7 +125,7 @@ export async function arquivoPainel({ id, variante = "original" }, deps) {
   const m = (await deps.supabase.from("site_midias").select("*").eq("id", uuidOuNulo(id, "Mídia")).maybeSingle()).data;
   if (!m || m.tipo !== "imagem") throw ApiError.notFound("Mídia não encontrada.");
   const caminho = variante === "miniatura" && m.miniatura_caminho ? m.miniatura_caminho : m.caminho;
-  return { buffer: await deps.storage.baixar(caminho), mime: variante === "miniatura" && m.miniatura_caminho ? (m.miniatura_caminho.endsWith(".webp") ? "image/webp" : m.mime) : m.mime, sha: m.sha256 };
+  return { buffer: await deps.storage.baixar(caminho), mime: variante === "miniatura" && m.miniatura_caminho ? mimeDoCaminho(m.miniatura_caminho, m.mime) : m.mime, sha: m.sha256 };
 }
 
 /** Arquivo PÚBLICO: só mídia pública, não arquivada (e não demonstrativa no modo público). */
@@ -132,7 +135,7 @@ export async function arquivoPublico({ id, variante = "original" }, deps) {
   const m = (await deps.supabase.from("site_midias").select("*").eq("id", mid).maybeSingle()).data;
   if (!m || m.tipo !== "imagem" || !m.publica || m.arquivada || (m.demonstrativa && deps.modo === "publico")) return null;
   const mini = variante === "miniatura" && m.miniatura_caminho;
-  return { buffer: await deps.storage.baixar(mini ? m.miniatura_caminho : m.caminho), mime: mini ? (m.miniatura_caminho.endsWith(".webp") ? "image/webp" : m.mime) : m.mime, sha: m.sha256 + (mini ? "-m" : "") };
+  return { buffer: await deps.storage.baixar(mini ? m.miniatura_caminho : m.caminho), mime: mini ? mimeDoCaminho(m.miniatura_caminho, m.mime) : m.mime, sha: m.sha256 + (mini ? "-m" : "") };
 }
 
 /** Mídias públicas referenciadas pelo conteúdo publicado (para o renderizador; nunca devolve as privadas). */

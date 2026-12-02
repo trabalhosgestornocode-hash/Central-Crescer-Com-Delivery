@@ -8,7 +8,7 @@ import { criarSitePublico } from "../src/modules/site-publico/sitePublico.js";
 
 const FRONT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../frontend");
 const app = express();
-app.use(criarSitePublico({ frontendDir: FRONT, env: { NODE_ENV: "production" } }));
+app.use(criarSitePublico({ frontendDir: FRONT, env: { NODE_ENV: "production", SITE_PUBLICO_ATIVO: "1" } }));
 app.post("/api/publico/site/eventos", (_req, res) => res.status(204).end());   // métricas: no app real o endpoint grava; aqui só responde
 app.use(express.static(FRONT));
 const porta = Number(process.argv[2] || 4312);

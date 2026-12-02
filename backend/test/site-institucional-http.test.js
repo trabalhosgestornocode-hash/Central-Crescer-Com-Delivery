@@ -131,3 +131,28 @@ describe("prévia assinada", () => {
     assert.equal(conferirPrevia("s".repeat(48), `${t.split(".")[0]}.forjada`, 1_000_000), false);
   });
 });
+
+describe("uploads e entrega de mídia (revisão de segurança, Etapa G)", () => {
+  test("o tipo vem dos BYTES: nome/extensão não importam; SVG, HTML e GIF disfarçados são recusados", async () => {
+    const { inspecionarImagem } = await import("../src/modules/site-institucional/midias.js");
+    const png = Buffer.alloc(40); png.writeUInt32BE(0x89504e47, 0); png.writeUInt32BE(0x0d0a1a0a, 4); png.writeUInt32BE(10, 16); png.writeUInt32BE(10, 20);
+    assert.equal(inspecionarImagem(Buffer.from("<svg xmlns='http://www.w3.org/2000/svg' onload='alert(1)'></svg>")), null);
+    assert.equal(inspecionarImagem(Buffer.from("<!doctype html><script>alert(1)</script>".padEnd(64))), null);
+    assert.equal(inspecionarImagem(Buffer.from("GIF89a".padEnd(64))), null);
+    // poliglota: cabeçalho PNG + HTML no fim → aceito COMO PNG e servido como image/png com nosniff (o navegador não executa)
+    const poliglota = Buffer.concat([png, Buffer.from("<script>alert(1)</script>")]);
+    assert.equal(inspecionarImagem(poliglota).mime, "image/png");
+    // JPEG com segmento de tamanho zero não trava o laço
+    const jpegRuim = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x00, ...Array(40).fill(0xff)]);
+    assert.equal(inspecionarImagem(jpegRuim), null);
+  });
+
+  test("miniatura é servida com o tipo da PRÓPRIA miniatura (não o do original)", async () => {
+    const m = { id: "66666666-6666-4666-8666-666666666666", tipo: "imagem", publica: true, arquivada: false, caminho: "o/x.png", miniatura_caminho: "miniaturas/x.jpg", mime: "image/png", sha256: "cd".repeat(32) };
+    const chamar = servidor({ deps: baseDeps({ midias: [m] }) });
+    const r = await chamar("GET", `/site/midia/${m.id}/miniatura`);
+    assert.equal(r.status, 200);
+    assert.match(r.headers["content-type"], /^image\/jpeg/);
+    assert.match((await chamar("GET", `/site/midia/${m.id}/original`)).headers["content-type"], /^image\/png/);
+  });
+});
