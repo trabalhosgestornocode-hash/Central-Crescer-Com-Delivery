@@ -178,17 +178,33 @@ test("E8 cadastro pelo gestor: exige configurar, entregador OFICIAL da unidade, 
   assert.equal((await tenta({ entregador: "ent-sint-2", telefone: "(85) 99999-0033" })).telefone, "…0033", "depois de revogar, pode cadastrar outro número");
 });
 
-test("E-LIB (02/12) pagamento LIBERADO avisa o ENTREGADOR no privado: uma vez, só semanas recentes, nunca paga, só com a automação semanal ligada", async () => {
+test("E-LIB (02/12) pagamento LIBERADO avisa o ENTREGADOR no privado só daqui para frente: 1ª passada só registra, uma vez, só o ciclo atual, nunca paga", async () => {
   const lib = (x = {}) => F({ semanaInicio: "2026-11-23", semanaFim: "2026-11-29", vencimento: "2026-12-02", situacaoDocumental: "LIBERADO_PAGAMENTO", valorCentavos: 30200, ...x });
-  const s = montar({ agora: "2026-12-02T15:00:00Z", fechamentos: [lib(), lib({ semanaInicio: "2026-11-16", semanaFim: "2026-11-22", valorCentavos: 11100 }),
-    lib({ semanaInicio: "2026-11-02", semanaFim: "2026-11-08", valorCentavos: 999 }), lib({ semanaInicio: "2026-11-09", semanaFim: "2026-11-15", situacaoDocumental: "NF_APROVADA" })] });
+  const aviso = (s) => s.enviados.filter((x) => /foi liberado/.test(x.texto));
+  const s = montar({ agora: "2026-12-02T15:00:00Z", fechamentos: [lib(), lib({ semanaInicio: "2026-11-16", semanaFim: "2026-11-22", valorCentavos: 11100 }), lib({ semanaInicio: "2026-11-09", semanaFim: "2026-11-15", situacaoDocumental: "NF_APROVADA" })] });
   assert.equal((await s.e.rotina()).avisosAoEntregador, 0, "sem a automação semanal ligada nada sai");
   await s.ligar(AUTOMACAO.SEMANAL, "10:00");
-  const r = await s.e.rotina();
-  assert.equal(r.avisosAoEntregador, 1, "só a semana 23/11 (as outras: anterior ao ciclo ou ainda sem liberação)");
-  const [m] = s.enviados.filter((x) => /foi liberado/.test(x.texto));
+  assert.equal((await s.e.rotina()).avisosAoEntregador, 0, "1ª passada: quem já estava liberado NÃO recebe nada (só é registrado)");
+  assert.equal(aviso(s).length, 0);
+  assert.equal((await s.e.rotina()).avisosAoEntregador, 0, "e continua sem receber nas passadas seguintes");
+  // liberação NOVA depois da linha de base: avisa uma vez
+  s.dados.fechamentos.push(lib({ semanaInicio: "2026-11-23", entregador: { chave: ENT.chave, nome: ENT.nome } }));
+  s.dados.fechamentos.splice(0, 1);
+  s.dados.fechamentos.push(F({ semanaInicio: "2026-11-23", semanaFim: "2026-11-29", situacaoDocumental: "NF_APROVADA" }));
+  assert.equal((await s.e.rotina()).avisosAoEntregador, 0, "semana já registrada na base: não avisa");
+  s.dados.fechamentos.length = 0;
+  s.dados.fechamentos.push(F({ semanaInicio: "2026-11-23", semanaFim: "2026-11-29", situacaoDocumental: "NF_APROVADA", valorCentavos: 30200 }));
+  assert.equal((await s.e.rotina()).avisosAoEntregador, 0, "ainda sem liberação: nada");
+  const novo = montar({ agora: "2026-12-02T15:00:00Z", fechamentos: [F({ semanaInicio: "2026-11-23", semanaFim: "2026-11-29", situacaoDocumental: "NF_APROVADA", valorCentavos: 30200, vencimento: "2026-12-02" })] });
+  await novo.ligar(AUTOMACAO.SEMANAL, "10:00");
+  assert.equal((await novo.e.rotina()).avisosAoEntregador, 0, "base registrada sem ninguém liberado");
+  novo.dados.fechamentos[0] = lib();
+  assert.equal((await novo.e.rotina()).avisosAoEntregador, 1, "liberação nova: avisa");
+  const [m] = aviso(novo);
   assert.equal(m.grupoId, PRIV);
   assert.match(m.texto, /semana 23\/11\/2026 a 29\/11\/2026 \(Empresa Alfa Sintética\) foi liberado: R\$\s*302,00, com vencimento em 02\/12\/2026/);
-  assert.equal((await s.e.rotina()).avisosAoEntregador, 0, "não repete");
-  assert.equal(s.enviados.filter((x) => /foi liberado/.test(x.texto)).length, 1);
+  assert.equal((await novo.e.rotina()).avisosAoEntregador, 0, "não repete");
+  assert.equal(aviso(novo).length, 1);
+  novo.dados.fechamentos.push(lib({ semanaInicio: "2026-11-16", semanaFim: "2026-11-22" }));
+  assert.equal((await novo.e.rotina()).avisosAoEntregador, 0, "semana anterior ao ciclo não é avisada");
 });

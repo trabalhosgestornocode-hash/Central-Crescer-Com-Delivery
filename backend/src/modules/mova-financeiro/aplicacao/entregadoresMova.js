@@ -576,12 +576,15 @@ export function criarEntregadoresMova({ cfg, porta, armazenamento: a, operaciona
       const auto = await a.automacoes.obter(AUTOMACAO.SEMANAL, unidadeId);
       if (!ativa(auto, hora)) continue;
       const rotulo = rotuloDe(unidadeId);
+      // 1ª passada da unidade: só REGISTRA quem já estava liberado (sem texto), como no aviso do grupo. Nada retroativo é enviado.
+      const linhaDeBase = await enviarUmaVez({ unidadeId, tipo: "AVISO_LIBERACAO", semanaInicio: dia, entregador: "BASE", chave: `LIBERADO_BASE|${unidadeId}`, texto: null });
       for (const ent of lista) {
         if (!comConversa.has(ent.privado)) continue;
         try {
           for (const f of await lerFechamentos(ent)) {
             if (f.situacaoDocumental !== "LIBERADO_PAGAMENTO" || f.duplicidade || f.situacaoPagamento === "PAGO" || f.semanaInicio < desde) continue;
-            if (await enviarUmaVez({ ent, tipo: "AVISO_LIBERACAO", semanaInicio: f.semanaInicio, chave: `LIBERADO|${unidadeId}|${ent.chave}|${f.semanaInicio}`, texto: mensagemLiberacaoAoEntregador(f, rotulo) })) resumo.avisosAoEntregador += 1;
+            const enviou = await enviarUmaVez({ ent, tipo: "AVISO_LIBERACAO", semanaInicio: f.semanaInicio, chave: `LIBERADO|${unidadeId}|${ent.chave}|${f.semanaInicio}`, texto: linhaDeBase ? null : mensagemLiberacaoAoEntregador(f, rotulo) });
+            if (enviou && !linhaDeBase) resumo.avisosAoEntregador += 1;
           }
         } catch (e) {
           resumo.pulados.push("FALHA_DE_LEITURA");
