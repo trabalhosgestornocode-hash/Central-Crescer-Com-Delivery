@@ -119,8 +119,10 @@ test("troca de senha: se o novo login falhar, não mantém token inválido — p
   const sb = await getSupabase();
   const original = sb.auth.signInWithPassword;
   sb.auth.signInWithPassword = async () => ({ data: null, error: { message: "Invalid login credentials" } });
-  try { await assert.rejects(sessao.definirNovaSenha("NovaSenha123"), /Entre novamente/); } finally { sb.auth.signInWithPassword = original; globalThis.window.supabase.createClient = cliente; }
+  try { await assert.rejects(sessao.definirNovaSenha("NovaSenha123"), (e) => /Entre novamente/.test(e.message) && e.voltarAoLogin === true); } finally { sb.auth.signInWithPassword = original; globalThis.window.supabase.createClient = cliente; }
   assert.ok(!chamadas.some((c) => c.u.includes("/api/v1/me")), "não tenta usar a sessão derrubada");
+  assert.equal(sessaoAtual, null, "o token derrubado não fica guardado no navegador");
+  assert.ok(!eventos.includes("app:sessao-expirada"), "a saída não gera aviso em cadeia");
 });
 
 test("o tratador de app:sessao-expirada em app.js tem trava de reentrada", () => {

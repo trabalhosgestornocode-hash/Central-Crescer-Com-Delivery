@@ -1048,6 +1048,7 @@ function wireEventos() {
       toast("Senha definida. Bem-vindo!");
       await encaminhar();   // a flag caiu → segue para seleção/painel/app
     } catch (err) {
+      if (err.voltarAoLogin) { mostrarLogin(); toast(err.message); return; }
       mostrarErroSenha(err.message);
     } finally {
       btn.classList.remove("carregando");

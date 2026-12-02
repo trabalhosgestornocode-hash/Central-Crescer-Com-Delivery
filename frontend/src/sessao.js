@@ -175,7 +175,14 @@ export async function definirNovaSenha(senha) {
   if (email) {
     const sb = await getSupabase();
     const { error } = await sb.auth.signInWithPassword({ email, password: senha });
-    if (error) throw new Error("Senha definida. Entre novamente com a nova senha.");
+    if (error) {
+      // A sessão antiga já foi derrubada pelo servidor: não fica guardada no navegador (nada de token inválido à espera
+      // do próximo 401). Encerra localmente e manda para o login.
+      await logout();
+      const e = new Error("Senha definida. Entre novamente com a nova senha.");
+      e.voltarAoLogin = true;
+      throw e;
+    }
   }
   await carregarIdentidade();
 }
