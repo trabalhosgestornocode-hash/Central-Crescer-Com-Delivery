@@ -73,6 +73,15 @@ async function comFornecedores(n, c, resultado) {
   nomear(resultado);
   return resultado;
 }
+/** Resumo do Caixa Físico do período (sem dias nem listas): o que foi declarado, conferido, depositado e o que está pendente. */
+async function resumoDoCaixaFisico(n, c, periodoInicio, periodoFim) {
+  if (typeof n.consultarCaixaFisico !== "function") return null;
+  return n.consultarCaixaFisico(c, { periodoInicio, periodoFim }).then((cf) => ({
+    periodo: { inicio: periodoInicio, fim: periodoFim }, cofre: cf.cofre, sangriasPendentes: cf.sangriasPendentes, contagem: cf.contagem ?? null,
+    emTransito: (cf.movimentos ?? []).filter((m) => m.situacao === "EM_TRANSITO").length,
+    fundoFixoConfigurado: Boolean((cf.fundosFixos?.vigentes ?? []).length || Number.isInteger(cf.fundosFixos?.legadoCentavos)),
+  })).catch(() => null);
+}
 export const CONSULTAS = Object.freeze({
   "/visao-geral": async (n, c, p) => {
     const vg = await n.apurarVisaoGeral(c, competencia(p));
@@ -82,7 +91,16 @@ export const CONSULTAS = Object.freeze({
     const fimDoMes = `${ano}-${String(mes).padStart(2, "0")}-${String(new Date(Date.UTC(ano, mes, 0)).getUTCDate()).padStart(2, "0")}`;
     const sangriasPdv = typeof n.previaSangriasSwf === "function"
       ? await n.previaSangriasSwf(c, { periodoInicio: `${ano}-${String(mes).padStart(2, "0")}-01`, periodoFim: fimDoMes }).then((r) => (r.painelPdv?.registradasNoPdv?.quantidade ? r.painelPdv : null)).catch(() => null) : null;
-    return { ...vg, financeiro: { ...(await n.consultarResumoFinanceiro(c, competencia(p))), sangriasPdv }, fechamento: { estado: situacao.estado, revisoes: situacao.revisoes } };
+    // Financeiro 3.0: o dinheiro físico do mês (declarado × conferido × depositado). Falha ⇒ a Visão Geral abre igual, sem o bloco.
+    const caixaFisico = await resumoDoCaixaFisico(n, c, `${ano}-${String(mes).padStart(2, "0")}-01`, fimDoMes);
+    return { ...vg, financeiro: { ...(await n.consultarResumoFinanceiro(c, competencia(p))), sangriasPdv }, caixaFisico, fechamento: { estado: situacao.estado, revisoes: situacao.revisoes } };
+  },
+  // Financeiro 3.0: central da Tesouraria (bancos, caixa físico, contas e fluxo num só lugar; cada tela continua na sua rota).
+  "/tesouraria": async (n, c, p) => {
+    const comp = competencia(p);
+    const [ano, mes] = comp.competencia.split("-").map(Number);
+    const fimDoMes = `${ano}-${String(mes).padStart(2, "0")}-${String(new Date(Date.UTC(ano, mes, 0)).getUTCDate()).padStart(2, "0")}`;
+    return { competencia: comp.competencia, financeiro: await n.consultarResumoFinanceiro(c, comp), caixaFisico: await resumoDoCaixaFisico(n, c, `${ano}-${String(mes).padStart(2, "0")}-01`, fimDoMes) };
   },
   "/dre": async (n, c, p) => {
     const ap = await n.apurarCompetencia(c, competencia(p));

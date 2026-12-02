@@ -1,7 +1,7 @@
 // Telas do Financeiro v2 como funções PURAS (dados do motor → HTML escapado). Nenhuma fórmula financeira aqui:
 // valores, subtotais, percentuais e situações chegam prontos do backend e só são apresentados.
 import { CLASSIFICACOES, LINHAS_DRE, competencia, dataBR, descricaoLegivel, esc, moeda, nomeCanal, percentual, situacao } from "./formatar.js";
-import { cardsFinanceirosDaVisaoGeral } from "./telasTesouraria.js";
+import { cardsFinanceirosDaVisaoGeral, situacaoDoDinheiro } from "./telasTesouraria.js";
 
 const selo = (codigo) => { const s = situacao(codigo); return `<span class="selo selo--${s.classe}" title="${esc(s.explicacao)}">${esc(s.rotulo)}</span>`; };
 const valorClasse = (c) => (c === null || c === undefined ? "valor valor--desconhecido" : c < 0 ? "valor valor--negativo" : "valor");
@@ -103,6 +103,7 @@ export function visaoGeral(vg, { unidadeNome = "", fontes = null } = {}) {
   <div class="bloco-acoes">${botaoComposicao("FATURAMENTO_LIQUIDO_GERENCIAL")}</div>
 </section>
 </div>
+${situacaoDoDinheiro(vg.financeiro ?? null, vg.caixaFisico ?? null)}
 <section class="grade-secundaria" aria-label="Indicadores secundários">
   <div class="faixa" aria-labelledby="t-resultado"><h2 class="faixa-titulo" id="t-resultado">Resultado da competência</h2><div class="indicadores">
   ${cardSec("Resultado Gerencial", valor(res.valorCentavos), selo(res.situacao), "RESULTADO_GERENCIAL", "Sem ajuste de estoque. Não é lucro contábil auditado.")}

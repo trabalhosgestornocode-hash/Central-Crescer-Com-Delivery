@@ -191,7 +191,7 @@ export async function criarDemo({ relogio = () => new Date("2026-11-12T15:00:00Z
   const NUMEROS_VENDAS = ["pagina", "tamanho", "valorMinimoCentavos", "valorMaximoCentavos"];
   const TESOURARIA = {
     // Fases 04–06 (docs 42–44): as MESMAS consultas da plataforma (área SAIPOS, fechamento manual, operadoras, cards).
-    ...Object.fromEntries(["/saipos", "/fechamento-manual", "/operadoras", "/vendas/liquido-esperado", "/canal-plataforma", "/calendario-faturamento", "/importacoes-canal", "/previa-demonstrativo-ifood", "/fontes-faturamento", "/conferencia-swf", "/sangrias-swf", "/movimentos-caixa", "/comparacao-fonte", "/caixa-fisico", "/cobertura-importacoes"].map((k) => [`/api/fv2${k}`, (ctx, p) => CONSULTAS[k](nucleo, ctx, p)])),
+    ...Object.fromEntries(["/saipos", "/fechamento-manual", "/operadoras", "/vendas/liquido-esperado", "/canal-plataforma", "/calendario-faturamento", "/importacoes-canal", "/previa-demonstrativo-ifood", "/fontes-faturamento", "/conferencia-swf", "/sangrias-swf", "/movimentos-caixa", "/comparacao-fonte", "/caixa-fisico", "/cobertura-importacoes", "/tesouraria"].map((k) => [`/api/fv2${k}`, (ctx, p) => CONSULTAS[k](nucleo, ctx, p)])),
     "/api/fv2/previa-relatorio-99food": (ctx, p) => CONSULTAS["/previa-relatorio-99food"](nucleo, ctx, { importacao: id(p.importacao) }),
     "/api/fv2/importacao-resultado": (ctx, p) => CONSULTAS["/importacao-resultado"](nucleo, ctx, { importacao: id(p.importacao) }),
     "/api/fv2/previa-conciliacao-ifood": (ctx, p) => CONSULTAS["/previa-conciliacao-ifood"](nucleo, ctx, { importacao: id(p.importacao) }),
@@ -455,7 +455,8 @@ export async function criarDemo({ relogio = () => new Date("2026-11-12T15:00:00Z
       if (caminho === "/api/fv2/visao-geral") {
         const vg = await nucleo.apurarVisaoGeral(ctx, { competencia });
         const situacao = await nucleo.consultarCompetencia(ctx, { competencia });
-        return { status: 200, corpo: sanitizarComRef({ ...vg, financeiro: await nucleo.consultarResumoFinanceiro(ctx, { competencia }), fechamento: { estado: situacao.estado, revisoes: situacao.revisoes } }) };
+        const caixaFisico = (await CONSULTAS["/tesouraria"](nucleo, ctx, { competencia }).catch(() => null))?.caixaFisico ?? null;
+        return { status: 200, corpo: sanitizarComRef({ ...vg, financeiro: await nucleo.consultarResumoFinanceiro(ctx, { competencia }), caixaFisico, fechamento: { estado: situacao.estado, revisoes: situacao.revisoes } }) };
       }
       if (TESOURARIA[caminho]) return { status: 200, corpo: sanitizarComRef(await TESOURARIA[caminho](ctx, params)) };
       if (caminho === "/api/fv2/dre") {

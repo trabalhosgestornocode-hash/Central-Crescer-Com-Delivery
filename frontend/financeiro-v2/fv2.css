@@ -1122,7 +1122,7 @@ html[data-modo="plataforma"] .faixa-demo { display: none; }
 .grade-comparacao { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--e4, 16px); align-items: start; margin-top: var(--e3, 12px); }
 .comp-periodo h3 { font-size: 0.95rem; margin: 0 0 4px; }
 .comp-periodo .tabela-rolavel { margin-top: 6px; }
-.comp-periodo--nao { padding: var(--e3, 12px); border: 1px dashed var(--borda, #d8dde3); border-radius: 8px; }
+.comp-periodo--nao { padding: var(--e3, 12px); border: 1px dashed var(--linha-forte); border-radius: 8px; }
 .comp-periodo:not(.comp-periodo--nao) { grid-column: 1 / -1; order: -1; }
 @media (max-width: 1100px) { .grade-comparacao { grid-template-columns: minmax(0, 1fr); } }
 
@@ -1140,7 +1140,7 @@ html[data-modo="plataforma"] .faixa-demo { display: none; }
 .centro-prog-barra { background: var(--ok, #1f8a5b); }
 .centro-prog-barra--indef { background: repeating-linear-gradient(90deg, var(--ok, #1f8a5b) 0 12px, #7fc4a5 12px 24px); }
 .centro-prog-resto { background: transparent; }
-.centro-confirmar { margin: var(--e3, 12px) 0; padding: var(--e3, 12px); border: 1px solid var(--borda, #d8dde3); border-radius: 8px; }
+.centro-confirmar { margin: var(--e3, 12px) 0; padding: var(--e3, 12px); border: 1px solid var(--linha-forte); border-radius: 8px; }
 .centro-rodape { display: flex; flex-wrap: wrap; gap: var(--e3, 12px); align-items: center; margin-top: var(--e3, 12px); }
 .centro-cons { margin-top: var(--e3, 12px); }
 
@@ -1163,3 +1163,21 @@ html[data-modo="plataforma"] .faixa-demo { display: none; }
 .previa-incremental details.alterado { border-top: 1px solid var(--linha); padding: 6px 0; }
 .previa-incremental details.alterado > summary { cursor: pointer; }
 @media (max-width: 760px) { .grade-2 { grid-template-columns: 1fr; } }
+
+/* Financeiro 3.0 — Situação do dinheiro (Confirmado · Previsto · Declarado · Pendente) e atalhos da Tesouraria. */
+.sd-grade { grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); }
+.indicadores.sd-grade > .sd-coluna { box-shadow: inset 0 4px 0 var(--linha-forte); }
+.indicadores.sd-grade > .sd-coluna--confirmado { box-shadow: inset 0 4px 0 var(--ok); }
+.indicadores.sd-grade > .sd-coluna--previsto { box-shadow: inset 0 4px 0 var(--info); }
+.indicadores.sd-grade > .sd-coluna--declarado { box-shadow: inset 0 4px 0 var(--breve); }
+.indicadores.sd-grade > .sd-coluna--pendente { box-shadow: inset 0 4px 0 var(--erro); }
+.sd-rotulo a { color: inherit; text-decoration: underline; text-decoration-color: var(--linha-forte); text-underline-offset: 3px; }
+.sd-rotulo a:hover, .sd-rotulo a:focus-visible { text-decoration-color: currentColor; }
+.sd-lista { list-style: none; margin: 0; padding: 0; display: grid; gap: .6rem; }
+.sd-lista li { display: grid; gap: .1rem; }
+.sd-rotulo { font-size: .85rem; color: var(--suave); }
+.sd-valor { font-variant-numeric: tabular-nums; font-weight: 600; }
+.sd-nota { font-size: .78rem; color: var(--suave); }
+.tes-atalhos { grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); }
+.tes-atalho { text-decoration: none; color: inherit; }
+.tes-atalho:hover, .tes-atalho:focus-visible { outline: 2px solid var(--foco); outline-offset: 2px; }
