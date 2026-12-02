@@ -12,7 +12,7 @@
 //     Cada envio tem chave única (nunca repete); automação ausente ou pausada não envia nada. A saída passa pelo enviador de
 //     sempre (mova.controle, marco de envio, destinos permitidos).
 import { reais, dataBr } from "./respostas.js";
-import { relatorioSemanalNoGrupo, avisoDeDemonstrativo, avisoDeLiberacao, avisoDeNotaNoGrupo, mensagemNotaConferida, mensagemCompetenciaDivergente, notaRecusadaPorCompetencia, substituivelPorCompetencia, conferirNotaDoEntregador, escolherSemanaDaNota, perguntaDePeriodoDaNota, interpretarEscolhaDePeriodo, repeticaoDaPerguntaDePeriodo, EXTENSAO_DA_NOTA, MIMES_DA_NOTA, mensagemCobrancaNota, mensagemSemanal, pendenciaDeNota, perguntaDeEmpresaDaNota, precisaCobrarNota, relatorioDeQuarta, respostaDaConferencia } from "../dominio/entregadores.js";
+import { relatorioSemanalNoGrupo, avisoDeDemonstrativo, avisoDeLiberacao, avisoDeNotaNoGrupo, mensagemNotaConferida, mensagemCompetenciaDivergente, notaRecusadaPorCompetencia, substituivelPorCompetencia, conferirNotaDoEntregador, escolherSemanaDaNota, perguntaDePeriodoDaNota, interpretarEscolhaDePeriodo, repeticaoDaPerguntaDePeriodo, EXTENSAO_DA_NOTA, MIMES_DA_NOTA, mensagemCobrancaNota, mensagemLiberacaoAoEntregador, mensagemSemanal, pendenciaDeNota, perguntaDeEmpresaDaNota, precisaCobrarNota, relatorioDeQuarta, respostaDaConferencia } from "../dominio/entregadores.js";
 import { ErroTransitorio } from "../gateway/fila.js";
 import { referenciaDoConteudo } from "../gateway/evidencias.js";
 import { criarAuxiliaresDeUnidade } from "./unidadesDoMova.js";
@@ -557,10 +557,38 @@ export function criarEntregadoresMova({ cfg, porta, armazenamento: a, operaciona
       if (fazSemanal) await a.automacoes.marcarExecucao(AUTOMACAO.SEMANAL, unidadeId, agora.toISOString());
       if (fazCobranca) await a.automacoes.marcarExecucao(AUTOMACAO.COBRANCA, unidadeId, agora.toISOString());
     }
+    await avisoDeLiberacaoAoEntregador({ dia, hora, semana, porUnidade, comConversa, resumo });
     await confirmarEnvios({ dia, semana, resumo });
     await relatorioDaSemana({ dia, semana, resumo });
     await rotinaDoGrupo({ agora, dia, hora, semana, resumo });
     return resumo;
+  }
+
+  /**
+   * 02/12: o ENTREGADOR é avisado no privado quando o pagamento da semana é LIBERADO (antes só a gerência, no grupo, era avisada;
+   * a nota recebida dizia "aviso quando o pagamento for liberado" e o aviso nunca vinha). Roda com a automação SEMANAL da unidade
+   * ligada. Uma vez por entregador, empresa e semana (chave única); só a semana do ciclo atual (a encerrada mais recente) e nunca semana já paga.
+   */
+  async function avisoDeLiberacaoAoEntregador({ dia, hora, semana, porUnidade, comConversa, resumo }) {
+    resumo.avisosAoEntregador = 0;
+    const desde = somarDias(dia, -7 - ((semana + 6) % 7));
+    for (const [unidadeId, lista] of porUnidade) {
+      const auto = await a.automacoes.obter(AUTOMACAO.SEMANAL, unidadeId);
+      if (!ativa(auto, hora)) continue;
+      const rotulo = rotuloDe(unidadeId);
+      for (const ent of lista) {
+        if (!comConversa.has(ent.privado)) continue;
+        try {
+          for (const f of await lerFechamentos(ent)) {
+            if (f.situacaoDocumental !== "LIBERADO_PAGAMENTO" || f.duplicidade || f.situacaoPagamento === "PAGO" || f.semanaInicio < desde) continue;
+            if (await enviarUmaVez({ ent, tipo: "AVISO_LIBERACAO", semanaInicio: f.semanaInicio, chave: `LIBERADO|${unidadeId}|${ent.chave}|${f.semanaInicio}`, texto: mensagemLiberacaoAoEntregador(f, rotulo) })) resumo.avisosAoEntregador += 1;
+          }
+        } catch (e) {
+          resumo.pulados.push("FALHA_DE_LEITURA");
+          registrar({ tipo: "MOVA_AVISO_LIBERACAO_ENTREGADOR_FALHOU", codigo: e?.code ?? e?.codigo ?? "ERRO" });
+        }
+      }
+    }
   }
 
   /**
