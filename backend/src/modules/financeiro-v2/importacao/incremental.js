@@ -41,7 +41,7 @@ export function registrosComEfeito({ propostas = [], divergencias = [], correspo
   return ids;
 }
 
-const datasDoPeriodo = (inicio, fim) => {
+export const datasDoPeriodo = (inicio, fim) => {
   const out = [];
   for (let d = new Date(`${inicio}T12:00:00Z`); d.toISOString().slice(0, 10) <= fim; d.setUTCDate(d.getUTCDate() + 1)) out.push(d.toISOString().slice(0, 10));
   return out;
@@ -58,7 +58,7 @@ const datasDoPeriodo = (inicio, fim) => {
  * @param {{inicio:string, fim:string}} p.periodo período declarado/coberto pelo arquivo
  * @param {boolean} [p.detectarAusentes=true] desligado quando o adaptador já trata contradições (conflitosComImportadas)
  */
-export function compararIncremental({ registros, gravados, anterioresDoPeriodo = [], comEfeito = new Set(), importacoes = new Map(), periodo, detectarAusentes = true }) {
+export function compararIncremental({ registros, gravados, anterioresDoPeriodo = [], comEfeito = new Set(), importacoes = new Map(), periodo, detectarAusentes = true, semIdentidade = null, diasCompletos = new Set() }) {
   const novos = [];
   const inalterados = [];
   const modificados = [];
@@ -77,7 +77,31 @@ export function compararIncremental({ registros, gravados, anterioresDoPeriodo =
     const item = { registro: r, anterior: g, antesCentavos: g.valorCentavos ?? null, depoisCentavos: r.valorCentavos ?? null, diferencaCentavos: (r.valorCentavos ?? 0) - (g.valorCentavos ?? 0) };
     if (motivo) bloqueados.push({ ...item, motivo }); else modificados.push(item);
   }
-  const ausentes = detectarAusentes && periodo ? anterioresDoPeriodo.filter((g) => !presentes.has(g.chaveIdempotencia) && g.dataReferencia >= periodo.inicio && g.dataReferencia <= periodo.fim) : [];
+  let ausentes = detectarAusentes && periodo ? anterioresDoPeriodo.filter((g) => !presentes.has(g.chaveIdempotencia) && g.dataReferencia >= periodo.inicio && g.dataReferencia <= periodo.fim) : [];
+  // Financeiro 3.0 (02/12) — registros SEM identidade estável (ficha presencial da SAIPOS: "Pedido = Ficha", sem id, hora ao minuto,
+  // consumidor anônimo — conferido nos relatórios reais). Não há como dizer qual ficha "virou" qual: nenhum pareamento por valor e
+  // data. A unidade de comparação passa a ser o DIA COMPLETO e COMPROVADO (o arquivo foi gerado depois do fim do dia): as fichas
+  // que continuam iguais ficam; as que saíram são SUBSTITUÍDAS pela versão do dia (histórico preservado, nunca apagadas); as que
+  // entraram são gravadas. Se alguma das que saíram já tem efeito (venda, baixa, conciliação, conferência) o dia fica BLOQUEADO.
+  // Dia não comprovado (ex.: o último dia de um arquivo tirado no meio do dia): nada é substituído, como antes.
+  const substituicoesDeDia = [];
+  if (semIdentidade && ausentes.length) {
+    const porDia = new Map();
+    for (const g of ausentes) {
+      if (!semIdentidade(g) || !diasCompletos.has(g.dataReferencia)) continue;
+      (porDia.get(g.dataReferencia) ?? porDia.set(g.dataReferencia, []).get(g.dataReferencia)).push(g);
+    }
+    for (const [data, saem] of [...porDia.entries()].sort()) {
+      const entram = novos.filter((r) => r.data === data && semIdentidade(r));
+      const comEfeitoNoDia = saem.filter((g) => comEfeito.has(g.id) || (g.conferencia && g.conferencia !== "NAO_CONFERIDO"));
+      substituicoesDeDia.push({
+        data, saem, entram, bloqueada: comEfeitoNoDia.length > 0, comEfeito: comEfeitoNoDia.map((g) => g.id),
+        saemCentavos: saem.reduce((t, g) => t + (g.valorCentavos ?? 0), 0), entramCentavos: entram.reduce((t, r) => t + (r.valorCentavos ?? 0), 0),
+      });
+    }
+    const resolvidos = new Set(substituicoesDeDia.filter((s) => !s.bloqueada).flatMap((s) => s.saem.map((g) => g.id)));
+    ausentes = ausentes.filter((g) => !resolvidos.has(g.id));
+  }
 
   // Visão por data: antes (gravado ativo) × depois (se aplicar NOVOS + MODIFICADOS; bloqueados e ausentes ficam como estão).
   const porData = new Map();
@@ -98,7 +122,7 @@ export function compararIncremental({ registros, gravados, anterioresDoPeriodo =
   for (const m of bloqueados) { const d = dia(m.registro.data); d.bloqueados += 1; }
   for (const g of ausentes) dia(g.dataReferencia).ausentes += 1;
   // O "depois" mantém tudo o que não foi trocado: gravados ativos que continuam (inalterados, bloqueados, ausentes e os de fora do arquivo).
-  const trocados = new Set(modificados.map((m) => m.anterior.id));
+  const trocados = new Set([...modificados.map((m) => m.anterior.id), ...substituicoesDeDia.filter((s) => !s.bloqueada).flatMap((s) => s.saem.map((g) => g.id))]);
   for (const g of anterioresDoPeriodo) if (!trocados.has(g.id)) { const d = dia(g.dataReferencia); somarDepois(d, g); }
 
   const datasDoArquivo = periodo ? datasDoPeriodo(periodo.inicio, periodo.fim) : [...porData.keys()];
@@ -119,8 +143,9 @@ export function compararIncremental({ registros, gravados, anterioresDoPeriodo =
   const contar = (s) => datas.filter((x) => x.situacao === s).map((x) => x.data);
   const semAlteracoes = !novos.length && !modificados.length;
   return {
-    novos, inalterados, modificados, bloqueados, ausentes,
-    contagens: { novos: novos.length, inalterados: inalterados.length, modificados: modificados.length, bloqueados: bloqueados.length, ausentes: ausentes.length },
+    novos, inalterados, modificados, bloqueados, ausentes, substituicoesDeDia,
+    contagens: { novos: novos.length, inalterados: inalterados.length, modificados: modificados.length, bloqueados: bloqueados.length, ausentes: ausentes.length,
+      diasSubstituidos: substituicoesDeDia.filter((s) => !s.bloqueada).length, diasSubstituicaoBloqueada: substituicoesDeDia.filter((s) => s.bloqueada).length },
     datas,
     resumoDatas: {
       novas: contar(SITUACAO_DATA.NOVA), jaImportadas: contar(SITUACAO_DATA.JA_IMPORTADA), alteradasRetroativamente: contar(SITUACAO_DATA.ALTERADA_RETROATIVAMENTE),

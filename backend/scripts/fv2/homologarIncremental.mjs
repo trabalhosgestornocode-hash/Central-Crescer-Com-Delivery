@@ -77,7 +77,7 @@ const diferenca = (a, b) => Object.fromEntries(TIPOS_RETRATO.filter((t) => a[t] 
 const ms = async (fn) => { const t = performance.now(); const r = await fn(); return [r, Math.round(performance.now() - t)]; };
 
 async function rodarSequencia(seq, modo, relogio) {
-  const fontes = modo === "INCREMENTAL" ? criarRegistroDeFontes(FONTES_PADRAO.map((f) => (f.tipoRelatorio === seq.tipoRelatorio ? { ...f, incremental: { aplicarModificados: true } } : f))) : undefined;
+  const fontes = modo === "INCREMENTAL" ? criarRegistroDeFontes(FONTES_PADRAO.map((f) => (f.tipoRelatorio === seq.tipoRelatorio ? { ...f, incremental: { ...f.incremental, aplicarModificados: true } } : f))) : undefined;
   const { nucleo: n } = montar({ plano: seq.plano, relogio: () => new Date(relogio), ...(fontes ? { fontes } : {}) });
   const unidades = { A: ctx(ORG_A, UNI_A), B: ctx(ORG_A, UNI_A2) };
   for (const [k, c] of Object.entries(unidades)) {
