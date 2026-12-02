@@ -42,7 +42,7 @@ export function renderizarLanding(modelo, { modo, origem }) {
     ? [
       `<link rel="canonical" href="${escAttr(origem)}/" />`,
       `<meta property="og:url" content="${escAttr(origem)}/" />`,
-      `<meta property="og:image" content="${escAttr(origem)}/assets/logo-crescercomdeliverylogin.png" />`,
+      `<meta property="og:image" content="${escAttr(origem)}/assets/logo-crescer-central.jpeg" />`,   // wordmark oficial, sem o símbolo
     ].join("\n  ")
     : "";
   return html.replace("<!-- seo:absoluto -->", seo);

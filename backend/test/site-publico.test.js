@@ -88,6 +88,12 @@ describe("conteúdo pendente nunca sai no modo público", () => {
     }
   });
 
+  test("identidade pública: só o wordmark — nenhum uso do símbolo do C com a coroa", () => {
+    for (const html of [publico, previa]) assert.doesNotMatch(html, /marca-96|marca-600|logo-crescercomdeliverylogin|coroa/i);
+    assert.match(publico, /rel="icon"[^>]*logo-crescer-central\.jpeg/);
+    assert.match(renderizarLanding(MODELO, { modo: "publico", origem: "https://exemplo.test" }), /og:image" content="https:\/\/exemplo\.test\/assets\/logo-crescer-central\.jpeg"/);
+  });
+
   test("Hotmart: o CTA nasce oculto e sem preço/parcelas/garantia em lugar nenhum", () => {
     assert.match(publico, /data-cta="hotmart"[^>]*hidden/);
     assert.doesNotMatch(publico, /R\$\s?3\.000|310,27|garantia de 15/i);
@@ -165,7 +171,7 @@ describe("HTTP", () => {
 
   test("arquivos da landing (css/js/imagens) continuam servidos", async () => {
     const get = servir(PRODUCAO);
-    for (const p of ["/site/site.css", "/site/site.js", "/site/encaminhamento.js", "/site/config.js", "/site/img/marca-96.jpg"]) assert.equal((await get(p)).status, 200, p);
+    for (const p of ["/site/site.css", "/site/site.js", "/site/encaminhamento.js", "/site/config.js", "/assets/logo-crescer-central.jpeg"]) assert.equal((await get(p)).status, 200, p);
   });
 
   test("páginas privadas servidas pelo static levam noindex", async () => {
