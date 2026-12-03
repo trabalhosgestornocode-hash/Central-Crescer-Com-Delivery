@@ -27,3 +27,20 @@ test("TC-2 sem a consulta do caixa físico (núcleo antigo): a Visão Geral abre
   assert.equal(vg.caixaFisico, null);
   assert.ok(vg.financeiro);
 });
+
+test("TC-3 /evolucao: N meses pela mesma apuração (vazios = desconhecido, nunca zero), integridade e completude por mês; /dre e /visao-geral trazem a integridade", async () => {
+  const { nucleo: n } = montar({ relogio: () => new Date("2026-11-25T15:00:00.000Z") });
+  const ev = await CONSULTAS["/evolucao"](n, c, { competencia: "2026-11", meses: "3" });
+  assert.deepEqual(ev.meses.map((m) => m.competencia), ["2026-09", "2026-10", "2026-11"]);
+  for (const m of ev.meses) {
+    assert.equal(m.linhas.find((x) => x.codigo === "RESULTADO_GERENCIAL").valorCentavos, null);
+    assert.ok(m.linhas.every((x) => x.variacao === null));
+    assert.equal(m.integridade.estado, "PROVISORIA");
+  }
+  assert.equal((await CONSULTAS["/evolucao"](n, c, { competencia: "2026-11", meses: "99" })).meses.length, 12);
+  await assert.rejects(CONSULTAS["/evolucao"](n, c, { competencia: "2026-13" }), (e) => e.codigoHttp === 400);
+  const dre = await CONSULTAS["/dre"](n, c, { competencia: "2026-11" });
+  assert.ok(Array.isArray(dre.integridade.itens) && dre.integridade.itens.length >= 10);
+  const vg = await CONSULTAS["/visao-geral"](n, c, { competencia: "2026-11" });
+  assert.equal(vg.integridade.estado, "PROVISORIA");
+});

@@ -6,6 +6,7 @@
 
 import { centavos } from "./escritas.js"; // mesma leitura de "1.234,56" da ação de registro (a prévia e o registro não podem divergir)
 import { complementarSaipos, resumirFormasSaipos } from "../financeiro-v2/aplicacao/analiseFontes.js";
+import { comAnaliseHorizontal, mesesAte } from "../financeiro-v2/dominio/evolucao.js";
 
 const INDICADORES = new Set(["FATURAMENTO_BRUTO_PROPRIO", "FATURAMENTO_LIQUIDO_GERENCIAL", "DEDUCOES_COMERCIAIS", "RECEITA_LIQUIDA_COMERCIAL", "CUSTOS_OPERACIONAIS", "RESULTADO_APOS_CUSTOS", "DESPESAS_OPERACIONAIS", "RESULTADO_FINANCEIRO", "DEMAIS_EFEITOS_GERENCIAIS", "RESULTADO_GERENCIAL"]);
 const NUMERO = /^\d{1,9}$/;
@@ -104,10 +105,32 @@ export const CONSULTAS = Object.freeze({
   },
   "/dre": async (n, c, p) => {
     const ap = await n.apurarCompetencia(c, competencia(p));
-    return { competencia: p.competencia, impressao: ap.impressao, versaoHomologada: ap.versaoHomologada, dre: await comFornecedores(n, c, structuredClone(ap.dre)), cadaCem: ap.cadaCem, pendencias: ap.pendencias, completude: ap.completude ?? null,
+    return { competencia: p.competencia, impressao: ap.impressao, versaoHomologada: ap.versaoHomologada, dre: await comFornecedores(n, c, structuredClone(ap.dre)), cadaCem: ap.cadaCem, pendencias: ap.pendencias, completude: ap.completude ?? null, integridade: ap.integridade ?? null,
       faturamentoBruto: ap.indicadores.FATURAMENTO_BRUTO_PROPRIO, resultadoGerencial: ap.indicadores.RESULTADO_GERENCIAL, faturamentoLiquidoGerencial: ap.indicadores.FATURAMENTO_LIQUIDO_GERENCIAL,
       // Quantidade de entregas nas linhas de entrega: informativa; se a fonte falhar, a DRE abre igual (sem a quantidade).
       entregas: typeof n.quantidadesDeEntregas === "function" ? await n.quantidadesDeEntregas(c, competencia(p)).catch(() => null) : null };
+  },
+  // Rodada final (03/12): EVOLUÇÃO MENSAL da DRE (2 a 12 meses até a competência), com análise vertical (% do bruto, da apuração)
+  // e horizontal (variação contra o mês anterior, calculada no servidor). Cada mês sai da MESMA apuração da DRE; mês que falhar
+  // vem como indisponível (nunca zero).
+  "/evolucao": async (n, c, p) => {
+    const ate = competencia(p).competencia;
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(ate)) throw Object.assign(new Error("Competência inválida."), { codigoHttp: 400, codigo: "ENTRADA_INVALIDA" });
+    const quantidade = Math.min(12, Math.max(2, NUMERO.test(p.meses ?? "") ? Number(p.meses) : 6));
+    const meses = [];
+    for (const comp of mesesAte(ate, quantidade)) {
+      const ap = await n.apurarCompetencia(c, { competencia: comp }).catch(() => null);
+      if (!ap) { meses.push({ competencia: comp, indisponivel: true, linhas: [] }); continue; }
+      const fb = ap.indicadores.FATURAMENTO_BRUTO_PROPRIO;
+      meses.push({
+        competencia: comp, estadoDaCompetencia: ap.dre.estadoDaCompetencia, semRegistros: ap.cadaCem?.baseCentavos === null,
+        linhas: ap.dre.linhas.map((l) => ({ codigo: l.codigo, nome: l.nome, valorCentavos: l.valorCentavos ?? null, percentualDoBruto: l.percentualDoBruto ?? null, situacao: l.situacao })),
+        canais: (fb?.porCanal ?? []).filter((x) => (x.registros ?? []).length).map((x) => ({ canal: x.canal, valorCentavos: x.valorCentavos, percentualDoBruto: x.percentualDoBruto ?? null })),
+        integridade: ap.integridade ? { estado: ap.integridade.estado, revisar: ap.integridade.contagem?.REVISAR ?? 0 } : null,
+        completude: ap.completude ? { situacao: ap.completude.situacao, margemConfiavel: ap.completude.margemConfiavel } : null,
+      });
+    }
+    return { ate, quantidade, meses: comAnaliseHorizontal(meses), observacao: "Valores de cada mês pela mesma apuração da DRE. Variação = mês contra o anterior; base zero ou desconhecida não tem variação." };
   },
   "/composicao": async (n, c, p) => {
     if (!INDICADORES.has(p.codigo)) throw Object.assign(new Error("Indicador desconhecido."), { codigoHttp: 400, codigo: "INDICADOR_DESCONHECIDO" });

@@ -42,6 +42,8 @@ export function operacoesDeApuracao(b) {
       const v = versoes.sort((a, b) => b.numero - a.numero)[0] ?? null;
       if (v) versaoHomologada = { numero: v.numero, decididoEm: v.decididoEm, metodologiaVersao: v.metodologiaVersao, impressao: v.impressao, reproduz: v.impressao === impressao, apuracao: v.apuracao };
     }
+    // Integridade: homologada cuja apuração atual NÃO reproduz o retrato passa a "em revisão" (há alteração relevante comprovada).
+    if (versaoHomologada && !versaoHomologada.reproduz && r.integridade) r.integridade = { ...r.integridade, estado: "EM_REVISAO", motivoDoEstado: "A apuração atual difere da versão homologada: a diferença exige revisão formal (a tela mostra a versão homologada)." };
     // 07: competência homologada com retrato completo → a APRESENTAÇÃO (indicadores, DRE, composição, cada R$ 100) vem da
     // versão homologada, congelada; a apuração atual fica só como conferência (impressão, `atual`).
     if (versaoHomologada?.apuracao?.completo) {
@@ -78,7 +80,7 @@ export function operacoesDeApuracao(b) {
           custosEDespesasCentavos: r.indicadores.RECEITA_LIQUIDA_COMERCIAL?.valorCentavos != null && r.indicadores.RESULTADO_GERENCIAL?.valorCentavos != null
             ? r.indicadores.RECEITA_LIQUIDA_COMERCIAL.valorCentavos - r.indicadores.RESULTADO_GERENCIAL.valorCentavos : null,
           fonteDaApresentacao: r.fonteDaApresentacao, versaoHomologada: r.versaoHomologada ? { numero: r.versaoHomologada.numero, decididoEm: r.versaoHomologada.decididoEm, reproduz: r.versaoHomologada.reproduz } : null,
-          completude: r.completude ?? null,
+          completude: r.completude ?? null, integridade: r.integridade ?? null,
         };
       });
     },
