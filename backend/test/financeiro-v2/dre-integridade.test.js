@@ -112,3 +112,10 @@ test("RE-1 resumo executivo: lucro bruto, resultado operacional (servidor) e mar
   assert.ok(vazio.itens.every((i) => i.valorCentavos === null && i.centesimosDoBruto === null));
   assert.equal(vazio.confiavel.margem, null);
 });
+
+import { comEscalaDoGrafico } from "../../src/modules/financeiro-v2/dominio/evolucao.js";
+test("EV-2 geometria do gráfico: milésimos do maior valor absoluto; desconhecido fica nulo", () => {
+  const m = (b, r) => ({ linhas: [{ codigo: "FATURAMENTO_BRUTO_PROPRIO", valorCentavos: b }, { codigo: "RECEITA_LIQUIDA_COMERCIAL", valorCentavos: b }, { codigo: "RESULTADO_GERENCIAL", valorCentavos: r }] });
+  const g = comEscalaDoGrafico([m(200000, -50000), m(100000, 20000), m(null, null)]).map((x) => x.grafico);
+  assert.deepEqual(g, [{ bruto: 1000, liquida: 1000, resultado: -250 }, { bruto: 500, liquida: 500, resultado: 100 }, { bruto: null, liquida: null, resultado: null }]);
+});
