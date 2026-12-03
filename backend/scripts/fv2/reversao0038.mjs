@@ -37,6 +37,7 @@ drop table fv2_sangria_caixa;
 drop function fv2_sangria_caixa_imutavel();
 drop table fv2_movimento_cofre;
 drop table fv2_envelope_caixa;
+drop function fv2_envelope_caixa_conferencia();
 drop function fv2_movimento_cofre_imutavel();
 ${funcao}
 alter table fv2_concessao drop constraint fv2_concessao_acoes_lista;

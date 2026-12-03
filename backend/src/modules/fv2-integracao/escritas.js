@@ -28,6 +28,25 @@ export const JUSTIFICATIVA_RETIRADAS_AUTOMATICAS = "Retiradas do relatório ofic
  * vira uma SANGRIA com destino pendente no Caixa Físico (transferência ao cofre, conta existente, despesa em dinheiro, retirada patrimonial…).
  * Lançar como despesa continua possível, mas só pela ação EXPLÍCITA ("Lançar como despesa") — nunca na importação.
  */
+/**
+ * Ensaio executável da 0038 (03/12/2026): confirmar o relatório de sangrias sem o Caixa Físico pronto (migração 0038 ausente ou sessão
+ * que não grava sangria) deixava a importação CONFIRMADA e as retiradas sem destino algum — nem despesa (metodologia antiga) nem sangria.
+ * Antes de confirmar um relatório de sangrias, confere que o Caixa Físico responde neste escopo; se não, recusa e nada é gravado.
+ */
+export async function exigirCaixaFisicoParaSangrias(n, c, importacaoId) {
+  if (!importacaoId) return;
+  let det = null;
+  try { det = await n.consultarImportacao(c, { importacaoId }); } catch { return; } // importação inexistente/sem acesso: o próprio confirmar responde
+  const imp = det?.importacao ?? det;
+  if (!imp || !["SAIPOS_MOVIMENTOS_CAIXA", "SWF_SANGRIAS"].includes(imp.tipoRelatorio)) return;
+  try {
+    const dia = imp.periodoInicio ?? imp.periodoFim;
+    if (dia) await n.consultarCaixaFisico(c, { periodoInicio: dia, periodoFim: dia });
+  } catch (e) {
+    throw Object.assign(new Error("O Caixa Físico não está disponível para receber as sangrias deste relatório: a importação NÃO foi confirmada (nada foi gravado). Tente de novo depois da atualização do Financeiro."), { codigoHttp: 503, codigo: "CAIXA_FISICO_INDISPONIVEL", causa: e?.codigo ?? e?.message });
+  }
+}
+
 export async function lancarRetiradasImportadas(n, c, imp) {
   const tipo = imp?.tipoRelatorio;
   if (!imp?.id || !["SAIPOS_MOVIMENTOS_CAIXA", "SWF_SANGRIAS"].includes(tipo)) return null;
@@ -247,6 +266,7 @@ export const ESCRITAS = Object.freeze({
   "/documentos/enviar": { campos: [], fazer: indisponivel("Envio de arquivos indisponível: o cofre documental ainda não tem verificação antimalware.") },
   "/documentos/verificar": { campos: [], fazer: indisponivel("Verificação de arquivos indisponível enquanto o cofre estiver desligado.") },
   "/importacao/confirmar": { campos: ["importacao", "impressaoPrevia", "aceitarPendencias", "justificativa"], fazer: async (n, c, b) => {
+    await exigirCaixaFisicoParaSangrias(n, c, id(b.importacao));
     const r = await n.confirmarImportacao(c, { importacaoId: id(b.importacao), impressaoPrevia: b.impressaoPrevia, ...(b.aceitarPendencias === true ? { aceitarPendencias: true } : {}), ...(b.justificativa ? { justificativa: b.justificativa } : {}) });
     const lancamento = await lancarRetiradasImportadas(n, c, r?.importacao ?? r);
     return lancamento ? { ...r, retiradasLancadasComoPagas: lancamento } : r;
@@ -439,6 +459,8 @@ export const ESCRITAS = Object.freeze({
     sangriaId: id(b.sangria), destino: b.destino, ...(b.lancamento ? { lancamentoId: id(b.lancamento) } : {}), ...(b.liquidacao ? { liquidacaoId: id(b.liquidacao) } : {}),
     ...(b.envelope ? { envelopeId: id(b.envelope) } : {}), ...(b.justificativa ? { justificativa: b.justificativa } : {}),
   }) },
+  // Recuperação: relatório de sangrias já confirmado cujas retiradas não viraram sangria (NAO_REGISTRADAS). Idempotente pela chave de cada linha.
+  "/caixa-fisico/sangrias-do-relatorio": { campos: ["importacao"], fazer: (n, c, b) => n.registrarSangriasDoRelatorio(c, { importacaoId: id(b.importacao) }) },
   "/caixa-fisico/sangria/cancelar": { campos: ["sangria", "justificativa"], fazer: (n, c, b) => n.cancelarSangria(c, { sangriaId: id(b.sangria), justificativa: b.justificativa }) },
   "/caixa-fisico/estornar": { campos: ["movimento", "justificativa"], fazer: (n, c, b) => n.estornarMovimentoDoCofre(c, { movimentoId: id(b.movimento), justificativa: b.justificativa }) },
   // Fase 08 (doc 44): faturamento manual PROVISÓRIO (ação explícita, separada do fechamento) e a substituição auditada.
