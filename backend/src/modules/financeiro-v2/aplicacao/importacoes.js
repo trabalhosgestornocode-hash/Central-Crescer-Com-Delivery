@@ -10,6 +10,7 @@
 //   - a mesma origem não entra duas vezes (chave fonte + tipo + identificador, única por escopo no banco);
 //   - versão corrigida de um relatório entra como SUBSTITUIÇÃO explícita: os registros anteriores ficam marcados como
 //     substituídos (nunca apagados) e a nova importação passa a valer.
+import { sugerirPeriodoDo76 } from "../dominio/periodo76.js";
 import { exigirFonteDaUnidade, fontesDaUnidade } from "./fontesDeFaturamento.js";
 import { ehRelatorioSwf } from "../importacao/fontes/swf.js";
 import { CODIGO, ErroFinanceiro, falhar } from "../dominio/erros.js";
@@ -128,7 +129,19 @@ export function operacoesDeImportacao(b, { cofre, fontes, estabelecimentosDaUnid
       duplicadosNoArquivo: analise.duplicadosNoArquivo.slice(0, 50),
       amostra: analise.registros.slice(0, 10).map((r) => ({ linha: r.linha, tipoRegistro: r.tipoRegistro, idExterno: r.idExterno, data: r.data, valorCentavos: r.valorCentavos })),
     };
+    // Financeiro 3.0 — o 76 do SWF não imprime o período: SUGESTÃO (nunca aplicada sozinha) a partir do 45, conferida pela loja.
+    if (imp.tipoRelatorio === "SWF_CANAIS" && analise.controles?.swf) resumo.sugestaoDePeriodo76 = await sugestaoDePeriodo76(tx, cx, imp, analise.controles.swf);
     return { analise, novos, jaImportados, conflitos: conflitosRestantes, modificar, substituirDias, incremental, divergencias, erros: analise.erros, paraSubstituir: contradicoes.ausentes, impressao, resumo };
+  }
+
+  async function sugestaoDePeriodo76(tx, cx, imp, swf) {
+    const dias45 = new Map();
+    for (const x of await tx.listar(cx, TIPO.REGISTRO_FONTE, { onde: { tipoRegistro: "TOTAL_DIA_TODOS_CANAIS", situacao: SITUACAO_REGISTRO_FONTE.ATIVO } })) if (Number.isSafeInteger(x.dados?.totalCentavos)) dias45.set(x.dataReferencia, x.dados.totalCentavos);
+    const lojas = (await tx.buscarPorChave(cx, TIPO.CONFIGURACAO_UNIDADE, "unidade"))?.lojasSwf ?? [];
+    const norm = (t) => String(t ?? "").normalize("NFD").replace(/\p{M}/gu, "").replace(/^\d+\s*-\s*/, "").trim().toLowerCase();
+    const lojaConfere = !lojas.length || !swf.lojas?.length ? null : swf.lojas.every((l) => lojas.some((c) => norm(c) === norm(l)));
+    const s = sugerirPeriodoDo76({ totalCentavos: swf.totalCentavos, porCanal: swf.porCanal ?? {}, lojaConfere }, { dias45 });
+    return { ...s, declarado: { inicio: imp.periodoInicio, fim: imp.periodoFim }, declaradoIgualAoSugerido: s.periodo ? s.periodo.inicio === imp.periodoInicio && s.periodo.fim === imp.periodoFim : null };
   }
 
   /** Registros ATIVOS da fonte/relatório com data no período — o intervalo vai para o banco (nunca o histórico inteiro), em páginas. */

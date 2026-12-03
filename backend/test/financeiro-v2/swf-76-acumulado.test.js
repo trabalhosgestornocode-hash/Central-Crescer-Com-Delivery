@@ -111,3 +111,39 @@ test("A76-5 acumulado MENOR que o já reconhecido (alteração retroativa) → r
   assert.ok(codigos(p2).includes("ALTERACAO_RETROATIVA"));
   assert.equal((await balcao(n)).reduce((t, l) => t + l.valorCentavos, 0), 30000, "nada mudou sem decisão");
 });
+
+// ------------------------------------------------------------------------------------------- sugestão de período (03/12/2026)
+import { sugerirPeriodoDo76 } from "../../src/modules/financeiro-v2/dominio/periodo76.js";
+const receber76 = async (n, v, inicio, fim) => (await n.receberArquivoParaImportacao(c, { fonte: "OUTRO", tipoRelatorio: "SWF_CANAIS", tipoMime: XLSX, conteudo: r76(v), periodoInicio: inicio, periodoFim: fim })).previa;
+
+test("P76-1 janela única: sugere (sem confirmação independente) e diz que o declarado é outro; nada é aplicado pela sugestão", async () => {
+  const n = await preparar();
+  const p = await receber76(n, { n: 10000, i: 20000, b: 25000 }, "2026-11-01", "2026-11-04"); // 55.000 = 02+03
+  const s = p.sugestaoDePeriodo76;
+  assert.equal(s.situacao, "SUGERIDO_SEM_CONFIRMACAO_INDEPENDENTE");
+  assert.deepEqual(s.periodo, { inicio: "2026-11-02", fim: "2026-11-03" });
+  assert.equal(s.declaradoIgualAoSugerido, false);
+});
+
+test("P76-2 duas janelas somam o total: ambíguo, sem sugestão (lista as candidatas); nenhuma janela: pede o período", async () => {
+  const n = await preparar();
+  const amb = (await receber76(n, { n: 10000, i: 20000, b: 30000 }, "2026-11-01", "2026-11-02")).sugestaoDePeriodo76; // 60.000 = 01+02 e 03+04
+  assert.equal(amb.situacao, "AMBIGUO");
+  assert.equal(amb.periodo, null);
+  assert.deepEqual(amb.candidatas, [{ inicio: "2026-11-01", fim: "2026-11-02" }, { inicio: "2026-11-03", fim: "2026-11-04" }]);
+  const sem = (await receber76(n, { n: 1, i: 2, b: 3 }, "2026-11-01", "2026-11-02")).sugestaoDePeriodo76;
+  assert.equal(sem.situacao, "SEM_CORRESPONDENCIA");
+  assert.equal(sem.periodo, null);
+});
+
+test("P76-3 domínio: dia faltando no 45 interrompe a janela; loja diferente nunca sugere; canal oficial confirma ou contradiz", () => {
+  const dias45 = new Map([["2026-11-01", 100], ["2026-11-02", 200], ["2026-11-04", 500]]);
+  assert.equal(sugerirPeriodoDo76({ totalCentavos: 800, porCanal: {}, lojaConfere: true }, { dias45 }).situacao, "SEM_CORRESPONDENCIA", "01+02+04 não é janela (falta 03)");
+  assert.equal(sugerirPeriodoDo76({ totalCentavos: 300, porCanal: {}, lojaConfere: false }, { dias45 }).situacao, "LOJA_DIFERENTE");
+  const diasIfood = new Map([["2026-11-01", 40], ["2026-11-02", 60]]);
+  const ok = sugerirPeriodoDo76({ totalCentavos: 300, porCanal: { IFOOD: 100 }, lojaConfere: true }, { dias45, diasIfood });
+  assert.deepEqual([ok.situacao, ok.periodo], ["SUGERIDO", { inicio: "2026-11-01", fim: "2026-11-02" }]);
+  const contra = sugerirPeriodoDo76({ totalCentavos: 300, porCanal: { IFOOD: 999 }, lojaConfere: true }, { dias45, diasIfood });
+  assert.deepEqual([contra.situacao, contra.periodo], ["CONTRADITO", null]);
+  assert.equal(sugerirPeriodoDo76({ totalCentavos: 1, porCanal: {}, lojaConfere: null }, { dias45: new Map() }).situacao, "SEM_45");
+});
