@@ -68,6 +68,18 @@ create trigger fv2_envelope_caixa_versao before update on fv2_envelope_caixa for
 create constraint trigger fv2_envelope_caixa_historico after insert or update on fv2_envelope_caixa deferrable initially deferred
   for each row execute function fv2_exigir_historico('ENVELOPE_CAIXA');
 
+-- Ensaio de 03/12: a política deixa quem REGISTRA corrigir o envelope (fechamento corrigido, alertas); a CONFERÊNCIA física
+-- (valor conferido e situação) exige a ação de conferir o caixa físico também no banco, não só na aplicação.
+create or replace function fv2_envelope_caixa_conferencia() returns trigger language plpgsql as $f$
+begin
+  if (new.conferido_centavos, new.situacao) is distinct from (old.conferido_centavos, old.situacao)
+     and not fv2_tem_acao(array['financeiro_v2.conferir_caixa_fisico']) then
+    raise exception 'FV2: conferir o envelope exige a ação de conferir o caixa físico.' using errcode = '42501';
+  end if;
+  return new;
+end $f$;
+create trigger fv2_envelope_caixa_conferencia before update on fv2_envelope_caixa for each row execute function fv2_envelope_caixa_conferencia();
+
 alter table fv2_envelope_caixa enable row level security;
 alter table fv2_envelope_caixa force row level security;
 create policy fv2_envelope_caixa_escopo on fv2_envelope_caixa
@@ -204,6 +216,15 @@ begin
   if tg_op = 'UPDATE' and old.destino = 'CANCELADA' then
     raise exception 'FV2: sangria cancelada não muda mais.' using errcode = 'check_violation';
   end if;
+  -- Ensaio de 03/12: quem só REGISTRA (importação/fechamento) pode acrescentar alertas e cancelar uma sangria AINDA PENDENTE quando a origem
+  -- corrige o valor; classificar ou vincular (destino, envelope, lançamento, baixa, obrigação, comprovantes) exige conferir o caixa físico.
+  if tg_op = 'UPDATE' and not fv2_tem_acao(array['financeiro_v2.conferir_caixa_fisico'])
+     and ((new.envelope_id, new.lancamento_id, new.liquidacao_id, new.obrigacao_id, new.documento_ids)
+            is distinct from (old.envelope_id, old.lancamento_id, old.liquidacao_id, old.obrigacao_id, old.documento_ids)
+          or (new.destino is distinct from old.destino
+              and not (old.destino = 'SANGRIA_DESTINO_NAO_IDENTIFICADO' and new.destino = 'CANCELADA'))) then
+    raise exception 'FV2: classificar ou vincular a sangria exige a ação de conferir o caixa físico.' using errcode = '42501';
+  end if;
   return new;
 end $f$;
 create trigger fv2_sangria_caixa_fato before update on fv2_sangria_caixa for each row execute function fv2_sangria_caixa_imutavel();
@@ -215,8 +236,8 @@ create policy fv2_sangria_caixa_escopo on fv2_sangria_caixa
 create policy fv2_sangria_caixa_ler on fv2_sangria_caixa as restrictive for select using ((select fv2_sessao_operacional()));
 create policy fv2_sangria_caixa_incluir on fv2_sangria_caixa as restrictive for insert with check ((select fv2_tem_acao(array['financeiro_v2.registrar'])));
 create policy fv2_sangria_caixa_alterar on fv2_sangria_caixa as restrictive for update
-  using ((select fv2_tem_acao(array['financeiro_v2.conferir_caixa_fisico'])))
-  with check ((select fv2_tem_acao(array['financeiro_v2.conferir_caixa_fisico'])));
+  using ((select fv2_tem_acao(array['financeiro_v2.registrar', 'financeiro_v2.conferir_caixa_fisico'])))
+  with check ((select fv2_tem_acao(array['financeiro_v2.registrar', 'financeiro_v2.conferir_caixa_fisico'])));
 grant select, insert, update on fv2_sangria_caixa to fv2_app;
 
 -- 4) Tipos do histórico.

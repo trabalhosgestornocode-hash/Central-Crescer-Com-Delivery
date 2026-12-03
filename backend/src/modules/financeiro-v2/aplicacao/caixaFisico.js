@@ -119,7 +119,7 @@ export function operacoesDeCaixaFisico(b, { cofre = null } = {}) {
    * retirada com o mesmo valor nunca entra duas vezes; com outro valor (imagem/relatório corrigido) a ativa pendente é cancelada e a nova
    * é registrada; se a ativa já foi classificada, nada é trocado: fica um alerta para revisão.
    */
-  async function gravarSangria(tx, cx, { chave, registroFonteId = null, descricao = null, documentoIds = [], ...e }) {
+  async function gravarSangria(tx, cx, { chave, registroFonteId = null, descricao = null, documentoIds = [], sugestao = null, ...e }) {
     const v = validarNovaSangria(e);
     const todas = await tx.listar(cx, TIPO.SANGRIA_CAIXA, { predicado: (x) => x.dados?.chaveBase === chave });
     const ativas = todas.filter((x) => x.destino !== "CANCELADA");
@@ -134,7 +134,7 @@ export function operacoesDeCaixaFisico(b, { cofre = null } = {}) {
     if (documentoIds.length) await b.exigirDocumentos(tx, cx, documentoIds);
     const sangria = await b.criar(tx, cx, TIPO.SANGRIA_CAIXA, {
       ...v, registroFonteId, envelopeId: null, lancamentoId: null, liquidacaoId: null, obrigacaoId: null, documentoIds,
-      descricao: descricao ? String(descricao).slice(0, 200) : null, dados: { chaveBase: chave, registradaPor: cx.usuarioId, classificacoes: [] },
+      descricao: descricao ? String(descricao).slice(0, 200) : null, dados: { chaveBase: chave, registradaPor: cx.usuarioId, classificacoes: [], ...(sugestao ? { sugestao } : {}) },
       chaveIdempotencia: `${chave}:${todas.length + 1}`.slice(0, 400), impressao: JSON.stringify({ ...v, registroFonteId }),
     });
     return { sangria, repetida: false, substituidas: ativas.length };
@@ -346,8 +346,10 @@ export function operacoesDeCaixaFisico(b, { cofre = null } = {}) {
           const g = await gravarSangria(tx, cx, {
             chave: `sangria:pdv:${r.chaveIdempotencia ?? r.id}`.slice(0, 380), data: r.dataReferencia, caixa: r.dados?.caixa ? String(r.dados.caixa) : "NAO_IDENTIFICADA",
             valorCentavos: valor, origem: "RELATORIO_PDV", registroFonteId: r.id, descricao: r.dados?.descricaoOriginal ?? r.dados?.motivoOriginal ?? null,
+            // 03/12 (ensaio da 0038): a sugestão nasce JUNTO com a sangria. Antes era um UPDATE logo depois da inclusão — e a política do banco só
+            // deixa classificar quem confere o caixa físico: quem só REGISTRA (todos os usuários de hoje) via a importação confirmada e as sangrias perdidas.
+            sugestao: sugestao.natureza ? sugestao : null,
           });
-          if (!g.repetida && sugestao.natureza && !g.divergente) await b.alterar(tx, cx, TIPO.SANGRIA_CAIXA, g.sangria, { dados: { ...g.sangria.dados, sugestao } }, EVENTO_HISTORICO.CORRECAO, "Sugestão de destino pelas regras do relatório (não é decisão).");
           if (g.repetida) resultado.repetidas += 1; else if (g.divergente) resultado.divergentes += 1; else resultado.registradas += 1;
           resultado.substituidas += g.substituidas ?? 0;
         }

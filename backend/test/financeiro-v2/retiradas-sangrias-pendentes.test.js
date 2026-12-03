@@ -140,3 +140,65 @@ test("RP-7 retirada que SUMIU do relatório mais novo do mesmo período: a sangr
   assert.equal(s.filter((x) => x.dados?.ausenteNoRelatorio).length, 1, "só a ausente é marcada");
 
 });
+
+// ------------------------------------------------------------------ ensaio executável da 0038 (03/12/2026)
+// Os usuários de produção têm concessão SEM financeiro_v2.conferir_caixa_fisico (ação nova da 0038). Antes da correção, a sugestão do
+// SWF e o alerta de retirada ausente eram UPDATEs que a política do banco só deixava para quem confere o caixa físico: a importação era
+// confirmada e as sangrias ficavam NAO_REGISTRADAS. Em PostgreSQL a concessão gravada é a do contexto da PRIMEIRA operação do usuário.
+import { EM_POSTGRES } from "./helpers/postgres.js";
+import { exigirCaixaFisicoParaSangrias } from "../../src/modules/fv2-integracao/escritas.js";
+const SO_REGISTRA = Object.values(ACAO).filter((a) => a !== ACAO.CONFERIR_CAIXA_FISICO);
+const REGISTRANTE = "cccccccc-0000-4000-8000-0000000000e1";
+
+test("RP-8 quem só REGISTRA (concessão anterior à 0038): sugestão do SWF, reimportação, retirada ausente e correção na origem gravam; classificar exige a ação nova (também no banco)", async () => {
+  const reg = ctx(ORG_A, undefined, SO_REGISTRA, REGISTRANTE);
+  const { nucleo: n } = montar({ relogio: () => new Date("2026-11-25T15:00:00.000Z") });
+  await ESCRITAS["/configuracoes/unidade"].fazer(n, c, { nomeExibicao: "Loja sintética", justificativa: JUST });
+  await n.configurarFontesDeFaturamento(c, { fontes: ["SWF", "IFOOD", "NOVENTA_E_NOVE_FOOD"], lojasSwf: [LOJA], justificativa: JUST });
+  await n.configurarContaFinanceira(c, { tipo: "CAIXA_FISICO", nome: "Caixa da loja" });
+  await n.listarPropostas(reg, {}); // primeira operação do usuário: em PostgreSQL grava a concessão SEM a ação nova
+  const swf = await n.receberArquivoParaImportacao(reg, { fonte: "OUTRO", tipoRelatorio: "SWF_SANGRIAS", tipoMime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", conteudo: arquivoSwf(), periodoInicio: "2026-11-02", periodoFim: "2026-11-02" });
+  const r1 = await ESCRITAS["/importacao/confirmar"].fazer(n, reg, { importacao: swf.importacao.id, impressaoPrevia: swf.importacao.impressaoPrevia, aceitarPendencias: true, justificativa: JUST });
+  assert.equal(r1.retiradasLancadasComoPagas.situacao, "SANGRIAS_PENDENTES", JSON.stringify(r1.retiradasLancadasComoPagas));
+  assert.equal(r1.retiradasLancadasComoPagas.registradas, 3);
+  assert.ok((await sangrias(n)).some((s) => s.dados?.sugestao), "a sugestão do SWF nasce com a sangria");
+  // SAIPOS (outra unidade): importar, reimportar com uma retirada a menos (alerta = UPDATE) — tudo por quem só registra.
+  const c2 = ctx(ORG_A, UNI_A2); const reg2 = ctx(ORG_A, UNI_A2, SO_REGISTRA, REGISTRANTE);
+  await ESCRITAS["/configuracoes/unidade"].fazer(n, c2, { nomeExibicao: "Açaí sintético", justificativa: JUST });
+  await n.configurarContaFinanceira(c2, { tipo: "CAIXA_FISICO", nome: "Caixa da loja" });
+  await n.listarPropostas(reg2, {});
+  const importar = async (linhas) => {
+    const r = await ESCRITAS["/importacao/receber"].fazer(n, reg2, { tipoRelatorio: "SAIPOS_MOVIMENTOS_CAIXA", periodoInicio: "2026-11-01", periodoFim: "2026-11-24", arquivoBase64: b64(xlsx([{ nome: "Financeiro", linhas: [CAB, ...linhas] }])), nomeArquivo: "retiradas.xlsx" });
+    return ESCRITAS["/importacao/confirmar"].fazer(n, reg2, { importacao: r.importacao.id, impressaoPrevia: r.importacao.impressaoPrevia, aceitarPendencias: true, justificativa: JUST });
+  };
+  assert.equal((await importar([ret("19", 15), ret("19", 150)])).retiradasLancadasComoPagas.registradas, 2);
+  const r3 = await importar([ret("19", 15)]);
+  assert.equal(r3.retiradasLancadasComoPagas.situacao, "SANGRIAS_PENDENTES", JSON.stringify(r3.retiradasLancadasComoPagas));
+  assert.equal(r3.retiradasLancadasComoPagas.ausentesNoRelatorio, 1);
+  // Classificar: a aplicação recusa sem a ação; em PostgreSQL o BANCO recusa mesmo que a aplicação deixe (contexto forjado).
+  const alvo = (await sangrias(n, c2)).find((s) => s.valorCentavos === 1500 && s.origem === "RELATORIO_PDV");
+  await assert.rejects(n.classificarSangria(reg2, { sangriaId: alvo.id, destino: "RETIRADA_PATRIMONIAL", justificativa: JUST }));
+  if (EM_POSTGRES) {
+    const forjado = ctx(ORG_A, UNI_A2, Object.values(ACAO), REGISTRANTE);
+    await assert.rejects(n.classificarSangria(forjado, { sangriaId: alvo.id, destino: "RETIRADA_PATRIMONIAL", justificativa: JUST }), (e) => e.codigo === "FV2_INTEGRIDADE_VIOLADA" || e.codigo === "FV2_PERMISSAO_INSUFICIENTE");
+  }
+  const cl = await n.classificarSangria(c2, { sangriaId: alvo.id, destino: "RETIRADA_PATRIMONIAL", justificativa: JUST });
+  assert.equal(cl.sangria?.destino ?? cl.destino, "RETIRADA_PATRIMONIAL");
+});
+
+test("RP-9 Caixa Físico indisponível (0038 ausente): o relatório de sangrias NÃO é confirmado — nada fica sem destino", async () => {
+  let confirmou = false;
+  const n = {
+    consultarImportacao: async () => ({ id: "x", tipoRelatorio: "SAIPOS_MOVIMENTOS_CAIXA", periodoInicio: "2026-11-01", periodoFim: "2026-11-24" }),
+    consultarCaixaFisico: async () => { throw new Error('relation "fv2_sangria_caixa" does not exist'); },
+    confirmarImportacao: async () => { confirmou = true; return {}; },
+  };
+  const id = "aaaaaaaa-0000-4000-8000-00000000ffff";
+  await assert.rejects(ESCRITAS["/importacao/confirmar"].fazer(n, c, { importacao: id, impressaoPrevia: "p" }), (e) => e.codigo === "CAIXA_FISICO_INDISPONIVEL" && e.codigoHttp === 503);
+  assert.equal(confirmou, false);
+  // Outros relatórios seguem sem consultar o Caixa Físico.
+  n.consultarImportacao = async () => ({ id: "x", tipoRelatorio: "SAIPOS_VENDAS" });
+  await ESCRITAS["/importacao/confirmar"].fazer(n, c, { importacao: id, impressaoPrevia: "p" });
+  assert.equal(confirmou, true);
+  await exigirCaixaFisicoParaSangrias({ consultarImportacao: async () => { throw new Error("não encontrada"); } }, c, id); // o confirmar responde
+});
