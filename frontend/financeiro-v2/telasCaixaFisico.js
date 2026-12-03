@@ -266,6 +266,16 @@ ${grade({ dias: cal.dias, mapa: CORES_COBERTURA, atributo: "data-cob-dia", selec
 </section>`;
 }
 
+const ROTULO_EFEITO = { PROPOSTA: "Proposta", CONCILIACAO: "Conciliação", DIVERGENCIA: "Divergência decidida", CONFERENCIA: "Conferência" };
+/** Dia trocado em bloco que ficou BLOQUEADO: o que o prende e as duas saídas seguras (a tela só explica; nada é feito aqui). */
+export function diasBloqueados(lista = []) {
+  const bloq = (lista ?? []).filter((d) => d.bloqueada && d.resolucao);
+  if (!bloq.length) return "";
+  return `<h5>Dias que não serão trocados</h5>${bloq.map((d) => `<details class="dia-bloqueado" open><summary>${esc(dataBR(d.data))} · ${valor(d.saemCentavos)} → ${valor(d.entramCentavos)} ${selo(CORES_COBERTURA, "VERMELHO", "bloqueado")}</summary>
+<p class="nota">Preso por: ${esc([...new Set(d.resolucao.efeitos.map((e) => `${ROTULO_EFEITO[e.tipo] ?? e.tipo}${e.estado ? ` (${String(e.estado).toLowerCase()})` : ""}`))].join(", "))}.</p>
+<ol class="lista-simples">${d.resolucao.opcoes.map((o) => `<li><strong>${esc(o.rotulo)}.</strong> ${esc(o.descricao)}</li>`).join("")}</ol></details>`).join("")}`;
+}
+
 /**
  * Prévia incremental de UMA importação: o que vai acontecer antes de confirmar (datas novas/retroativas, contagens, impacto e
  * registros alterados com antes × depois). `inc` = previa.incremental devolvida pelo servidor.
@@ -289,6 +299,7 @@ ${datas("Datas novas", inc.resumoDatas.novas)}${datas("Datas já importadas, sem
 <dt>Impacto</dt><dd>${valor(inc.impacto.diferencaCentavos)}${inc.impacto.retroativoCentavos ? ` (dos quais ${esc(moeda(inc.impacto.retroativoCentavos))} em ajustes retroativos)` : ""}</dd>
 </dl>
 ${alterados ? `<h5>Registros alterados</h5>${alterados}` : ""}
+${diasBloqueados(inc.substituicoesDeDia)}
 ${inc.ausentes.length ? `<h5>Registros que não aparecem mais</h5><ul class="lista-simples">${inc.ausentes.map((a) => `<li>${esc(dataBR(a.data))} · ${esc(a.tipoRegistro)}${a.idExterno ? ` ${esc(a.idExterno)}` : ""} · ${valor(a.valorCentavos)}</li>`).join("")}</ul><p class="nota">Podem ser cancelamentos posteriores ou arquivo incompleto: continuam gravados até a revisão.</p>` : ""}
 </section>`;
 }

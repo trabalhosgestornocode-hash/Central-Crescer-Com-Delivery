@@ -227,3 +227,13 @@ test("calendário — vencendo (até 2 dias) amarelo piscando, vencida vermelha 
   assert.match(css, /\.cal-bloco \.cal-dia--erro \{[^}]*animation: cal-pulso/);
   assert.match(css, /prefers-reduced-motion: reduce\) \{ \* \{[^}]*animation: none !important/, "reduzir movimento desliga o piscar");
 });
+
+test("dia bloqueado na prévia: mostra o que prende o dia e as duas saídas, escapando o texto", async () => {
+  const { diasBloqueados } = await import("../financeiro-v2/telasCaixaFisico.js");
+  const html = diasBloqueados([{ data: "2026-11-10", bloqueada: true, saemCentavos: 1600, entramCentavos: 1800, resolucao: { efeitos: [{ tipo: "PROPOSTA", estado: "PROPOSTA" }], opcoes: [{ codigo: "MANTER_VERSAO_ATUAL", rotulo: "Manter a versão atual do dia", descricao: "<b>x</b>" }, { codigo: "ADOTAR_VERSAO_NOVA", rotulo: "Adotar a versão nova do dia", descricao: "Reavaliar" }] } }, { data: "2026-11-11", bloqueada: false }]);
+  assert.match(html, /Dias que não serão trocados/);
+  assert.match(html, /Preso por: Proposta \(proposta\)/);
+  assert.match(html, /Adotar a versão nova do dia/);
+  assert.ok(!html.includes("<b>x</b>"));
+  assert.equal(diasBloqueados([]), "");
+});

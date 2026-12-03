@@ -41,6 +41,30 @@ export function registrosComEfeito({ propostas = [], divergencias = [], correspo
   return ids;
 }
 
+/** O QUE prende cada registro (para dizer à pessoa como resolver um dia bloqueado). id → [{ tipo, id, estado? }]. */
+export function efeitosPorRegistro({ propostas = [], divergencias = [], correspondencias = [] }) {
+  const m = new Map();
+  const add = (rid, e) => m.set(rid, [...(m.get(rid) ?? []), e]);
+  for (const p of propostas) if (!ESTADOS_DE_PROPOSTA_SEM_EFEITO.has(p.estado)) for (const id of p.registroIds ?? []) add(id, { tipo: "PROPOSTA", id: p.id, estado: p.estado, operacao: p.operacao ?? null });
+  for (const d of divergencias) for (const id of d.registroIds ?? []) add(id, { tipo: "DIVERGENCIA", id: d.id, estado: d.situacao ?? null });
+  for (const c of correspondencias) for (const r of [...(c.ladoA ?? []), ...(c.ladoB ?? [])]) if (r.tipo === "REGISTRO_FONTE") add(r.id, { tipo: "CONCILIACAO", id: c.id, estado: c.situacao ?? null });
+  return m;
+}
+
+/** Procedimento seguro para um dia bloqueado (nada é feito sozinho). */
+export function resolucaoDoDiaBloqueado(dia, efeitos, conferidos = []) {
+  const lista = dia.comEfeito.flatMap((rid) => (efeitos.get(rid) ?? []).map((e) => ({ registroId: rid, ...e })));
+  for (const rid of conferidos) lista.push({ registroId: rid, tipo: "CONFERENCIA", id: rid, estado: null });
+  const passo = { PROPOSTA: "reverter ou estornar a proposta (e a baixa ligada a ela, se houver)", CONCILIACAO: "desfazer a conciliação", DIVERGENCIA: "reabrir a divergência decidida", CONFERENCIA: "reabrir a conferência do registro" };
+  return {
+    efeitos: lista.slice(0, 50),
+    opcoes: [
+      { codigo: "MANTER_VERSAO_ATUAL", rotulo: "Manter a versão atual do dia", descricao: "Confirme a importação: os outros dias entram e este dia continua com os registros de antes (a divergência fica registrada para conferência)." },
+      { codigo: "ADOTAR_VERSAO_NOVA", rotulo: "Adotar a versão nova do dia", descricao: `Antes, ${[...new Set(lista.map((e) => passo[e.tipo]))].join("; ")}. Depois, ANTES de confirmar, use "Reavaliar" nesta importação: a prévia é refeita e o dia é trocado com histórico. (Se a importação já foi confirmada mantendo o dia, só um novo download do relatório troca o dia.)` },
+    ],
+  };
+}
+
 export const datasDoPeriodo = (inicio, fim) => {
   const out = [];
   for (let d = new Date(`${inicio}T12:00:00Z`); d.toISOString().slice(0, 10) <= fim; d.setUTCDate(d.getUTCDate() + 1)) out.push(d.toISOString().slice(0, 10));

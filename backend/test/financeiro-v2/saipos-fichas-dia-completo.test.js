@@ -57,7 +57,7 @@ test("FD-3 dia que ainda não terminou (arquivo tirado no meio do dia): nada é 
   assert.equal((await u.ativosDo("2026-11-25")).length, 3);
 });
 
-test("FD-4 ficha que já virou venda aplicada: o dia fica BLOQUEADO para decisão; nada é trocado", async () => {
+test("FD-4 ficha com proposta: dia BLOQUEADO com procedimento; adotar a versão nova = desfazer o efeito + reavaliar antes de confirmar", async () => {
   const u = await unidade();
   const i1 = await u.confirmar(await u.receber([ficha("10", 15), ficha("10", 16)], "2026-11-10", "2026-11-10"));
   await u.n.gerarPropostas(c, { importacaoId: i1.id });
@@ -65,6 +65,26 @@ test("FD-4 ficha que já virou venda aplicada: o dia fica BLOQUEADO para decisã
   const [s] = r.previa.incremental.substituicoesDeDia;
   assert.equal(s.bloqueada, true);
   assert.ok(r.previa.divergencias.some((d) => d.codigo === "DIA_ALTERADO_COM_EFEITO"));
+  // Procedimento seguro mostrado à pessoa: o que prende o dia e as duas saídas (nada é feito sozinho).
+  assert.ok(s.resolucao.efeitos.some((e) => e.tipo === "PROPOSTA"), JSON.stringify(s.resolucao));
+  assert.deepEqual(s.resolucao.opcoes.map((o) => o.codigo), ["MANTER_VERSAO_ATUAL", "ADOTAR_VERSAO_NOVA"]);
+  assert.match(s.resolucao.opcoes[1].descricao, /proposta/);
+  // Adotar a versão nova: a pessoa rejeita a proposta ainda não aplicada e REAVALIA a importação antes de confirmar → o dia é trocado, com histórico.
+  const prop = s.resolucao.efeitos.find((e) => e.tipo === "PROPOSTA");
+  await u.n.rejeitarProposta(c, { propostaId: prop.id, justificativa: "Relatório corrigido do dia: adotar a versão nova." });
+  const r2 = await u.n.reavaliarImportacao(c, { importacaoId: r.importacao.id });
+  assert.equal(r2.mudou, true);
+  const [s2] = r2.previa.incremental.substituicoesDeDia;
+  assert.deepEqual([s2.bloqueada, s2.aplicada], [false, true]);
+  await u.confirmar(r2);
+  assert.deepEqual((await u.ativosDo("2026-11-10")).map((x) => x.valorCentavos).sort(), [1500, 1800]);
+});
+
+test("FD-4b manter a versão atual: confirmar com o dia bloqueado mantém a ficha com efeito; os outros dias entram", async () => {
+  const u = await unidade();
+  const i1 = await u.confirmar(await u.receber([ficha("10", 15), ficha("10", 16)], "2026-11-10", "2026-11-10"));
+  await u.n.gerarPropostas(c, { importacaoId: i1.id });
+  const r = await u.receber([ficha("10", 15), ficha("10", 18)], "2026-11-10", "2026-11-10");
   await u.confirmar(r);
   assert.equal((await u.ativosDo("2026-11-10")).filter((x) => x.valorCentavos === 1600).length, 1, "a ficha com efeito continua ativa");
 });
