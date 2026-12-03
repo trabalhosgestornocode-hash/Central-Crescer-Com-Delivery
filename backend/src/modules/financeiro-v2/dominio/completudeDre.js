@@ -17,7 +17,7 @@ const br = (iso) => `${iso.slice(8, 10)}/${iso.slice(5, 7)}`;
  * @param {string}   hoje        AAAA-MM-DD (data da apuração, horário de Brasília)
  */
 export function completudeDoMes(ativos, competencia, hoje) {
-  const fimEsperado = [ultimoDia(competencia), diaAnterior(hoje)].sort()[0];
+  const fimEsperado = hoje ? [ultimoDia(competencia), diaAnterior(hoje)].sort()[0] : ultimoDia(competencia);
   const lacunas = [];
   const receita = ativos.filter((l) => l.natureza === N.RECEITA && l.classificacao === K.RECEITA_OPERACIONAL);
   const custos = ativos.filter((l) => l.natureza === N.DESPESA && l.classificacao === K.CUSTOS_OPERACIONAIS);

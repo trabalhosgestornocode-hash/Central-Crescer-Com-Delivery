@@ -88,6 +88,9 @@ export function comoPercentual(pontos) {
  *                   ajustes, competencias, registrosControle (registros de fonte agregados)
  * @param {{competencia:string, escopo:{organizacaoId:string, unidadeId:string}, apuradoEm:string}} p
  */
+/** Dia (Brasília) da apuração; sem data válida, null (o esperado passa a ser o fim do mês). */
+const diaDeBrasilia = (iso) => { const t = Date.parse(iso ?? ""); return Number.isFinite(t) ? new Date(t - 3 * 3600_000).toISOString().slice(0, 10) : null; };
+
 export function apurar(d, p) {
   const comp = p.competencia;
   const ativos = d.lancamentos.filter((l) => l.situacao === SITUACAO_LANCAMENTO.ATIVO && l.competencia === comp);
@@ -383,6 +386,6 @@ export function apurar(d, p) {
     indicadores: { FATURAMENTO_BRUTO_PROPRIO: faturamentoBruto, FATURAMENTO_LIQUIDO_GERENCIAL: faturamentoLiquido, ...Object.fromEntries(Object.entries(linhas).filter(([k]) => k !== "FATURAMENTO_BRUTO_PROPRIO")) },
     dre, cadaCem, pendencias, entradas,
     // Fora da impressão (entradas): só informa lacunas; não muda número nem versão homologada.
-    completude: completudeDoMes(ativos, comp, new Date(new Date(p.apuradoEm ?? Date.now()).getTime() - 3 * 3600_000).toISOString().slice(0, 10)),
+    completude: completudeDoMes(ativos, comp, diaDeBrasilia(p.apuradoEm)),
   };
 }
