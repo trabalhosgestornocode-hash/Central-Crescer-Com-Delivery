@@ -28,7 +28,8 @@ export const PREFIXO_DA_FONTE = "sangria:";
 export const SITUACAO_RETIRADA = Object.freeze({ NOVA: "NOVA", JA_LANCADA_MANUALMENTE: "JA_LANCADA_MANUALMENTE", JA_LANCADA_EM_CONTA_UNICA: "JA_LANCADA_EM_CONTA_UNICA", JA_LANCADA_PELA_IMPORTACAO: "JA_LANCADA_PELA_IMPORTACAO" });
 
 const norm = (t) => String(t ?? "").normalize("NFD").replace(/\p{M}/gu, "").replace(/\s+/g, " ").trim().toLowerCase();
-const chaveDaRetirada = (r) => `${PREFIXO_DA_FONTE}${sha256(r.chaveIdempotencia).slice(0, 32)}`;
+/** Fonte da DESPESA lançada pelo fluxo antigo ("lançar retiradas como despesa"): usada também pelo Caixa Físico para não duplicar. */
+export const chaveDaRetirada = (r) => `${PREFIXO_DA_FONTE}${sha256(r.chaveIdempotencia).slice(0, 32)}`;
 const descricaoDaRetirada = (r) => `Retirada de Frente de Caixa (SAIPOS) em ${r.dataReferencia.slice(8, 10)}/${r.dataReferencia.slice(5, 7)}`;
 
 /**
