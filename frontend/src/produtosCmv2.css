@@ -557,7 +557,7 @@ button.c2-barras-rot { color: var(--c2-tinta); }
 .c2-faixa-organizado .c2-faixa-ic { color: var(--c2-ok); background: var(--c2-ok-bg); }
 .c2-faixa-pendencias .c2-faixa-ic { color: var(--c2-warn); background: var(--c2-warn-bg); }
 .c2-faixa-txt { margin: 0; flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 10px; }
-.c2-faixa-txt strong { font-size: .92rem; white-space: nowrap; }
+.c2-faixa-txt strong { font-size: .92rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; max-width: 100%; }
 .c2-faixa-txt span { font-size: .85rem; color: var(--c2-sec); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .c2-faixa-acoes { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
 .c2-faixa-pend { all: unset; cursor: pointer; font-size: .82rem; font-weight: 700; padding: 4px 10px; border-radius: 999px; color: var(--c2-warn); background: var(--c2-warn-bg); white-space: nowrap; }
