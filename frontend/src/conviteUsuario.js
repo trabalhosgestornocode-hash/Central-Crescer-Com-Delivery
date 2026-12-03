@@ -58,7 +58,7 @@ function telaSenha(sb, token, email) {
       });
       const j = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(j.error || "Não foi possível aceitar o convite.");
-      raiz.innerHTML = `<section class="tt-cartao">${aviso("Convite aceito. Seu acesso está pronto.", "ok")}<p><a href="/">Entrar na Crescer com Delivery</a></p></section>`;
+      raiz.innerHTML = `<section class="tt-cartao">${aviso("Convite aceito. Seu acesso está pronto.", "ok")}<p><a href="/entrar">Entrar na Crescer com Delivery</a></p></section>`;
     } catch (e) { erro.textContent = e.message; btn.disabled = false; }
   });
 }
