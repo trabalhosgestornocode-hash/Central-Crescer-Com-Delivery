@@ -9,7 +9,7 @@ import { randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { abrirPool, ambiente, criarBancoDeTeste, motivoParaPular } from "./helpers/postgres.js";
-import { lerExecucoes, pastaDasExecucoes, urlDoBanco } from "../../scripts/fv2/ambiente.mjs";
+import { lerExecucoes, pastaDasExecucoes, processoVivo, urlDoBanco } from "../../scripts/fv2/ambiente.mjs";
 
 const AQUI = dirname(fileURLToPath(import.meta.url));
 const BACKEND = join(AQUI, "..", "..");
@@ -60,9 +60,16 @@ test("LB2 processo que MORREU sem limpar: `limpar` apaga o banco dele (sem conex
   // sem conexão: apagado, e a lista do processo morto some
   const semCon = rodarOrfao();
   await semConexao(adm, semCon.banco); // o servidor solta as conexões do processo morto
-  limpar();
-  assert.equal(await existe(adm, comConexao.banco), false);
-  assert.equal(await existe(adm, semCon.banco), false);
+  const saida = limpar();
+  // 03/12 (intermitência investigada: falhou 1 vez na suíte completa com concorrência 4; 0 em 12 repetições sob carga e 0/60 de
+  // reuso de PID medido). As duas causas possíveis mantêm o banco — o lado SEGURO —: (a) o Windows reutilizou o PID do processo morto
+  // (então ele está "vivo" de novo e o `limpar` corretamente não apaga); (b) conexão transitória do servidor (autovacuum), que agora o
+  // `limpar` ignora. Em (a) o teste confere o comportamento seguro; em qualquer outra falha mostra a saída e a atividade no banco.
+  const atividade = async (b) => JSON.stringify((await adm.query("select a.backend_type, a.application_name, a.state from pg_stat_activity a join pg_database d on d.oid = a.datid where d.datname = $1", [b])).rows);
+  for (const o of [comConexao, semCon]) {
+    if (processoVivo(o.pid)) { assert.match(saida, /de execução ativa/, "PID reutilizado: o banco é mantido como de execução ativa"); continue; }
+    assert.equal(await existe(adm, o.banco), false, `${saida} | atividade: ${await atividade(o.banco)}`);
+  }
   assert.equal(existsSync(join(pastaDasExecucoes(), `${comConexao.pid}.lista`)), false);
   assert.equal(existsSync(join(pastaDasExecucoes(), `${semCon.pid}.lista`)), false);
 });
