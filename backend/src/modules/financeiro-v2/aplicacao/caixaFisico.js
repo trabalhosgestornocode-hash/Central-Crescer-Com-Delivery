@@ -21,6 +21,7 @@ import {
 } from "../dominio/caixaFisico.js";
 import { diasDeFechamento } from "./fechamentoManual.js";
 import { operacoesDeEvidencias } from "./evidencias.js";
+import { chaveDaRetirada } from "./sangriasComoDespesa.js";
 
 export const chaveDoFechamento = (data, caixa) => `fechamento-caixa:${data}:${caixa.trim().toUpperCase()}`;
 const chaveDoEnvelope = (data, caixa) => `envelope:${data}:${caixa.trim().toUpperCase()}`;
@@ -338,10 +339,14 @@ export function operacoesDeCaixaFisico(b, { cofre = null } = {}) {
         if (!["SAIPOS_MOVIMENTOS_CAIXA", "SWF_SANGRIAS"].includes(imp.tipoRelatorio)) falhar(CODIGO.OPERACAO_INVALIDA, "Só relatórios de sangrias/movimentações de caixa.", { motivo: "RELATORIO_SEM_SANGRIAS" });
         const registros = (await tx.listar(cx, TIPO.REGISTRO_FONTE, { onde: { importacaoId: imp.id } })).filter((r) => r.situacao === "ATIVO");
         const retiradas = imp.tipoRelatorio === "SAIPOS_MOVIMENTOS_CAIXA" ? registros.filter((r) => r.dados?.natureza === "SANGRIA" && r.dados?.considerar) : registros;
-        const resultado = { registradas: 0, repetidas: 0, substituidas: 0, divergentes: 0, ignoradas: registros.length - retiradas.length };
+        const resultado = { registradas: 0, repetidas: 0, substituidas: 0, divergentes: 0, ignoradas: registros.length - retiradas.length, jaLancadasComoDespesa: 0 };
+        // 03/12: retirada que o fluxo antigo já lançou como DESPESA paga (conta ativa com a fonte da retirada) NÃO vira sangria também — seria
+        // o mesmo dinheiro duas vezes. Só depois de estornar a baixa e cancelar essa conta (histórico preservado) a retirada entra aqui, pendente.
+        const despesasAtivas = new Set((await tx.listar(cx, TIPO.OBRIGACAO)).filter((o) => o.situacao !== "CANCELADA" && String(o.fonte?.idExterno ?? "").startsWith("sangria:")).map((o) => o.fonte.idExterno));
         for (const r of retiradas) {
           const valor = Math.abs(r.dados?.valorAbsolutoCentavos ?? r.valorCentavos ?? 0);
           if (!valor) { resultado.ignoradas += 1; continue; }
+          if (r.chaveIdempotencia && despesasAtivas.has(chaveDaRetirada(r))) { resultado.jaLancadasComoDespesa += 1; continue; }
           const sugestao = imp.tipoRelatorio === "SWF_SANGRIAS" ? { natureza: r.dados?.naturezaSugerida ?? null, categoria: r.dados?.categoriaSugerida ?? null, motivo: r.dados?.motivoDaSugestao ?? r.dados?.naturezaMotivo ?? null } : { natureza: r.dados?.natureza ?? null, motivo: r.dados?.naturezaMotivo ?? null };
           const g = await gravarSangria(tx, cx, {
             chave: `sangria:pdv:${r.chaveIdempotencia ?? r.id}`.slice(0, 380), data: r.dataReferencia, caixa: r.dados?.caixa ? String(r.dados.caixa) : "NAO_IDENTIFICADA",

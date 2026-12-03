@@ -202,3 +202,36 @@ test("RP-9 Caixa Físico indisponível (0038 ausente): o relatório de sangrias 
   assert.equal(confirmou, true);
   await exigirCaixaFisicoParaSangrias({ consultarImportacao: async () => { throw new Error("não encontrada"); } }, c, id); // o confirmar responde
 });
+
+test("RP-10 retirada já lançada como DESPESA pelo fluxo antigo não vira sangria também; depois de estornar e cancelar a despesa entra PENDENTE, ligada ao relatório", async () => {
+  const u = await saipos();
+  const conf = await u.importar([ret("19", 15), ret("19", 150), ret("21", 40)]);
+  const importacaoId = conf.importacao?.id ?? conf.id;
+  // Estado de produção antes do Caixa Físico: as retiradas viraram despesas pagas pela conta "Caixa da loja" (sem sangria).
+  for (const s of await sangrias(u.n)) await u.n.cancelarSangria(c, { sangriaId: s.id, justificativa: "reproduz o estado anterior ao Caixa Físico" });
+  await u.n.lancarSangriasComoDespesa(c, { periodoInicio: "2026-11-01", periodoFim: "2026-11-24", confirmar: true });
+  assert.equal((await u.contas()).length, 3);
+  const dre = async () => Object.fromEntries((await u.n.apurarCompetencia(c, { competencia: "2026-11" })).dre.linhas.map((l) => [l.codigo, l.valorCentavos]));
+  const antes = await dre();
+
+  const r1 = await u.n.registrarSangriasDoRelatorio(c, { importacaoId });
+  assert.deepEqual([r1.registradas, r1.jaLancadasComoDespesa], [0, 3], "nenhuma sangria em cima de despesa ativa");
+  assert.equal((await sangrias(u.n)).length, 0);
+
+  // Correção preparada para UMA retirada (19/11, R$ 15): estorno da baixa + cancelamento da conta (histórico preservado).
+  const conta = (await u.contas()).find((o) => o.valorOriginalCentavos === 1500 || o.valorBaseCentavos === 1500);
+  const liq = (await u.n.consultarRegistros(c, { tipo: "LIQUIDACAO" })).find((l) => l.alvoId === conta.id);
+  await u.n.estornarBaixaDaConta(c, { liquidacaoId: liq.id, anularSaida: true, cancelarConta: true, justificativa: "Retirada é sangria, não despesa (regra de 02/12).", confirmar: true });
+  const r2 = await u.n.registrarSangriasDoRelatorio(c, { importacaoId });
+  assert.deepEqual([r2.registradas, r2.jaLancadasComoDespesa], [1, 2]);
+  const [s] = await sangrias(u.n);
+  assert.deepEqual([s.data, s.valorCentavos, s.destino, s.origem], ["2026-11-19", 1500, "SANGRIA_DESTINO_NAO_IDENTIFICADO", "RELATORIO_PDV"]);
+  assert.ok(s.registroFonteId, "vínculo com a linha do relatório oficial");
+  const r3 = await u.n.registrarSangriasDoRelatorio(c, { importacaoId });
+  assert.deepEqual([r3.registradas, r3.repetidas], [0, 1], "repetir não duplica");
+  const depois = await dre();
+  assert.equal(depois.RESULTADO_GERENCIAL - antes.RESULTADO_GERENCIAL, 1500, "a DRE deixa de ter a despesa de R$ 15 (sangria não é despesa)");
+  assert.equal((await u.n.consultarRegistros(c, { tipo: "OBRIGACAO" })).filter((o) => o.situacao === "CANCELADA").length, 1, "conta cancelada, não apagada");
+  const cal = await u.n.consultarCaixaFisico(c, { periodoInicio: "2026-11-19", periodoFim: "2026-11-19" });
+  assert.equal(cal.dias[0].sangrias.totalCentavos, 1500, "aparece no calendário do Caixa Físico");
+});
