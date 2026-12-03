@@ -12,7 +12,7 @@ import { semCamposDesconhecidos } from "../dominio/validacao.js";
 import { RELATORIOS_SWF, SWF_ANALISE_FATURAMENTO, SWF_CANAIS, SWF_PAGAMENTOS } from "../importacao/fontes/swf.js";
 import { fontesDaUnidade } from "./fontesDeFaturamento.js";
 import { enriquecerPeriodoSwf, resumirSwf } from "./analiseFontes.js";
-import { fundoFixoDe } from "./movimentosDeCaixa.js";
+import { fundoFixoNaData } from "./movimentosDeCaixa.js";
 import { TIPO_REGISTRO_SANGRIA_SWF } from "../importacao/fontes/swfSangrias.js";
 
 const VALIDAS = [ESTADO_IMPORTACAO.IMPORTADO, ESTADO_IMPORTACAO.IMPORTADO_COM_PENDENCIAS];
@@ -119,7 +119,7 @@ export async function caixaDoSwf(tx, cx, { mes, config, periodos }) {
     .filter((r) => r.situacao === SITUACAO_REGISTRO_FONTE.ATIVO && r.dataReferencia.slice(0, 7) === mes);
   const diasComSangria = [...new Set(sangrias.map((r) => r.dataReferencia))].sort();
   return {
-    fundoFixoCentavos: fundoFixoDe(config),
+    fundoFixoCentavos: fundoFixoNaData(config, ultimoDiaDe(mes)),
     dinheiroRecebidoCentavos: dinheiro, periodosComFormas: ap.map((p) => ({ inicio: p.periodoInicio, fim: p.periodoFim })),
     sangrias: { registros: sangrias.length, totalCentavos: sangrias.length ? somar(...sangrias.map((r) => r.valorCentavos ?? 0)) : null, diasComSangria },
     reforcos: { disponivel: false },

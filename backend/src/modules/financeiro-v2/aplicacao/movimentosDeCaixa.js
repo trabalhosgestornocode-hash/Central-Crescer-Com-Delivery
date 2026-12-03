@@ -10,6 +10,7 @@ import { CODIGO, falhar } from "../dominio/erros.js";
 import { SITUACAO_REGISTRO_FONTE, TIPO } from "../dominio/catalogos.js";
 import { formatarBRL } from "../dominio/dinheiro.js";
 import { exigirData } from "../dominio/tempo.js";
+import { fundoFixoVigente } from "../dominio/caixaFisico.js";
 import { semCamposDesconhecidos } from "../dominio/validacao.js";
 import { NATUREZA_MOVIMENTO_CAIXA as N } from "../importacao/fontes/saipos.js";
 
@@ -33,6 +34,14 @@ export function fundoFixoDe(cfg) {
   return Number.isInteger(v) && v >= 0 && v <= FUNDO_FIXO_MAXIMO_CENTAVOS ? v : null;
 }
 export async function fundoFixoDaUnidade(tx, cx) { return fundoFixoDe(await tx.buscarPorChave(cx, TIPO.CONFIGURACAO_UNIDADE, "unidade")); }
+/**
+ * Fundo fixo VIGENTE na data (Financeiro 3.0): vigências datadas (por frente ou da unidade); sem nenhuma vigência, o valor antigo da
+ * configuração. Com vigências, uma data anterior à primeira não tem fundo (nunca se presume o valor novo para trás).
+ */
+export function fundoFixoNaData(cfg, data, caixa = null) {
+  const fundos = Array.isArray(cfg?.fundosFixos) ? cfg.fundosFixos : [];
+  return fundoFixoVigente({ fundos, legado: fundoFixoDe(cfg) }, { caixa, data }).valorCentavos;
+}
 
 /**
  * Dinheiro que vai da frente de caixa para o COFRE, separado em três valores que nunca se confundem:
@@ -191,7 +200,7 @@ export function operacoesDeMovimentosDeCaixa(b) {
         // cálculos do fechamento (diasDeFechamento), só leitura. Import tardio: fechamentoManual.js importa este módulo.
         const { diasDeFechamento } = await import("./fechamentoManual.js");
         const dinheiroPorDia = (await diasDeFechamento(tx, cx, inicio, fim)).filter((d) => d.dinheiroDoDia).map((d) => ({ data: d.data, ...d.dinheiroDoDia }));
-        return { periodoInicio: inicio, periodoFim: fim, dias, totais, dinheiroPorDia, fundoFixoCentavos: await fundoFixoDaUnidade(tx, cx), observacao: "Retiradas de caixa são despesas pagas em dinheiro, mas só viram conta quando você as lança (etapa explícita). Reforço e transferência não são despesa. Nada aqui é faturamento." };
+        return { periodoInicio: inicio, periodoFim: fim, dias, totais, dinheiroPorDia, fundoFixoCentavos: fundoFixoNaData(await tx.buscarPorChave(cx, TIPO.CONFIGURACAO_UNIDADE, "unidade"), fim), observacao: "Retiradas de caixa são despesas pagas em dinheiro, mas só viram conta quando você as lança (etapa explícita). Reforço e transferência não são despesa. Nada aqui é faturamento." };
       });
     },
   };
