@@ -1335,13 +1335,20 @@ html[data-modo="plataforma"] .faixa-demo { display: none; }
 .integ-grupo { margin-top: var(--e4); }
 .integ-grupo h3 { margin: 0 0 var(--e2); font-size: 12px; text-transform: uppercase; letter-spacing: .4px; color: var(--suave); font-weight: 700; }
 .integ-lista { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
-.integ-item { display: grid; grid-template-columns: 136px minmax(0, 1fr) auto; gap: 6px 12px; align-items: start; padding: 10px 12px; border: 1px solid var(--linha); border-left: 4px solid var(--linha-forte); border-radius: var(--raio-sm); background: var(--card); }
+.integ-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "selo origem" "corpo corpo"; gap: 4px 12px; align-items: center; padding: 10px 12px; border: 1px solid var(--linha); border-left: 4px solid var(--linha-forte); border-radius: var(--raio-sm); background: var(--card); }
 .integ-item--alerta { border-left-color: var(--alerta); } .integ-item--ok { border-left-color: var(--ok); } .integ-item--info { border-left-color: var(--info); }
-.integ-item > .selo { justify-self: start; }
+.integ-item > .selo { justify-self: start; grid-area: selo; }
+.integ-corpo { grid-area: corpo; min-width: 0; }
+.integ-item .integ-origem { grid-area: origem; justify-self: end; }
+.integridade .integ-item { grid-template-columns: 140px minmax(0, 1fr) auto; grid-template-areas: "selo corpo origem"; align-items: start; }
 .integ-titulo { margin: 0; font-weight: 700; font-size: 13.5px; }
 .integ-valor { font-weight: 600; color: var(--suave); font-variant-numeric: tabular-nums; }
 .integ-msg { margin: 2px 0 0; font-size: 13px; color: var(--suave); }
 .integ-det summary { cursor: pointer; font-size: 12.5px; color: var(--info); margin-top: 4px; }
 .integ-origem { white-space: nowrap; align-self: center; }
-@media (max-width: 760px) { .integ-item { grid-template-columns: minmax(0, 1fr); } .integ-origem { justify-self: start; } .lista-var li { grid-template-columns: minmax(0, 1fr) auto; } .lista-var .lv-ant { display: none; } }
+@media (max-width: 760px) { .integridade .integ-item { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "selo origem" "corpo corpo"; } .lista-var li { grid-template-columns: minmax(0, 1fr) auto; } .lista-var .lv-ant { display: none; } }
 .card--atencao .integ-lista { margin-bottom: var(--e3); }
+/* centrais: abas roláveis no próprio trilho (nunca cortadas) e KPIs da fonte em uma linha no desktop */
+.abas--fonte { overflow-x: auto; scrollbar-width: thin; padding-bottom: 4px; scroll-snap-type: x proximity; }
+.abas--fonte > * { flex: 0 0 auto; scroll-snap-align: start; }
+@media (min-width: 1181px) { .kpis { grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); } }
