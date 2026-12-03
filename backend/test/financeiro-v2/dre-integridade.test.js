@@ -99,3 +99,16 @@ test("EV-1 evolução: meses em ordem, variação contra o anterior; desconhecid
   assert.deepEqual(r[2].linhas[1].variacao, { centavos: -1000, centesimosDePonto: -20000 });
   assert.equal(variacaoPercentual(-500, -1000), 5000); // prejuízo menor = melhora
 });
+
+import { resumoExecutivo } from "../../src/modules/financeiro-v2/dominio/resumoExecutivo.js";
+test("RE-1 resumo executivo: lucro bruto, resultado operacional (servidor) e margens sobre o bruto; nulo propaga; confiabilidade da completude", () => {
+  const linhas = [["FATURAMENTO_BRUTO_PROPRIO", 100000], ["DEDUCOES_COMERCIAIS", -5000], ["RECEITA_LIQUIDA_COMERCIAL", 95000], ["CUSTOS_OPERACIONAIS", -30000], ["RESULTADO_APOS_CUSTOS", 65000], ["DESPESAS_OPERACIONAIS", -40000], ["RESULTADO_FINANCEIRO", -1000], ["DEMAIS_EFEITOS_GERENCIAIS", 0], ["RESULTADO_GERENCIAL", 24000]].map(([codigo, valorCentavos]) => ({ codigo, valorCentavos }));
+  const r = resumoExecutivo(linhas, { margemConfiavel: false, cmvConfiavel: true });
+  const I = Object.fromEntries(r.itens.map((i) => [i.codigo, i]));
+  assert.equal(I.RESULTADO_OPERACIONAL.valorCentavos, 25000);
+  assert.deepEqual(r.margens, { bruta: 6500, operacional: 2500, liquida: 2400, cmv: 3000 });
+  assert.deepEqual(r.confiavel, { margem: false, cmv: true });
+  const vazio = resumoExecutivo(linhas.map((l) => ({ ...l, valorCentavos: null })));
+  assert.ok(vazio.itens.every((i) => i.valorCentavos === null && i.centesimosDoBruto === null));
+  assert.equal(vazio.confiavel.margem, null);
+});

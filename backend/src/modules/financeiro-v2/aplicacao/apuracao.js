@@ -6,6 +6,7 @@ import { TIPO } from "../dominio/catalogos.js";
 import { exigirCompetencia, primeiroDiaDe, ultimoDiaDe } from "../dominio/tempo.js";
 import { semCamposDesconhecidos } from "../dominio/validacao.js";
 import { apurar } from "../dominio/apuracao.js";
+import { resumoExecutivo } from "../dominio/resumoExecutivo.js";
 
 /** Impressão (sha256) de uma apuração: depende só das entradas, da metodologia e da competência — nunca do estado nem da hora. */
 export const impressaoDaApuracao = (r, competencia) => createHash("sha256").update(canonico({ entradas: r.entradas, metodologia: r.metodologia, competencia })).digest("hex");
@@ -81,6 +82,8 @@ export function operacoesDeApuracao(b) {
             ? r.indicadores.RECEITA_LIQUIDA_COMERCIAL.valorCentavos - r.indicadores.RESULTADO_GERENCIAL.valorCentavos : null,
           fonteDaApresentacao: r.fonteDaApresentacao, versaoHomologada: r.versaoHomologada ? { numero: r.versaoHomologada.numero, decididoEm: r.versaoHomologada.decididoEm, reproduz: r.versaoHomologada.reproduz } : null,
           completude: r.completude ?? null, integridade: r.integridade ?? null,
+          // Rodada final: resumo executivo (as MESMAS linhas da DRE apresentada) para o topo da Visão Geral.
+          resumo: resumoExecutivo(r.dre.linhas, r.completude ?? null),
         };
       });
     },

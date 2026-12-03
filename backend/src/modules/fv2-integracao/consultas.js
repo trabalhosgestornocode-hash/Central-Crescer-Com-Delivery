@@ -7,6 +7,7 @@
 import { centavos } from "./escritas.js"; // mesma leitura de "1.234,56" da ação de registro (a prévia e o registro não podem divergir)
 import { complementarSaipos, resumirFormasSaipos } from "../financeiro-v2/aplicacao/analiseFontes.js";
 import { comAnaliseHorizontal, mesesAte } from "../financeiro-v2/dominio/evolucao.js";
+import { resumoExecutivo } from "../financeiro-v2/dominio/resumoExecutivo.js";
 
 const INDICADORES = new Set(["FATURAMENTO_BRUTO_PROPRIO", "FATURAMENTO_LIQUIDO_GERENCIAL", "DEDUCOES_COMERCIAIS", "RECEITA_LIQUIDA_COMERCIAL", "CUSTOS_OPERACIONAIS", "RESULTADO_APOS_CUSTOS", "DESPESAS_OPERACIONAIS", "RESULTADO_FINANCEIRO", "DEMAIS_EFEITOS_GERENCIAIS", "RESULTADO_GERENCIAL"]);
 const NUMERO = /^\d{1,9}$/;
@@ -105,7 +106,7 @@ export const CONSULTAS = Object.freeze({
   },
   "/dre": async (n, c, p) => {
     const ap = await n.apurarCompetencia(c, competencia(p));
-    return { competencia: p.competencia, impressao: ap.impressao, versaoHomologada: ap.versaoHomologada, dre: await comFornecedores(n, c, structuredClone(ap.dre)), cadaCem: ap.cadaCem, pendencias: ap.pendencias, completude: ap.completude ?? null, integridade: ap.integridade ?? null,
+    return { competencia: p.competencia, impressao: ap.impressao, versaoHomologada: ap.versaoHomologada, dre: await comFornecedores(n, c, structuredClone(ap.dre)), cadaCem: ap.cadaCem, pendencias: ap.pendencias, completude: ap.completude ?? null, integridade: ap.integridade ?? null, resumo: resumoExecutivo(ap.dre.linhas, ap.completude ?? null),
       faturamentoBruto: ap.indicadores.FATURAMENTO_BRUTO_PROPRIO, resultadoGerencial: ap.indicadores.RESULTADO_GERENCIAL, faturamentoLiquidoGerencial: ap.indicadores.FATURAMENTO_LIQUIDO_GERENCIAL,
       // Quantidade de entregas nas linhas de entrega: informativa; se a fonte falhar, a DRE abre igual (sem a quantidade).
       entregas: typeof n.quantidadesDeEntregas === "function" ? await n.quantidadesDeEntregas(c, competencia(p)).catch(() => null) : null };
@@ -128,6 +129,7 @@ export const CONSULTAS = Object.freeze({
         canais: (fb?.porCanal ?? []).filter((x) => (x.registros ?? []).length).map((x) => ({ canal: x.canal, valorCentavos: x.valorCentavos, percentualDoBruto: x.percentualDoBruto ?? null })),
         integridade: ap.integridade ? { estado: ap.integridade.estado, revisar: ap.integridade.contagem?.REVISAR ?? 0 } : null,
         completude: ap.completude ? { situacao: ap.completude.situacao, margemConfiavel: ap.completude.margemConfiavel } : null,
+        resumo: resumoExecutivo(ap.dre.linhas, ap.completude ?? null),
       });
     }
     return { ate, quantidade, meses: comAnaliseHorizontal(meses), observacao: "Valores de cada mês pela mesma apuração da DRE. Variação = mês contra o anterior; base zero ou desconhecida não tem variação." };
