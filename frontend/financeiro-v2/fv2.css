@@ -1181,3 +1181,9 @@ html[data-modo="plataforma"] .faixa-demo { display: none; }
 .tes-atalhos { grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); }
 .tes-atalho { text-decoration: none; color: inherit; }
 .tes-atalho:hover, .tes-atalho:focus-visible { outline: 2px solid var(--foco); outline-offset: 2px; }
+
+/* Financeiro 3.0 — dados incompletos e ferramentas da DRE */
+.completude { margin: 0 0 16px; }
+.completude h2 { font-size: 1rem; margin: 0 0 6px; }
+.completude ul { margin: 0 0 6px; }
+.barra-ferramentas { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 12px; }

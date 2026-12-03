@@ -237,3 +237,18 @@ test("dia bloqueado na prévia: mostra o que prende o dia e as duas saídas, esc
   assert.ok(!html.includes("<b>x</b>"));
   assert.equal(diasBloqueados([]), "");
 });
+
+test("DRE/Visão Geral: dados incompletos aparecem com as lacunas; mês sem lacunas não mostra nada; CSV com BOM, ; e vírgula decimal", () => {
+  const html = telas.bannerCompletude({ situacao: "INCOMPLETA", cmvConfiavel: false, margemConfiavel: false, lacunas: [{ tipo: "RECEITA_DO_CANAL_ATE", mensagem: "iFood: receita lançada só até 17/11 <x>" }] });
+  assert.match(html, /Dados incompletos neste mês/);
+  assert.match(html, /CMV não confiável/);
+  assert.ok(!html.includes("<x>"));
+  assert.equal(telas.bannerCompletude({ situacao: "SEM_LACUNAS_DETECTADAS", lacunas: [] }), "");
+  assert.equal(telas.bannerCompletude(null), "");
+  const csv = telas.csvDaDre({ dre: { linhas: [{ nome: "(+) Faturamento Bruto Próprio", valorCentavos: 123456, percentualDoBruto: 100, situacao: "PRELIMINAR", componentes: [{ nome: "VENDA_IFOOD", valorCentavos: 100000, percentualDoBruto: 81.0 }] }] } });
+  assert.equal(csv.charCodeAt(0), 0xfeff);
+  const [cab, l1, l2] = csv.slice(1).split(String.fromCharCode(13, 10));
+  assert.match(cab, /^"Linha";"Item";"Valor \(R\$\)"/);
+  assert.match(l1, /"1234,56";"100"/);
+  assert.match(l2, /"1000,00";"81"/);
+});

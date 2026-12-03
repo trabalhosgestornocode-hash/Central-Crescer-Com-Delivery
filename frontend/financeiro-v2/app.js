@@ -945,6 +945,12 @@ document.addEventListener("click", (e) => {
   // Em central de fonte, "Tentar novamente" refaz só a consulta que falhou (erro nunca entra no cache: o que já carregou é reaproveitado).
   if (e.target.closest("[data-tentar-novamente]") && !e.target.closest("#atualizar-dados") && can?.ehFonteDeFaturamento(estado.rota)) { carregar(); return; }
   if (e.target.closest("[data-tentar-novamente], #atualizar-dados")) { invalidarCache(); carregar(); return; }
+  const expandir = e.target.closest("[data-dre-expandir]");
+  if (expandir) {
+    const abrir = expandir.dataset.dreExpandir === "1";
+    for (const b of document.querySelectorAll(".card--dre [data-alternar]")) { b.setAttribute("aria-expanded", String(abrir)); const alvo = document.getElementById(b.getAttribute("aria-controls")); if (alvo) alvo.hidden = !abrir; }
+    return;
+  }
   const alternar = e.target.closest("[data-alternar]");
   if (alternar) {
     const alvo = document.getElementById(alternar.getAttribute("aria-controls"));
