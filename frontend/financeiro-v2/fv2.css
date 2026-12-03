@@ -1189,3 +1189,53 @@ html[data-modo="plataforma"] .faixa-demo { display: none; }
 .completude h2 { font-size: 1rem; margin: 0 0 6px; }
 .completude ul { margin: 0 0 6px; }
 .barra-ferramentas { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 12px; }
+
+/* ======================================================================================================================
+   v4 (02/12/2026) — alinhamento com a plataforma Crescer Com Delivery (Dashboard Operacional e Parser Foody Delivery).
+   Os MESMOS tokens de src/styles.css: menu vinho (--grad-sidebar), Inter, raio 14/10, cartões com faixa superior,
+   abas em pílula com o gradiente da marca, sombras curtas. O princípio do Financeiro continua: o vermelho é MOLDURA
+   (menu, item ativo, aba ativa, ação primária), nunca dado — a faixa dos indicadores usa a cor do STATUS, não a da marca.
+   ====================================================================================================================== */
+:root {
+  --fonte: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+  --menu-1: #260609; --menu-2: #140407; --grad-menu: linear-gradient(180deg, #260609 0%, #140407 100%);
+  --grad-marca: linear-gradient(135deg, #F42433, #AE0D1A);
+  --bg: #f1f2f4; --linha: #e8e9ee; --superficie: #f6f7f9;
+  --raio: 14px; --raio-sm: 10px;
+  --sombra: 0 1px 2px rgba(20, 10, 12, .06); --sombra-media: 0 10px 28px rgba(20, 10, 12, .10);
+}
+:root[data-theme="dark"] { --menu-1: #1d0508; --menu-2: #0f0305; --grad-menu: linear-gradient(180deg, #1d0508 0%, #0f0305 100%); }
+.layout { background: linear-gradient(90deg, var(--menu-2) 248px, transparent 248px); }
+.navegacao { background: var(--grad-menu); border-right: 0; }
+.marca { border-left-color: var(--marca-viva); }
+.marca-produto { font-weight: 800; letter-spacing: -.2px; }
+.nav-grupo + .nav-grupo { margin-top: 14px; padding-top: 10px; }
+.nav-grupo--unico .nav-titulo { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.nav-grupo--unico + .nav-grupo--unico { margin-top: 2px; padding-top: 0; border-top: 0; }
+.navegacao a { border-radius: var(--raio-sm); padding: 8px 12px; }
+.navegacao a[aria-current="page"] { background: rgba(244, 36, 51, .16); box-shadow: inset 0 0 0 1px rgba(244, 36, 51, .22); }
+.navegacao a[aria-current="page"]::before { background: var(--marca-viva); }
+
+/* cartões e indicadores: faixa superior de 3 px como nos cartões do Parser; a cor diz o status */
+.card { border-radius: var(--raio); box-shadow: var(--sombra); }
+.kpi { position: relative; border-top: 3px solid var(--linha-forte); border-radius: var(--raio); box-shadow: var(--sombra); padding: 14px 15px; }
+.kpi--destaque { background: var(--card); border-top-color: var(--texto); }
+.kpi:has(.kpi-delta--bom) { border-top-color: var(--ok); }
+.kpi:has(.kpi-delta--ruim) { border-top-color: var(--erro); }
+.kpi-rotulo { font-weight: 600; }
+.kpi-valor { font-weight: 800; letter-spacing: -.5px; font-size: 21px; }
+.ent-kpi { border-radius: var(--raio-sm); }
+
+/* abas em pílula (chips do Parser): ativa com o gradiente da marca; rolagem horizontal no celular */
+.abas { gap: 6px; border-bottom: 0; flex-wrap: wrap; }
+.abas [role="tab"], .abas a, .abas button { margin-bottom: 0; min-height: 34px; border: 1.5px solid var(--linha); background: var(--superficie); color: var(--suave); border-radius: 20px; padding: 6px 14px; font-weight: 600; font-size: 12.5px; }
+.abas a[aria-current="page"], .abas button[aria-current="page"], .abas [aria-selected="true"], .abas button[aria-pressed="true"] { background: var(--grad-marca); color: #fff; border-color: transparent; box-shadow: 0 4px 12px rgba(216, 19, 36, .25); }
+.abas--fonte { flex-wrap: nowrap; }
+.abas a:hover:not([aria-current="page"]), .abas button:hover:not([aria-current="page"]) { border-color: var(--marca); color: var(--texto); }
+
+/* botões e tabelas no padrão da plataforma */
+.botao { border-radius: var(--raio-sm); }
+.botao--primario { background: var(--grad-marca); border-color: transparent; box-shadow: 0 6px 16px rgba(216, 19, 36, .22); }
+.tabela thead th { font-size: 11px; letter-spacing: .4px; font-weight: 700; color: var(--suave); background: var(--superficie); }
+.tabela-rolavel { border-radius: var(--raio-sm); }
+@media (prefers-reduced-motion: reduce) { .botao, .navegacao a { transition: none; } }
