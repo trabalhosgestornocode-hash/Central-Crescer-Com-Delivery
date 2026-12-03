@@ -20,7 +20,9 @@ const I = SITUACAO_ITEM;
 export const ESTADO_DRE = Object.freeze({ PROVISORIA: "PROVISORIA", EM_REVISAO: "EM_REVISAO", HOMOLOGADA: "HOMOLOGADA" });
 
 const ROTULO_CANAL = { BALCAO: "Balcão", IFOOD: "iFood", NOVENTA_E_NOVE_FOOD: "99Food", ANOTA_AI: "Anota Aí", OUTRO: "Outros canais" };
-const ORIGEM_DO_CANAL = { BALCAO: ["#/saipos", "Central SAIPOS / SWF"], ANOTA_AI: ["#/saipos", "Central SAIPOS"], IFOOD: ["#/ifood", "Central iFood"], NOVENTA_E_NOVE_FOOD: ["#/noventa-e-nove-food", "Central 99Food"] };
+// A tela troca #/saipos por #/swf na unidade com SWF (o domínio não conhece o sistema de loja).
+const ORIGEM_DO_CANAL = { BALCAO: ["#/saipos?aba=importacoes", "Importações do sistema de loja"], ANOTA_AI: ["#/saipos?aba=importacoes", "Importações SAIPOS"], IFOOD: ["#/ifood?aba=importacoes", "Importações iFood"], NOVENTA_E_NOVE_FOOD: ["#/noventa-e-nove-food?aba=importacoes", "Importações 99Food"] };
+const IMPORTACOES = ["#/conferencias", "Importações e Conferências"];
 const ultimoDia = (comp) => { const [a, m] = comp.split("-").map(Number); return new Date(Date.UTC(a, m, 0)).toISOString().slice(0, 10); };
 const br = (iso) => `${iso.slice(8, 10)}/${iso.slice(5, 7)}`;
 /** Segunda-feira da semana do dia (as cobranças de franquia são semanais). */
@@ -57,14 +59,14 @@ export function integridadeDaDre({ ativos, competencia, completude, codigosDoPla
   // ---------------------------------------------------------------- 1. cobertura do faturamento por canal (relatórios)
   const lacunasCanal = new Map((completude?.lacunas ?? []).filter((x) => x.tipo === "RECEITA_DO_CANAL_ATE").map((x) => [x.canal, x]));
   const canais = [...new Set(receita.map((l) => l.canal ?? "OUTRO"))].sort();
-  if (!canais.length) item("FATURAMENTO", "COBERTURA", "Faturamento do mês", homologada ? I.AUSENCIA_COMPROVADA : I.REVISAR, homologada ? "Competência homologada sem receita." : "Nenhuma receita lançada: importe os relatórios de vendas do mês.", ["#/importacoes", "Centro de Importações"]);
+  if (!canais.length) item("FATURAMENTO", "COBERTURA", "Faturamento do mês", homologada ? I.AUSENCIA_COMPROVADA : I.REVISAR, homologada ? "Competência homologada sem receita." : "Nenhuma receita lançada: importe os relatórios de vendas do mês.", IMPORTACOES);
   for (const canal of canais) {
     const doCanal = receita.filter((l) => (l.canal ?? "OUTRO") === canal);
     const lac = lacunasCanal.get(canal);
     const dias = new Set(doCanal.map((l) => l.dataOperacao).filter(Boolean));
     item(`FATURAMENTO_${canal}`, "COBERTURA", `Faturamento — ${ROTULO_CANAL[canal] ?? canal}`, lac ? I.REVISAR : I.PRESENTE,
       lac ? `Receita lançada só até ${br(lac.ate)}; o mês vai até ${br(completude.fimEsperado)}. Faltam os relatórios dos dias seguintes.` : `${dias.size} dia(s) com receita, cobertura até ${br(completude?.fimEsperado ?? fimDoMes)}.`,
-      ORIGEM_DO_CANAL[canal] ?? ["#/importacoes", "Centro de Importações"], { valorCentavos: soma(doCanal), ate: lac?.ate ?? null });
+      ORIGEM_DO_CANAL[canal] ?? IMPORTACOES, { valorCentavos: soma(doCanal), ate: lac?.ate ?? null });
   }
 
   // ---------------------------------------------------------------- 2. custos e despesas por grupo

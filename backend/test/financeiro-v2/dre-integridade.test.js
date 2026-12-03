@@ -58,7 +58,7 @@ test("ID-4 canais: receita do iFood só até 17/11 → cobertura REVISAR; iFood 
   const c = porCodigo(integ(ativos, { plano: PLANO_ACAI }));
   assert.equal(c.FATURAMENTO_IFOOD.situacao, "REVISAR");
   assert.equal(c.FATURAMENTO_IFOOD.ate, "2026-11-17");
-  assert.equal(c.FATURAMENTO_IFOOD.origem.rota, "#/ifood");
+  assert.equal(c.FATURAMENTO_IFOOD.origem.rota, "#/ifood?aba=importacoes");
   assert.equal(c.FATURAMENTO_BALCAO.situacao, "PRESENTE");
   assert.equal(c.TAXAS.situacao, "REVISAR");
 });
