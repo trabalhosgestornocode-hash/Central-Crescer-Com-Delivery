@@ -3,12 +3,14 @@
 //   · valores vêm como TEXTO ("1.234,56", "-3,50") e viram centavos aqui, por regra estrita (sem ponto flutuante); texto fora do
 //     padrão vira null e entra em `camposIlegiveis` — nunca um número "parecido";
 //   · a conta (esperado × contado, totalizadores, cartões por bandeira) é feita DEPOIS pelo domínio (fechamentoPorImagem.validarSessao).
-// Homologação com imagens REAIS: pendente (nenhuma imagem real recebida até 02/12/2026). Os testes usam respostas simuladas.
+// Homologação com imagens REAIS (03/12/2026, ambiente privado): o esquema com maxItems/minimum/maximum era RECUSADO pela API
+// (400 em toda imagem) — os testes simulados não pegavam. Os limites agora são aplicados em leituraDaIa.
 import { ErroTransitorio } from "../gateway/fila.js";
 import { ErroDeIa, MODELO_PADRAO, MODELOS_PERMITIDOS, ehFalhaTransitoriaDeIa } from "./provedorAnthropic.js";
 
-const TEXTO = { type: ["string", "null"] };
-const VALOR = { type: ["string", "null"], description: "Valor EXATAMENTE como impresso (ex.: \"1.234,56\" ou \"-3,50\"); null se não estiver visível ou legível." };
+// A saída estruturada aceita no máximo 16 campos anuláveis: "não visível" é a string VAZIA, convertida em null em leituraDaIa.
+const TEXTO = { type: "string", description: "Texto como impresso; \"\" (vazio) se não estiver visível." };
+const VALOR = { type: "string", description: "Valor EXATAMENTE como impresso (ex.: \"1.234,56\" ou \"-3,50\"); \"\" (vazio) se não estiver visível ou legível." };
 export const CAMPOS_DINHEIRO_IA = Object.freeze(["abertura", "vendas", "sangrias", "reforcos", "transferencias", "esperado", "contado", "diferenca"]);
 const PARA_DOMINIO = Object.freeze({ abertura: "aberturaCentavos", vendas: "vendasCentavos", sangrias: "sangriasCentavos", reforcos: "reforcosCentavos", transferencias: "transferenciasCentavos", esperado: "esperadoCentavos", contado: "contadoCentavos", diferenca: "diferencaCentavos" });
 
@@ -19,23 +21,23 @@ export const ESQUEMA_FECHAMENTO_SAIPOS = Object.freeze({
     ehFechamentoSaipos: { type: "boolean", description: "true só se a imagem for a tela de fechamento/conferência de caixa da SAIPOS." },
     legivel: { type: "boolean" },
     cabecalho: { type: "object", additionalProperties: false, required: ["idFrenteCaixa", "data", "horaAbertura", "horaFechamento", "observacaoAbertura", "observacaoFechamento"],
-      properties: { idFrenteCaixa: TEXTO, data: { type: ["string", "null"], description: "Data do caixa como impressa (dd/mm/aaaa)." }, horaAbertura: TEXTO, horaFechamento: TEXTO, observacaoAbertura: TEXTO, observacaoFechamento: TEXTO } },
+      properties: { idFrenteCaixa: TEXTO, data: { type: "string", description: "Data do caixa como impressa (dd/mm/aaaa); \"\" se não estiver visível." }, horaAbertura: TEXTO, horaFechamento: TEXTO, observacaoAbertura: TEXTO, observacaoFechamento: TEXTO } },
     dinheiro: { type: "object", additionalProperties: false, required: [...CAMPOS_DINHEIRO_IA], properties: Object.fromEntries(CAMPOS_DINHEIRO_IA.map((k) => [k, VALOR])) },
-    modalidades: { type: "array", maxItems: 40, items: { type: "object", additionalProperties: false, required: ["nome", "esperado", "informado"], properties: { nome: { type: "string" }, esperado: VALOR, informado: VALOR } } },
+    modalidades: { type: "array", items: { type: "object", additionalProperties: false, required: ["nome", "esperado", "informado"], properties: { nome: { type: "string" }, esperado: VALOR, informado: VALOR } } },
     totais: { type: "object", additionalProperties: false, required: ["esperado", "informado", "diferenca"], properties: { esperado: VALOR, informado: VALOR, diferenca: VALOR } },
     fechamentoConfirmado: { type: "boolean", description: "true só se a tela mostrar o caixa FECHADO/confirmado." },
-    camposIlegiveis: { type: "array", maxItems: 60, items: { type: "string" } },
-    confianca: { type: "object", additionalProperties: false, required: ["geral"], properties: { geral: { type: "integer", minimum: 0, maximum: 100 } } },
+    camposIlegiveis: { type: "array", items: { type: "string" } },
+    confianca: { type: "object", additionalProperties: false, required: ["geral"], properties: { geral: { type: "integer", description: "0 a 100." } } },
   },
 });
 
 export const INSTRUCOES_FECHAMENTO_SAIPOS = `Você TRANSCREVE a tela de fechamento de caixa do sistema SAIPOS numa imagem.
 Regras obrigatórias:
-- Copie apenas o que está VISÍVEL. Nunca calcule, some, subtraia, estime ou complete valores. Campo que não aparece ou não dá para ler = null, e o nome dele vai em camposIlegiveis.
+- Copie apenas o que está VISÍVEL. Nunca calcule, some, subtraia, estime ou complete valores. Campo que não aparece ou não dá para ler = "" (texto vazio), e o nome dele vai em camposIlegiveis.
 - Valores exatamente como impressos (com vírgula decimal; sinal negativo se houver). Não converta nem arredonde.
 - Modalidades (Crédito/Débito por bandeira, Pix, Voucher, Online, Máquina, etc.): uma linha por modalidade, com o nome exatamente como impresso e as colunas Esperado e Informado.
 - idFrenteCaixa = o número depois de "Id." no canto superior direito (ex.: "Id. 16375104" → "16375104"); data e horaAbertura = a
-  linha "Abertura: dd/mm/aaaa hh:mm" logo abaixo do título. Na tela real da SAIPOS NÃO há hora de fechamento: deixe null.
+  linha "Abertura: dd/mm/aaaa hh:mm" logo abaixo do título. Na tela real da SAIPOS NÃO há hora de fechamento: deixe "" (vazio).
 - Bloco do Dinheiro: Abertura de caixa(+) → abertura; Vendas(+) → vendas; Retiradas(-) → sangrias; Reforços(+) → reforcos;
   Transferências(+) → transferencias; coluna ESPERADO → esperado; EM CAIXA → contado; SALDO → diferenca.
 - Modalidades: coluna EM CAIXA → informado. A tela rola: cada imagem mostra só uma parte; transcreva só as linhas visíveis.
@@ -59,7 +61,16 @@ const dataIso = (t) => { const m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(String(t ?
  * Nada é inventado: valor com texto fora do padrão vira null e é listado; sem frente de caixa ou sem data a imagem é INCOMPLETA
  * (pode complementar a sessão recebida logo antes, decisão da rotina — nunca daqui).
  */
-export function leituraDaIa(saida, { mensagemId, hashImagem, recebidoEm, empresa }) {
+/** "" (não visível, na saída estruturada) → null, em toda a árvore. */
+function vazioViraNulo(v) {
+  if (typeof v === "string") return v.trim() === "" ? null : v;
+  if (Array.isArray(v)) return v.map(vazioViraNulo);
+  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, vazioViraNulo(x)]));
+  return v;
+}
+
+export function leituraDaIa(saidaBruta, { mensagemId, hashImagem, recebidoEm, empresa }) {
+  const saida = vazioViraNulo(saidaBruta);
   if (!saida || typeof saida !== "object") return { incompleta: true, motivo: "SAIDA_INVALIDA", ilegiveis: [] };
   if (saida.ehFechamentoSaipos !== true) return { naoEFechamento: true };
   const ilegiveis = new Set(Array.isArray(saida.camposIlegiveis) ? saida.camposIlegiveis.map(String).slice(0, 60) : []);
@@ -76,7 +87,8 @@ export function leituraDaIa(saida, { mensagemId, hashImagem, recebidoEm, empresa
   const modalidades = (Array.isArray(saida.modalidades) ? saida.modalidades : []).filter((m) => m && String(m.nome ?? "").trim() && !ehDinheiro(m.nome)).slice(0, 40)
     .map((m) => ({ nome: String(m.nome).trim().slice(0, 80), esperadoCentavos: valor(`modalidades.${m.nome}.esperado`, m.esperado ?? null), informadoCentavos: valor(`modalidades.${m.nome}.informado`, m.informado ?? null) }));
   const totais = { esperadoCentavos: valor("totais.esperado", saida.totais?.esperado ?? null), informadoCentavos: valor("totais.informado", saida.totais?.informado ?? null), diferencaCentavos: valor("totais.diferenca", saida.totais?.diferenca ?? null) };
-  const geral = Number.isInteger(saida.confianca?.geral) ? saida.confianca.geral : 0;
+  // O esquema da API não aceita maxItems/minimum/maximum (saída estruturada): os limites são aplicados aqui.
+  const geral = Number.isInteger(saida.confianca?.geral) ? Math.min(100, Math.max(0, saida.confianca.geral)) : 0;
   const temDinheiro = Object.values(dinheiro).some((v) => v !== null);
   const leitura = {
     mensagemId, hashImagem, recebidoEm, empresa,
