@@ -6,7 +6,7 @@
 
 import { centavos } from "./escritas.js"; // mesma leitura de "1.234,56" da ação de registro (a prévia e o registro não podem divergir)
 import { complementarSaipos, resumirFormasSaipos } from "../financeiro-v2/aplicacao/analiseFontes.js";
-import { comAnaliseHorizontal, mesesAte } from "../financeiro-v2/dominio/evolucao.js";
+import { comAnaliseHorizontal, comEscalaDoGrafico, mesesAte } from "../financeiro-v2/dominio/evolucao.js";
 import { resumoExecutivo } from "../financeiro-v2/dominio/resumoExecutivo.js";
 
 const INDICADORES = new Set(["FATURAMENTO_BRUTO_PROPRIO", "FATURAMENTO_LIQUIDO_GERENCIAL", "DEDUCOES_COMERCIAIS", "RECEITA_LIQUIDA_COMERCIAL", "CUSTOS_OPERACIONAIS", "RESULTADO_APOS_CUSTOS", "DESPESAS_OPERACIONAIS", "RESULTADO_FINANCEIRO", "DEMAIS_EFEITOS_GERENCIAIS", "RESULTADO_GERENCIAL"]);
@@ -132,7 +132,7 @@ export const CONSULTAS = Object.freeze({
         resumo: resumoExecutivo(ap.dre.linhas, ap.completude ?? null),
       });
     }
-    return { ate, quantidade, meses: comAnaliseHorizontal(meses), observacao: "Valores de cada mês pela mesma apuração da DRE. Variação = mês contra o anterior; base zero ou desconhecida não tem variação." };
+    return { ate, quantidade, meses: comEscalaDoGrafico(comAnaliseHorizontal(meses)), observacao: "Valores de cada mês pela mesma apuração da DRE. Variação = mês contra o anterior; base zero ou desconhecida não tem variação." };
   },
   "/composicao": async (n, c, p) => {
     if (!INDICADORES.has(p.codigo)) throw Object.assign(new Error("Indicador desconhecido."), { codigoHttp: 400, codigo: "INDICADOR_DESCONHECIDO" });

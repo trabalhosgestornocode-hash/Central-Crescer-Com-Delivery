@@ -37,3 +37,17 @@ export function comAnaliseHorizontal(meses) {
     };
   });
 }
+
+/**
+ * Geometria do gráfico de evolução (só apresentação, calculada aqui para a tela não fazer conta): por mês, a altura em
+ * milésimos (0–1000, com sinal) de faturamento bruto, receita líquida e resultado em relação ao MAIOR valor absoluto do período.
+ * Mês desconhecido ⇒ null (a tela mostra "sem dados", nunca barra zero).
+ */
+export function comEscalaDoGrafico(meses) {
+  const valor = (m, codigo) => (m.linhas ?? []).find((l) => l.codigo === codigo)?.valorCentavos ?? null;
+  const series = { bruto: "FATURAMENTO_BRUTO_PROPRIO", liquida: "RECEITA_LIQUIDA_COMERCIAL", resultado: "RESULTADO_GERENCIAL" };
+  let maximo = 0;
+  for (const m of meses) for (const c of Object.values(series)) { const v = valor(m, c); if (Number.isSafeInteger(v) && Math.abs(v) > maximo) maximo = Math.abs(v); }
+  const escala = (v) => (Number.isSafeInteger(v) && maximo > 0 ? Number((BigInt(v) * 1000n) / BigInt(maximo)) : null);
+  return meses.map((m) => ({ ...m, grafico: Object.fromEntries(Object.entries(series).map(([k, c]) => [k, escala(valor(m, c))])) }));
+}
