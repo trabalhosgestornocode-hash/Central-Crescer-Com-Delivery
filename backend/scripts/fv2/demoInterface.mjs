@@ -26,6 +26,7 @@ const m = await import(pathToFileURL(join(aqui, "..", "..", "src", "modules", "f
 const { faturamentoSaiposPdf, xlsx } = await import(pathToFileURL(join(aqui, "..", "..", "test", "financeiro-v2", "helpers", "formatos.js")));
 const { escritasDaAbertura, ESCRITAS } = await import(pathToFileURL(join(aqui, "..", "..", "src", "modules", "fv2-integracao", "escritas.js")));
 const { CONSULTAS } = await import(pathToFileURL(join(aqui, "..", "..", "src", "modules", "fv2-integracao", "consultas.js")));
+const { resumoExecutivo } = await import(pathToFileURL(join(aqui, "..", "..", "src", "modules", "financeiro-v2", "dominio", "resumoExecutivo.js")));
 const { foodyEntregas, saiposFormas, saiposVendas, texto, unicredExtrato } = await import(pathToFileURL(join(aqui, "..", "..", "test", "financeiro-v2", "helpers", "arquivos.js")));
 /** Stone no layout homologado (texto, 6 casas, desconto no "unificado"), em CSV SINTÉTICO. */
 const stoneCsv = (linhas) => texto(["STONE ID;DATA DA VENDA;PRODUTO;BANDEIRA;VALOR BRUTO;VALOR LIQUIDO;DESCONTO DE MDR;DESCONTO DE ANTECIPACAO;DESCONTO UNIFICADO;ULTIMO STATUS;CÓDIGO DE AUTORIZAÇÃO",
@@ -461,7 +462,7 @@ export async function criarDemo({ relogio = () => new Date("2026-11-12T15:00:00Z
       if (TESOURARIA[caminho]) return { status: 200, corpo: sanitizarComRef(await TESOURARIA[caminho](ctx, params)) };
       if (caminho === "/api/fv2/dre") {
         const ap = await nucleo.apurarCompetencia(ctx, { competencia });
-        return { status: 200, corpo: sanitizarComRef({ competencia, impressao: ap.impressao, versaoHomologada: ap.versaoHomologada, dre: ap.dre, cadaCem: ap.cadaCem, pendencias: ap.pendencias, completude: ap.completude ?? null, integridade: ap.integridade ?? null, faturamentoBruto: ap.indicadores.FATURAMENTO_BRUTO_PROPRIO, resultadoGerencial: ap.indicadores.RESULTADO_GERENCIAL, faturamentoLiquidoGerencial: ap.indicadores.FATURAMENTO_LIQUIDO_GERENCIAL }) };
+        return { status: 200, corpo: sanitizarComRef({ competencia, impressao: ap.impressao, versaoHomologada: ap.versaoHomologada, dre: ap.dre, cadaCem: ap.cadaCem, pendencias: ap.pendencias, completude: ap.completude ?? null, integridade: ap.integridade ?? null, resumo: resumoExecutivo(ap.dre.linhas, ap.completude ?? null), faturamentoBruto: ap.indicadores.FATURAMENTO_BRUTO_PROPRIO, resultadoGerencial: ap.indicadores.RESULTADO_GERENCIAL, faturamentoLiquidoGerencial: ap.indicadores.FATURAMENTO_LIQUIDO_GERENCIAL }) };
       }
       if (caminho === "/api/fv2/composicao") {
         if (!CODIGOS.has(params.codigo)) return { status: 400, corpo: { erro: "INDICADOR_DESCONHECIDO", mensagem: "Indicador desconhecido." } };
