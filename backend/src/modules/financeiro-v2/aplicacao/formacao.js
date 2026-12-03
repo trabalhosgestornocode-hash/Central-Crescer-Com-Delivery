@@ -16,7 +16,7 @@ import {
   SITUACAO_CORRESPONDENCIA, SITUACAO_MOVIMENTACAO, SITUACAO_REGISTRO_FONTE, SITUACAO_TITULO, SITUACAO_VENDA, TIPO,
 } from "../dominio/catalogos.js";
 import { ACAO } from "../dominio/contexto.js";
-import { somar, subtrair } from "../dominio/dinheiro.js";
+import { somar, subtrair, formatarBRL } from "../dominio/dinheiro.js";
 import { CATEGORIA_DE_VENDA, CATEGORIA_DESCONTO_A_CLASSIFICAR, CATEGORIA_VENDA_AGREGADA } from "../dominio/planoDeContas.js";
 import { exigirCentavos } from "../dominio/dinheiro.js";
 import { exigirData } from "../dominio/tempo.js";
@@ -208,7 +208,7 @@ export function operacoesDeFormacao(b) {
             if (cadeia.ate === fim && cadeia.valorCentavos === valor) continue; // mesmo período e mesmo valor: já reconhecido
             revisar = true;
             divergencias.push({ codigo: cadeia.ate === fim ? "ALTERACAO_RETROATIVA" : "RELATORIO_DESATUALIZADO", mensagem: cadeia.ate === fim
-              ? `O período ${inicio} a ${fim} já tem ${(cadeia.valorCentavos / 100).toFixed(2)} reconhecidos e o relatório traz ${(valor / 100).toFixed(2)}: alteração retroativa — decidir antes de aplicar.`
+              ? `O período ${inicio} a ${fim} já tem ${formatarBRL(cadeia.valorCentavos)} reconhecidos e o relatório traz ${formatarBRL(valor)}: alteração retroativa — decidir antes de aplicar.`
               : `Já há receita reconhecida até ${cadeia.ate}: este relatório (até ${fim}) é mais antigo e não altera nada sem decisão.` });
           } else {
             complementoDe = { periodoInicio: inicio, periodoFim: cadeia.ate, valorReconhecidoCentavos: cadeia.valorCentavos, propostas: cadeia.ids };
@@ -266,7 +266,7 @@ export function operacoesDeFormacao(b) {
     }
     const soma45 = (de, ate) => { let t = 0; for (let d = de; d <= ate; d = proximoDia(d)) { if (!dias45.has(d)) return null; t += dias45.get(d); } return t; };
     const s = soma45(inicio, fim);
-    const brl = (c) => (c / 100).toFixed(2);
+    const brl = formatarBRL;
     const anteriores = await tx.listar(cx, TIPO.REGISTRO_FONTE, { onde: { tipoRegistro: "TOTAL_CANAL", situacao: SITUACAO_REGISTRO_FONTE.ATIVO } });
     const anteriorAte = (ate) => {
       const doPeriodo = anteriores.filter((x) => x.dados?.sistema === "SWF" && x.dados.periodoInicio === inicio && x.dados.periodoFim === ate);
