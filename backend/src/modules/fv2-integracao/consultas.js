@@ -104,7 +104,7 @@ export const CONSULTAS = Object.freeze({
   },
   "/dre": async (n, c, p) => {
     const ap = await n.apurarCompetencia(c, competencia(p));
-    return { competencia: p.competencia, impressao: ap.impressao, versaoHomologada: ap.versaoHomologada, dre: await comFornecedores(n, c, structuredClone(ap.dre)), cadaCem: ap.cadaCem, pendencias: ap.pendencias,
+    return { competencia: p.competencia, impressao: ap.impressao, versaoHomologada: ap.versaoHomologada, dre: await comFornecedores(n, c, structuredClone(ap.dre)), cadaCem: ap.cadaCem, pendencias: ap.pendencias, completude: ap.completude ?? null,
       faturamentoBruto: ap.indicadores.FATURAMENTO_BRUTO_PROPRIO, resultadoGerencial: ap.indicadores.RESULTADO_GERENCIAL, faturamentoLiquidoGerencial: ap.indicadores.FATURAMENTO_LIQUIDO_GERENCIAL,
       // Quantidade de entregas nas linhas de entrega: informativa; se a fonte falhar, a DRE abre igual (sem a quantidade).
       entregas: typeof n.quantidadesDeEntregas === "function" ? await n.quantidadesDeEntregas(c, competencia(p)).catch(() => null) : null };

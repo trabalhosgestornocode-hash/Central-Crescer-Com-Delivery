@@ -461,7 +461,7 @@ export async function criarDemo({ relogio = () => new Date("2026-11-12T15:00:00Z
       if (TESOURARIA[caminho]) return { status: 200, corpo: sanitizarComRef(await TESOURARIA[caminho](ctx, params)) };
       if (caminho === "/api/fv2/dre") {
         const ap = await nucleo.apurarCompetencia(ctx, { competencia });
-        return { status: 200, corpo: sanitizarComRef({ competencia, impressao: ap.impressao, versaoHomologada: ap.versaoHomologada, dre: ap.dre, cadaCem: ap.cadaCem, pendencias: ap.pendencias, faturamentoBruto: ap.indicadores.FATURAMENTO_BRUTO_PROPRIO, resultadoGerencial: ap.indicadores.RESULTADO_GERENCIAL, faturamentoLiquidoGerencial: ap.indicadores.FATURAMENTO_LIQUIDO_GERENCIAL }) };
+        return { status: 200, corpo: sanitizarComRef({ competencia, impressao: ap.impressao, versaoHomologada: ap.versaoHomologada, dre: ap.dre, cadaCem: ap.cadaCem, pendencias: ap.pendencias, completude: ap.completude ?? null, faturamentoBruto: ap.indicadores.FATURAMENTO_BRUTO_PROPRIO, resultadoGerencial: ap.indicadores.RESULTADO_GERENCIAL, faturamentoLiquidoGerencial: ap.indicadores.FATURAMENTO_LIQUIDO_GERENCIAL }) };
       }
       if (caminho === "/api/fv2/composicao") {
         if (!CODIGOS.has(params.codigo)) return { status: 400, corpo: { erro: "INDICADOR_DESCONHECIDO", mensagem: "Indicador desconhecido." } };
