@@ -41,7 +41,7 @@ export function bannerCompletude(c) {
   return `<section class="aviso aviso--alerta completude" role="note" aria-labelledby="t-completude" data-completude="${esc(c.situacao)}">
 <h2 id="t-completude">Dados incompletos neste mês</h2>
 <ul class="lista-simples">${c.lacunas.map((l) => `<li>${esc(l.mensagem)}</li>`).join("")}</ul>
-<p class="nota">${c.cmvConfiavel ? "" : "CMV não confiável enquanto o mês não estiver completo. "}${c.margemConfiavel ? "" : "Margens e resultado podem estar distorcidos: os números refletem só o que foi lançado. "}<a class="botao-link" href="#/importacoes">Abrir o Centro de Importações</a></p>
+<p class="nota">${c.cmvConfiavel ? "" : "CMV não confiável enquanto o mês não estiver completo. "}${c.margemConfiavel ? "" : "Margens e resultado podem estar distorcidos: os números refletem só o que foi lançado. "}<a class="botao-link" href="#/conferencias">Abrir Importações e Conferências</a></p>
 </section>`;
 }
 
