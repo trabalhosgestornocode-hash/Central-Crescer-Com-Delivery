@@ -43,4 +43,7 @@ test("TC-3 /evolucao: N meses pela mesma apuração (vazios = desconhecido, nunc
   assert.ok(Array.isArray(dre.integridade.itens) && dre.integridade.itens.length >= 10);
   const vg = await CONSULTAS["/visao-geral"](n, c, { competencia: "2026-11" });
   assert.equal(vg.integridade.estado, "PROVISORIA");
+  assert.equal(vg.resumo.itens.length, 8);
+  assert.equal(dre.resumo.itens[0].valorCentavos, null);
+  assert.ok(ev.meses.every((m) => m.resumo));
 });
