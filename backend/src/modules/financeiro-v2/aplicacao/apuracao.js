@@ -78,6 +78,7 @@ export function operacoesDeApuracao(b) {
           custosEDespesasCentavos: r.indicadores.RECEITA_LIQUIDA_COMERCIAL?.valorCentavos != null && r.indicadores.RESULTADO_GERENCIAL?.valorCentavos != null
             ? r.indicadores.RECEITA_LIQUIDA_COMERCIAL.valorCentavos - r.indicadores.RESULTADO_GERENCIAL.valorCentavos : null,
           fonteDaApresentacao: r.fonteDaApresentacao, versaoHomologada: r.versaoHomologada ? { numero: r.versaoHomologada.numero, decididoEm: r.versaoHomologada.decididoEm, reproduz: r.versaoHomologada.reproduz } : null,
+          completude: r.completude ?? null,
         };
       });
     },

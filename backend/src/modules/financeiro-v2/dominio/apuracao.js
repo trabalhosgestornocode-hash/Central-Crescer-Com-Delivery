@@ -12,6 +12,7 @@
 import { CLASSIFICACAO as K, NATUREZA_LANCAMENTO as N, SITUACAO_LANCAMENTO, SITUACAO_MOVIMENTACAO, TIPO } from "./catalogos.js";
 import { somar, subtrair } from "./dinheiro.js";
 import { competenciaDe } from "./tempo.js";
+import { completudeDoMes } from "./completudeDre.js";
 
 export const METODOLOGIA = Object.freeze({ nome: "DRE_GERENCIAL_SEM_AJUSTE_DE_ESTOQUE", versao: "v1" });
 
@@ -381,5 +382,7 @@ export function apurar(d, p) {
     competencia: comp, escopo: p.escopo, apuradoEm: p.apuradoEm, metodologia: METODOLOGIA,
     indicadores: { FATURAMENTO_BRUTO_PROPRIO: faturamentoBruto, FATURAMENTO_LIQUIDO_GERENCIAL: faturamentoLiquido, ...Object.fromEntries(Object.entries(linhas).filter(([k]) => k !== "FATURAMENTO_BRUTO_PROPRIO")) },
     dre, cadaCem, pendencias, entradas,
+    // Fora da impressão (entradas): só informa lacunas; não muda número nem versão homologada.
+    completude: completudeDoMes(ativos, comp, new Date(new Date(p.apuradoEm ?? Date.now()).getTime() - 3 * 3600_000).toISOString().slice(0, 10)),
   };
 }
