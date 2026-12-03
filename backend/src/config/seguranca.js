@@ -160,6 +160,7 @@ export function headersComplementares(_req, res, next) {
 export const LIMITES_CORPO = {
   padrao: "1mb",
   nucleoMentoradosImportacao: "8mb", // planilha de histórico do mentor (.xlsx até 5 MB) em base64
+  gestaoCrescerImportacao: "8mb",     // planilha do relatório detalhado da Crescer (.xlsx até 5 MB) em base64
   fichaFoto: "5mb",                   // foto da ficha técnica (imagem até 3 MB) em base64
   vendasImportacao: "30mb",   // relatórios CSV/Excel/PDF em base64
   // Relatório de pedidos .xls/.xlsx em base64 (mesmo formato de vendasImportacao)
