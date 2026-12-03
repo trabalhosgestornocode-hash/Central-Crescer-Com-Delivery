@@ -319,3 +319,49 @@ test("sem evidência não há baixa: só valor igual é candidata fraca; crédit
   assert.equal((await m.gerarCandidatasDeRepasseIfood(irma, {})).repassesEmAberto, 0);
   await rejeita(CONSULTAS["/previa-conciliacao-ifood"](m, irma, { importacao: (await m.consultarRegistros(c, { tipo: "IMPORTACAO" }))[0].id }), CODIGO.NAO_ENCONTRADO);
 });
+
+// ------------------------------------------------------------------------------------------- 4. reversões (03/12/2026)
+// Mensalidade cobrada (−10) e o crédito ADJUSTMENT (+10) que a devolve: o crédito só entra como REVERSÃO explícita, na mesma
+// categoria de despesa, com valor negativo — nunca como receita/faturamento.
+const comEstorno = () => [...venda({ saldo: 41.5 }), linha({ desc: "Mensalidade do plano novo", valor: -10, saldo: 41.5 }), linha({ desc: "ADJUSTMENT", fato: "Fechamento", valor: 10, saldo: 41.5 })];
+
+test("REV-1 crédito numa despesa sem reversão continua bloqueado; reversão sem evidência ou em receita é recusada", async () => {
+  const n = novo();
+  await configurar(n);
+  const imp = await importar(n, comEstorno());
+  const pend = (await previa(n, imp)).pendenciasDeClassificacao;
+  const ajuste = pend.find((p) => p.descricao === "ADJUSTMENT");
+  assert.ok(ajuste && ajuste.valorCentavos === 1000, JSON.stringify(pend));
+  const decidir = (entrada) => n.classificarLancamentoIfood(c, { chave: ajuste.chave, justificativa: JUST, ...entrada });
+  await rejeita(decidir({ categoria: "MENSALIDADE_IFOOD" }), CODIGO.CATEGORIA_INVALIDA); // sinal não combina sem reversão
+  await rejeita(decidir({ categoria: "MENSALIDADE_IFOOD", reversao: { tipo: "ESTORNO_DE_DESPESA", evidencia: "curto" } }), CODIGO.CATEGORIA_INVALIDA);
+  await rejeita(decidir({ categoria: "VENDA_IFOOD", reversao: { tipo: "ESTORNO_DE_DESPESA", evidencia: "Mensalidade de −10 do mesmo ciclo" } }), CODIGO.CATEGORIA_INVALIDA);
+  await rejeita(decidir({ categoria: "MENSALIDADE_IFOOD", reversao: { tipo: "INVENTADO", evidencia: "Mensalidade de −10 do mesmo ciclo" } }), CODIGO.OPERACAO_INVALIDA);
+  await rejeita(decidir({ categoria: "MENSALIDADE_IFOOD", reversao: { tipo: "AJUSTE_FINANCEIRO_COMPROVADO", evidencia: "Mensalidade de −10 do mesmo ciclo" } }), CODIGO.CATEGORIA_INVALIDA); // exige documento
+  await rejeita(aplicar(n, imp), CODIGO.OPERACAO_INVALIDA);
+  assert.equal((await ativos(n)).length, 0, "nada aplicado enquanto houver pendência");
+});
+
+test("REV-2 estorno da mensalidade: despesa líquida zero, faturamento intacto, repasse do relatório, histórico e idempotência", async () => {
+  const n = novo();
+  await configurar(n);
+  const imp = await importar(n, comEstorno());
+  const pend = (await previa(n, imp)).pendenciasDeClassificacao;
+  const chaveDe = (d) => pend.find((p) => p.descricao === d).chave;
+  await n.classificarLancamentoIfood(c, { chave: chaveDe("Mensalidade do plano novo"), categoria: "MENSALIDADE_IFOOD", justificativa: JUST });
+  await n.classificarLancamentoIfood(c, { chave: chaveDe("ADJUSTMENT"), categoria: "MENSALIDADE_IFOOD", justificativa: JUST, reversao: { tipo: "ESTORNO_DE_DESPESA", evidencia: "Mensalidade de −R$ 10,00 do mesmo ciclo, id de saldo S1" } });
+  const [config] = await n.consultarRegistros(c, { tipo: "CONFIGURACAO_UNIDADE" });
+  const dec = config.classificacoesIfood.find((x) => x.reversao);
+  assert.deepEqual([dec.categoria, dec.reversao.tipo, dec.valorCentavos], ["MENSALIDADE_IFOOD", "ESTORNO_DE_DESPESA", 1000]);
+  await aplicar(n, imp);
+  const mens = (await ativos(n)).filter((x) => x.categoria === "MENSALIDADE_IFOOD").map((x) => [x.valorCentavos, x.natureza, x.reversao?.tipo ?? null]).sort((a, b) => a[0] - b[0]);
+  assert.deepEqual(mens, [[-1000, "DESPESA", "ESTORNO_DE_DESPESA"], [1000, "DESPESA", null]]);
+  const a = await n.apurarCompetencia(c, { competencia: "2026-11" });
+  assert.equal(a.indicadores.RESULTADO_GERENCIAL.valorCentavos, 4150, "o resultado fecha com o líquido do relatório");
+  const semEstorno = (await ativos(n)).filter((x) => x.natureza === "RECEITA").reduce((s, x) => s + x.valorCentavos, 0);
+  assert.ok(!(await ativos(n)).some((x) => x.natureza === "RECEITA" && x.reversao), "reversão nunca vira receita");
+  assert.equal(a.indicadores.FATURAMENTO_BRUTO_PROPRIO?.valorCentavos ?? semEstorno, semEstorno);
+  const rec = (await n.consultarRegistros(c, { tipo: "RECEBIVEL" })).filter((r) => r.processador === "IFOOD" && r.situacao !== "CANCELADA");
+  assert.deepEqual(rec.map((r) => r.valorBaseCentavos), [4150], "o repasse previsto é o do relatório (inclui o crédito)");
+  assert.equal((await aplicar(n, imp)).repetido, true);
+});

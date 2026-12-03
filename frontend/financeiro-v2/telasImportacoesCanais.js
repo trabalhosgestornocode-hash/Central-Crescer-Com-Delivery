@@ -167,7 +167,22 @@ function formularioDeClassificacao(x, categorias, pode) {
   return `${cabeca}<form class="acao" data-acao="/api/fv2/acoes/importacao/ifood-conciliacao/classificar" data-recarregar="lista"><input type="hidden" name="chave" value="${esc(x.chave)}">
 <label>Categoria <select name="categoria" required><option value="">Escolha</option>${opcoes.map((c) => `<option value="${esc(c.codigo)}">${esc(c.nome)}</option>`).join("")}</select></label>
 <label>Justificativa <input type="text" name="justificativa" maxlength="500" required></label>
-<label class="caixa-marcar"><input type="checkbox" name="confirmar" required> Confirmo esta classificação.</label><button type="submit" class="botao">Classificar</button><p class="resultado-acao" role="status" aria-live="polite"></p></form>`;
+<label class="caixa-marcar"><input type="checkbox" name="confirmar" required> Confirmo esta classificação.</label><button type="submit" class="botao">Classificar</button><p class="resultado-acao" role="status" aria-live="polite"></p></form>${x.valorCentavos > 0 ? formularioDeReversao(x, categorias) : ""}`;
+}
+
+/** Crédito que DEVOLVE uma despesa (ex.: estorno da mensalidade): fica na categoria da despesa, com valor negativo; nunca vira faturamento. */
+const TIPOS_REVERSAO = [["ESTORNO_DE_DESPESA", "Estorno de despesa"], ["REEMBOLSO", "Reembolso"], ["REVERSAO_DE_TAXA", "Reversão de taxa ou comissão"], ["DEVOLUCAO", "Devolução"], ["AJUSTE_FINANCEIRO_COMPROVADO", "Ajuste financeiro comprovado (com documento)"]];
+function formularioDeReversao(x, categorias) {
+  const despesas = categorias.filter((c) => c.natureza === "DESPESA" || c.natureza === "DEDUCAO");
+  if (!despesas.length) return "";
+  return `<details class="reversao"><summary>É a devolução de uma despesa já cobrada?</summary>
+<p class="nota">Use só com evidência: a reversão entra na categoria da despesa com valor negativo e reduz aquela despesa. Não é faturamento.</p>
+<form class="acao" data-acao="/api/fv2/acoes/importacao/ifood-conciliacao/classificar" data-recarregar="lista"><input type="hidden" name="chave" value="${esc(x.chave)}">
+<label>Tipo <select name="reversaoTipo" required><option value="">Escolha</option>${TIPOS_REVERSAO.map(([v, r]) => `<option value="${v}">${esc(r)}</option>`).join("")}</select></label>
+<label>Categoria da despesa revertida <select name="categoria" required><option value="">Escolha</option>${despesas.map((c) => `<option value="${esc(c.codigo)}">${esc(c.nome)}</option>`).join("")}</select></label>
+<label>Evidência <input type="text" name="reversaoEvidencia" minlength="10" maxlength="500" required placeholder="Qual cobrança é devolvida: data, valor e identificação"></label>
+<label>Justificativa <input type="text" name="justificativa" maxlength="500" required></label>
+<label class="caixa-marcar"><input type="checkbox" name="confirmar" required> Confirmo que este crédito devolve a despesa indicada.</label><button type="submit" class="botao">Registrar reversão</button><p class="resultado-acao" role="status" aria-live="polite"></p></form></details>`;
 }
 
 export function previaDaConciliacaoIfood(p, { podeAplicar = false, podeClassificar = false } = {}) {
