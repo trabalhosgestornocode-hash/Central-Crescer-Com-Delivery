@@ -30,11 +30,11 @@
 |---|---|---|
 | SAIPOS formas de pagamento | O incremental atualiza um novo download corrigido do mesmo período (o atual mantém o antigo e acusa conflito). | Candidata a ligar primeiro, depois de conferir as vendas regeneradas. |
 | iFood | Comportamento idêntico; os arquivos reais nunca trouxeram registro "modificado". Item novo sem regra bloqueia a aplicação até ser classificado. | Pode ligar; ganho nulo hoje. |
-| SAIPOS vendas | Pedido de balcão sem identificador é identificado pela linha inteira (inclui o valor): valor alterado aparece como novo + ausente. | Não ligar; identidade da ficha é uma mudança à parte. |
+| SAIPOS vendas | Ficha de balcão sem identificador: agora a versão é por **dia completo comprovado** (a ficha que saiu é substituída, com histórico; dia com baixa, conciliação ou proposta viva fica bloqueado; dia aberto não substitui; nenhum pareamento por valor e data). Rehomologado com o relatório real: a duplicidade anterior desapareceu. | Candidata depois das formas. |
 | Sangrias (SAIPOS/SWF) | Relatório mais novo substitui o período (já era assim); agora com alerta de retirada ausente. | Não precisa. |
-| SWF 03 e 76 | Identidade por período: períodos sobrepostos ficam ambos ativos; a venda de balcão do período acumulado é recusada (não duplica, mas não entra). | Não ligar; importar períodos sem sobreposição ou criar substituição de período. |
-| 99Food | Sem relatório oficial real. | Sem homologação. |
-| North | Sem arquivos. | Sem homologação. |
+| SWF 03 e 76 | O 76 acumulado agora é **provado** pelo total do 45 do mesmo período e entra só como **complemento** do período novo; mesmo período e valor = nada; valor menor, período não comprovado ou arquivo antigo vão para revisão (nunca substituem). Com relatório real: o período inicial foi provado e aplicado; a reimportação não muda nada. (O "balcão recusado" da rodada anterior vinha de um período declarado errado no manifesto de teste.) | Falta um acumulado real para provar o caminho do complemento. |
+| 99Food | Homologado com relatórios oficiais reais de duas empresas: acumulado não duplica; reimportação não muda nada; dia alterado exige decisão (adotar/manter) ou é aplicado pelo incremental; arquivo antigo não muda nada; loja diferente é bloqueada. | Pode ligar depois das formas. |
+| North | Sem arquivos (só a configuração da unidade). Resultado da Saci não vale para a North. | Sem homologação. |
 
 Em todas as sequências: nenhuma violação de conservação (DRE, contas a receber/pagar e caixa).
 
