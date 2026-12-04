@@ -6,6 +6,7 @@ import { ROTAS_PLATAFORMA, aquecerCredenciais, credenciaisDaPlataforma, criarTra
 import * as telas from "./telas.js";
 import * as evo from "./telasEvolucao.js";
 import * as tes from "./telasTesouraria.js";
+import * as cb from "./telasConciliacaoBancaria.js";
 import { definirFontesDaUnidade, esc, sistemaDeLoja } from "./formatar.js";
 import { iniciarMenuRecolhivel } from "./menu.js";
 
@@ -97,7 +98,7 @@ function filtrosIniciais() {
 let focoAntesDoPainel = null;
 let recarregarAoFechar = false;
 let revisarAoCarregar = null;
-const ROTAS = ["mova", "visao-geral", "dre", "saipos", "swf", "ifood", "noventa-e-nove-food", "operadoras-taxas", "lancamentos", "contas-a-pagar", "calendario", "contas-entre-empresas", "contas-a-receber", "caixa-e-bancos", "caixa-fisico", "fluxo-de-caixa", "tesouraria", "vendas-e-recebimentos", "entregadores-proprios", "conferencias", "configuracoes", "documentos"];
+const ROTAS = ["mova", "visao-geral", "dre", "saipos", "swf", "ifood", "noventa-e-nove-food", "operadoras-taxas", "lancamentos", "contas-a-pagar", "calendario", "contas-entre-empresas", "contas-a-receber", "caixa-e-bancos", "caixa-fisico", "fluxo-de-caixa", "tesouraria", "conciliacao-bancaria", "vendas-e-recebimentos", "entregadores-proprios", "conferencias", "configuracoes", "documentos"];
 /** Filtros aceitos na URL da Central (ligações de outras telas). `revisar` abre o painel da pendência indicada. */
 const FILTROS_URL_CONFERENCIAS = ["secao", "grupo", "situacao", "estado"];
 const ENDPOINT_DA_SECAO = { resumo: "conferencias", pendencias: "conferencias/pendencias", documentos: "conferencias/documentos", propostas: "conferencias/propostas", conciliacoes: "conferencias/correspondencias", fechamento: "conferencias/fechamento" };
@@ -280,6 +281,11 @@ function consultaDaRota() {
   switch (estado.rota) {
     case "dre": return `/api/fv2/dre?${qs()}`;
     case "tesouraria": return `/api/fv2/tesouraria?${qs()}`;
+    case "conciliacao-bancaria": {
+      // 04/12: período padrão = o mês da competência escolhida; filtros vêm do formulário da própria tela.
+      const ini = f.inicio || inicioDoMes(estado.competencia); const fim = f.fim || fimDoMes(estado.competencia);
+      return `/api/fv2/conciliacao-bancaria?${qs({ competencia: undefined, conta: f.conta || undefined, inicio: ini, fim, situacao: f.situacao || undefined, classe: f.classe || undefined, sentido: f.sentido || undefined, favorecido: f.favorecido || undefined, classificacao: f.classificacao || undefined })}`;
+    }
     case "entregadores-proprios": return `/api/fv2/entregadores?${qs({ competencia: undefined, semana: f.semana, selecao: f.semana ? undefined : "ULTIMA_FECHADA", mes: f.mes, entregador: f.entregador, situacao: f.situacao })}`;
     case "saipos": {
       // Período da área SAIPOS: o escolhido; senão o mês da competência (até a data-base, se for o mês corrente).
@@ -342,6 +348,7 @@ function desenhar(dados) {
   switch (estado.rota) {
     case "dre": return telas.dre(dados, { unidadeNome: nomeUnidade(), aba: estado.filtros.dre?.aba });
     case "tesouraria": return tes.tesouraria(dados, { unidadeNome: nomeUnidade() });
+    case "conciliacao-bancaria": return cb.conciliacaoBancaria(dados, { permissoes: permissoesDaUnidade() });
     case "entregadores-proprios": return ent.entregadoresProprios(dados, f, { permissoes: permissoesDaUnidade(), unidadeNome: nomeUnidade(), cadastro: estado.cadEnt });
     case "saipos": estado.dadosDaFonte = dados; return can.saipos(dados, estado.filtros.saipos ?? {}, { competencia: estado.competencia, movimentos: estado.filtros.saipos?.aba === "sangrias" ? dados : null, permissoes: permissoesDaUnidade(), ...contextoDoCalendario(), ...contextoDasImportacoes(), abrirProvisorio: estado.filtros.saipos?.foco === "provisorio" });
     case "operadoras-taxas": return can.operadorasTaxas(dados, { permissoes: permissoesDaUnidade(), filtro: estado.filtros["operadoras-taxas"] ?? {} });
@@ -622,6 +629,7 @@ const DETALHES = {
   "documento-cofre": ["documento", (d) => adm.detalheDocumentoCofre(d)],
   documento: ["conferencias/documento", (d) => conf.detalheDocumento(d, ctxPainel())], proposta: ["conferencias/proposta", (d) => conf.detalheProposta(d, ctxPainel())],
   correspondencia: ["conferencias/correspondencia", (d) => conf.detalheCorrespondencia(d, ctxPainel())],
+  "cb-linha": ["conciliacao-bancaria/linha", (d) => cb.detalheDaLinha(d, ctxPainel())],
 };
 /** 08C — reclassificação: "reclassificacao:<lançamento>[|<categoria da prévia>]" e "reclassificacao-mov:<movimentação>". */
 const DETALHE_RECLASSIFICACAO = (d) => conf.detalheReclassificacao(d);
@@ -636,6 +644,8 @@ function detalheDe(chave) {
   // 08E: prévia do vínculo de uma saída do extrato com a conta — "vinculo:<conta>|<saída>".
   // Baixa agrupada: "agrupada:<conta,conta,...>[|<saída>]" (prévia; só a ação confirma) e "pagamento:<saída>" (composição e reversão).
   if (tipo === "agrupada") { const [obrigacoes, movimentacao] = id.split("|"); return [`/api/fv2/baixa-agrupada?${qs({ competencia: undefined, obrigacoes, movimentacao })}`, (d) => tes.detalheBaixaAgrupada(d, ctxPainel())]; }
+  // 04/12: lote de comprovadas da Central de Conciliação — "cb-lote:<conta>|<início>|<fim>" (prévia revalidada; só a ação grava).
+  if (tipo === "cb-lote") { const [conta, inicio, fim] = id.split("|"); return [`/api/fv2/conciliacao-bancaria/previa-comprovadas?${qs({ competencia: undefined, conta, inicio, fim })}`, (d) => cb.loteDeComprovadas(d, ctxPainel())]; }
   if (tipo === "pagamento") return [`/api/fv2/pagamento-agrupado?${qs({ competencia: undefined, movimentacao: id })}`, (d) => tes.detalhePagamentoAgrupado(d, ctxPainel())];
   if (tipo === "vinculo") { const [obrigacao, movimentacao] = id.split("|"); return [`/api/fv2/vinculo-extrato?${qs({ competencia: undefined, obrigacao, movimentacao })}`, (d) => tes.detalheVinculoExtrato(d, ctxPainel())]; }
   // Fase 05: lançamentos que compõem um card — "card:<canal>|<modalidade>|<bandeira/operadora>|<início>|<fim>".
@@ -1184,6 +1194,21 @@ document.addEventListener("change", (e) => {
     barra.hidden = marcadas.length === 0;
     barra.querySelector("[data-qtd-agrupada]").textContent = String(marcadas.length);
     barra.querySelector("[data-baixa-agrupada]").disabled = marcadas.length < 2;
+  }
+});
+// 04/12: Central de Conciliação — atalhos do resumo (filtram a tabela) e prévia da baixa agrupada a partir de uma saída do extrato.
+document.addEventListener("click", (e) => {
+  const atalho = e.target.closest?.("[data-cb-filtrar]");
+  if (atalho) {
+    const atual = estado.filtros["conciliacao-bancaria"] ?? {};
+    estado.filtros["conciliacao-bancaria"] = { conta: atual.conta, inicio: atual.inicio, fim: atual.fim, ...Object.fromEntries(new URLSearchParams(atalho.dataset.cbFiltrar)) };
+    carregar();
+    return;
+  }
+  const agrupada = e.target.closest?.("[data-cb-previa-agrupada]");
+  if (agrupada) {
+    const ids = [...agrupada.closest("form").querySelectorAll("[data-cb-agrupar]:checked")].map((x) => x.value);
+    if (ids.length) abrirDetalhe(`agrupada:${ids.join(",")}|${agrupada.dataset.cbPreviaAgrupada}`, agrupada);
   }
 });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") fecharPainel(); });

@@ -1352,3 +1352,55 @@ html[data-modo="plataforma"] .faixa-demo { display: none; }
 .abas--fonte { overflow-x: auto; scrollbar-width: thin; padding-bottom: 4px; scroll-snap-type: x proximity; }
 .abas--fonte > * { flex: 0 0 auto; scroll-snap-align: start; }
 @media (min-width: 1181px) { .kpis { grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); } }
+
+/* ===== 04/12 — Central de Conciliação Bancária (Tesouraria) ===== */
+.cb-h2 { font-size: var(--t-medio, 1.05rem); margin: 0 0 .75rem; display: flex; gap: .5rem; align-items: baseline; }
+.cb-filtros { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: .6rem .8rem; align-items: end; margin-bottom: 1rem; }
+.cb-filtros__busca { grid-column: span 2; }
+.cb-aviso { margin: 0 0 1rem; }
+.cb-saldos { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .8rem; margin-bottom: 1rem; }
+.cb-saldo { background: var(--superficie, var(--card, #fff)); border: 1px solid var(--linha, #e5e1e3); border-top: 3px solid var(--marca, #7a1f3d); border-radius: var(--raio, 14px); padding: .85rem 1rem; display: flex; flex-direction: column; gap: .25rem; box-shadow: var(--sombra, none); }
+.cb-saldo .valor { font-size: 1.35rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+.cb-saldo__rotulo { font-size: var(--t-pequeno, .82rem); color: var(--suave, #6b6b6b); }
+.cb-saldo--ok { border-top-color: var(--ok, #1f7a4d); }
+.cb-saldo--alerta { border-top-color: var(--alerta, #b26a00); background: var(--alerta-bg, #fff7e8); }
+.cb-resumo__lista { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: .5rem; }
+.cb-resumo__item { border: 1px solid var(--linha, #e5e1e3); border-left: 4px solid var(--neutro, #8a8a8a); border-radius: var(--raio-sm, 10px); padding: .5rem .7rem; display: grid; grid-template-columns: auto 1fr; column-gap: .5rem; align-items: baseline; }
+.cb-resumo__item--ok { border-left-color: var(--ok, #1f7a4d); }
+.cb-resumo__item--info { border-left-color: var(--info, #2b5fa8); }
+.cb-resumo__item--alerta { border-left-color: var(--alerta, #b26a00); }
+.cb-resumo__item--erro { border-left-color: var(--erro, #b3261e); }
+.cb-resumo__qtd { font-size: 1.2rem; font-weight: 700; grid-row: span 2; }
+.cb-resumo__rotulo { font-size: var(--t-pequeno, .82rem); }
+.cb-resumo__valor { font-size: var(--t-pequeno, .82rem); color: var(--suave, #6b6b6b); font-variant-numeric: tabular-nums; }
+.cb-resumo__item .link-botao { grid-column: 2; justify-self: start; font-size: var(--t-micro, .75rem); }
+.cb-tabela .tabela td { vertical-align: top; }
+.cb-hist strong { display: block; }
+.cb-hist .nota { display: block; font-size: var(--t-micro, .75rem); }
+.cb-hist .selo { margin-top: .25rem; margin-right: .25rem; }
+.cb-linha--pendente_vinculo td:first-child { box-shadow: inset 3px 0 0 var(--alerta, #b26a00); }
+.cb-linha--conciliada td:first-child, .cb-linha--registrada_conciliada td:first-child { box-shadow: inset 3px 0 0 var(--ok, #1f7a4d); }
+.cb-orfaos h3 { font-size: var(--t-base, .95rem); margin: 1rem 0 .25rem; }
+.cb-lado-a-lado { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: .75rem; align-items: start; margin: .75rem 0; }
+.cb-lado { border: 1px solid var(--linha, #e5e1e3); border-radius: var(--raio-sm, 10px); padding: .7rem .8rem; display: flex; flex-direction: column; gap: .2rem; background: var(--superficie, #fff); }
+.cb-candidatos { display: flex; flex-direction: column; gap: .5rem; }
+.cb-situacao { display: flex; flex-wrap: wrap; gap: .35rem; align-items: center; }
+.cb-sugerida { background: var(--info-bg, #eef3fb); border-radius: var(--raio-sm, 10px); padding: .55rem .75rem; }
+.cb-escolha { border: 1px solid var(--linha, #e5e1e3); border-radius: var(--raio-sm, 10px); padding: .5rem .75rem; }
+.cb-acao--secundaria .botao--primario { background: transparent; color: var(--marca, #7a1f3d); border: 1px solid currentColor; }
+.cb-mais { margin-top: 1rem; border-top: 1px solid var(--linha, #e5e1e3); padding-top: .75rem; }
+.cb-mais summary { cursor: pointer; font-weight: 600; }
+.cb-sugeridos li { gap: .5rem; align-items: center; }
+@media (max-width: 960px) { .cb-saldos { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 600px) {
+  .cb-saldos { grid-template-columns: 1fr; }
+  .cb-filtros__busca { grid-column: auto; }
+  .cb-resumo__lista { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .cb-lado-a-lado { grid-template-columns: 1fr; }
+  .cb-lado-a-lado .par-vinculo__liga { justify-self: center; transform: rotate(90deg); }
+}
+
+/* 04/12 — botão com aparência de link (atalhos e itens que abrem detalhe) */
+.link-botao { background: none; border: 0; padding: 0; color: var(--marca-texto, var(--marca)); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; font: inherit; text-align: left; }
+.link-botao:hover { color: var(--marca-escura, var(--marca)); }
+.link-botao:focus-visible { outline: 2px solid var(--foco, currentColor); outline-offset: 2px; }
