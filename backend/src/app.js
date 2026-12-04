@@ -88,6 +88,7 @@ export function createApp() {
   app.use(/^\/api\/v1\/produtos\/cmv\/fichas\/[^/]+\/fotos$/, express.json({ limit: LIMITES_CORPO.fichaFoto }));
   // Site Institucional: envio de imagem já otimizada no navegador (até 5 MB + miniatura, em base64) e o formulário público (pequeno).
   app.use("/api/v1/administrativo/site-institucional/midias", express.json({ limit: "8mb" }));
+  app.use("/api/v1/administrativo/gestao-crescer/importacoes", express.json({ limit: LIMITES_CORPO.gestaoCrescerImportacao }));
   app.use("/api/publico/site", express.json({ limit: "64kb" }));
   app.use(express.json({ limit: LIMITES_CORPO.padrao }));
 
