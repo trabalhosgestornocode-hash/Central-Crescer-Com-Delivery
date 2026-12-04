@@ -34,6 +34,7 @@ import { operacoesDeAcesso } from "./acessos.js";
 import { operacoesDeConfiguracao } from "./configuracoes.js";
 import { operacoesDeCofreDocumental } from "./cofreDocumental.js";
 import { operacoesDeFormacao } from "./formacao.js";
+import { operacoesDaConciliacaoBancaria } from "./conciliacaoBancaria.js";
 import { operacoesDeApuracao } from "./apuracao.js";
 import { operacoesDeTesouraria } from "./tesouraria.js";
 import { operacoesDeVendasERecebimentos } from "./vendasRecebimentos.js";
@@ -104,6 +105,7 @@ export function criarNucleoFinanceiro({
     ...operacoesDeExtras(base),
     ...operacoesDeQuantidadesDeEntregas(base, { fonte: entregadores?.fonte ?? null }),
     ...operacoesDeFormacao(base),
+    ...operacoesDaConciliacaoBancaria(base, operacoesDeFormacao(base)), // 04/12: Central de Conciliação Bancária
     ...operacoesDeAbertura(base),
     ...operacoesDeTaxasContratadas(base),
     ...operacoesDeFechamentoManual(base),

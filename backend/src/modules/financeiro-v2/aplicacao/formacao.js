@@ -37,6 +37,21 @@ import { rotulo } from "../importacao/leitor.js";
 import { SWF_CANAIS, ehRelatorioSwf } from "../importacao/fontes/swf.js";
 
 const hash = (s) => createHash("sha256").update(s).digest("hex").slice(0, 40);
+/** Pagamentos JÁ registrados numa conta bancária (manuais, MOVA, baixas), ainda não conciliados com linha de extrato. */
+export async function pagamentosDaConta(tx, cx, contaId) {
+  const movs = (await tx.listar(cx, TIPO.MOVIMENTACAO, { predicado: (m) => m.contaId === contaId })).filter((m) => m.situacao === "VALIDA" && (m.situacaoConciliacao ?? "NAO_CONCILIADA") === "NAO_CONCILIADA" && m.fonte?.sistema !== "UNICRED");
+  if (!movs.length) return [];
+  const ids = new Set(movs.map((m) => m.id));
+  const liqs = await tx.listar(cx, TIPO.LIQUIDACAO, { predicado: (l) => ids.has(l.movimentacaoId) && l.situacao !== "ESTORNADA" });
+  const nomes = new Map();
+  for (const l of liqs) {
+    const alvo = await tx.obter(cx, l.alvoTipo === "RECEBIVEL" ? TIPO.RECEBIVEL : TIPO.OBRIGACAO, l.alvoId);
+    const cp = alvo?.contraparteId ? await tx.obter(cx, TIPO.CONTRAPARTE, alvo.contraparteId) : null;
+    nomes.set(l.movimentacaoId, [...(nomes.get(l.movimentacaoId) ?? []), cp?.nome, alvo?.descricao].filter(Boolean));
+  }
+  return movs.map((m) => ({ id: m.id, dataEfetiva: m.dataEfetiva, sentido: m.sentido, valorCentavos: m.valorCentavos, descricao: m.descricao ?? "", nomes: nomes.get(m.id) ?? [], documentos: [m.fonte?.idExterno].filter(Boolean), fonte: m.fonte?.sistema ?? "MANUAL" }));
+}
+
 /** Venda formada do relatório de formas de pagamento (total do dia por forma), não de pedido. */
 export const GRANULARIDADE_DIA_POR_FORMA = "DIA_POR_FORMA";
 /** Canais cujo faturamento vem SÓ da fonte oficial da plataforma (doc 38/39): o pedido da SAIPOS fica só para conferência. */
@@ -343,20 +358,6 @@ export function operacoesDeFormacao(b) {
    * 04/12 — pagamentos e recebimentos JÁ registrados na conta do extrato (manuais, do MOVA, baixas), ainda não conciliados com
    * outra linha de extrato, com os nomes dos favorecidos das contas que pagaram. Base da correspondência extrato × pagamento.
    */
-  async function pagamentosDaConta(tx, cx, contaId) {
-    const movs = (await tx.listar(cx, TIPO.MOVIMENTACAO, { predicado: (m) => m.contaId === contaId })).filter((m) => m.situacao === "VALIDA" && (m.situacaoConciliacao ?? "NAO_CONCILIADA") === "NAO_CONCILIADA" && m.fonte?.sistema !== "UNICRED");
-    if (!movs.length) return [];
-    const ids = new Set(movs.map((m) => m.id));
-    const liqs = await tx.listar(cx, TIPO.LIQUIDACAO, { predicado: (l) => ids.has(l.movimentacaoId) && l.situacao !== "ESTORNADA" });
-    const nomes = new Map();
-    for (const l of liqs) {
-      const alvo = await tx.obter(cx, l.alvoTipo === "RECEBIVEL" ? TIPO.RECEBIVEL : TIPO.OBRIGACAO, l.alvoId);
-      const cp = alvo?.contraparteId ? await tx.obter(cx, TIPO.CONTRAPARTE, alvo.contraparteId) : null;
-      nomes.set(l.movimentacaoId, [...(nomes.get(l.movimentacaoId) ?? []), cp?.nome, alvo?.descricao].filter(Boolean));
-    }
-    return movs.map((m) => ({ id: m.id, dataEfetiva: m.dataEfetiva, sentido: m.sentido, valorCentavos: m.valorCentavos, descricao: m.descricao ?? "", nomes: nomes.get(m.id) ?? [], documentos: [m.fonte?.idExterno].filter(Boolean), fonte: m.fonte?.sistema ?? "MANUAL" }));
-  }
-
   async function propostasUnicredComPagamentos(tx, cx, registros, g, imp) {
     const linhas = registros.filter((x) => x.tipoRegistro === "LANCAMENTO_BANCARIO");
     const classes = new Map();
