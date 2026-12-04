@@ -55,6 +55,9 @@ export const IFOOD_CONCILIACAO = definirFonte({
     metodo: col(["metodo_pagamento"], false), motivo: col(["motivo_cancelamento"], false),
   },
   colunasOmitidas: ["cnpj"],
+  // 04/12: a unidade pode ter mais de uma loja no iFood (ex.: Sanduíches e Saladas, mesmo CNPJ): cada arquivo só é comparado com a(s)
+  // loja(s) que ele traz (id OFICIAL do estabelecimento, coluna loja_id), nunca pelo CNPJ ou pelo nome do arquivo.
+  particao: (r) => r.dados?.estabelecimento || null,
   converter(u) {
     const dia = (campo, opcional = false) => {
       const d = dataDe(u.bruto(campo));

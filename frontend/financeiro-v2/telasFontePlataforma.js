@@ -257,6 +257,68 @@ ${(d.pendencias ?? []).length ? `<section class="card card--alertas"><h2>Pendên
 }
 
 // ------------------------------------------------------------------------------------------------- composição da página
+// 04/12 — Central iFood MULTILOJA: a unidade pode ter mais de uma loja no iFood (ex.: Sanduíches e Saladas). Os números de cada
+// loja vêm prontos do servidor (id oficial da loja no relatório); o Consolidado é a soma. Dia sem relatório da loja = sem dados (nunca zero).
+const lojasIfood = (d) => (d.canal === "IFOOD" && Array.isArray(d.lojas) ? d.lojas.filter((l) => l.loja) : []);
+const rotuloDaLoja = (l) => l.nome ?? l.loja;
+export function seletorDeLoja(d, atual) {
+  const lojas = lojasIfood(d);
+  if (lojas.length < 2) return "";
+  const botao = (k, t) => `<button type="button" data-loja-ifood="${esc(k)}"${k === (atual ?? "") ? ' aria-current="page"' : ""}>${esc(t)}</button>`;
+  return `<nav class="abas abas--botoes abas--lojas" aria-label="Lojas do iFood">${botao("", "Consolidado")}${lojas.map((l) => botao(l.loja, rotuloDaLoja(l))).join("")}</nav>`;
+}
+/** Consolidado: uma linha por loja; loja sem relatório em algum dia aparece como PARCIAL (ausente não é zero). */
+function porLojaIfood(d) {
+  const lojas = lojasIfood(d);
+  if (lojas.length < 2) return "";
+  const parcial = (l) => (l.cobertura?.diasSemDados?.length ? `<span class="selo selo--alerta">Parcial: ${l.cobertura.diasSemDados.length} dia(s) sem relatório</span>` : '<span class="selo selo--ok">Completa</span>');
+  return `<section class="card"><div class="card-topo"><h2>Faturamento por loja</h2></div>${tabela({
+    legenda: "Faturamento por loja", vazio: "Sem lojas com relatório no período.",
+    colunas: [
+      { t: "Loja", f: (l) => `<button type="button" class="botao-link" data-loja-ifood="${esc(l.loja)}">${esc(rotuloDaLoja(l))}</button>` },
+      { t: "Faturamento", num: true, f: (l) => valor(l.totais?.brutoCentavos ?? null) },
+      { t: "Pedidos", num: true, f: (l) => (l.totais ? String(l.totais.pedidos) : "Sem dados") },
+      { t: "Ticket médio", num: true, f: (l) => valor(l.totais?.ticketMedioCentavos ?? null) },
+      { t: "Líquido", num: true, f: (l) => valor(l.totais?.liquidoCentavos ?? null) },
+      { t: "Cobertura", f: parcial },
+    ],
+    linhas: lojas,
+  })}<p class="nota">O Consolidado é a soma das lojas. Ticket médio consolidado = faturamento ÷ pedidos (não a média dos tickets). Repasse não é faturamento.</p></section>`;
+}
+/** Visão de UMA loja: os mesmos indicadores do Consolidado, só com os registros desta loja. */
+function painelDaLoja(l, ctx) {
+  const t = l.totais;
+  const avisos = [
+    ...(l.cobertura?.diasSemDados?.length ? [{ nivel: "alerta", texto: `${l.cobertura.diasSemDados.length} dia(s) sem relatório desta loja (${faixas(l.cobertura.diasSemDados).slice(0, 4).join(", ")}): sem dados, não zero.` }] : []),
+    ...(l.cobertura?.diasNaoAplicados?.length ? [{ nivel: "alerta", texto: `${l.cobertura.diasNaoAplicados.length} dia(s) importado(s) e ainda não aplicado(s): fora dos totais abaixo.` }] : []),
+    ...(l.pendencias ?? []).map((p) => ({ nivel: "info", texto: p.mensagem })),
+  ];
+  const kpis = faixaKpis([
+    kpi({ rotulo: "Faturamento bruto", valor: t?.brutoCentavos ?? null, destaque: true, ajuda: "Produtos + entrega paga pela loja, pelo relatório oficial desta loja." }),
+    kpi({ rotulo: "Líquido informado", valor: t?.liquidoCentavos ?? null }),
+    kpi({ rotulo: "Pedidos", valor: t ? String(t.pedidos) : null, nota: t ? `${t.cancelamentos} cancelado(s)` : "" }),
+    kpi({ rotulo: "Ticket médio", valor: t?.ticketMedioCentavos ?? null, nota: "Faturamento ÷ pedidos da loja" }),
+    kpi({ rotulo: "Comissões", valor: t?.comissoesCentavos ?? null }),
+    kpi({ rotulo: "Repasse previsto", valor: t?.repassePrevistoCentavos ?? null, nota: t?.repasseRealizadoCentavos === null || t?.repasseRealizadoCentavos === undefined ? "Recebido: sem registro" : `Recebido ${moeda(t.repasseRealizadoCentavos)}` }),
+  ], `Indicadores de ${rotuloDaLoja(l)}`);
+  const serie = tabela({
+    legenda: `Vendas por dia — ${rotuloDaLoja(l)}`, vazio: "Sem relatório desta loja na competência.",
+    colunas: [{ t: "Dia", f: (x) => esc(dataBR(x.data)) }, { t: "Pedidos", num: true, f: (x) => String(x.pedidos) }, { t: "Faturamento", num: true, f: (x) => valor(x.brutoCentavos) }, { t: "Líquido", num: true, f: (x) => valor(x.liquidoCentavos) }, { t: "Situação", f: (x) => (x.aplicado ? "Aplicado" : "Importado, não aplicado") }],
+    linhas: l.serieDiaria ?? [],
+  });
+  const repasses = tabela({
+    legenda: "Repasses do iFood para esta loja", vazio: "Nenhum repasse desta loja no período.",
+    colunas: [{ t: "Apuração", f: (r) => `${esc(dataBR(r.apuracaoInicio))} a ${esc(dataBR(r.apuracaoFim))}` }, { t: "Previsto para", f: (r) => esc(dataBR(r.dataPrevista)) }, { t: "Previsto", num: true, f: (r) => valor(r.previstoCentavos) }, { t: "Recebido", num: true, f: (r) => (r.realizadoCentavos === null ? "Sem registro" : valor(r.realizadoCentavos)) }, { t: "Situação", f: (r) => esc(r.situacao) }],
+    linhas: l.repasses ?? [],
+  });
+  const historico = tabela({
+    legenda: "Importações desta loja", vazio: "Nenhuma importação desta loja.",
+    colunas: [{ t: "Período", f: (i) => `${esc(dataBR(i.periodoInicio))} a ${esc(dataBR(i.periodoFim))}` }, { t: "Registros", num: true, f: (i) => String(i.registros) }, { t: "Situação", f: (i) => esc(i.estado) }],
+    linhas: l.importacoes ?? [],
+  });
+  return `${alertas(avisos)}${kpis}${serie}${repasses}${historico}<p><button type="button" class="botao" data-aba-canal="importacoes">Importar relatório desta loja</button></p>`;
+}
+
 export function plataformaNova(d, ctx = {}) {
   const ifood = d.canal === "IFOOD";
   const nome = ifood ? "iFood" : "99Food";
@@ -267,8 +329,10 @@ export function plataformaNova(d, ctx = {}) {
   const [rs, cs] = SITUACAO[d.situacao] ?? [d.situacao, "neutro"];
   const contexto = { ...ctx, hoje: ctx.hoje ?? hojeSP() };
   const semFonte = d.dependeDeRelatorioOficial || (!d.totais && !(d.serieDiaria ?? []).length);
+  const lojaAtual = ifood ? lojasIfood(d).find((l) => l.loja === ctx.loja) ?? null : null;
   let corpo;
-  if (aba === "importacoes") corpo = importacoesPlataforma(d, contexto, nome);
+  if (aba === "importacoes") corpo = `${lojaAtual ? `<p class="nota">Arquivos enviados aqui são conferidos com a loja <strong>${esc(rotuloDaLoja(lojaAtual))}</strong> pelo conteúdo (loja do relatório). Arquivo de outra loja é recusado, com indicação da aba certa.</p>` : lojasIfood(d).length > 1 ? '<p class="nota">A loja de cada arquivo é identificada pelo conteúdo do relatório, nunca pelo nome do arquivo.</p>' : ""}${importacoesPlataforma(d, contexto, nome)}`;
+  else if (lojaAtual && aba !== "conciliacao") corpo = painelDaLoja(lojaAtual, contexto);
   else if (aba === "conciliacao" && ifood) corpo = conciliacaoPlataforma(d, contexto, ifood, nome);
   else if (aba === "repasses") corpo = repassesPlataforma(d, ifood, contexto);
   else if (semFonte && aba !== "repasses") corpo = `${alertas((d.pendencias ?? []).map((p) => ({ nivel: NIVEL_PENDENCIA[p.codigo] ?? "info", texto: p.mensagem })))}${ausenciaDeCobertura(`Ainda não há dados oficiais ${ifood ? "do iFood" : "da 99Food"} aplicados nesta competência. Nenhum número é presumido.`, RELATORIO[d.canal])}<p><button type="button" class="botao" data-aba-canal="importacoes">Ir para Importações e Cobertura</button></p>`;
@@ -276,10 +340,10 @@ export function plataformaNova(d, ctx = {}) {
   else if (aba === "taxas") corpo = ifood ? taxasIfood(d, f) : taxas99(d, f);
   else if (aba === "promocoes") corpo = ifood ? promocoesIfood(d, f) : promocoes99(d, f);
   else if (aba === "divergencias") corpo = divergencias99(d, f);
-  else corpo = ifood ? visaoIfood(d, f, contexto) : visao99(d, f, contexto);
+  else corpo = ifood ? `${visaoIfood(d, f, contexto)}${porLojaIfood(d)}` : visao99(d, f, contexto);
   const filtro = aba === "importacoes" || aba === "conciliacao" ? "" : filtroDePeriodo(rota, aba, f, d.competencia);
   return `${cabecalhoFonte({ titulo: nome, subtitulo: `${esc(d.fonteOficial ?? "Fonte oficial")} · ${esc(d.competencia ?? "")}`, selos: selo(rs, cs) })}
-${abasFonte(abas, aba, nome)}${filtro}<div class="fonte-corpo" data-fonte="${esc(rota)}" data-aba="${esc(aba)}">${corpo}</div>`;
+${ifood ? seletorDeLoja(d, lojaAtual?.loja ?? "") : ""}${abasFonte(abas, aba, nome)}${filtro}<div class="fonte-corpo" data-fonte="${esc(rota)}" data-aba="${esc(aba)}">${corpo}</div>`;
 }
 
 /** Gaveta lateral de um dia (iFood ou 99Food): todos os componentes do dia, como vieram do relatório oficial. */

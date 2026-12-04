@@ -53,6 +53,19 @@ const somaDias = (data, dias) => new Date(Date.parse(`${data}T00:00:00Z`) + dias
  * @param {(escopo, fonte) => string[]|null} [deps.estabelecimentosDaUnidade] identificadores de estabelecimento cadastrados
  * @param {{registrar: Function}} deps.acessosNegados registro de tentativas de acesso negadas (sem conteúdo de documento)
  */
+/**
+ * 04/12 — PARTIÇÃO da fonte (iFood: a loja oficial de cada linha). O arquivo só é comparado com o que já foi gravado da(s) mesma(s)
+ * partição(ões): uma importação de uma loja nunca aponta ausentes, bloqueios ou contradições nos registros da outra loja do escopo.
+ * Fonte sem partição: nada muda. Registro sem partição informada fica sempre no escopo da comparação (nunca é escondido).
+ */
+const particoesDe = (adaptador, registros) => (adaptador.particao ? [...new Set(registros.map(adaptador.particao).filter(Boolean))].sort() : []);
+function daMesmaParticao(adaptador, registros) {
+  if (!adaptador.particao) return () => true;
+  const doArquivo = new Set(particoesDe(adaptador, registros));
+  if (!doArquivo.size) return () => true;
+  return (r) => { const p = adaptador.particao(r); return !p || doArquivo.has(p); };
+}
+
 export function operacoesDeImportacao(b, { cofre, fontes, estabelecimentosDaUnidade, acessosNegados }) {
   const exigirOCofre = () => {
     if (!cofre) falhar(CODIGO.COFRE_INDISPONIVEL, "Importações exigem um cofre de documentos privado configurado.");
@@ -74,8 +87,16 @@ export function operacoesDeImportacao(b, { cofre, fontes, estabelecimentosDaUnid
     let contradicoes = { divergencias: [], ausentes: [] };
     if (adaptador.conflitosComImportadas && analise.registros.length) {
       const anteriores = (await tx.listar(cx, TIPO.REGISTRO_FONTE, { onde: { fonte: imp.fonte, tipoRelatorio: imp.tipoRelatorio } }))
-        .filter((r) => r.situacao === SITUACAO_REGISTRO_FONTE.ATIVO && r.importacaoId !== imp.id && r.importacaoId !== imp.substituiImportacaoId);
+        .filter((r) => r.situacao === SITUACAO_REGISTRO_FONTE.ATIVO && r.importacaoId !== imp.id && r.importacaoId !== imp.substituiImportacaoId)
+        .filter(daMesmaParticao(adaptador, analise.registros));
       contradicoes = adaptador.conflitosComImportadas({ registros: analise.registros, anteriores, periodo: { inicio: imp.periodoInicio, fim: imp.periodoFim } });
+    }
+    // 04/12 — fonte com várias lojas no mesmo escopo (iFood: Sanduíches e Saladas): a versão corrigida só substitui a MESMA loja.
+    const particoesDoArquivo = particoesDe(adaptador, analise.registros);
+    if (adaptador.particao && imp.substituiImportacaoId) {
+      const daAnterior = new Set((await tx.listar(cx, TIPO.REGISTRO_FONTE, { onde: { importacaoId: imp.substituiImportacaoId } })).map(adaptador.particao).filter(Boolean));
+      const faltam = [...daAnterior].filter((x) => !particoesDoArquivo.includes(x));
+      if (faltam.length) analise.erros.push({ codigo: "VERSAO_DE_OUTRA_LOJA", mensagem: `A importação que esta versão substituiria é de outra loja (${faltam.join(", ")}). Uma loja nunca substitui a outra: importe este arquivo como importação própria.` });
     }
     const novos = [];
     const jaImportados = [];
@@ -113,7 +134,7 @@ export function operacoesDeImportacao(b, { cofre, fontes, estabelecimentosDaUnid
       ...(substituirDias.length ? { substituirDias: substituirDias.map((s) => [s.data, s.saem.map((g) => g.id).sort()]) } : {}),
     }));
     const resumo = {
-      reconhecido: analise.reconhecido, compatibilidade: analise.compatibilidade,
+      reconhecido: analise.reconhecido, compatibilidade: analise.compatibilidade, ...(adaptador.particao ? { lojasNoArquivo: particoesDoArquivo } : {}),
       erros: analise.erros.slice(0, LIMITE_LISTA), totalErros: analise.erros.length,
       divergencias: divergencias.slice(0, LIMITE_LISTA), totalDivergencias: divergencias.length,
       controles: analise.controles,
@@ -164,7 +185,7 @@ export function operacoesDeImportacao(b, { cofre, fontes, estabelecimentosDaUnid
   async function analisarIncremental(tx, cx, imp, adaptador, registros, gravados, temConflitos) {
     const periodo = imp.periodoInicio && imp.periodoFim ? { inicio: imp.periodoInicio, fim: imp.periodoFim } : null;
     const anterioresDoPeriodo = periodo && !imp.substituiImportacaoId
-      ? (await registrosAtivosNoPeriodo(tx, cx, imp.fonte, imp.tipoRelatorio, periodo)).filter((r) => r.importacaoId !== imp.id)
+      ? (await registrosAtivosNoPeriodo(tx, cx, imp.fonte, imp.tipoRelatorio, periodo)).filter((r) => r.importacaoId !== imp.id).filter(daMesmaParticao(adaptador, registros))
       : [];
     let comEfeito = new Set();
     let efeitos = new Map();

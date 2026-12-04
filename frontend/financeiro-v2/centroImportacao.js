@@ -77,6 +77,7 @@ export function montarCentro(raiz, deps) {
       let corpo;
       try { corpo = { tipoRelatorio: it.tipoRelatorio, periodoInicio: it.periodoInicio, periodoFim: it.periodoFim, arquivoBase64: await deps.arquivoEmBase64(it.arquivo), nomeArquivo: it.nome, tipoMime: it.arquivo.type || "", ...(it.substitui ? { substitui: it.substitui } : {}) }; }
       catch { it.etapa = ETAPA.ERRO; it.mensagem = "Não foi possível ler o arquivo no navegador: nada foi enviado."; continue; }
+      if (deps.lojaIfood && it.tipoRelatorio === "IFOOD_CONCILIACAO") corpo.lojaIfood = deps.lojaIfood;
       const r = await post("/importacao/receber", corpo);
       if (expirou(r)) return;
       if (!r.ok) { it.etapa = ETAPA.ERRO; it.mensagem = `${r.mensagem || "O servidor recusou o envio."} Nada foi gravado.`; desenhar(); continue; }
@@ -85,6 +86,12 @@ export function montarCentro(raiz, deps) {
       if (imp.estado === "REJEITADO" || it.previa?.reconhecido === false) { it.etapa = ETAPA.REJEITADO; it.mensagem = it.previa?.erros?.[0]?.mensagem ?? "O servidor não reconheceu este arquivo como o relatório escolhido. Confira o tipo e o período."; }
       else if (["IMPORTADO", "IMPORTADO_COM_PENDENCIAS"].includes(imp.estado)) { it.etapa = APLICACAO_PROPRIA[it.tipoRelatorio] ? ETAPA.PENDENTE_DE_DECISAO : ETAPA.CONFIRMADO; it.mensagem = "Este arquivo já tinha sido importado: nada foi duplicado."; }
       else { it.etapa = ETAPA.PREVIA; if (r.dados.repetido) it.mensagem = "Este mesmo arquivo já havia sido enviado: usando a importação existente."; }
+      // 04/12 — loja do iFood identificada pelo CONTEÚDO; arquivo de outra loja nunca é confirmado nesta área.
+      const lojas = it.previa?.lojasNoArquivo ?? [];
+      const nomeLoja = (k) => deps.nomesLojasIfood?.[k] ?? k;
+      if (lojas.length) it.mensagem = `${it.mensagem ? `${it.mensagem} ` : ""}Loja identificada no arquivo: ${lojas.map(nomeLoja).join(", ")}.`;
+      const conf = r.dados.conferenciaDaLoja;
+      if (conf && !conf.confere) { it.lojaErrada = true; it.etapa = ETAPA.REJEITADO; it.mensagem = `${conf.lojaSugerida ? `Este arquivo é da loja ${nomeLoja(conf.lojaSugerida)}, não da loja desta aba. Abra a aba ${nomeLoja(conf.lojaSugerida)} e envie por lá.` : conf.mensagem} Nada foi importado.`; }
       desenhar();
     }
     pararTempo(); saida("Prévias prontas. Confira, marque a confirmação e siga para o próximo passo.", "ok"); desenhar();
@@ -96,7 +103,7 @@ export function montarCentro(raiz, deps) {
     for (const it of s.itens.filter((i) => i.etapa === ETAPA.PREVIA && i.importacaoId && !(i.previa?.totalErros > 0))) {
       it.etapa = ETAPA.CONFIRMANDO; desenhar();
       const pend = (it.previa?.totalDivergencias ?? 0) > 0 || (it.previa?.contagens?.conflitos ?? 0) > 0;
-      const r = await post("/importacao/confirmar", { importacao: it.importacaoId, impressaoPrevia: it.impressaoPrevia, ...(pend && f.aceitoPend ? { aceitarPendencias: true, justificativa: String(f.justificativa ?? "").trim() } : {}) });
+      const r = await post("/importacao/confirmar", { importacao: it.importacaoId, impressaoPrevia: it.impressaoPrevia, ...(deps.lojaIfood && it.tipoRelatorio === "IFOOD_CONCILIACAO" ? { lojaIfood: deps.lojaIfood } : {}), ...(pend && f.aceitoPend ? { aceitarPendencias: true, justificativa: String(f.justificativa ?? "").trim() } : {}) });
       if (expirou(r)) return;
       if (!r.ok) { it.etapa = ETAPA.PREVIA; it.mensagem = `${r.mensagem || "A confirmação foi recusada."} Nada entrou no Financeiro.`; desenhar(); continue; }
       it.etapa = APLICACAO_PROPRIA[it.tipoRelatorio] ? ETAPA.PENDENTE_DE_DECISAO : ETAPA.CONFIRMADO;

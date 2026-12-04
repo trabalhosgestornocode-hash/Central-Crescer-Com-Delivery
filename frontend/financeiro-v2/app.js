@@ -357,7 +357,7 @@ function desenhar(dados) {
     case "saipos": estado.dadosDaFonte = dados; return can.saipos(dados, estado.filtros.saipos ?? {}, { competencia: estado.competencia, movimentos: estado.filtros.saipos?.aba === "sangrias" ? dados : null, permissoes: permissoesDaUnidade(), ...contextoDoCalendario(), ...contextoDasImportacoes(), abrirProvisorio: estado.filtros.saipos?.foco === "provisorio" });
     case "operadoras-taxas": return can.operadorasTaxas(dados, { permissoes: permissoesDaUnidade(), filtro: estado.filtros["operadoras-taxas"] ?? {} });
     case "swf": if (f.aba !== "sangrias") estado.dadosDaFonte = dados; return can.swf(dados, { permissoes: permissoesDaUnidade(), aba: f.aba, ...contextoDoCalendario(), ...contextoDasImportacoes() });
-    case "ifood": case "noventa-e-nove-food": estado.dadosDaFonte = dados; return can.plataforma(dados, { permissoes: permissoesDaUnidade(), aba: f.aba, periodo: { inicio: f.inicio, fim: f.fim }, semSaipos: sistemaDeLoja() === "SWF", ...contextoDoCalendario(), ...contextoDasImportacoes() });
+    case "ifood": case "noventa-e-nove-food": estado.dadosDaFonte = dados; return can.plataforma(dados, { permissoes: permissoesDaUnidade(), aba: f.aba, loja: estado.rota === "ifood" ? f.loja ?? null : null, periodo: { inicio: f.inicio, fim: f.fim }, semSaipos: sistemaDeLoja() === "SWF", ...contextoDoCalendario(), ...contextoDasImportacoes() });
     case "configuracoes": {
       const perm = permissoesDaUnidade();
       const ctx = { unidadeNome: nomeUnidade(), podeConfigurar: perm.includes("financeiro_v2.configurar"), pessoasDemo: estado.pessoasDemo ?? [], permissoes: perm };
@@ -810,7 +810,10 @@ async function montarCentroDeImportacao() {
   try {
     const m = await import("./centroImportacao.js");
     m.montarCentro(conteudo, {
-      dados, competencia: estado.competencia, unidade: () => estado.unidade, cabecalhos, csrf: () => estado.csrf, enviar, lerJson,
+      dados, competencia: estado.competencia, unidade: () => estado.unidade,
+      // 04/12: área de UMA loja do iFood → o servidor confere a loja pelo conteúdo do arquivo; nomes para mostrar a loja identificada.
+      lojaIfood: estado.rota === "ifood" ? estado.filtros.ifood?.loja ?? null : null,
+      nomesLojasIfood: Object.fromEntries((estado.rota === "ifood" ? estado.dadosDaFonte?.lojas ?? [] : []).filter((l) => l.loja).map((l) => [l.loja, l.nome ?? l.loja])), cabecalhos, csrf: () => estado.csrf, enviar, lerJson,
       urlConsulta: (caminho, params = {}) => `${caminho}?${qs({ ...params })}`, arquivoEmBase64, ehSessaoExpirada, sessaoExpirada,
       recarregar: () => { invalidarCache(); carregar(); }, armazenamento: window.sessionStorage,
     });
@@ -1082,6 +1085,13 @@ document.addEventListener("click", (e) => {
     estado.filtros["vendas-e-recebimentos"] = { aba: aba.dataset.aba, canal: anterior.canal, forma: anterior.forma, processador: anterior.processador };
     estado.pagina["vendas-e-recebimentos"] = 1;
     carregar().then(() => document.querySelector(`button[data-aba="${aba.dataset.aba}"]`)?.focus());
+    return;
+  }
+  // 04/12 — Central iFood multiloja: Consolidado ou uma loja (a aba atual é preservada).
+  const lojaIfood = e.target.closest("[data-loja-ifood]");
+  if (lojaIfood) {
+    estado.filtros.ifood = { ...(estado.filtros.ifood ?? {}), loja: lojaIfood.dataset.lojaIfood || null };
+    carregar().then(() => document.querySelector(`nav [data-loja-ifood="${lojaIfood.dataset.lojaIfood}"]`)?.focus());
     return;
   }
   const abaCanal = e.target.closest("[data-aba-canal]");

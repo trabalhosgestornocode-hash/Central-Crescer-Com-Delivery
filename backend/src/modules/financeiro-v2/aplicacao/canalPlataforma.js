@@ -10,7 +10,7 @@ import { SITUACAO_REGISTRO_FONTE, TIPO } from "../dominio/catalogos.js";
 import { exigirCompetencia, exigirData, primeiroDiaDe, ultimoDiaDe } from "../dominio/tempo.js";
 import { enriquecerDiaPlataforma, resumirPlataforma } from "./analiseFontes.js";
 import { semCamposDesconhecidos } from "../dominio/validacao.js";
-import { leituraDaConciliacaoIfood } from "./conciliacaoIfood.js";
+import { leituraDaConciliacaoIfood, lojasDaConciliacaoIfood } from "./conciliacaoIfood.js";
 import { leituraDoRelatorio99Food } from "./relatorio99Food.js";
 
 const CATEGORIAS = Object.freeze({
@@ -120,6 +120,8 @@ export function operacoesDoCanalPlataforma(b) {
               repassePrevistoCentavos: previsto, repasseRecebidoCentavos: recebido, saldoAReceberCentavos: previsto - recebido, pedidos: v("pedidos") - v("pedidosCancelados"), cancelamentos: v("pedidosCancelados"), observacaoPedidos: "Pedidos e cancelamentos do relatório oficial de conciliação.",
             } : null,
             serieDiaria: [...conciliacao.porDia].map(([data, x]) => ({ data, pedidos: x.pedidos, cancelamentos: x.pedidosCancelados, brutoCentavos: x.faturamentoCentavos, produtosCentavos: x.produtosCentavos, entregasCentavos: x.entregasCentavos, promocoesLojaCentavos: x.descontosCentavos, promocoesIfoodCentavos: x.promocoesIfoodCentavos, promocoesRedeCentavos: x.promocoesRedeCentavos, comissoesCentavos: x.comissoesCentavos, taxasCentavos: x.taxasCentavos, entregaSobDemandaCentavos: x.entregaSobDemandaCentavos, anunciosCentavos: x.anunciosCentavos, classificadosCentavos: x.classificadosCentavos, liquidoCentavos: x.liquidoCentavos, aplicado: x.aplicado, situacao: x.situacaoConferencia })).sort((p, q) => p.data.localeCompare(q.data)),
+            // 04/12: cada loja do iFood da unidade (id oficial), com os mesmos totais; a soma das lojas é o consolidado acima.
+            lojas: await lojasDaConciliacaoIfood(tx, cx, { inicio: primeiroDiaDe(competencia), fim: ultimoDiaDe(competencia), aplicados: new Set([...conciliacao.porDia].filter(([, x]) => x.aplicado).map(([d]) => d)) }),
             demonstrativos: daCompetencia, historico: todos, conferenciaSaipos, outrasOrigens, pendencias, conciliacao: { conferenciaSaipos: conciliacao.conferenciaSaipos, repasses: conciliacao.resumo.repasses, diasImportados: dias.length, diasAplicados: aplicados.length },
           };
         }
