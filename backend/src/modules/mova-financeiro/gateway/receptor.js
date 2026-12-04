@@ -28,7 +28,7 @@ const ADAPTADORES = Object.freeze({ GATEWAY: normalizarGatewayMova, WAMESSAGE: n
  * @param {{cfg:object, motor:{processar:Function}, fila:object, evidencias:object, armazenamento:object,
  *          obterMidia?:(bruto:object) => Promise<Uint8Array>, relogio?:() => Date, registrar?:Function}} deps
  */
-export function criarReceptor({ cfg, motor, fila, evidencias, armazenamento, obterMidia = null, relogio = () => new Date(), registrar = () => {}, controle = null, recebimentoDocumental = false }) {
+export function criarReceptor({ cfg, motor, fila, evidencias, armazenamento, obterMidia = null, relogio = () => new Date(), registrar = () => {}, controle = null, recebimentoDocumental = false, rotinaFechamentoSaipos = false }) {
   /**
    * Agente 2 — AUTORIZAÇÃO DO ARQUIVO antes de qualquer gravação (fila, evidência, documento): remetente da lista com perfil que
    * envia documentos em alguma unidade, cadastro AINDA ativo no banco (revogação vale sem reiniciar), formato e tamanho.
@@ -99,7 +99,10 @@ export function criarReceptor({ cfg, motor, fila, evidencias, armazenamento, obt
           return { status: "IGNORADO", motivo: "IDENTIDADE_CONFLITANTE" };
         }
         if (!participanteAutorizado(grupo, bruto)) { registrar({ tipo: "MOVA_PARTICIPANTE_NAO_AUTORIZADO", grupo: mascarar(bruto.grupoId) }); return { status: "IGNORADO", motivo: "PARTICIPANTE_NAO_AUTORIZADO" }; }
-        const a = await foiAcionado({ grupo, bruto, armazenamento });
+        // Financeiro 3.0: no grupo da rotina de fechamento SAIPOS (só quando a rotina está MONTADA), imagem de participante da lista
+        // é o próprio acionamento — a equipe não usa comando. Rotina desligada ⇒ segue a regra de sempre (descartada antes de guardar).
+        const a = rotinaFechamentoSaipos && grupo.rotina === "FECHAMENTO_SAIPOS_IMAGENS" && bruto.midia && /^image\//.test(bruto.midia.mime ?? "")
+          ? { acionado: true, por: "ROTINA_FECHAMENTO_SAIPOS" } : await foiAcionado({ grupo, bruto, armazenamento });
         if (!a.acionado) {
           // 25/11: arquivo de participante autorizado descartado (sem legenda ou formato fora de imagem/PDF) deixa rastro no log (sem conteúdo).
           if (bruto.midia) registrar({ tipo: "MOVA_DOCUMENTO_NAO_ACIONADO", grupo: mascarar(bruto.grupoId) });

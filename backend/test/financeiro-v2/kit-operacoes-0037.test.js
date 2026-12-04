@@ -8,10 +8,11 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { reversaoDa0038 } from "../../scripts/fv2/reversao0038.mjs";
 import { motivoParaPular, repositorioPostgresDeTeste } from "./helpers/postgres.js";
 import { ESCOPOS_PADRAO } from "./helpers/cenario.js";
 import { ACOES_0037, gerarKit, hashDa0037, PRODUCAO } from "../../scripts/fv2/kitOperacoes0037.mjs";
-import { sqlConcessaoOperacionalDoMova, sqlRevogarConcessaoOperacionalDoMova } from "../../scripts/fv2/pacoteProducao.mjs";
+import { atualizar, sqlConcessaoOperacionalDoMova, sqlRevogarConcessaoOperacionalDoMova } from "../../scripts/fv2/pacoteProducao.mjs";
 
 const RAIZ = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const ler = (n) => fs.readFileSync(path.join(RAIZ, "database/financeiro-v2/producao", n), "utf8");
@@ -52,6 +53,8 @@ test("KIT-0037 ensaio completo: backup, reversão exata para a 0036, ida e volta
     const concessao = async (u, usuario = MOVA) => (await q(`select versao, situacao, acoes from financeiro_v2.fv2_concessao where organizacao_id = '${u.organizacaoId}' and unidade_id = '${u.unidadeId}' and usuario_id = '${usuario}'`)).rows[0];
     const conferir = async (kit) => (await q(kit["03-conferencia.sql"])).rows[0];
 
+    // 0038 (caixa físico) por cima: revertida primeiro, pela reversão gerada dela
+    await comoMigrador(reversaoDa0038());
     const comA0036 = await retrato();
     assert.equal(comA0036.n, 37, "banco de teste com a 0037");
     const kit = gerarKit({ identidade: MOVA, proprietario: DONO, unidades: [{ nome: "Unidade Um", ...U1, versao: 1 }, { nome: "Unidade Dois", ...U2, versao: 1 }], vigentes: PRODUCAO.vigentes, data: "20990101" });
@@ -67,7 +70,7 @@ test("KIT-0037 ensaio completo: backup, reversão exata para a 0036, ida e volta
     for (const f of ["fv2_pode_estreita", "fv2_forma_estreita_da_conta", "fv2_lancamento_operacao_estreita", "fv2_ajuste_estreito"]) assert.equal(sem.funcoes[f], undefined, `${f} removida`);
     assert.ok(!sem.gatilhos.some((g) => ["fv2_lancamento_operacao_estreita", "fv2_lancamento_ajuste_estreito", "fv2_ajuste_estreito", "fv2_obrigacao_estreita_coerente"].includes(g)));
     // 02: atualizar.sql de produção (base 0035) → ida e volta IDÊNTICA (políticas, funções, gatilhos, restrição)
-    await comoMigrador(ler("atualizar.sql"));
+    await comoMigrador(atualizar("0036", "0037")); // 04/12: o atualizar.sql de produção tem base 0037; aqui a atualização LIMITADA 0036→0037 (a que foi aplicada)
     assert.deepEqual(await retrato(), comA0036, "reaplicar a 0036 depois da reversão devolve exatamente o mesmo banco");
     let c = await conferir(kit);
     assert.deepEqual([Number(c.migracoes), c.tem_0037, c.hash_confere, c.acoes_na_lista, Number(c.funcoes_novas), Number(c.gatilhos_novos), Number(c.concessoes_com_as_acoes)], [37, true, true, true, 9, 4, 0]);
@@ -107,6 +110,6 @@ test("KIT-0037 ensaio completo: backup, reversão exata para a 0036, ida e volta
     // 05-B e reaplicação: o banco de teste termina como começou
     await comoMigrador(parte(kit["05-reversao.sql"], "B"));
     assert.equal((await retrato()).n, 36);
-    await comoMigrador(ler("atualizar.sql"));
+    await comoMigrador(atualizar("0036", "0037")); // 04/12: o atualizar.sql de produção tem base 0037; aqui a atualização LIMITADA 0036→0037 (a que foi aplicada)
     assert.deepEqual(await retrato(), comA0036);
   });

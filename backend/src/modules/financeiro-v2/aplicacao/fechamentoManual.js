@@ -8,7 +8,7 @@ import { exigirTexto, semCamposDesconhecidos } from "../dominio/validacao.js";
 import { operadoraNaData } from "../dominio/operadoras.js";
 import { operacoesDeVendas } from "./vendas.js";
 import { validarFaturamentoManual } from "../dominio/fechamentoManual.js";
-import { dinheiroDoDia, fundoFixoDaUnidade, movimentosDoPeriodo, resumirMovimentosDoDia } from "./movimentosDeCaixa.js";
+import { dinheiroDoDia, fundoFixoNaData, movimentosDoPeriodo, resumirMovimentosDoDia } from "./movimentosDeCaixa.js";
 
 /** Venda de faturamento manual provisório: origem MANUAL com este prefixo no identificador. */
 export const PREFIXO_PROVISORIO = "faturamento-manual:";
@@ -27,7 +27,7 @@ export async function diasDeFechamento(tx, cx, inicio, fim) {
   for (const p of pagamentos) { if (!porVenda.has(p.vendaId)) porVenda.set(p.vendaId, []); porVenda.get(p.vendaId).push(p); }
   // Sangrias/reforços/transferências importados da SAIPOS: só LEITURA para conferir o dinheiro do dia (nunca viram faturamento nem somam sozinhos ao fechamento).
   const movimentos = await movimentosDoPeriodo(tx, cx, inicio, fim);
-  const fundoFixoCentavos = await fundoFixoDaUnidade(tx, cx);
+  const cfg = await tx.buscarPorChave(cx, TIPO.CONFIGURACAO_UNIDADE, "unidade");
   const datas = [...new Set([...fechamentos.map((f) => f.data), ...vendas.map((v) => v.dataVenda), ...movimentos.map((r) => r.dataReferencia)])].sort();
   return datas.map((data) => {
     const doDia = fechamentos.filter((f) => f.data === data).sort((a, x) => a.caixa.localeCompare(x.caixa));
@@ -35,6 +35,9 @@ export async function diasDeFechamento(tx, cx, inicio, fim) {
     const provisorias = vendasDoDia.filter(ehProvisoria).map((v) => ({ id: v.id, canal: v.canal, brutoCentavos: v.brutoCentavos, descricao: v.descricao, caixa: String(v.fonte.idExterno).split(":").at(-1) }));
     const movDoDia = movimentos.filter((r) => r.dataReferencia === data);
     const vendasEmDinheiroCentavos = vendasDoDia.length ? vendasDoDia.reduce((s, v) => s + v.pagamentos.filter((p) => p.forma === "DINHEIRO").reduce((t, p) => t + p.valorCentavos - (p.estornadoCentavos ?? 0), 0), 0) : null;
+    // Fundo vigente NA DATA (vigências datadas); com uma só frente no dia, a vigência dessa frente tem prioridade.
+    const caixas = [...new Set(doDia.map((f) => f.caixa))];
+    const fundoFixoCentavos = fundoFixoNaData(cfg, data, caixas.length === 1 ? caixas[0] : null);
     const movimentosDeCaixa = movDoDia.length ? resumirMovimentosDoDia({ data, movimentos: movDoDia, fechamentos: doDia, vendasEmDinheiroCentavos }) : null;
     return {
       data, fechamentos: doDia, provisorias, ...compararDia({ fechamentos: doDia, vendas: vendasDoDia }),

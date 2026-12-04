@@ -17,26 +17,44 @@ export const id = (v) => (typeof v === "string" && UUID.test(v) ? v.toLowerCase(
 const chave = (v) => String(v ?? "").slice(0, 400);
 /** "1.234,56" → 123456 (estrito; sem ponto flutuante). Inválido segue como texto e o núcleo recusa. */
 export const centavos = (v) => { const t = String(v ?? "").trim().replace(/\./g, ""); const m = /^(\d{1,9})(?:,(\d{1,2}))?$/.exec(t); return m ? Number(m[1]) * 100 + Number((m[2] ?? "0").padEnd(2, "0")) : t; };
+/** Lista de ids separados por vírgula (formulário) ou já em lista; cada um conferido como UUID. */
+const listaDeIds = (v) => (Array.isArray(v) ? v : String(v ?? "").split(",")).map((x) => String(x).trim()).filter(Boolean).slice(0, 60).map(id);
 const inteiro = (v) => (/^\d{1,9}$/.test(String(v ?? "")) ? Number(v) : v);
 const marcado = (v) => v === true || v === "on" || v === "true";
-/** Metodologia 25/11: retiradas importadas do PDV entram PAGAS no calendário, sem confirmação individual (só as NOVAS; nada duplica). */
+/** Metodologia 25/11 (SUBSTITUÍDA em 02/12/2026): retiradas importadas do PDV entravam PAGAS como despesa automaticamente. */
 export const JUSTIFICATIVA_RETIRADAS_AUTOMATICAS = "Retiradas do relatório oficial do PDV lançadas como pagas em dinheiro (metodologia de 25/11/2026).";
-export async function lancarRetiradasImportadas(n, c, imp) {
-  const tipo = imp?.tipoRelatorio; const periodo = { periodoInicio: imp?.periodoInicio, periodoFim: imp?.periodoFim };
-  if (!periodo.periodoInicio || !periodo.periodoFim || !["SAIPOS_MOVIMENTOS_CAIXA", "SWF_SANGRIAS"].includes(tipo)) return null;
+/**
+ * 02/12/2026 (decisão do dono): sangria NÃO é despesa automática. Ao confirmar o relatório de sangrias/movimentações do PDV, cada retirada
+ * vira uma SANGRIA com destino pendente no Caixa Físico (transferência ao cofre, conta existente, despesa em dinheiro, retirada patrimonial…).
+ * Lançar como despesa continua possível, mas só pela ação EXPLÍCITA ("Lançar como despesa") — nunca na importação.
+ */
+/**
+ * Ensaio executável da 0038 (03/12/2026): confirmar o relatório de sangrias sem o Caixa Físico pronto (migração 0038 ausente ou sessão
+ * que não grava sangria) deixava a importação CONFIRMADA e as retiradas sem destino algum — nem despesa (metodologia antiga) nem sangria.
+ * Antes de confirmar um relatório de sangrias, confere que o Caixa Físico responde neste escopo; se não, recusa e nada é gravado.
+ */
+export async function exigirCaixaFisicoParaSangrias(n, c, importacaoId) {
+  if (!importacaoId) return;
+  let det = null;
+  try { det = await n.consultarImportacao(c, { importacaoId }); } catch { return; } // importação inexistente/sem acesso: o próprio confirmar responde
+  const imp = det?.importacao ?? det;
+  if (!imp || !["SAIPOS_MOVIMENTOS_CAIXA", "SWF_SANGRIAS"].includes(imp.tipoRelatorio)) return;
   try {
-    if (tipo === "SAIPOS_MOVIMENTOS_CAIXA") {
-      const r = await n.lancarSangriasComoDespesa(c, { ...periodo, justificativa: JUSTIFICATIVA_RETIRADAS_AUTOMATICAS, confirmar: true });
-      return { situacao: "FEITO", lancadas: r.lancadas?.length ?? 0, falhas: r.falhas ?? [] };
-    }
-    const p = await n.previaSangriasSwf(c, periodo);
-    const registros = (p.itens ?? []).filter((i) => i.podeLancar && !i.competenciaAConfirmar).map((i) => i.registroId);
-    const pendentes = (p.itens ?? []).filter((i) => i.situacao === "NOVA" && !(i.podeLancar && !i.competenciaAConfirmar)).map((i) => ({ registroId: i.registroId, motivo: i.pendencia ?? (i.competenciaAConfirmar ? "Escolha a competência." : null) }));
-    if (!registros.length) return { situacao: "FEITO", lancadas: 0, falhas: [], pendentes };
-    const r = await n.lancarSangriasSwf(c, { ...periodo, registros, justificativa: JUSTIFICATIVA_RETIRADAS_AUTOMATICAS, confirmar: true });
-    return { situacao: "FEITO", lancadas: r.lancadas?.length ?? 0, falhas: [...(r.falhas ?? []), ...(r.recusadas ?? [])], pendentes };
+    const dia = imp.periodoInicio ?? imp.periodoFim;
+    if (dia) await n.consultarCaixaFisico(c, { periodoInicio: dia, periodoFim: dia });
   } catch (e) {
-    return { situacao: "NAO_LANCADAS", motivo: e?.message ?? String(e), codigo: e?.codigo ?? null };
+    throw Object.assign(new Error("O Caixa Físico não está disponível para receber as sangrias deste relatório: a importação NÃO foi confirmada (nada foi gravado). Tente de novo depois da atualização do Financeiro."), { codigoHttp: 503, codigo: "CAIXA_FISICO_INDISPONIVEL", causa: e?.codigo ?? e?.message });
+  }
+}
+
+export async function lancarRetiradasImportadas(n, c, imp) {
+  const tipo = imp?.tipoRelatorio;
+  if (!imp?.id || !["SAIPOS_MOVIMENTOS_CAIXA", "SWF_SANGRIAS"].includes(tipo)) return null;
+  try {
+    const r = await n.registrarSangriasDoRelatorio(c, { importacaoId: imp.id });
+    return { situacao: "SANGRIAS_PENDENTES", ...r, lancadas: 0, observacao: "Retiradas registradas como sangrias com destino pendente no Caixa Físico. Nenhuma despesa foi lançada." };
+  } catch (e) {
+    return { situacao: "NAO_REGISTRADAS", motivo: e?.message ?? String(e), codigo: e?.codigo ?? null };
   }
 }
 
@@ -248,6 +266,7 @@ export const ESCRITAS = Object.freeze({
   "/documentos/enviar": { campos: [], fazer: indisponivel("Envio de arquivos indisponível: o cofre documental ainda não tem verificação antimalware.") },
   "/documentos/verificar": { campos: [], fazer: indisponivel("Verificação de arquivos indisponível enquanto o cofre estiver desligado.") },
   "/importacao/confirmar": { campos: ["importacao", "impressaoPrevia", "aceitarPendencias", "justificativa"], fazer: async (n, c, b) => {
+    await exigirCaixaFisicoParaSangrias(n, c, id(b.importacao));
     const r = await n.confirmarImportacao(c, { importacaoId: id(b.importacao), impressaoPrevia: b.impressaoPrevia, ...(b.aceitarPendencias === true ? { aceitarPendencias: true } : {}), ...(b.justificativa ? { justificativa: b.justificativa } : {}) });
     const lancamento = await lancarRetiradasImportadas(n, c, r?.importacao ?? r);
     return lancamento ? { ...r, retiradasLancadasComoPagas: lancamento } : r;
@@ -417,6 +436,33 @@ export const ESCRITAS = Object.freeze({
   }) },
   // Fase 04 (doc 42): fechamento manual de UM caixa num dia (conferência; nunca receita). Grade fixa de formas (GRADE_FECHAMENTO).
   "/fechamento-manual/registrar": { campos: CAMPOS_FECHAMENTO, fazer: (n, c, b) => n.registrarFechamentoManual(c, corpoDoFechamento(b)) },
+  // Financeiro 3.0 (0038) — dinheiro físico: fundo fixo com vigência, envelope do fechamento, conferência, depósito, pagamento em espécie.
+  // O fechamento lido das IMAGENS do grupo não tem rota de formulário: entra pelo leitor do MOVA (desligado até a homologação).
+  "/caixa-fisico/fundo-fixo": { campos: ["caixa", "valor", "vigenteDesde", "justificativa"], fazer: (n, c, b) => n.definirFundoFixo(c, { ...(b.caixa ? { caixa: b.caixa } : {}), valorCentavos: centavos(b.valor), vigenteDesde: b.vigenteDesde, justificativa: b.justificativa }) },
+  "/caixa-fisico/envelope": { campos: ["data", "caixa"], fazer: (n, c, b) => n.registrarEnvelopeDoFechamento(c, { data: b.data, caixa: b.caixa }) },
+  "/caixa-fisico/conferir": { campos: ["envelope", "valor", "justificativa"], fazer: (n, c, b) => n.conferirEnvelope(c, { envelopeId: id(b.envelope), valorConferidoCentavos: centavos(b.valor), ...(b.justificativa ? { justificativa: b.justificativa } : {}) }) },
+  "/caixa-fisico/deposito": { campos: ["chave", "data", "valor", "envelopes", "conta", "documentos", "descricao"], fazer: (n, c, b) => n.registrarDeposito(c, {
+    chave: chave(b.chave), data: b.data, valorCentavos: centavos(b.valor), envelopeIds: listaDeIds(b.envelopes), ...(b.conta ? { contaDestinoId: id(b.conta) } : {}),
+    ...(b.documentos ? { documentoIds: listaDeIds(b.documentos) } : {}), ...(b.descricao ? { descricao: b.descricao } : {}),
+  }) },
+  "/caixa-fisico/comprovar-deposito": { campos: ["movimento", "documentos"], fazer: (n, c, b) => n.comprovarDeposito(c, { movimentoId: id(b.movimento), documentoIds: listaDeIds(b.documentos) }) },
+  "/caixa-fisico/pagamento-especie": { campos: ["chave", "data", "valor", "envelopes", "liquidacao", "documentos", "descricao"], fazer: (n, c, b) => n.registrarPagamentoEmEspecie(c, {
+    chave: chave(b.chave), data: b.data, valorCentavos: centavos(b.valor), envelopeIds: listaDeIds(b.envelopes), ...(b.liquidacao ? { liquidacaoId: id(b.liquidacao) } : {}),
+    ...(b.documentos ? { documentoIds: listaDeIds(b.documentos) } : {}), ...(b.descricao ? { descricao: b.descricao } : {}),
+  }) },
+  "/caixa-fisico/comprovante": { campos: ["movimento", "sangria", "descricao", "arquivoBase64", "nomeArquivo", "tipoMime"], fazer: (n, c, b) => n.anexarComprovanteDoCaixaFisico(c, {
+    ...(b.movimento ? { movimentoId: id(b.movimento) } : {}), ...(b.sangria ? { sangriaId: id(b.sangria) } : {}), ...(b.descricao ? { descricao: b.descricao } : {}),
+    arquivo: { conteudo: arquivoDoBase64(b.arquivoBase64), nome: b.nomeArquivo, tipoMime: b.tipoMime },
+  }) },
+  "/caixa-fisico/sangria": { campos: ["chave", "data", "caixa", "valor", "descricao"], fazer: (n, c, b) => n.registrarSangria(c, { chave: b.chave, data: b.data, caixa: b.caixa, valorCentavos: centavos(b.valor), origem: "MANUAL", ...(b.descricao ? { descricao: b.descricao } : {}) }) },
+  "/caixa-fisico/sangria/classificar": { campos: ["sangria", "destino", "lancamento", "liquidacao", "envelope", "justificativa"], fazer: (n, c, b) => n.classificarSangria(c, {
+    sangriaId: id(b.sangria), destino: b.destino, ...(b.lancamento ? { lancamentoId: id(b.lancamento) } : {}), ...(b.liquidacao ? { liquidacaoId: id(b.liquidacao) } : {}),
+    ...(b.envelope ? { envelopeId: id(b.envelope) } : {}), ...(b.justificativa ? { justificativa: b.justificativa } : {}),
+  }) },
+  // Recuperação: relatório de sangrias já confirmado cujas retiradas não viraram sangria (NAO_REGISTRADAS). Idempotente pela chave de cada linha.
+  "/caixa-fisico/sangrias-do-relatorio": { campos: ["importacao"], fazer: (n, c, b) => n.registrarSangriasDoRelatorio(c, { importacaoId: id(b.importacao) }) },
+  "/caixa-fisico/sangria/cancelar": { campos: ["sangria", "justificativa"], fazer: (n, c, b) => n.cancelarSangria(c, { sangriaId: id(b.sangria), justificativa: b.justificativa }) },
+  "/caixa-fisico/estornar": { campos: ["movimento", "justificativa"], fazer: (n, c, b) => n.estornarMovimentoDoCofre(c, { movimentoId: id(b.movimento), justificativa: b.justificativa }) },
   // Fase 08 (doc 44): faturamento manual PROVISÓRIO (ação explícita, separada do fechamento) e a substituição auditada.
   "/faturamento-manual/registrar": { campos: CAMPOS_FATURAMENTO, fazer: (n, c, b) => n.registrarFaturamentoManual(c, corpoDoFaturamento(b)) },
   // Fase 10 (doc 47): dias (ou dias da semana) sem operação de um canal, com justificativa e histórico.
@@ -439,7 +485,7 @@ export const ESCRITAS = Object.freeze({
   "/importacao/99food/vincular-loja": { campos: ["importacao", "lojaId", "justificativa"], fazer: (n, c, b) => n.vincularLoja99Food(c, { importacaoId: id(b.importacao), lojaId: b.lojaId, justificativa: b.justificativa }) },
   "/importacao/99food/decidir-correcao": { campos: ["importacao", "data", "decisao", "justificativa"], fazer: (n, c, b) => n.decidirCorrecao99Food(c, { importacaoId: id(b.importacao), data: b.data, decisao: b.decisao, justificativa: b.justificativa }) },
   "/importacao/99food/aplicar": { campos: ["importacao", "justificativa", "aceitarDiferencaDeRepasse"], fazer: (n, c, b) => n.aplicarRelatorio99Food(c, { importacaoId: id(b.importacao), justificativa: b.justificativa, ...(marcado(b.aceitarDiferencaDeRepasse) ? { aceitarDiferencaDeRepasse: true } : {}) }) },
-  "/importacao/ifood-conciliacao/classificar": { campos: ["chave", "categoria", "justificativa"], fazer: (n, c, b) => n.classificarLancamentoIfood(c, { chave: b.chave, categoria: b.categoria, justificativa: b.justificativa }) },
+  "/importacao/ifood-conciliacao/classificar": { campos: ["chave", "categoria", "justificativa", "reversaoTipo", "reversaoEvidencia", "reversaoDocumentoId"], fazer: (n, c, b) => n.classificarLancamentoIfood(c, { chave: b.chave, categoria: b.categoria, justificativa: b.justificativa, ...(b.reversaoTipo ? { reversao: { tipo: b.reversaoTipo, evidencia: b.reversaoEvidencia, ...(b.reversaoDocumentoId ? { documentoId: b.reversaoDocumentoId } : {}) } } : {}) }) },
   "/conciliacoes/gerar-repasses-ifood": { campos: [], fazer: (n, c) => n.gerarCandidatasDeRepasseIfood(c, {}) },
   "/importacao/reconhecer-taxas": { campos: ["importacao", "justificativa"], fazer: (n, c, b) => n.reconhecerTaxasDoPeriodo(c, { importacaoId: id(b.importacao), justificativa: b.justificativa }) },
   "/importacao/estornar-taxas": { campos: ["importacao", "competencia", "justificativa"], fazer: (n, c, b) => n.estornarTaxasDoPeriodo(c, { importacaoId: id(b.importacao), competencia: b.competencia, justificativa: b.justificativa }) },

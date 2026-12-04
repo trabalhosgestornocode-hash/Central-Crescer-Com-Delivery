@@ -93,7 +93,7 @@ export function respostaDaFalhaDeLeitura(lida, evento) {
   if (lida.motivo === "DOCUMENTO_ILEGIVEL") return RESPOSTA.falhaLeitura(); // único caso em que o MODELO leu e declarou ilegível
   return RESPOSTA.falhaTecnicaDeLeitura();
 }
-export function criarMotor({ cfg, porta, extrator, armazenamento: a, relogio = () => new Date(), registrar = () => {}, redator = null, somenteConsultas = false, comandosDeterministicos = false, execucao = null, entregadores = null, recebimentoDocumental = false, obterEvidencia = null, conversaNova = null }) {
+export function criarMotor({ cfg, porta, extrator, armazenamento: a, relogio = () => new Date(), registrar = () => {}, redator = null, somenteConsultas = false, comandosDeterministicos = false, execucao = null, entregadores = null, fechamentoSaipos = null, recebimentoDocumental = false, obterEvidencia = null, conversaNova = null }) {
   const hoje = () => relogio().toISOString().slice(0, 10);
   const ACAO = porta.acoes;
   const servico = cfg.identidadeServico.usuarioId;
@@ -292,6 +292,15 @@ export function criarMotor({ cfg, porta, extrator, armazenamento: a, relogio = (
         if (evento.midia && midiaLocal) await midiaLocal.guardar(); // entregador cadastrado (fluxo próprio, desligado em produção)
         const r = await entregadores.atender(evento, grupo);
         return concluir(evento, { decisao: r.decisao, motivo: r.motivo, escopo: r.escopo, resposta: r.resposta, extra: { entregador: true } });
+      }
+
+      // Financeiro 3.0 (02/12/2026): grupo com ROTINA de fechamento SAIPOS ⇒ fluxo próprio; nunca cai no fluxo de Contas a Pagar.
+      // Rotina não montada (padrão, inclusive em produção) ⇒ ignora em silêncio: nada é lido, registrado nem respondido.
+      if (grupo.rotina === "FECHAMENTO_SAIPOS_IMAGENS") {
+        if (!fechamentoSaipos) return concluir(evento, { decisao: DECISAO.IGNORADO, motivo: "ROTINA_FECHAMENTO_SAIPOS_DESLIGADA" });
+        if (evento.midia && midiaLocal) await midiaLocal.guardar();
+        const r = await fechamentoSaipos.atender(evento, grupo);
+        return concluir(evento, { decisao: r.decisao, motivo: r.motivo, escopo: r.escopo, extra: { rotina: "FECHAMENTO_SAIPOS_IMAGENS" } });
       }
 
       // 5. Mensagem relacionada: texto respondendo a um documento que aguarda esclarecimento (atômico; sobrevive a reinício).

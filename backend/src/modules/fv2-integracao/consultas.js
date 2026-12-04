@@ -6,6 +6,8 @@
 
 import { centavos } from "./escritas.js"; // mesma leitura de "1.234,56" da ação de registro (a prévia e o registro não podem divergir)
 import { complementarSaipos, resumirFormasSaipos } from "../financeiro-v2/aplicacao/analiseFontes.js";
+import { comAnaliseHorizontal, comEscalaDoGrafico, mesesAte } from "../financeiro-v2/dominio/evolucao.js";
+import { resumoExecutivo } from "../financeiro-v2/dominio/resumoExecutivo.js";
 
 const INDICADORES = new Set(["FATURAMENTO_BRUTO_PROPRIO", "FATURAMENTO_LIQUIDO_GERENCIAL", "DEDUCOES_COMERCIAIS", "RECEITA_LIQUIDA_COMERCIAL", "CUSTOS_OPERACIONAIS", "RESULTADO_APOS_CUSTOS", "DESPESAS_OPERACIONAIS", "RESULTADO_FINANCEIRO", "DEMAIS_EFEITOS_GERENCIAIS", "RESULTADO_GERENCIAL"]);
 const NUMERO = /^\d{1,9}$/;
@@ -73,6 +75,15 @@ async function comFornecedores(n, c, resultado) {
   nomear(resultado);
   return resultado;
 }
+/** Resumo do Caixa Físico do período (sem dias nem listas): o que foi declarado, conferido, depositado e o que está pendente. */
+async function resumoDoCaixaFisico(n, c, periodoInicio, periodoFim) {
+  if (typeof n.consultarCaixaFisico !== "function") return null;
+  return n.consultarCaixaFisico(c, { periodoInicio, periodoFim }).then((cf) => ({
+    periodo: { inicio: periodoInicio, fim: periodoFim }, cofre: cf.cofre, sangriasPendentes: cf.sangriasPendentes, contagem: cf.contagem ?? null,
+    emTransito: (cf.movimentos ?? []).filter((m) => m.situacao === "EM_TRANSITO").length,
+    fundoFixoConfigurado: Boolean((cf.fundosFixos?.vigentes ?? []).length || Number.isInteger(cf.fundosFixos?.legadoCentavos)),
+  })).catch(() => null);
+}
 export const CONSULTAS = Object.freeze({
   "/visao-geral": async (n, c, p) => {
     const vg = await n.apurarVisaoGeral(c, competencia(p));
@@ -82,14 +93,46 @@ export const CONSULTAS = Object.freeze({
     const fimDoMes = `${ano}-${String(mes).padStart(2, "0")}-${String(new Date(Date.UTC(ano, mes, 0)).getUTCDate()).padStart(2, "0")}`;
     const sangriasPdv = typeof n.previaSangriasSwf === "function"
       ? await n.previaSangriasSwf(c, { periodoInicio: `${ano}-${String(mes).padStart(2, "0")}-01`, periodoFim: fimDoMes }).then((r) => (r.painelPdv?.registradasNoPdv?.quantidade ? r.painelPdv : null)).catch(() => null) : null;
-    return { ...vg, financeiro: { ...(await n.consultarResumoFinanceiro(c, competencia(p))), sangriasPdv }, fechamento: { estado: situacao.estado, revisoes: situacao.revisoes } };
+    // Financeiro 3.0: o dinheiro físico do mês (declarado × conferido × depositado). Falha ⇒ a Visão Geral abre igual, sem o bloco.
+    const caixaFisico = await resumoDoCaixaFisico(n, c, `${ano}-${String(mes).padStart(2, "0")}-01`, fimDoMes);
+    return { ...vg, financeiro: { ...(await n.consultarResumoFinanceiro(c, competencia(p))), sangriasPdv }, caixaFisico, fechamento: { estado: situacao.estado, revisoes: situacao.revisoes } };
+  },
+  // Financeiro 3.0: central da Tesouraria (bancos, caixa físico, contas e fluxo num só lugar; cada tela continua na sua rota).
+  "/tesouraria": async (n, c, p) => {
+    const comp = competencia(p);
+    const [ano, mes] = comp.competencia.split("-").map(Number);
+    const fimDoMes = `${ano}-${String(mes).padStart(2, "0")}-${String(new Date(Date.UTC(ano, mes, 0)).getUTCDate()).padStart(2, "0")}`;
+    return { competencia: comp.competencia, financeiro: await n.consultarResumoFinanceiro(c, comp), caixaFisico: await resumoDoCaixaFisico(n, c, `${ano}-${String(mes).padStart(2, "0")}-01`, fimDoMes) };
   },
   "/dre": async (n, c, p) => {
     const ap = await n.apurarCompetencia(c, competencia(p));
-    return { competencia: p.competencia, impressao: ap.impressao, versaoHomologada: ap.versaoHomologada, dre: await comFornecedores(n, c, structuredClone(ap.dre)), cadaCem: ap.cadaCem, pendencias: ap.pendencias,
+    return { competencia: p.competencia, impressao: ap.impressao, versaoHomologada: ap.versaoHomologada, dre: await comFornecedores(n, c, structuredClone(ap.dre)), cadaCem: ap.cadaCem, pendencias: ap.pendencias, completude: ap.completude ?? null, integridade: ap.integridade ?? null, resumo: resumoExecutivo(ap.dre.linhas, ap.completude ?? null),
       faturamentoBruto: ap.indicadores.FATURAMENTO_BRUTO_PROPRIO, resultadoGerencial: ap.indicadores.RESULTADO_GERENCIAL, faturamentoLiquidoGerencial: ap.indicadores.FATURAMENTO_LIQUIDO_GERENCIAL,
       // Quantidade de entregas nas linhas de entrega: informativa; se a fonte falhar, a DRE abre igual (sem a quantidade).
       entregas: typeof n.quantidadesDeEntregas === "function" ? await n.quantidadesDeEntregas(c, competencia(p)).catch(() => null) : null };
+  },
+  // Rodada final (03/12): EVOLUÇÃO MENSAL da DRE (2 a 12 meses até a competência), com análise vertical (% do bruto, da apuração)
+  // e horizontal (variação contra o mês anterior, calculada no servidor). Cada mês sai da MESMA apuração da DRE; mês que falhar
+  // vem como indisponível (nunca zero).
+  "/evolucao": async (n, c, p) => {
+    const ate = competencia(p).competencia;
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(ate)) throw Object.assign(new Error("Competência inválida."), { codigoHttp: 400, codigo: "ENTRADA_INVALIDA" });
+    const quantidade = Math.min(12, Math.max(2, NUMERO.test(p.meses ?? "") ? Number(p.meses) : 6));
+    const meses = [];
+    for (const comp of mesesAte(ate, quantidade)) {
+      const ap = await n.apurarCompetencia(c, { competencia: comp }).catch(() => null);
+      if (!ap) { meses.push({ competencia: comp, indisponivel: true, linhas: [] }); continue; }
+      const fb = ap.indicadores.FATURAMENTO_BRUTO_PROPRIO;
+      meses.push({
+        competencia: comp, estadoDaCompetencia: ap.dre.estadoDaCompetencia, semRegistros: ap.cadaCem?.baseCentavos === null,
+        linhas: ap.dre.linhas.map((l) => ({ codigo: l.codigo, nome: l.nome, valorCentavos: l.valorCentavos ?? null, percentualDoBruto: l.percentualDoBruto ?? null, situacao: l.situacao })),
+        canais: (fb?.porCanal ?? []).filter((x) => (x.registros ?? []).length).map((x) => ({ canal: x.canal, valorCentavos: x.valorCentavos, percentualDoBruto: x.percentualDoBruto ?? null })),
+        integridade: ap.integridade ? { estado: ap.integridade.estado, revisar: ap.integridade.contagem?.REVISAR ?? 0 } : null,
+        completude: ap.completude ? { situacao: ap.completude.situacao, margemConfiavel: ap.completude.margemConfiavel } : null,
+        resumo: resumoExecutivo(ap.dre.linhas, ap.completude ?? null),
+      });
+    }
+    return { ate, quantidade, meses: comEscalaDoGrafico(comAnaliseHorizontal(meses)), observacao: "Valores de cada mês pela mesma apuração da DRE. Variação = mês contra o anterior; base zero ou desconhecida não tem variação." };
   },
   "/composicao": async (n, c, p) => {
     if (!INDICADORES.has(p.codigo)) throw Object.assign(new Error("Indicador desconhecido."), { codigoHttp: 400, codigo: "INDICADOR_DESCONHECIDO" });
@@ -167,6 +210,9 @@ export const CONSULTAS = Object.freeze({
   // Fase 10 (doc 47): calendário de controle de faturamento — UMA consulta mensal consolidada por canal.
   "/calendario-faturamento": (n, c, p) => n.consultarCalendarioDeFaturamento(c, { canal: p.canal, mes: p.mes }),
   // Sangrias, reforços e transferências em dinheiro importados da SAIPOS (nunca faturamento): totais por dia e a lista que os compõe.
+  // Financeiro 3.0: calendário do dinheiro físico (vermelho/amarelo/verde) e calendário de COBERTURA das importações (cinza/verde/azul/amarelo/vermelho).
+  "/caixa-fisico": (n, c, p) => n.consultarCaixaFisico(c, { periodoInicio: p.periodoInicio, periodoFim: p.periodoFim }),
+  "/cobertura-importacoes": (n, c, p) => n.consultarCoberturaDeImportacoes(c, { fonte: p.fonte, tipoRelatorio: p.tipoRelatorio, periodoInicio: p.periodoInicio, periodoFim: p.periodoFim }),
   "/movimentos-caixa": (n, c, p) => n.consultarMovimentosDeCaixa(c, { periodoInicio: p.periodoInicio, periodoFim: p.periodoFim }),
   // Prévia do lançamento das retiradas como despesas pagas em dinheiro (o que é NOVO × o que já foi lançado à mão ou pela importação).
   "/sangrias-despesa": (n, c, p) => n.previaSangriasComoDespesa(c, { periodoInicio: p.periodoInicio, periodoFim: p.periodoFim }),

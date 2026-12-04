@@ -3,7 +3,7 @@
 // é controle diário de todos os canais (não é faturamento); iFood/99Food no SWF são só conferência. Ausência ≠ zero.
 import { dataBR, esc, moeda } from "./formatar.js";
 import { calendarioCanal } from "./telasCalendarioCanais.js";
-import { importacoesDoCanal } from "./telasImportacoesCanais.js";
+import { coberturaDaFonte, importacoesDoCanal } from "./telasImportacoesCanais.js";
 import { faixas } from "./telasFontePlataforma.js";
 import {
   abasFonte, alertas, ausenciaDeCobertura, cabecalhoFonte, comparacaoFonte, composicao, faixaKpis, graficoEvolucao, kpi, pc, selo, tabela, valor,
@@ -140,7 +140,7 @@ export function swfNovo(d, ctx, aux) {
   if (aba === "sangrias") return `${topo("Sangrias do caixa · despesas pagas em dinheiro")}<div class="fonte-corpo" data-fonte="swf" data-aba="sangrias">${aux.sangriasSwf(d, ctx)}</div>`;
   if (!d.usaSwf) return `${cabecalhoFonte({ titulo: "SWF", subtitulo: "Sistema de loja da Subway" })}<p class="aviso">Esta unidade não usa o SWF como fonte de faturamento. As fontes da unidade ficam em Configurações → Fontes de faturamento.</p>`;
   let corpo;
-  if (aba === "importacoes") corpo = `${calendarioCanal(ctx.calendario, { selecionado: ctx.calDia ?? null, erro: ctx.calendarioErro ?? null })}${importacoesDoCanal(ctx.importacoes, { erro: ctx.importacoesErro ?? null })}`;
+  if (aba === "importacoes") corpo = `${calendarioCanal(ctx.calendario, { selecionado: ctx.calDia ?? null, erro: ctx.calendarioErro ?? null })}${coberturaDaFonte(ctx)}${importacoesDoCanal(ctx.importacoes, { erro: ctx.importacoesErro ?? null })}`;
   else if (aba === "presencial") corpo = presencial(d, ctx);
   else if (aba === "formas") corpo = formas(d);
   else if (aba === "caixa") corpo = caixa(d);

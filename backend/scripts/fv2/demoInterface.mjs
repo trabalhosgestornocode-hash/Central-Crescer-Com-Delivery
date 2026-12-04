@@ -26,6 +26,7 @@ const m = await import(pathToFileURL(join(aqui, "..", "..", "src", "modules", "f
 const { faturamentoSaiposPdf, xlsx } = await import(pathToFileURL(join(aqui, "..", "..", "test", "financeiro-v2", "helpers", "formatos.js")));
 const { escritasDaAbertura, ESCRITAS } = await import(pathToFileURL(join(aqui, "..", "..", "src", "modules", "fv2-integracao", "escritas.js")));
 const { CONSULTAS } = await import(pathToFileURL(join(aqui, "..", "..", "src", "modules", "fv2-integracao", "consultas.js")));
+const { resumoExecutivo } = await import(pathToFileURL(join(aqui, "..", "..", "src", "modules", "financeiro-v2", "dominio", "resumoExecutivo.js")));
 const { foodyEntregas, saiposFormas, saiposVendas, texto, unicredExtrato } = await import(pathToFileURL(join(aqui, "..", "..", "test", "financeiro-v2", "helpers", "arquivos.js")));
 /** Stone no layout homologado (texto, 6 casas, desconto no "unificado"), em CSV SINTÉTICO. */
 const stoneCsv = (linhas) => texto(["STONE ID;DATA DA VENDA;PRODUTO;BANDEIRA;VALOR BRUTO;VALOR LIQUIDO;DESCONTO DE MDR;DESCONTO DE ANTECIPACAO;DESCONTO UNIFICADO;ULTIMO STATUS;CÓDIGO DE AUTORIZAÇÃO",
@@ -191,7 +192,7 @@ export async function criarDemo({ relogio = () => new Date("2026-11-12T15:00:00Z
   const NUMEROS_VENDAS = ["pagina", "tamanho", "valorMinimoCentavos", "valorMaximoCentavos"];
   const TESOURARIA = {
     // Fases 04–06 (docs 42–44): as MESMAS consultas da plataforma (área SAIPOS, fechamento manual, operadoras, cards).
-    ...Object.fromEntries(["/saipos", "/fechamento-manual", "/operadoras", "/vendas/liquido-esperado", "/canal-plataforma", "/calendario-faturamento", "/importacoes-canal", "/previa-demonstrativo-ifood", "/fontes-faturamento", "/conferencia-swf", "/sangrias-swf", "/movimentos-caixa", "/comparacao-fonte"].map((k) => [`/api/fv2${k}`, (ctx, p) => CONSULTAS[k](nucleo, ctx, p)])),
+    ...Object.fromEntries(["/saipos", "/fechamento-manual", "/operadoras", "/vendas/liquido-esperado", "/canal-plataforma", "/calendario-faturamento", "/importacoes-canal", "/previa-demonstrativo-ifood", "/fontes-faturamento", "/conferencia-swf", "/sangrias-swf", "/movimentos-caixa", "/comparacao-fonte", "/caixa-fisico", "/cobertura-importacoes", "/tesouraria", "/evolucao"].map((k) => [`/api/fv2${k}`, (ctx, p) => CONSULTAS[k](nucleo, ctx, p)])),
     "/api/fv2/previa-relatorio-99food": (ctx, p) => CONSULTAS["/previa-relatorio-99food"](nucleo, ctx, { importacao: id(p.importacao) }),
     "/api/fv2/importacao-resultado": (ctx, p) => CONSULTAS["/importacao-resultado"](nucleo, ctx, { importacao: id(p.importacao) }),
     "/api/fv2/previa-conciliacao-ifood": (ctx, p) => CONSULTAS["/previa-conciliacao-ifood"](nucleo, ctx, { importacao: id(p.importacao) }),
@@ -297,7 +298,7 @@ export async function criarDemo({ relogio = () => new Date("2026-11-12T15:00:00Z
   /** Ações LOCAIS da demonstração: cada uma chama a operação REAL do núcleo (permissão, transação, idempotência, histórico). */
   const ACOES = {
     // Fases 04–06: as MESMAS ações da plataforma (fechamento manual, operadoras e taxas, lote de propostas prontas).
-    ...Object.fromEntries(["/configuracoes/fontes-faturamento", "/sangrias-swf/lancar", "/fechamento-manual/registrar", "/faturamento-manual/registrar", "/faturamento-manual/substituir", "/calendario-faturamento/sem-operacao", "/vendas/demonstrativo-ifood", "/configuracoes/operadoras", "/configuracoes/operadoras/situacao", "/configuracoes/taxas-contratadas", "/propostas/aprovar-e-aplicar-prontas", "/importacao/ifood-conciliacao/aplicar", "/importacao/99food/aplicar", "/importacao/99food/vincular-loja", "/importacao/99food/decidir-correcao", "/importacao/ifood-conciliacao/classificar", "/conciliacoes/gerar-repasses-ifood"]
+    ...Object.fromEntries(["/caixa-fisico/fundo-fixo", "/caixa-fisico/conferir", "/caixa-fisico/deposito", "/caixa-fisico/comprovar-deposito", "/caixa-fisico/pagamento-especie", "/caixa-fisico/estornar", "/caixa-fisico/comprovante", "/caixa-fisico/sangria", "/caixa-fisico/sangria/classificar", "/caixa-fisico/sangria/cancelar", "/configuracoes/fontes-faturamento", "/sangrias-swf/lancar", "/fechamento-manual/registrar", "/faturamento-manual/registrar", "/faturamento-manual/substituir", "/calendario-faturamento/sem-operacao", "/vendas/demonstrativo-ifood", "/configuracoes/operadoras", "/configuracoes/operadoras/situacao", "/configuracoes/taxas-contratadas", "/propostas/aprovar-e-aplicar-prontas", "/importacao/ifood-conciliacao/aplicar", "/importacao/99food/aplicar", "/importacao/99food/vincular-loja", "/importacao/99food/decidir-correcao", "/importacao/ifood-conciliacao/classificar", "/conciliacoes/gerar-repasses-ifood"]
       .map((k) => [`/api/fv2/acoes${k}`, { campos: ESCRITAS[k].campos, fazer: (ctx, b) => ESCRITAS[k].fazer(nucleo, ctx, ["/propostas/aprovar-e-aplicar-prontas", "/importacao/ifood-conciliacao/aplicar", "/importacao/99food/aplicar", "/importacao/99food/vincular-loja", "/importacao/99food/decidir-correcao"].includes(k) ? { ...b, importacao: id(b.importacao) } : k === "/sangrias-swf/lancar" ? { ...b, registros: String(b.registros ?? "").split(",").map((x) => id(x.trim())).join(","), ...(b.competencias ? { competencias: String(b.competencias).split(";").filter(Boolean).map((x) => { const [r, c] = x.split("="); return `${id(String(r).trim())}=${c}`; }).join(";") } : {}) } : b) }])),
     // Abertura financeira (doc 29): as MESMAS ações da plataforma (contas, saldos de abertura, títulos anteriores, recebíveis,
     // caixa físico, implantação do plano), com as referências opacas e o relógio da demonstração.
@@ -455,12 +456,13 @@ export async function criarDemo({ relogio = () => new Date("2026-11-12T15:00:00Z
       if (caminho === "/api/fv2/visao-geral") {
         const vg = await nucleo.apurarVisaoGeral(ctx, { competencia });
         const situacao = await nucleo.consultarCompetencia(ctx, { competencia });
-        return { status: 200, corpo: sanitizarComRef({ ...vg, financeiro: await nucleo.consultarResumoFinanceiro(ctx, { competencia }), fechamento: { estado: situacao.estado, revisoes: situacao.revisoes } }) };
+        const caixaFisico = (await CONSULTAS["/tesouraria"](nucleo, ctx, { competencia }).catch(() => null))?.caixaFisico ?? null;
+        return { status: 200, corpo: sanitizarComRef({ ...vg, financeiro: await nucleo.consultarResumoFinanceiro(ctx, { competencia }), caixaFisico, fechamento: { estado: situacao.estado, revisoes: situacao.revisoes } }) };
       }
       if (TESOURARIA[caminho]) return { status: 200, corpo: sanitizarComRef(await TESOURARIA[caminho](ctx, params)) };
       if (caminho === "/api/fv2/dre") {
         const ap = await nucleo.apurarCompetencia(ctx, { competencia });
-        return { status: 200, corpo: sanitizarComRef({ competencia, impressao: ap.impressao, versaoHomologada: ap.versaoHomologada, dre: ap.dre, cadaCem: ap.cadaCem, pendencias: ap.pendencias, faturamentoBruto: ap.indicadores.FATURAMENTO_BRUTO_PROPRIO, resultadoGerencial: ap.indicadores.RESULTADO_GERENCIAL, faturamentoLiquidoGerencial: ap.indicadores.FATURAMENTO_LIQUIDO_GERENCIAL }) };
+        return { status: 200, corpo: sanitizarComRef({ competencia, impressao: ap.impressao, versaoHomologada: ap.versaoHomologada, dre: ap.dre, cadaCem: ap.cadaCem, pendencias: ap.pendencias, completude: ap.completude ?? null, integridade: ap.integridade ?? null, resumo: resumoExecutivo(ap.dre.linhas, ap.completude ?? null), faturamentoBruto: ap.indicadores.FATURAMENTO_BRUTO_PROPRIO, resultadoGerencial: ap.indicadores.RESULTADO_GERENCIAL, faturamentoLiquidoGerencial: ap.indicadores.FATURAMENTO_LIQUIDO_GERENCIAL }) };
       }
       if (caminho === "/api/fv2/composicao") {
         if (!CODIGOS.has(params.codigo)) return { status: 400, corpo: { erro: "INDICADOR_DESCONHECIDO", mensagem: "Indicador desconhecido." } };

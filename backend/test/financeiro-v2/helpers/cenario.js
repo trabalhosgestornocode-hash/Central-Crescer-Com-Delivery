@@ -32,12 +32,12 @@ export const ESCOPOS_PADRAO = Object.freeze([{ organizacaoId: ORG_A, unidadeId: 
 export function montar({
   escopos = ESCOPOS_PADRAO, repositorio, plano = "ACAITERIA", relogio = () => AGORA,
   cofre = criarCofreMemoria(), acessosNegados = criarRegistroDeAcessosNegadosMemoria(), estabelecimentosDaUnidade = null,
-  concessoesDeTeste = true,
+  concessoesDeTeste = true, fontes,
 } = {}) {
   const repo = repositorio ?? (EM_POSTGRES ? repositorioPostgresDeTeste(escopos, { concessoesDeTeste }) : criarRepositorioMemoria());
   // 08C: com FV2_CONFERIR_CARGA=1, TODA consulta otimizada (Vendas, Recebimentos, Central, Pendências, Fechamento e a guarda
   // de homologação) também calcula com a carga completa e falha se o resultado diferir — a suíte inteira vira prova de equivalência.
-  const real = criarNucleoFinanceiro({ repositorio: repo, escoposAutorizados: escopos, relogio, cofre, acessosNegados, estabelecimentosDaUnidade, conferirCargaDirigida: process.env.FV2_CONFERIR_CARGA === "1" });
+  const real = criarNucleoFinanceiro({ repositorio: repo, escoposAutorizados: escopos, relogio, cofre, acessosNegados, estabelecimentosDaUnidade, ...(fontes ? { fontes } : {}), conferirCargaDirigida: process.env.FV2_CONFERIR_CARGA === "1" });
   if (!plano) return { nucleo: real, repositorio: repo, cofre, acessosNegados };
   const implantados = new Map();
   const garantirPlano = (c) => {

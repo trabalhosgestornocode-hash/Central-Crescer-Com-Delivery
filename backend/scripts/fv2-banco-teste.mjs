@@ -180,7 +180,7 @@ async function principal() {
     const contagem = { apagados: 0, deExecucaoAtiva: 0, semDono: 0, emUso: 0 };
     try {
       const { rows } = await adm.query(
-        `select d.datname, exists (select 1 from pg_stat_activity s where s.datid = d.oid) as em_uso from pg_database d
+        `select d.datname, exists (select 1 from pg_stat_activity s where s.datid = d.oid and s.backend_type = 'client backend') as em_uso from pg_database d
           where d.datname ~ '^fv2_teste_' and d.datname !~ '^fv2_teste_modelo_' and d.datname <> 'fv2_teste_controle'
             and d.datname <> coalesce($2, '') and not d.datistemplate
             and shobj_description(d.oid, 'pg_database') = $1
