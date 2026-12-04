@@ -9,6 +9,7 @@
 //     nada é sobrescrito; o efeito anterior precisa ser revertido antes;
 //   - nada é inventado: relatório agregado vira receita AGREGADA (sem canal, pedido ou forma); Stone sem pedido
 //     correspondente fica AGUARDANDO_EVIDENCIA; extrato vira movimentação sem receita nem despesa.
+import { CLASSES_COM_PAGAMENTO, CLASSE_EXTRATO, ROTULO_CLASSE_EXTRATO, classificarExtrato } from "../dominio/extratoXPagamentos.js";
 import { createHash } from "node:crypto";
 import { CODIGO, ErroFinanceiro, falhar } from "../dominio/erros.js";
 import {
@@ -23,6 +24,7 @@ import { exigirData } from "../dominio/tempo.js";
 const proximoDia = (d) => { const x = new Date(`${d}T12:00:00Z`); x.setUTCDate(x.getUTCDate() + 1); return x.toISOString().slice(0, 10); };
 import { exigirLista, exigirTexto, exigirUuid, semCamposDesconhecidos, uuidOpcional } from "../dominio/validacao.js";
 import { baseNaTransacao } from "./base.js";
+import { operacoesDeConciliacao } from "./conciliacao.js";
 import { operacoesDeCaixa } from "./caixa.js";
 import { operacoesEconomicas } from "./economico.js";
 import { operacoesDeVendas } from "./vendas.js";
@@ -35,6 +37,21 @@ import { rotulo } from "../importacao/leitor.js";
 import { SWF_CANAIS, ehRelatorioSwf } from "../importacao/fontes/swf.js";
 
 const hash = (s) => createHash("sha256").update(s).digest("hex").slice(0, 40);
+/** Pagamentos JÁ registrados numa conta bancária (manuais, MOVA, baixas), ainda não conciliados com linha de extrato. */
+export async function pagamentosDaConta(tx, cx, contaId) {
+  const movs = (await tx.listar(cx, TIPO.MOVIMENTACAO, { predicado: (m) => m.contaId === contaId })).filter((m) => m.situacao === "VALIDA" && (m.situacaoConciliacao ?? "NAO_CONCILIADA") === "NAO_CONCILIADA" && m.fonte?.sistema !== "UNICRED");
+  if (!movs.length) return [];
+  const ids = new Set(movs.map((m) => m.id));
+  const liqs = await tx.listar(cx, TIPO.LIQUIDACAO, { predicado: (l) => ids.has(l.movimentacaoId) && l.situacao !== "ESTORNADA" });
+  const nomes = new Map();
+  for (const l of liqs) {
+    const alvo = await tx.obter(cx, l.alvoTipo === "RECEBIVEL" ? TIPO.RECEBIVEL : TIPO.OBRIGACAO, l.alvoId);
+    const cp = alvo?.contraparteId ? await tx.obter(cx, TIPO.CONTRAPARTE, alvo.contraparteId) : null;
+    nomes.set(l.movimentacaoId, [...(nomes.get(l.movimentacaoId) ?? []), cp?.nome, alvo?.descricao].filter(Boolean));
+  }
+  return movs.map((m) => ({ id: m.id, dataEfetiva: m.dataEfetiva, sentido: m.sentido, valorCentavos: m.valorCentavos, descricao: m.descricao ?? "", nomes: nomes.get(m.id) ?? [], documentos: [m.fonte?.idExterno].filter(Boolean), fonte: m.fonte?.sistema ?? "MANUAL" }));
+}
+
 /** Venda formada do relatório de formas de pagamento (total do dia por forma), não de pedido. */
 export const GRANULARIDADE_DIA_POR_FORMA = "DIA_POR_FORMA";
 /** Canais cujo faturamento vem SÓ da fonte oficial da plataforma (doc 38/39): o pedido da SAIPOS fica só para conferência. */
@@ -337,10 +354,28 @@ export function operacoesDeFormacao(b) {
     });
   }
 
-  function propostasUnicred(registros, g, imp) {
+  /**
+   * 04/12 — pagamentos e recebimentos JÁ registrados na conta do extrato (manuais, do MOVA, baixas), ainda não conciliados com
+   * outra linha de extrato, com os nomes dos favorecidos das contas que pagaram. Base da correspondência extrato × pagamento.
+   */
+  async function propostasUnicredComPagamentos(tx, cx, registros, g, imp) {
+    const linhas = registros.filter((x) => x.tipoRegistro === "LANCAMENTO_BANCARIO");
+    const classes = new Map();
+    if (g.contaBancariaId && linhas.length) {
+      const pagamentos = await pagamentosDaConta(tx, cx, g.contaBancariaId);
+      const r = classificarExtrato(linhas.map((l) => ({ id: l.id, data: l.dataReferencia, sentido: l.dados.sentido, valorCentavos: Math.abs(l.valorCentavos), historico: l.dados.historico })), pagamentos);
+      for (const x of r) classes.set(x.linha.id, x);
+    }
+    return propostasUnicred(linhas, g, imp, classes);
+  }
+
+  function propostasUnicred(registros, g, imp, classes = new Map()) {
     return registros.filter((x) => x.tipoRegistro === "LANCAMENTO_BANCARIO").map((r) => {
       const d = r.dados;
       const divergencias = [];
+      const corr = classes.get(r.id);
+      const comPagamento = corr && CLASSES_COM_PAGAMENTO.includes(corr.classe);
+      if (comPagamento) divergencias.push({ codigo: `PAGAMENTO_EXISTENTE_${corr.classe}`, mensagem: `${ROTULO_CLASSE_EXTRATO[corr.classe]} com ${corr.movimentacaoIds.length} movimentação(ões) já registrada(s) nesta conta: vincule ao pagamento existente em vez de criar outra ${d.sentido === "SAIDA" ? "saída" : "entrada"}.` });
       if (d.categoriaSugerida === "EMPRESTIMO") divergencias.push({ codigo: "PRINCIPAL_E_JUROS_NAO_SEPARADOS", mensagem: "Parcela de empréstimo: principal (patrimonial) e juros (despesa financeira) exigem o contrato/demonstrativo; nada é classificado como despesa." });
       if (!g.contaBancariaId) divergencias.push({ codigo: "CONTA_NAO_INFORMADA", mensagem: "Informe a conta bancária do extrato para formar a movimentação." });
       return {
@@ -351,8 +386,9 @@ export function operacoesDeFormacao(b) {
           natureza: d.sentido === "ENTRADA" ? "RECEBIMENTO" : "PAGAMENTO", descricao: d.historico.slice(0, 200), documentoId: r.documentoId,
           fonte: { sistema: "UNICRED", idExterno: hash(r.chaveIdempotencia) },
         },
-        extras: { categoriaBancaria: d.categoriaSugerida, saldoInformadoCentavos: d.saldoAposCentavos, historicoCompleto: d.historico, pagina: d.pagina ?? null },
-        divergencias, confianca: imp.compatibilidade === "AMOSTRA_REAL" ? CONFIANCA.ALTA : CONFIANCA.MEDIA, estado: g.contaBancariaId ? E.PROPOSTA : E.AGUARDANDO_REVISAO,
+        extras: { categoriaBancaria: d.categoriaSugerida, saldoInformadoCentavos: d.saldoAposCentavos, historicoCompleto: d.historico, pagina: d.pagina ?? null,
+          correspondenciaComPagamento: corr ? { classe: corr.classe, movimentacaoIds: corr.movimentacaoIds, evidencias: corr.evidencias, favorecido: corr.favorecido, documento: corr.documento } : null },
+        divergencias, confianca: comPagamento ? CONFIANCA.BAIXA : imp.compatibilidade === "AMOSTRA_REAL" ? CONFIANCA.ALTA : CONFIANCA.MEDIA, estado: g.contaBancariaId && !comPagamento ? E.PROPOSTA : E.AGUARDANDO_REVISAO,
         justificativa: "Movimentação da conta conforme o extrato: sem receita, despesa, venda ou obrigação automáticas; classificação é posterior.",
       };
     });
@@ -651,6 +687,11 @@ export function operacoesDeFormacao(b) {
       efeitos.push({ tipo: TIPO.CONTRAPARTE, id: contraparte.id }, ...r.obrigacoes.map((o) => ({ tipo: TIPO.OBRIGACAO, id: o.id })), { tipo: TIPO.LANCAMENTO, id: r.lancamento.id });
     } else if (p.operacao === OP.MOVIMENTACAO_BANCARIA) {
       if (!c.contaId) falhar(CODIGO.OPERACAO_INVALIDA, "Conta bancária não informada na proposta.");
+      // 04/12: linha com pagamento correspondente já registrado nunca vira outra movimentação (seria o mesmo dinheiro duas vezes).
+      const corr = p.correspondenciaComPagamento;
+      if (corr && CLASSES_COM_PAGAMENTO.includes(corr.classe) && corr.decisao?.tipo !== "NOVA") {
+        falhar(CODIGO.OPERACAO_INVALIDA, "Esta linha do extrato corresponde a pagamento já registrado: vincule ao pagamento existente (ou marque como movimentação nova, com justificativa).", { motivo: "PAGAMENTO_JA_REGISTRADO", classe: corr.classe });
+      }
       const m = await n.registrarMovimentacao(cx, c);
       efeitos.push({ tipo: TIPO.MOVIMENTACAO, id: (m.movimentacao ?? m).id });
     }
@@ -669,7 +710,7 @@ export function operacoesDeFormacao(b) {
         const registros = await tx.listar(cx, TIPO.REGISTRO_FONTE, { onde: { importacaoId: imp.id, situacao: SITUACAO_REGISTRO_FONTE.ATIVO } });
         const porFonte = {
           SAIPOS: () => propostasDeVendas(tx, cx, registros, g), STONE: () => propostasStone(tx, cx, registros),
-          FOODY: () => propostasFoody(registros, imp), UNICRED: () => propostasUnicred(registros, g, imp),
+          FOODY: () => propostasFoody(registros, imp), UNICRED: () => propostasUnicredComPagamentos(tx, cx, registros, g, imp),
           // SWF (fonte OUTRO): só o relatório 76 forma propostas — e só do Balcão (iFood/99Food ficam de fora pela regra das
           // fontes oficiais). Os relatórios 03 e 45 são controle: nenhuma proposta.
           OUTRO: () => (imp.tipoRelatorio === SWF_CANAIS ? propostasDeVendas(tx, cx, registros.filter((r) => r.tipoRegistro === "TOTAL_CANAL"), g) : []),
@@ -686,6 +727,68 @@ export function operacoesDeFormacao(b) {
     aprovarProposta(ctx, entrada) {
       const c = validarDecisao(entrada);
       return b.executar(ctx, ACAO.APROVAR, (cx, tx) => aprovarNaTransacao(cx, tx, c));
+    },
+
+    /**
+     * 04/12 — linha do extrato × pagamento JÁ registrado: em vez de criar outra movimentação, concilia a linha (registro do
+     * extrato) com a(s) movimentação(ões) existente(s) — 1:1 ou agrupado (1:N) — e encerra a proposta como REJEITADA (a
+     * movimentação nova não é criada). Tudo numa transação. A pessoa escolhe as movimentações (nunca a máquina sozinha em
+     * caso ambíguo); a soma precisa fechar com a linha. Nenhuma despesa, baixa ou saída nova.
+     */
+    vincularLinhaAoPagamento(ctx, entrada) {
+      semCamposDesconhecidos(entrada, ["propostaId", "movimentacaoIds", "justificativa"], "vinculo");
+      const propostaId = exigirUuid(entrada.propostaId, "propostaId");
+      const movimentacaoIds = [...new Set(exigirLista(entrada.movimentacaoIds, "movimentacaoIds", { min: 1, max: 20 }).map((x, i) => exigirUuid(x, `movimentacaoIds[${i}]`)))];
+      const justificativa = exigirTexto(entrada.justificativa, "justificativa", { max: 500, opcional: true });
+      b.autorizarContexto(ctx, ACAO.CONCILIAR);
+      return b.executar(ctx, ACAO.APROVAR, async (cx, tx) => {
+        await b.exigirConcessaoVigente?.(tx, cx, ACAO.CONCILIAR);
+        const p = await b.obterOuFalhar(tx, cx, TIPO.PROPOSTA, propostaId, "Proposta");
+        if (p.operacao !== OP.MOVIMENTACAO_BANCARIA) falhar(CODIGO.OPERACAO_INVALIDA, "Só linha de extrato bancário se vincula a pagamento existente.");
+        if (FINAIS.includes(p.estado)) falhar(CODIGO.TRANSICAO_INVALIDA, "Proposta já decidida.", { estado: p.estado });
+        const corr = p.correspondenciaComPagamento;
+        const classe = corr?.classe ?? CLASSE_EXTRATO.NOVA;
+        const sugeridas = new Set(corr?.movimentacaoIds ?? []);
+        const fora = movimentacaoIds.filter((id) => !sugeridas.has(id));
+        if (fora.length && !justificativa) falhar(CODIGO.OPERACAO_INVALIDA, "Movimentação fora das sugeridas: informe a justificativa.", { fora });
+        if (classe !== CLASSE_EXTRATO.COMPROVADA && !justificativa) falhar(CODIGO.OPERACAO_INVALIDA, `${ROTULO_CLASSE_EXTRATO[classe]}: vincular exige justificativa (o que comprova ser o mesmo dinheiro).`, { classe });
+        const registro = await b.obterOuFalhar(tx, cx, TIPO.REGISTRO_FONTE, p.registroIds?.[0], "Linha do extrato");
+        const contaId = p.comando?.contaId;
+        const lados = [];
+        for (const id of movimentacaoIds) {
+          const m = await b.obterOuFalhar(tx, cx, TIPO.MOVIMENTACAO, id, "Movimentação");
+          if (m.contaId !== contaId) falhar(CODIGO.OPERACAO_INVALIDA, "A movimentação é de outra conta.", { movimentacaoId: id });
+          if (m.sentido !== p.comando.sentido) falhar(CODIGO.OPERACAO_INVALIDA, "A movimentação tem sentido diferente da linha do extrato.", { movimentacaoId: id });
+          lados.push({ tipo: TIPO.MOVIMENTACAO, id, valorCentavos: m.valorCentavos });
+        }
+        const conc = operacoesDeConciliacao(baseNaTransacao(b, tx, cx));
+        const motivo = justificativa ?? `Extrato × pagamento já registrado (${(corr?.evidencias ?? []).join(", ") || "manual"}).`;
+        const candidata = await conc.criarCorrespondenciaCandidata(cx, { ladoA: [{ tipo: TIPO.REGISTRO_FONTE, id: registro.id, valorCentavos: Math.abs(registro.valorCentavos) }], ladoB: lados, justificativa: motivo });
+        const confirmada = await conc.confirmarConciliacao(cx, { correspondenciaId: candidata.id, justificativa: motivo });
+        const encerrada = await b.alterar(tx, cx, TIPO.PROPOSTA, p, {
+          estado: E.REJEITADA, decididoPor: cx.usuarioId, decididoEm: b.agora(),
+          correspondenciaComPagamento: { ...(corr ?? { classe }), decisao: { tipo: "VINCULADA", movimentacaoIds, correspondenciaId: candidata.id, por: cx.usuarioId, em: b.agora() } },
+        }, EVENTO_HISTORICO.CANCELAMENTO, `Vinculada a pagamento já registrado: ${motivo}`);
+        return { proposta: encerrada, correspondenciaId: candidata.id, situacao: confirmada.situacao, movimentacaoIds };
+      });
+    },
+
+    /** 04/12 — a pessoa conferiu que a linha NÃO é pagamento já registrado: libera a proposta para criar a movimentação (com justificativa). */
+    marcarLinhaComoNova(ctx, entrada) {
+      semCamposDesconhecidos(entrada, ["propostaId", "justificativa"], "decisao");
+      const propostaId = exigirUuid(entrada.propostaId, "propostaId");
+      const justificativa = exigirTexto(entrada.justificativa, "justificativa", { max: 500 });
+      return b.executar(ctx, ACAO.APROVAR, async (cx, tx) => {
+        const p = await b.obterOuFalhar(tx, cx, TIPO.PROPOSTA, propostaId, "Proposta");
+        if (p.operacao !== OP.MOVIMENTACAO_BANCARIA) falhar(CODIGO.OPERACAO_INVALIDA, "Só linha de extrato bancário.");
+        if (FINAIS.includes(p.estado)) falhar(CODIGO.TRANSICAO_INVALIDA, "Proposta já decidida.", { estado: p.estado });
+        const corr = p.correspondenciaComPagamento;
+        if (!corr || !CLASSES_COM_PAGAMENTO.includes(corr.classe)) falhar(CODIGO.OPERACAO_INVALIDA, "A linha não tem pagamento correspondente: siga pela aprovação normal.");
+        return b.alterar(tx, cx, TIPO.PROPOSTA, p, {
+          estado: p.comando?.contaId ? E.PROPOSTA : E.AGUARDANDO_REVISAO,
+          correspondenciaComPagamento: { ...corr, decisao: { tipo: "NOVA", justificativa, por: cx.usuarioId, em: b.agora() } },
+        }, EVENTO_HISTORICO.MUDANCA_ESTADO, `Movimentação nova (não é pagamento já registrado): ${justificativa}`);
+      });
     },
 
     rejeitarProposta(ctx, entrada) {
