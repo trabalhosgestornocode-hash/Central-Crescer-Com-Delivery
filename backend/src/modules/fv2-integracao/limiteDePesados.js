@@ -57,6 +57,8 @@ export const ACOES_PESADAS = Object.freeze({
   "/importacao/receber": "importacao",
   "/importacao/confirmar": "importacao",
   "/importacao/ifood-conciliacao/aplicar": "importacao",
+  "/importacao/99food/aplicar": "importacao",
+  "/importacao/reconhecer-taxas": "consulta",
   "/importacao/ifood-conciliacao/classificar": "consulta",
   "/importacao/ifood-conciliacao/nomear-loja": "consulta",
 });

@@ -19,7 +19,7 @@ export function casca(d) {
 <div class="centro-zona" data-zona tabindex="0" role="button" aria-label="Soltar arquivos aqui ou escolher no computador">
   <strong>Solte os arquivos aqui</strong><span class="nota">ou</span>
   <label class="botao botao--primario centro-escolher">Escolher arquivos<input type="file" multiple accept="${ACEITA[d.canal] ?? ""}" data-arquivos class="sr"></label>
-  <span class="nota">Aceita ${esc((ACEITA[d.canal] ?? "").replaceAll(",", ", "))} · até 10 MiB cada</span>
+  <span class="nota">Aceita ${esc((ACEITA[d.canal] ?? "").replaceAll(",", ", "))} · até 5 MiB cada</span>
 </div>
 <div data-retomada></div>
 <div data-fila></div>

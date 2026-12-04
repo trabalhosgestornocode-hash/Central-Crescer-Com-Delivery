@@ -35,7 +35,7 @@ test("validação: erros bloqueiam; avisos não", () => {
   assert.equal(validarItem(base(), ctxV).pronto, true);
   assert.match(validarItem(base({ tipoRelatorio: null }), ctxV).erros[0], /Escolha o tipo/);
   assert.match(validarItem(base({ nome: "a.pdf" }), ctxV).erros.join(), /Extensão \.pdf/);
-  assert.match(validarItem(base({ tamanho: LIMITE_ARQUIVO + 1 }), ctxV).erros.join(), /10 MiB/);
+  assert.match(validarItem(base({ tamanho: LIMITE_ARQUIVO + 1 }), ctxV).erros.join(), /5 MiB/);
   assert.match(validarItem(base({ tamanho: 0 }), ctxV).erros.join(), /vazio/);
   assert.match(validarItem(base({ periodoFim: "2026-10-30", periodoInicio: "2026-11-01" }), ctxV).erros.join(), /anterior ao início/);
   assert.match(validarItem(base({ periodoInicio: "2026-10-01", periodoFim: "2026-10-15" }), ctxV).erros.join(), /fora da competência/);

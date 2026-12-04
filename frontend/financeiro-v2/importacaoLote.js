@@ -3,7 +3,7 @@
 // Regras: o reconhecimento só SUGERE (nome do arquivo); quem decide se o layout é aquele é o servidor na prévia; nada é confirmado
 // nem aplicado sem a ação explícita do usuário; ausência de informação nunca vira zero; nenhum valor financeiro é calculado aqui.
 
-export const LIMITE_ARQUIVO = 10 * 1024 * 1024; // mesmo limite do envio individual (10 MiB)
+export const LIMITE_ARQUIVO = 5 * 1024 * 1024; // mesmo limite do servidor para importação (cofre temporário: 5 MiB por arquivo)
 export const ETAPA = Object.freeze({
   ESCOLHIDO: "ESCOLHIDO", ENVIANDO: "ENVIANDO", PREVIA: "PREVIA", REJEITADO: "REJEITADO", ERRO: "ERRO",
   CONFIRMANDO: "CONFIRMANDO", CONFIRMADO: "CONFIRMADO", GERANDO: "GERANDO", APLICANDO: "APLICANDO", CONCLUIDO: "CONCLUIDO", CONCLUIDO_COM_FALHAS: "CONCLUIDO_COM_FALHAS", INCOMPLETO: "INCOMPLETO", PENDENTE_DE_DECISAO: "PENDENTE_DE_DECISAO",
@@ -63,7 +63,7 @@ export function validarItem(item, { competencia, formatos = [], historico = [], 
   else if (!formato || !formato.aceitaArquivo || formato.disponivel === false) erros.push("Este canal não aceita esse tipo de relatório.");
   const ext = `.${extensaoDe(item.nome)}`;
   if (!(EXTENSOES[item.canal] ?? []).includes(ext)) erros.push(`Extensão ${ext} não é aceita nesta fonte (${(EXTENSOES[item.canal] ?? []).join(", ")}).`);
-  if (item.tamanho > LIMITE_ARQUIVO) erros.push("Arquivo maior que 10 MiB: não será enviado.");
+  if (item.tamanho > LIMITE_ARQUIVO) erros.push("Arquivo maior que 5 MiB: o servidor não aceita importações deste tamanho. Gere o relatório por loja ou por período menor (por exemplo, por quinzena).");
   if (!item.tamanho) erros.push("Arquivo vazio.");
   const dataOk = (d) => /^\d{4}-\d{2}-\d{2}$/.test(d ?? "") && !Number.isNaN(Date.parse(`${d}T00:00:00Z`));
   if (!dataOk(item.periodoInicio) || !dataOk(item.periodoFim)) erros.push("Informe o período do relatório (início e fim).");

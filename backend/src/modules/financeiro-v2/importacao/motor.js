@@ -40,6 +40,7 @@ export const ERRO = Object.freeze({
   FORMATO_NAO_SUPORTADO: "FORMATO_NAO_SUPORTADO",
   PDF_DIGITALIZADO: "PDF_DIGITALIZADO",
   PDF_INCOMPLETO: "PDF_INCOMPLETO",
+  ARQUIVO_GRANDE_DEMAIS: "ARQUIVO_GRANDE_DEMAIS",
 });
 
 export const DIVERGENCIA = Object.freeze({
@@ -128,7 +129,8 @@ function* analisarEmPassos({ bytes, adaptador, periodo, estabelecimentosDaUnidad
     convertido = paraTabelas(bytes, formato, adaptador, periodo);
   } catch (e) {
     if (!(e instanceof ErroFinanceiro)) throw e;
-    return rejeitar([erroDeLinha(ERRO.FORMATO_NAO_RECONHECIDO, e.message, null)]);
+    const codigo = e.detalhes?.motivo === ERRO.ARQUIVO_GRANDE_DEMAIS ? ERRO.ARQUIVO_GRANDE_DEMAIS : ERRO.FORMATO_NAO_RECONHECIDO;
+    return rejeitar([erroDeLinha(codigo, e.message, null)]);
   }
   const doc = convertido.documento;
   if (formato === FORMATO.PDF && doc?.digitalizado) {

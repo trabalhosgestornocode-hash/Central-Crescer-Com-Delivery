@@ -75,6 +75,7 @@ test("arquivo acima do máximo de linhas é recusado durante a leitura, com orie
   assert.equal(a.reconhecido, false);
   assert.equal(a.registros.length, 0);
   assert.match(a.erros[0].mensagem, /Nada foi gravado.*períodos menores/);
+  assert.equal(a.erros[0].codigo, "ARQUIVO_GRANDE_DEMAIS");
   const dentro = analisarArquivo({ bytes: planilha(10), adaptador: IFOOD_CONCILIACAO, periodo: PERIODO });
   assert.doesNotMatch(JSON.stringify(dentro.erros), /períodos menores/);
 });
@@ -125,4 +126,37 @@ test("fila cheia, espera esgotada e pedido abandonado são recusados sem executa
 test("as rotas marcadas como pesadas existem na lista de consultas e de ações", () => {
   for (const c of CONSULTAS_PESADAS) assert.ok(CONSULTAS[c], c);
   for (const a of Object.keys(ACOES_PESADAS)) assert.ok(ESCRITAS[a], a);
+});
+
+test("CSV acima do máximo de linhas também é recusado inteiro, com o motivo (nunca truncado)", () => {
+  const a = analisarArquivo({ bytes: csv(LIMITE_DE_LINHAS_POR_ABA + 1), adaptador: IFOOD_CONCILIACAO, periodo: PERIODO });
+  assert.equal(a.reconhecido, false);
+  assert.equal(a.registros.length, 0);
+  assert.equal(a.erros[0].codigo, "ARQUIVO_GRANDE_DEMAIS");
+  assert.match(a.erros[0].mensagem, /passa de 40\.000 linhas.*Nada foi gravado/);
+  const noLimite = analisarArquivo({ bytes: csv(LIMITE_DE_LINHAS_POR_ABA), adaptador: IFOOD_CONCILIACAO, periodo: PERIODO });
+  assert.notEqual(noLimite.erros[0]?.codigo, "ARQUIVO_GRANDE_DEMAIS");
+  assert.equal(noLimite.registros.length, LIMITE_DE_LINHAS_POR_ABA);
+});
+
+test("aplicações de relatório que carregam o histórico também passam pela fila de pesados", () => {
+  assert.equal(ACOES_PESADAS["/importacao/99food/aplicar"], "importacao");
+  assert.equal(ACOES_PESADAS["/importacao/ifood-conciliacao/aplicar"], "importacao");
+  assert.ok(ACOES_PESADAS["/importacao/reconhecer-taxas"]);
+});
+
+test("XLSX acima do máximo é recusado pela contagem das linhas, ANTES de montar qualquer célula", async () => {
+  const { contarLinhas, lerXlsx } = await import("../../src/modules/financeiro-v2/importacao/formatos/xlsx.js");
+  assert.equal(contarLinhas('<sheetData><row r="1"><c/></row><row r="2"/><row\tr="3"></row><rowBreaks/></sheetData>'), 3);
+  let celulasMontadas = 0;
+  const bytes = planilha(LIMITE_DE_LINHAS_POR_ABA + 1);
+  assert.throws(() => lerXlsx(bytes, {
+    antesDeLer: (_aba, total) => { if (total - 1 > LIMITE_DE_LINHAS_POR_ABA) throw new Error("grande demais"); },
+    converterLinha: () => { celulasMontadas += 1; return []; },
+  }), /grande demais/);
+  assert.equal(celulasMontadas, 0);
+  const t0 = performance.now();
+  const a = analisarArquivo({ bytes, adaptador: IFOOD_CONCILIACAO, periodo: PERIODO });
+  assert.equal(a.erros[0].codigo, "ARQUIVO_GRANDE_DEMAIS");
+  assert.ok(performance.now() - t0 < 3000, "a recusa não pode custar a leitura inteira");
 });

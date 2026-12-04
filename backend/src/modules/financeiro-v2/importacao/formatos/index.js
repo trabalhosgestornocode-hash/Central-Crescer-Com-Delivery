@@ -45,11 +45,17 @@ function textoDaCelula(c) {
  */
 export function paraTabelas(bytes, formato, adaptador, periodo) {
   const preparado = (r) => (adaptador?.prepararTabela ? { ...r, tabelas: r.tabelas.map((t) => ({ ...t, linhas: adaptador.prepararTabela(t.linhas) })) } : r);
-  if (formato === FORMATO.CSV) return preparado({ formato, tabelas: [{ nome: "csv", linhas: lerTabela(decodificar(bytes)).linhas }], avisos: [] });
+  if (formato === FORMATO.CSV) {
+    const linhas = lerTabela(decodificar(bytes)).linhas;
+    // Mesmo limite do XLSX: o CSV também é recusado antes de qualquer gravação, com o motivo (nunca truncado em silêncio).
+    exigirTamanho(linhas.length - 1);
+    return preparado({ formato, tabelas: [{ nome: "csv", linhas }], avisos: [] });
+  }
   if (formato === FORMATO.XLSX) {
     const avisos = [];
     // Cada linha vira texto assim que é lida: as células intermediárias não se acumulam (importação grande).
     const wb = lerXlsx(adaptador?.aceitaZip ? xlsxDentroDoZip(bytes) : bytes, {
+      antesDeLer: (_nome, total) => exigirTamanho(total - 1), // total inclui o cabeçalho
       converterLinha: (l, i, nome) => exigirTamanho(i) ?? l.map((c, j) => {
         if (c?.tipo === "formula_sem_valor") avisos.push({ codigo: "FORMULA_SEM_VALOR", mensagem: `Aba "${nome}", linha ${i + 1}, coluna ${j + 1}: fórmula sem resultado armazenado.` });
         if (c?.tipo === "erro") avisos.push({ codigo: "CELULA_COM_ERRO", mensagem: `Aba "${nome}", linha ${i + 1}, coluna ${j + 1}: célula com erro (${c.texto}).` });
