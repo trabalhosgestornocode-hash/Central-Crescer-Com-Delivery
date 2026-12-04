@@ -200,6 +200,7 @@ const abrirProdutos = async (pagina) => {
   try { await pagina.waitForSelector(".c2-hero, .c2-vazio", { timeout: 10000 }); }
   catch { throw new Error(`Produtos não abriu: ${await pagina.evaluate(() => document.querySelector("#view")?.innerHTML.slice(0, 500))} | ${(pagina.__erros ?? []).join(" ; ")}`); }
 };
+const abrirProdutosQualquer = async (pagina) => { await pagina.click('#menu li[data-rota="produtos"]'); await pagina.waitForSelector(".c2-modo-btn", { timeout: 10000 }); };
 const area = async (pagina, id) => {
   await pagina.click(`.c2-nav-item[data-area="${id}"]`);
   await pagina.waitForFunction(() => { const c = document.querySelector("#c2-conteudo"); return c && c.firstElementChild && !c.querySelector(".c2-esqueleto"); });
@@ -450,6 +451,33 @@ describe("Produtos / CMV 2.0 — navegador real", { skip: PULAR, timeout: 600_00
       assert.ok(await pagina.$(".c2-vazio"), "Insumos da empresa anterior não substituíram a tela nova");
       assert.deepEqual(erros, []);
     } finally { await contexto.close(); usar(sintetico(), "Loja Doces"); }
+  });
+
+  test("modos: empresa em organização abre no Aprendizado; Gestão disponível, abre no Catálogo e a escolha persiste ao recarregar", async () => {
+    usar(sintetico(), "Loja Doces");
+    const { pagina, contexto, erros } = await abrirApp();
+    try {
+      await abrirProdutos(pagina);
+      const modo = () => pagina.evaluate(() => document.querySelector('.c2-modo-btn[aria-pressed="true"]')?.dataset.modo);
+      assert.equal(await modo(), "aprendizado");
+      await pagina.click('.c2-modo-btn[data-modo="gestao"]');
+      await pagina.waitForFunction(() => document.querySelector('.c2-nav-item[aria-current="page"]')?.dataset.area === "produtos" && document.querySelector(".c2-mat-compacta"));
+      assert.match(await pagina.textContent("#c2-conteudo h1"), /Catálogo/);
+      // Faixa de maturidade: resumo de uma linha; as cinco dimensões abrem e fecham sem repintar o catálogo.
+      assert.ok(await pagina.$(".c2-faixa .c2-faixa-txt strong"), "resumo da maturidade no catálogo");
+      const tog = '[data-acao="faixa-maturidade"]';
+      const aberta = async () => pagina.evaluate(() => !document.querySelector("#c2-faixa-det").hidden);
+      const antes = await aberta(); await pagina.click(tog);
+      assert.equal(await aberta(), !antes, "a faixa alterna");
+      if (!(await aberta())) await pagina.click(tog);
+      assert.equal(await pagina.$$eval("#c2-faixa-det .c2-mat li", (x) => x.length), 5);
+      assert.ok(await pagina.$(".c2-cards-vitrine .c2-vitrine"), "cards da vitrine no Modo Gestão");
+      await area(pagina, "rentabilidade"); await area(pagina, "aprender");
+      assert.equal(await pagina.$$eval(".c2-mat li", (x) => x.length), 5);
+      await pagina.reload(); await pagina.waitForSelector("#menu li[data-rota]"); await abrirProdutosQualquer(pagina);
+      assert.equal(await modo(), "gestao", "a preferência do gestor sobrevive ao recarregar");
+      assert.deepEqual(erros, []);
+    } finally { await contexto.close(); }
   });
 
   test("unidade vazia: estado inicial educativo", async () => {
