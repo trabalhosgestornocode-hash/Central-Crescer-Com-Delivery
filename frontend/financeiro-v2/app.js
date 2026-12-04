@@ -951,7 +951,18 @@ function rotear() {
 }
 function marcarMenu() {
   const atual = estado.rota === "mova" ? (estado.movaSecao && estado.movaSecao !== "visao" ? `mova/${estado.movaSecao}` : "mova") : estado.rota;
-  for (const a of document.querySelectorAll("[data-rota]")) a.setAttribute("aria-current", a.dataset.rota === atual ? "page" : "false");
+  // 04/12: Caixa Físico (mês) e Envelopes e Cofre (lista) são a MESMA rota em visões diferentes: o item marcado segue a visão.
+  const visao = estado.filtros["caixa-fisico"]?.visao === "lista" ? "lista" : "mes";
+  for (const a of document.querySelectorAll("[data-rota]")) {
+    const marcado = a.dataset.rota === atual && (!a.dataset.visao || a.dataset.visao === visao);
+    a.setAttribute("aria-current", marcado ? "page" : "false");
+  }
+  // Só a seção do menu que contém a tela atual fica aberta: o menu cabe na tela sem rolar (a pessoa ainda abre outra quando quiser).
+  for (const d of document.querySelectorAll(".navegacao details[data-pai]")) {
+    const contem = Boolean(d.querySelector('[aria-current="page"]'));
+    d.toggleAttribute("data-ativo", contem);
+    d.open = contem;
+  }
   document.documentElement.dataset.rota = estado.rota;
 }
 
@@ -964,6 +975,8 @@ function aplicarFiltrosDaUrl({ comRevisao = false } = {}) {
   // MOVA: #/mova, #/mova/<seção>, #/mova/<seção>?filtro=…
   if (pedida === "mova" || pedida.startsWith("mova/")) { estado.rota = "mova"; estado.movaSecao = pedida.split("/")[1] || "visao"; estado.movaBusca = consulta; return; }
   estado.rota = ROTAS.includes(pedida) ? pedida : "visao-geral";
+  // 04/12: o menu abre o Caixa Físico no mês (#/caixa-fisico) ou na lista de envelopes e cofre (#/caixa-fisico?visao=lista).
+  if (estado.rota === "caixa-fisico") (estado.filtros["caixa-fisico"] ??= {}).visao = new URLSearchParams(consulta).get("visao") === "lista" ? "lista" : "mes";
   if (estado.rota === "vendas-e-recebimentos" && consulta) {
     // Ligação de outra tela (ex.: Visão Geral → Balcão): só filtros conhecidos; o resto é ignorado.
     const p = new URLSearchParams(consulta);
@@ -1129,7 +1142,7 @@ document.addEventListener("click", (e) => {
     return;
   }
   const cfVisao = e.target.closest("[data-cf-visao]");
-  if (cfVisao) { (estado.filtros["caixa-fisico"] ??= {}).visao = cfVisao.dataset.cfVisao; conteudo.innerHTML = cf.caixaFisico(estado.caixaFisico, { selecionado: estado.cfDia, permissoes: permissoesDaUnidade(), visao: cfVisao.dataset.cfVisao }); return; }
+  if (cfVisao) { (estado.filtros["caixa-fisico"] ??= {}).visao = cfVisao.dataset.cfVisao; marcarMenu(); conteudo.innerHTML = cf.caixaFisico(estado.caixaFisico, { selecionado: estado.cfDia, permissoes: permissoesDaUnidade(), visao: cfVisao.dataset.cfVisao }); return; }
   const cobDia = e.target.closest("[data-cob-dia]");
   if (cobDia && estado.cobFonte?.dados && cf) {
     estado.cobDia = cobDia.dataset.cobDia;

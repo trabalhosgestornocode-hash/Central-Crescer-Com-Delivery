@@ -35,79 +35,65 @@
       <!-- Enquanto a unidade e as fontes dela não chegam (data-boot ≠ carregando/pronto) só este esqueleto aparece: nenhum item de outra unidade é montado. -->
       <div class="nav-esqueleto" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div>
       <div class="nav-grupos">
-      <!-- 02/12 (Financeiro 3.0): nove entradas, na ordem do dia a dia. Nenhuma rota mudou: só o agrupamento. -->
-      <div class="nav-grupo nav-grupo--unico">
-        <p class="nav-titulo" id="nav-visao">Visão Geral</p>
-        <ul aria-labelledby="nav-visao">
+      <!-- 04/12: menu em quatro grupos, do mais usado ao administrativo. Nenhuma rota mudou (links antigos continuam valendo).
+           Itens com subitens abrem e fecham (details) e abrem sozinhos quando a tela atual está dentro deles. -->
+      <div class="nav-grupo">
+        <p class="nav-titulo" id="nav-gestao">Gestão financeira</p>
+        <ul aria-labelledby="nav-gestao">
           <li><a href="#/visao-geral" data-rota="visao-geral">Visão Geral</a></li>
-        </ul>
-      </div>
-      <div class="nav-grupo">
-        <p class="nav-titulo" id="nav-resultados">Resultados</p>
-        <ul aria-labelledby="nav-resultados">
           <li><a href="#/dre" data-rota="dre">DRE Gerencial</a></li>
-          <li><a href="#/fechamento-do-mes" data-rota="fechamento-do-mes">Fechamento do Mês</a></li>
-        </ul>
-      </div>
-      <div class="nav-grupo" data-grupo="faturamento">
-        <p class="nav-titulo" id="nav-receitas">Receitas</p>
-        <ul aria-labelledby="nav-receitas">
-          <li hidden data-fonte="SAIPOS"><a href="#/saipos" data-rota="saipos">SAIPOS</a></li>
-          <li hidden data-fonte="SWF"><a href="#/swf" data-rota="swf">SWF</a></li>
-          <li hidden data-fonte="IFOOD"><a href="#/ifood" data-rota="ifood">iFood</a></li>
-          <li hidden data-fonte="NOVENTA_E_NOVE_FOOD"><a href="#/noventa-e-nove-food" data-rota="noventa-e-nove-food">99Food</a></li>
-          <li><a href="#/vendas-e-recebimentos" data-rota="vendas-e-recebimentos">Vendas e Recebimentos</a></li>
-          <li><a href="#/contas-a-receber" data-rota="contas-a-receber">Contas a Receber</a></li>
-          <li><a href="#/operadoras-taxas" data-rota="operadoras-taxas">Operadoras e Taxas</a></li>
+          <li class="nav-pai"><details data-pai="receitas"><summary>Receitas e Faturamento</summary>
+            <ul class="nav-sub" aria-label="Receitas e Faturamento">
+              <li><a href="#/vendas-e-recebimentos" data-rota="vendas-e-recebimentos">Vendas e Recebimentos</a></li>
+              <li hidden data-fonte="SAIPOS"><a href="#/saipos" data-rota="saipos">SAIPOS</a></li>
+              <li hidden data-fonte="SWF"><a href="#/swf" data-rota="swf">SWF</a></li>
+              <li hidden data-fonte="IFOOD"><a href="#/ifood" data-rota="ifood">iFood</a></li>
+              <li hidden data-fonte="NOVENTA_E_NOVE_FOOD"><a href="#/noventa-e-nove-food" data-rota="noventa-e-nove-food">99Food</a></li>
+              <li><a href="#/lancamentos" data-rota="lancamentos">Receitas lançadas à mão</a></li>
+              <li><a href="#/operadoras-taxas" data-rota="operadoras-taxas">Operadoras e Taxas</a></li>
+            </ul></details></li>
         </ul>
       </div>
       <div class="nav-grupo">
-        <p class="nav-titulo" id="nav-pagar">Contas a Pagar</p>
-        <ul aria-labelledby="nav-pagar">
+        <p class="nav-titulo" id="nav-controle">Controle financeiro</p>
+        <ul aria-labelledby="nav-controle">
           <li><a href="#/contas-a-pagar" data-rota="contas-a-pagar">Contas a Pagar</a></li>
-          <li><a href="#/lancamentos" data-rota="lancamentos">Lançamentos</a></li>
-          <li><a href="#/contas-entre-empresas" data-rota="contas-entre-empresas">Contas entre Empresas</a></li>
-        </ul>
-      </div>
-      <div class="nav-grupo">
-        <p class="nav-titulo" id="nav-tesouraria">Tesouraria</p>
-        <ul aria-labelledby="nav-tesouraria">
-          <li><a href="#/tesouraria" data-rota="tesouraria">Visão da Tesouraria</a></li>
-          <li><a href="#/caixa-e-bancos" data-rota="caixa-e-bancos">Caixa e Bancos</a></li>
-          <li><a href="#/conciliacao-bancaria" data-rota="conciliacao-bancaria">Conciliação Bancária</a></li>
-          <li><a href="#/caixa-fisico" data-rota="caixa-fisico">Caixa Físico</a></li>
-          <li><a href="#/fluxo-de-caixa" data-rota="fluxo-de-caixa">Fluxo de Caixa</a></li>
-          <li><a href="#/calendario" data-rota="calendario">Calendário</a></li>
-        </ul>
-      </div>
-      <div class="nav-grupo">
-        <p class="nav-titulo" id="nav-operacao">Operação</p>
-        <ul aria-labelledby="nav-operacao">
-          <li><a href="#/entregadores-proprios" data-rota="entregadores-proprios">Entregadores Próprios</a></li>
-          <li><a href="#/documentos" data-rota="documentos">Documentos</a></li>
+          <li><a href="#/calendario" data-rota="calendario">Calendário Financeiro</a></li>
+          <li><a href="#/contas-a-receber" data-rota="contas-a-receber">Contas a Receber</a></li>
+          <li class="nav-pai"><details data-pai="caixa-e-bancos"><summary>Caixa e Bancos</summary>
+            <ul class="nav-sub" aria-label="Caixa e Bancos">
+              <li><a href="#/tesouraria" data-rota="tesouraria">Visão de Saldos</a></li>
+              <li><a href="#/caixa-fisico" data-rota="caixa-fisico" data-visao="mes">Caixa Físico</a></li>
+              <li><a href="#/caixa-fisico?visao=lista" data-rota="caixa-fisico" data-visao="lista">Envelopes e Cofre</a></li>
+              <li><a href="#/caixa-e-bancos" data-rota="caixa-e-bancos">Extratos Bancários</a></li>
+              <li><a href="#/conciliacao-bancaria" data-rota="conciliacao-bancaria">Conciliação Bancária</a></li>
+              <li><a href="#/fluxo-de-caixa" data-rota="fluxo-de-caixa">Fluxo de Caixa</a></li>
+              <li><a href="#/contas-entre-empresas" data-rota="contas-entre-empresas">Contas entre Empresas</a></li>
+            </ul></details></li>
         </ul>
       </div>
       <!-- 28/11: o MOVA (agente financeiro do WhatsApp) é uma seção do Financeiro, com a mesma sessão e unidade. -->
-      <div class="nav-grupo" data-grupo="mova">
-        <p class="nav-titulo" id="nav-mova">MOVA</p>
-        <ul aria-labelledby="nav-mova">
-          <li data-exige="financeiro_v2.ver"><a href="#/mova" data-rota="mova">Visão geral</a></li>
-          <li data-exige="financeiro_v2.ver"><a href="#/mova/entrada" data-rota="mova/entrada">Caixa de entrada <span data-mova-contador hidden></span></a></li>
-          <li data-exige="financeiro_v2.ver"><a href="#/mova/operacoes" data-rota="mova/operacoes">Operações</a></li>
-          <li data-exige="financeiro_v2.ver"><a href="#/mova/conferencia" data-rota="mova/conferencia">Conferência</a></li>
-          <li data-exige="financeiro_v2.ver"><a href="#/mova/documentos" data-rota="mova/documentos">Documentos recebidos</a></li>
-          <li data-exige="financeiro_v2.ver"><a href="#/mova/configuracoes" data-rota="mova/configuracoes">Configurações</a></li>
-        </ul>
-      </div>
-      <div class="nav-grupo nav-grupo--unico">
-        <p class="nav-titulo" id="nav-importacoes">Importações e Conferências</p>
-        <ul aria-labelledby="nav-importacoes">
+      <div class="nav-grupo" data-grupo="operacao">
+        <p class="nav-titulo" id="nav-operacao">Operação e automação</p>
+        <ul aria-labelledby="nav-operacao">
+          <li><a href="#/entregadores-proprios" data-rota="entregadores-proprios">Entregadores</a></li>
+          <li class="nav-pai" data-exige="financeiro_v2.ver"><details data-pai="mova"><summary>MOVA <span data-mova-contador hidden></span></summary>
+            <ul class="nav-sub" aria-label="MOVA">
+              <li><a href="#/mova" data-rota="mova">Visão geral</a></li>
+              <li><a href="#/mova/entrada" data-rota="mova/entrada">Caixa de entrada</a></li>
+              <li><a href="#/mova/operacoes" data-rota="mova/operacoes">Operações</a></li>
+              <li><a href="#/mova/conferencia" data-rota="mova/conferencia">Conferência</a></li>
+              <li><a href="#/mova/documentos" data-rota="mova/documentos">Documentos recebidos</a></li>
+              <li><a href="#/mova/configuracoes" data-rota="mova/configuracoes">Configurações do MOVA</a></li>
+            </ul></details></li>
           <li><a href="#/conferencias" data-rota="conferencias">Importações e Conferências</a></li>
+          <li><a href="#/documentos" data-rota="documentos">Documentos</a></li>
         </ul>
       </div>
       <div class="nav-grupo">
-        <p class="nav-titulo" id="nav-configuracoes">Configurações</p>
-        <ul aria-labelledby="nav-configuracoes">
+        <p class="nav-titulo" id="nav-administracao">Administração</p>
+        <ul aria-labelledby="nav-administracao">
+          <li><a href="#/fechamento-do-mes" data-rota="fechamento-do-mes">Fechamento Mensal</a></li>
           <li><a href="#/configuracoes" data-rota="configuracoes">Configurações</a></li>
           <li data-exige="financeiro_v2.configurar"><a href="corporativo.html">Ativação por unidade</a></li>
         </ul>

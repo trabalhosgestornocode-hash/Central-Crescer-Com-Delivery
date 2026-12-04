@@ -198,7 +198,7 @@ ${formulario({
 </div>`;
 }
 
-/** Tela "Caixa físico" (Tesouraria): KPIs do cofre, calendário do mês (ou lista), painel do dia e ações do cofre. */
+/** Tela "Caixa físico" (Caixa e Bancos): KPIs do cofre, calendário do mês (ou lista), painel do dia e ações do cofre. */
 export function caixaFisico(dados, { selecionado = null, permissoes = [], visao = "mes" } = {}) {
   if (!dados) return "";
   const c = dados.cofre;

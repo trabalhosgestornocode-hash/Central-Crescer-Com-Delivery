@@ -30,7 +30,7 @@ export function fechamentoDoMes(d, { unidadeNome = "" } = {}) {
   const c = d.contagem ?? {};
   const [ano, mes] = String(d.competencia).split("-");
   const resumo = ORDEM.filter((e) => c[e]).map((e) => `<li class="fm-cont fm-cont--${esc(TOM[e])}"><strong>${esc(String(c[e]))}</strong> ${esc(ROTULO[e].toLowerCase())}</li>`).join("");
-  return `<header class="cabecalho"><div><h1>Fechamento do mês</h1><p class="subtitulo">${esc(unidadeNome)} · ${esc(`${mes}/${ano}`)} · situação em ${esc(dataBR(d.dataBase))}</p></div></header>
+  return `<header class="cabecalho"><div><h1>Fechamento mensal</h1><p class="subtitulo">${esc(unidadeNome)} · ${esc(`${mes}/${ano}`)} · situação em ${esc(dataBR(d.dataBase))}</p></div></header>
 <section class="card fm-veredito fm-veredito--${d.podeDeclararFechado ? "ok" : "alerta"}" aria-labelledby="fm-v">
   <h2 id="fm-v">${d.podeDeclararFechado ? "O mês pode ser fechado" : "O mês ainda não pode ser fechado"}</h2>
   <p>${esc(d.motivo)}</p>

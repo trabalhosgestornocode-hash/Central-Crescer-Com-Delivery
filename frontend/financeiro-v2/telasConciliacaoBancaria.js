@@ -1,4 +1,4 @@
-// 04/12/2026 — Central de Conciliação Bancária (Tesouraria → Conciliação bancária). Funções PURAS: dados → HTML escapado.
+// 04/12/2026 — Central de Conciliação Bancária (Caixa e Bancos → Conciliação bancária). Funções PURAS: dados → HTML escapado.
 // Nenhuma conta aqui: saldos, situações, classes e diferenças chegam prontos do backend. A tela separa sempre:
 // registro bancário (a linha existe na conta) · conciliação (é o mesmo dinheiro de um pagamento) · classificação gerencial · DRE.
 import { dataBR, esc, moeda } from "./formatar.js";
