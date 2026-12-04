@@ -16,10 +16,30 @@ import { NATUREZA_MOVIMENTO_CAIXA as N } from "../importacao/fontes/saipos.js";
 
 export const TIPO_REGISTRO_MOVIMENTO_CAIXA = "MOVIMENTO_CAIXA";
 
-/** Registros ativos de movimentação de caixa com data de referência no período (já respeita empresa e unidade: o repositório é escopado). */
-export async function movimentosDoPeriodo(tx, cx, inicio, fim) {
-  return (await tx.listar(cx, TIPO.REGISTRO_FONTE, { onde: { fonte: "SAIPOS", tipoRegistro: TIPO_REGISTRO_MOVIMENTO_CAIXA } }))
+/**
+ * Financeiro 3.0 (04/12) — retirada DESCONSIDERADA por decisão registrada (ex.: valor digitado errado no PDV). O registro importado é imutável,
+ * então a decisão fica na configuração da unidade (versionada, com histórico), presa à IDENTIDADE ESTÁVEL da linha: fonte + relatório + chave
+ * do registro (a mesma em toda reimportação, incremental ou cumulativa). Nunca é regra por valor: outra retirada de mesmo valor entra normal.
+ */
+export const identidadeDaRetirada = (r) => (r?.chaveIdempotencia && !String(r.chaveIdempotencia).startsWith("substituido:") ? `${r.fonte}|${r.tipoRelatorio}|${r.chaveIdempotencia}` : null);
+export const retiradasDesconsideradasDe = (cfg) => (Array.isArray(cfg?.retiradasDesconsideradas) ? cfg.retiradasDesconsideradas : []);
+/** Mapa identidade → decisão, da configuração da unidade do escopo. */
+export async function desconsideradasDaUnidade(tx, cx) {
+  return new Map(retiradasDesconsideradasDe(await tx.buscarPorChave(cx, TIPO.CONFIGURACAO_UNIDADE, "unidade")).map((d) => [d.identidade, d]));
+}
+export const estaDesconsiderada = (mapa, r) => { const k = identidadeDaRetirada(r); return Boolean(k && mapa.has(k)); };
+
+/**
+ * Registros ativos de movimentação de caixa com data de referência no período (já respeita empresa e unidade: o repositório é escopado).
+ * As retiradas desconsideradas por decisão ficam FORA (nem caixa, nem despesa, nem sangria); `comDesconsideradas` devolve as duas listas.
+ */
+export async function movimentosDoPeriodo(tx, cx, inicio, fim, { comDesconsideradas = false } = {}) {
+  const todos = (await tx.listar(cx, TIPO.REGISTRO_FONTE, { onde: { fonte: "SAIPOS", tipoRegistro: TIPO_REGISTRO_MOVIMENTO_CAIXA } }))
     .filter((r) => r.situacao === SITUACAO_REGISTRO_FONTE.ATIVO && r.dataReferencia >= inicio && r.dataReferencia <= fim);
+  const mapa = await desconsideradasDaUnidade(tx, cx);
+  const validos = mapa.size ? todos.filter((r) => !estaDesconsiderada(mapa, r)) : todos;
+  if (!comDesconsideradas) return validos;
+  return { validos, desconsiderados: todos.filter((r) => estaDesconsiderada(mapa, r)).map((r) => ({ registro: r, decisao: mapa.get(identidadeDaRetirada(r)) })) };
 }
 
 const soma = (lista, f) => lista.reduce((s, x) => s + f(x), 0);
@@ -185,7 +205,7 @@ export function operacoesDeMovimentosDeCaixa(b) {
       const fim = exigirData(entrada.periodoFim, "periodoFim");
       if (fim < inicio) falhar(CODIGO.ENTRADA_INVALIDA, "Período invertido.");
       return b.consultar(ctx, async (cx, tx) => {
-        const movimentos = await movimentosDoPeriodo(tx, cx, inicio, fim);
+        const { validos: movimentos, desconsiderados } = await movimentosDoPeriodo(tx, cx, inicio, fim, { comDesconsideradas: true });
         const fechamentos = (await tx.listar(cx, TIPO.FECHAMENTO_CAIXA)).filter((f) => f.data >= inicio && f.data <= fim);
         const datas = [...new Set(movimentos.map((r) => r.dataReferencia))].sort();
         const dias = datas.map((data) => resumirMovimentosDoDia({ data, movimentos: movimentos.filter((r) => r.dataReferencia === data), fechamentos: fechamentos.filter((f) => f.data === data) }));
@@ -200,7 +220,9 @@ export function operacoesDeMovimentosDeCaixa(b) {
         // cálculos do fechamento (diasDeFechamento), só leitura. Import tardio: fechamentoManual.js importa este módulo.
         const { diasDeFechamento } = await import("./fechamentoManual.js");
         const dinheiroPorDia = (await diasDeFechamento(tx, cx, inicio, fim)).filter((d) => d.dinheiroDoDia).map((d) => ({ data: d.data, ...d.dinheiroDoDia }));
-        return { periodoInicio: inicio, periodoFim: fim, dias, totais, dinheiroPorDia, fundoFixoCentavos: fundoFixoNaData(await tx.buscarPorChave(cx, TIPO.CONFIGURACAO_UNIDADE, "unidade"), fim), observacao: "Retiradas de caixa são despesas pagas em dinheiro, mas só viram conta quando você as lança (etapa explícita). Reforço e transferência não são despesa. Nada aqui é faturamento." };
+        // Visíveis para auditoria, fora de todos os totais.
+        const desconsideradas = desconsiderados.map(({ registro: r, decisao: d }) => ({ ...itemDe(r), decisao: { motivo: d.motivo, decididoEm: d.decididoEm, retiradaCorreta: d.retiradaCorreta ?? null } }));
+        return { periodoInicio: inicio, periodoFim: fim, dias, totais, desconsideradas, dinheiroPorDia, fundoFixoCentavos: fundoFixoNaData(await tx.buscarPorChave(cx, TIPO.CONFIGURACAO_UNIDADE, "unidade"), fim), observacao: "Retiradas de caixa são despesas pagas em dinheiro, mas só viram conta quando você as lança (etapa explícita). Reforço e transferência não são despesa. Nada aqui é faturamento." };
       });
     },
   };

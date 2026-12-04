@@ -22,6 +22,7 @@ import {
 import { diasDeFechamento } from "./fechamentoManual.js";
 import { operacoesDeEvidencias } from "./evidencias.js";
 import { chaveDaRetirada } from "./sangriasComoDespesa.js";
+import { desconsideradasDaUnidade, estaDesconsiderada, identidadeDaRetirada, retiradasDesconsideradasDe } from "./movimentosDeCaixa.js";
 import { baseNaTransacao } from "./base.js";
 import { operacoesDeCaixa } from "./caixa.js";
 import { operacoesEconomicas } from "./economico.js";
@@ -154,6 +155,52 @@ export function operacoesDeCaixaFisico(b, { cofre = null } = {}) {
         if (!atual) falhar(CODIGO.OPERACAO_INVALIDA, "Configure a unidade antes do fundo fixo.", { motivo: "UNIDADE_SEM_CONFIGURACAO" });
         const novo = { ...validarNovoFundoFixo(e, fundosDe(atual)), registradoPor: cx.usuarioId };
         return b.alterar(tx, cx, TIPO.CONFIGURACAO_UNIDADE, atual, { fundosFixos: [...fundosDe(atual), novo] }, EVENTO_HISTORICO.CONFIGURACAO, justificativa);
+      });
+    },
+
+    /**
+     * 04/12 — DESCONSIDERAR uma retirada do relatório do PDV por decisão registrada (ex.: digitada errada; a linha correta existe). Só a
+     * DECISÃO: não cria, não estorna e não cancela nada financeiro. A partir dela a linha fica fora do caixa do dia, nunca vira despesa nova
+     * nem sangria — também em reimportações (identidade estável da linha). O registro importado continua intacto (auditoria).
+     * Os efeitos já gravados (conta paga pelo fluxo antigo) seguem pelo estorno próprio da baixa, que é outra ação, com outra autorização.
+     */
+    desconsiderarRetiradaDoRelatorio(ctx, e = {}) {
+      semCamposDesconhecidos(e, ["registroId", "retiradaCorretaId", "justificativa", "confirmar"], "desconsiderarRetirada");
+      const registroId = exigirUuid(e.registroId, "registroId");
+      const corretaId = e.retiradaCorretaId === undefined || e.retiradaCorretaId === null || e.retiradaCorretaId === "" ? null : exigirUuid(e.retiradaCorretaId, "retiradaCorretaId");
+      const justificativa = exigirTexto(e.justificativa, "justificativa", { max: 500 });
+      if (justificativa.trim().length < 10) falhar(CODIGO.ENTRADA_INVALIDA, "Explique o motivo (mínimo 10 caracteres).", { campo: "justificativa" });
+      if (corretaId === registroId) falhar(CODIGO.ENTRADA_INVALIDA, "A retirada correta tem de ser outra linha.", { campo: "retiradaCorretaId" });
+      return b.executar(ctx, ACAO.CONFIGURAR, async (cx, tx) => {
+        if (e.confirmar !== true) falhar(CODIGO.CONFIRMACAO_EXIGIDA, "Confira a retirada e confirme que ela deve ser desconsiderada.");
+        const atual = await configuracao(tx, cx);
+        if (!atual) falhar(CODIGO.OPERACAO_INVALIDA, "Configure a unidade antes.", { motivo: "UNIDADE_SEM_CONFIGURACAO" });
+        const r = await b.obterOuFalhar(tx, cx, TIPO.REGISTRO_FONTE, registroId, "Retirada do relatório");
+        const ehRetirada = (x) => x.situacao === "ATIVO" && identidadeDaRetirada(x) && (x.tipoRelatorio === "SWF_SANGRIAS" || (x.tipoRelatorio === "SAIPOS_MOVIMENTOS_CAIXA" && x.dados?.natureza === "SANGRIA"));
+        if (!ehRetirada(r)) falhar(CODIGO.OPERACAO_INVALIDA, "Só uma retirada ativa de um relatório de caixa do PDV pode ser desconsiderada.", { motivo: "NAO_E_RETIRADA_ATIVA" });
+        const existentes = retiradasDesconsideradasDe(atual);
+        const identidade = identidadeDaRetirada(r);
+        const ja = existentes.find((d) => d.identidade === identidade);
+        if (ja) return { repetida: true, decisao: ja };
+        await b.exigirCompetenciaEditavel(tx, cx, competenciaDe(r.dataReferencia));
+        let correta = null;
+        if (corretaId) {
+          const c = await b.obterOuFalhar(tx, cx, TIPO.REGISTRO_FONTE, corretaId, "Retirada correta");
+          if (!ehRetirada(c) || c.tipoRelatorio !== r.tipoRelatorio || c.dataReferencia !== r.dataReferencia) falhar(CODIGO.OPERACAO_INVALIDA, "A retirada correta tem de ser uma retirada ativa do mesmo relatório e do mesmo dia.", { motivo: "RETIRADA_CORRETA_INVALIDA" });
+          if (existentes.some((d) => d.identidade === identidadeDaRetirada(c))) falhar(CODIGO.OPERACAO_INVALIDA, "A retirada indicada como correta também está desconsiderada.", { motivo: "RETIRADA_CORRETA_DESCONSIDERADA" });
+          correta = { registroId: c.id, identidade: identidadeDaRetirada(c), valorCentavos: Math.abs(c.dados?.valorAbsolutoCentavos ?? c.valorCentavos ?? 0), descricao: c.dados?.descricaoOriginal ?? c.dados?.motivoOriginal ?? null };
+        }
+        const decisao = {
+          identidade, fonte: r.fonte, tipoRelatorio: r.tipoRelatorio, chave: r.chaveIdempotencia, registroId: r.id, importacaoId: r.importacaoId,
+          data: r.dataReferencia, valorCentavos: Math.abs(r.dados?.valorAbsolutoCentavos ?? r.valorCentavos ?? 0), descricao: r.dados?.descricaoOriginal ?? r.dados?.motivoOriginal ?? null,
+          chaveDaDespesa: chaveDaRetirada(r), retiradaCorreta: correta, motivo: justificativa, decididoPor: cx.usuarioId, decididoEm: b.agora(),
+        };
+        await b.alterar(tx, cx, TIPO.CONFIGURACAO_UNIDADE, atual, { retiradasDesconsideradas: [...existentes, decisao] }, EVENTO_HISTORICO.CONFIGURACAO, `[Retirada desconsiderada] ${justificativa}`.slice(0, 500));
+        const conta = (await tx.listar(cx, TIPO.OBRIGACAO)).find((o) => o.fonte?.idExterno === decisao.chaveDaDespesa && o.situacao !== "CANCELADA") ?? null;
+        return {
+          repetida: false, decisao, contaLancadaAtiva: conta ? { obrigacaoId: conta.id, situacao: conta.situacao } : null,
+          observacao: conta ? "Decisão registrada. A conta já lançada para esta retirada continua ativa: o estorno da baixa e o cancelamento dela são outra ação." : "Decisão registrada. Nada financeiro foi criado ou alterado.",
+        };
       });
     },
 
@@ -342,13 +389,16 @@ export function operacoesDeCaixaFisico(b, { cofre = null } = {}) {
         if (!["SAIPOS_MOVIMENTOS_CAIXA", "SWF_SANGRIAS"].includes(imp.tipoRelatorio)) falhar(CODIGO.OPERACAO_INVALIDA, "Só relatórios de sangrias/movimentações de caixa.", { motivo: "RELATORIO_SEM_SANGRIAS" });
         const registros = (await tx.listar(cx, TIPO.REGISTRO_FONTE, { onde: { importacaoId: imp.id } })).filter((r) => r.situacao === "ATIVO");
         const retiradas = imp.tipoRelatorio === "SAIPOS_MOVIMENTOS_CAIXA" ? registros.filter((r) => r.dados?.natureza === "SANGRIA" && r.dados?.considerar) : registros;
-        const resultado = { registradas: 0, repetidas: 0, substituidas: 0, divergentes: 0, ignoradas: registros.length - retiradas.length, jaLancadasComoDespesa: 0 };
+        const resultado = { registradas: 0, repetidas: 0, substituidas: 0, divergentes: 0, ignoradas: registros.length - retiradas.length, jaLancadasComoDespesa: 0, desconsideradas: 0 };
+        // 04/12: linha DESCONSIDERADA por decisão (ex.: valor digitado errado no PDV) nunca vira sangria — nem numa reimportação.
+        const desconsideradas = await desconsideradasDaUnidade(tx, cx);
         // 03/12: retirada que o fluxo antigo já lançou como DESPESA paga (conta ativa com a fonte da retirada) NÃO vira sangria também — seria
         // o mesmo dinheiro duas vezes. Só depois de estornar a baixa e cancelar essa conta (histórico preservado) a retirada entra aqui, pendente.
         const despesasAtivas = new Set((await tx.listar(cx, TIPO.OBRIGACAO)).filter((o) => o.situacao !== "CANCELADA" && String(o.fonte?.idExterno ?? "").startsWith("sangria:")).map((o) => o.fonte.idExterno));
         for (const r of retiradas) {
           const valor = Math.abs(r.dados?.valorAbsolutoCentavos ?? r.valorCentavos ?? 0);
           if (!valor) { resultado.ignoradas += 1; continue; }
+          if (estaDesconsiderada(desconsideradas, r)) { resultado.desconsideradas += 1; continue; }
           if (r.chaveIdempotencia && despesasAtivas.has(chaveDaRetirada(r))) { resultado.jaLancadasComoDespesa += 1; continue; }
           const sugestao = imp.tipoRelatorio === "SWF_SANGRIAS" ? { natureza: r.dados?.naturezaSugerida ?? null, categoria: r.dados?.categoriaSugerida ?? null, motivo: r.dados?.motivoDaSugestao ?? r.dados?.naturezaMotivo ?? null } : { natureza: r.dados?.natureza ?? null, motivo: r.dados?.naturezaMotivo ?? null };
           const g = await gravarSangria(tx, cx, {

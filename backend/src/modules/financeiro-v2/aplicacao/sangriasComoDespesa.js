@@ -20,7 +20,7 @@ import { NATUREZA_MOVIMENTO_CAIXA as N } from "../importacao/fontes/saipos.js";
 import { baseNaTransacao } from "./base.js";
 import { operacoesEconomicas } from "./economico.js";
 import { operacoesDeTesouraria } from "./tesouraria.js";
-import { movimentosDoPeriodo } from "./movimentosDeCaixa.js";
+import { desconsideradasDaUnidade, estaDesconsiderada, movimentosDoPeriodo } from "./movimentosDeCaixa.js";
 
 export const FORNECEDOR_DAS_SANGRIAS = "Sangrias";
 export const CATEGORIA_DAS_SANGRIAS = "OUTRAS_DESPESAS";
@@ -43,7 +43,11 @@ const descricaoDaRetirada = (r) => `Retirada de Frente de Caixa (SAIPOS) em ${r.
  */
 export async function situacaoDasRetiradas(tx, cx, inicio, fim, { retiradas: daOrigem = null } = {}) {
   // Doc 54: o SWF (Subway) passa as próprias retiradas (já filtradas e na data operacional); sem lista, valem as da SAIPOS.
+  // 04/12: retirada DESCONSIDERADA por decisão (ex.: digitada errada no PDV) nunca volta a ser "nova" — nem depois de a conta dela ser
+  // cancelada, nem numa reimportação (a decisão é presa à identidade estável da linha, não ao valor).
+  const mapa = await desconsideradasDaUnidade(tx, cx);
   const retiradas = (daOrigem ?? (await movimentosDoPeriodo(tx, cx, inicio, fim)).filter((r) => r.dados.natureza === N.SANGRIA && r.dados.considerar))
+    .filter((r) => !estaDesconsiderada(mapa, r))
     .filter((r) => r.dataReferencia >= inicio && r.dataReferencia <= fim)
     .sort((a, x) => a.dataReferencia.localeCompare(x.dataReferencia) || a.linha - x.linha);
   // Doc 54: no SWF a retirada de madrugada pertence ao fechamento anterior, mas o dinheiro saiu na data REAL — o pagamento lançado à mão
@@ -108,8 +112,15 @@ export async function situacaoDasRetiradas(tx, cx, inicio, fim, { retiradas: daO
     }
     for (const r of doDia) itens.push(resultado.get(r.chave) ?? { ...r, situacao: SITUACAO_RETIRADA.NOVA });
   }
+  // Desconsideradas do período (só para mostrar): nunca entram em "novas"; se a conta lançada antes ainda está ativa, a tela avisa.
+  const contaDaLinha = new Map((await tx.listar(cx, TIPO.OBRIGACAO)).filter(daFuncao).map((o) => [o.fonte.idExterno, o]));
+  const desconsideradas = [...mapa.values()].filter((d) => d.data >= inicio && d.data <= fim).map((d) => {
+    const conta = contaDaLinha.get(d.chaveDaDespesa);
+    return { registroId: d.registroId, data: d.data, valorCentavos: d.valorCentavos, descricao: d.descricao ?? null, motivo: d.motivo, retiradaCorreta: d.retiradaCorreta ?? null,
+      contaLancada: conta ? { obrigacaoId: conta.id, situacao: conta.situacao } : null };
+  }).sort((a, x) => a.data.localeCompare(x.data));
   const motivoSemCaixa = caixas.length === 0 ? "Não há caixa físico cadastrado nesta unidade: cadastre o \"Caixa da loja\" antes de lançar." : caixas.length > 1 ? "Há mais de um caixa físico: o lançamento automático só funciona com um." : null;
-  return { conta: caixa ? { id: caixa.id, nome: caixa.nome } : null, motivoSemCaixa, fornecedor: fornecedor ? { id: fornecedor.id, nome: fornecedor.nome } : null, itens };
+  return { conta: caixa ? { id: caixa.id, nome: caixa.nome } : null, motivoSemCaixa, fornecedor: fornecedor ? { id: fornecedor.id, nome: fornecedor.nome } : null, itens, desconsideradas };
 }
 
 /** Menor grupo (2 ou mais) de retiradas cuja soma é exatamente `alvo`; null se não houver. Poucas retiradas por dia: busca exaustiva. */
@@ -131,7 +142,7 @@ export async function previaDeSangriasNaTransacao(tx, cx, inicio, fim) {
   const soma = (l) => l.reduce((t, i) => t + i.valorCentavos, 0);
   return {
     periodoInicio: inicio, periodoFim: fim, conta: s.conta, motivoSemCaixa: s.motivoSemCaixa, fornecedor: FORNECEDOR_DAS_SANGRIAS, fornecedorExiste: Boolean(s.fornecedor),
-    categoria: CATEGORIA_DAS_SANGRIAS, itens: s.itens,
+    categoria: CATEGORIA_DAS_SANGRIAS, itens: s.itens, desconsideradas: s.desconsideradas,
     resumo: {
       novas: { quantidade: por(SITUACAO_RETIRADA.NOVA).length, totalCentavos: soma(por(SITUACAO_RETIRADA.NOVA)) },
       jaLancadasManualmente: { quantidade: por(SITUACAO_RETIRADA.JA_LANCADA_MANUALMENTE).length + por(SITUACAO_RETIRADA.JA_LANCADA_EM_CONTA_UNICA).length, totalCentavos: soma(por(SITUACAO_RETIRADA.JA_LANCADA_MANUALMENTE)) + soma(por(SITUACAO_RETIRADA.JA_LANCADA_EM_CONTA_UNICA)) },

@@ -473,6 +473,8 @@ export const ESCRITAS = Object.freeze({
   "/caixa-fisico/sangrias-do-relatorio": { campos: ["importacao"], fazer: (n, c, b) => n.registrarSangriasDoRelatorio(c, { importacaoId: id(b.importacao) }) },
   // 04/12: retirada lançada como despesa pelo fluxo antigo → sangria pendente (UMA conta por vez; a saída do caixa fica).
   "/caixa-fisico/despesa-para-sangria": { campos: ["conta", "justificativa"], fazer: (n, c, b) => n.converterDespesaEmSangria(c, { obrigacaoId: id(b.conta), justificativa: b.justificativa, confirmar: true }) },
+  // 04/12: retirada do relatório do PDV DESCONSIDERADA por decisão (ex.: digitada errada). Só a decisão: nada financeiro é criado ou estornado.
+  "/caixa-fisico/retirada/desconsiderar": { campos: ["registro", "retiradaCorreta", "justificativa"], fazer: (n, c, b) => n.desconsiderarRetiradaDoRelatorio(c, { registroId: id(b.registro), ...(b.retiradaCorreta ? { retiradaCorretaId: id(b.retiradaCorreta) } : {}), justificativa: b.justificativa, confirmar: true }) },
   "/caixa-fisico/sangria/cancelar": { campos: ["sangria", "justificativa"], fazer: (n, c, b) => n.cancelarSangria(c, { sangriaId: id(b.sangria), justificativa: b.justificativa }) },
   "/caixa-fisico/estornar": { campos: ["movimento", "justificativa"], fazer: (n, c, b) => n.estornarMovimentoDoCofre(c, { movimentoId: id(b.movimento), justificativa: b.justificativa }) },
   // Fase 08 (doc 44): faturamento manual PROVISÓRIO (ação explícita, separada do fechamento) e a substituição auditada.
