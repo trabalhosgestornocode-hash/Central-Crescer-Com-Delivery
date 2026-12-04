@@ -7,6 +7,8 @@ import { aceitaEscrita, exigeCorrecaoAuditada } from "../dominio/fechamento.js";
 import { cadeiaDoSistema, exigirLancavel, naturezaDaCategoria } from "../dominio/planoDeContas.js";
 import { hojeEm } from "../dominio/tempo.js";
 
+const BLOCO_DE_CRIACAO = 1000;
+
 export const chaveDaCategoria = (codigo) => `categoria:${codigo}`;
 export const tituloNovo = (valorBaseCentavos) => ({ valorBaseCentavos, liquidadoCentavos: 0, ajustesCentavos: 0, saldoCentavos: valorBaseCentavos, situacao: SITUACAO_TITULO.ABERTA });
 
@@ -147,15 +149,20 @@ export function criarBase({ repositorio, politica, relogio, gerarId, fuso, exigi
    */
   async function criarVarios(tx, ctx, tipo, lista, justificativa = null) {
     const em = agora();
-    const registros = lista.map((dados) => ({
-      id: dados.id ?? gerarId(), organizacaoId: ctx.organizacaoId, unidadeId: ctx.unidadeId, ...dados,
-      versao: 1, criadoEm: em, criadoPor: ctx.usuarioId, atualizadoEm: em, atualizadoPor: ctx.usuarioId,
-    }));
-    await tx.inserirVarios(tipo, registros);
-    await tx.anexarHistoricos(registros.map((registro) => ({
-      id: gerarId(), organizacaoId: ctx.organizacaoId, unidadeId: ctx.unidadeId,
-      registroTipo: tipo, registroId: registro.id, evento: EVENTO_HISTORICO.CRIACAO, antes: null, depois: registro, justificativa, usuarioId: ctx.usuarioId, em,
-    })));
+    const registros = [];
+    // Em blocos, na MESMA transação: o que cada bloco monta para ir ao banco é liberado antes do próximo (importação grande).
+    for (let i = 0; i < lista.length; i += BLOCO_DE_CRIACAO) {
+      const bloco = lista.slice(i, i + BLOCO_DE_CRIACAO).map((dados) => ({
+        id: dados.id ?? gerarId(), organizacaoId: ctx.organizacaoId, unidadeId: ctx.unidadeId, ...dados,
+        versao: 1, criadoEm: em, criadoPor: ctx.usuarioId, atualizadoEm: em, atualizadoPor: ctx.usuarioId,
+      }));
+      await tx.inserirVarios(tipo, bloco);
+      await tx.anexarHistoricos(bloco.map((registro) => ({
+        id: gerarId(), organizacaoId: ctx.organizacaoId, unidadeId: ctx.unidadeId,
+        registroTipo: tipo, registroId: registro.id, evento: EVENTO_HISTORICO.CRIACAO, antes: null, depois: registro, justificativa, usuarioId: ctx.usuarioId, em,
+      })));
+      registros.push(...bloco);
+    }
     return registros;
   }
 

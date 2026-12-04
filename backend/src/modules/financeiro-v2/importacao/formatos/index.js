@@ -6,6 +6,17 @@ import { decodificar, lerTabela } from "../leitor.js";
 import { lerOfx } from "./ofx.js";
 import { lerPdf } from "./pdf.js";
 import { lerXlsx, xlsxDentroDoZip } from "./xlsx.js";
+import { CODIGO, falhar } from "../../dominio/erros.js";
+
+/**
+ * Maior aba que o processo importa com folga (backend de 512 MB; homologado com 40 mil linhas). O relatório mensal de uma loja
+ * grande tem cerca de 25 mil. Acima disso a recusa acontece durante a leitura, antes de qualquer gravação.
+ */
+export const LIMITE_DE_LINHAS_POR_ABA = 40_000;
+function exigirTamanho(indice) {
+  if (indice <= LIMITE_DE_LINHAS_POR_ABA) return null; // índice 0 = cabeçalho
+  return falhar(CODIGO.IMPORTACAO_INVALIDA, `O arquivo passa de ${LIMITE_DE_LINHAS_POR_ABA.toLocaleString("pt-BR")} linhas, o máximo que dá para processar com segurança. Nada foi gravado: gere o relatório por loja ou em períodos menores (por exemplo, por quinzena).`, { motivo: "ARQUIVO_GRANDE_DEMAIS" });
+}
 
 export const FORMATO = Object.freeze({ CSV: "csv", XLSX: "xlsx", PDF: "pdf", OFX: "ofx", DESCONHECIDO: "desconhecido" });
 export const MARCA_FORMULA_SEM_VALOR = "#FORMULA_SEM_VALOR";
@@ -36,17 +47,16 @@ export function paraTabelas(bytes, formato, adaptador, periodo) {
   const preparado = (r) => (adaptador?.prepararTabela ? { ...r, tabelas: r.tabelas.map((t) => ({ ...t, linhas: adaptador.prepararTabela(t.linhas) })) } : r);
   if (formato === FORMATO.CSV) return preparado({ formato, tabelas: [{ nome: "csv", linhas: lerTabela(decodificar(bytes)).linhas }], avisos: [] });
   if (formato === FORMATO.XLSX) {
-    const wb = lerXlsx(adaptador?.aceitaZip ? xlsxDentroDoZip(bytes) : bytes);
     const avisos = [];
-    const tabelas = wb.abas.map((aba) => {
-      const linhas = aba.linhas.map((l) => l.map(textoDaCelula));
-      aba.linhas.forEach((l, i) => l.forEach((c, j) => {
-        if (c?.tipo === "formula_sem_valor") avisos.push({ codigo: "FORMULA_SEM_VALOR", mensagem: `Aba "${aba.nome}", linha ${i + 1}, coluna ${j + 1}: fórmula sem resultado armazenado.` });
-        if (c?.tipo === "erro") avisos.push({ codigo: "CELULA_COM_ERRO", mensagem: `Aba "${aba.nome}", linha ${i + 1}, coluna ${j + 1}: célula com erro (${c.texto}).` });
-      }));
-      return { nome: aba.nome, linhas };
+    // Cada linha vira texto assim que é lida: as células intermediárias não se acumulam (importação grande).
+    const wb = lerXlsx(adaptador?.aceitaZip ? xlsxDentroDoZip(bytes) : bytes, {
+      converterLinha: (l, i, nome) => exigirTamanho(i) ?? l.map((c, j) => {
+        if (c?.tipo === "formula_sem_valor") avisos.push({ codigo: "FORMULA_SEM_VALOR", mensagem: `Aba "${nome}", linha ${i + 1}, coluna ${j + 1}: fórmula sem resultado armazenado.` });
+        if (c?.tipo === "erro") avisos.push({ codigo: "CELULA_COM_ERRO", mensagem: `Aba "${nome}", linha ${i + 1}, coluna ${j + 1}: célula com erro (${c.texto}).` });
+        return textoDaCelula(c);
+      }),
     });
-    return preparado({ formato, tabelas, avisos });
+    return preparado({ formato, tabelas: wb.abas.map((aba) => ({ nome: aba.nome, linhas: aba.linhas })), avisos });
   }
   if (formato === FORMATO.PDF) {
     const documento = lerPdf(bytes);

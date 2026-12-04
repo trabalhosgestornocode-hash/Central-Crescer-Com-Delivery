@@ -124,9 +124,12 @@ export function numeroComoTexto(texto) {
 }
 
 /**
+ * @param {object} [opcoes]
+ * @param {(linha:Array, indice:number, aba:string) => any} [opcoes.converterLinha] converte cada linha assim que é lida (o resultado
+ *        ocupa o lugar das células): num relatório grande, centenas de milhares de objetos de célula nunca ficam todos na memória.
  * @returns {{abas: Array<{nome:string, linhas: Array<Array<{tipo:string, texto:string, formula:boolean}>>}>, data1904:boolean}}
  */
-export function lerXlsx(bytes) {
+export function lerXlsx(bytes, { converterLinha = null } = {}) {
   const zip = abrirZip(bytes);
   const workbook = zip.ler("xl/workbook.xml") ?? invalido("xl/workbook.xml ausente (não é uma pasta de trabalho Excel)");
   const rels = zip.ler("xl/_rels/workbook.xml.rels") ?? "";
@@ -170,7 +173,7 @@ export function lerXlsx(bytes) {
         linha[col] = { ...cel, formula };
       }
       for (let i = 0; i < linha.length; i += 1) linha[i] ??= { tipo: "vazio", texto: "", formula: false };
-      linhas[indice] = linha;
+      linhas[indice] = converterLinha ? converterLinha(linha, indice, nome) : linha;
     }
     for (let i = 0; i < linhas.length; i += 1) linhas[i] ??= [];
     abas.push({ nome, linhas });

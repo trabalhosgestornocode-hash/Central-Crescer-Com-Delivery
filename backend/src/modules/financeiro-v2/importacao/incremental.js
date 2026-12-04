@@ -44,7 +44,7 @@ export function registrosComEfeito({ propostas = [], divergencias = [], correspo
 /** O QUE prende cada registro (para dizer à pessoa como resolver um dia bloqueado). id → [{ tipo, id, estado? }]. */
 export function efeitosPorRegistro({ propostas = [], divergencias = [], correspondencias = [] }) {
   const m = new Map();
-  const add = (rid, e) => m.set(rid, [...(m.get(rid) ?? []), e]);
+  const add = (rid, e) => { const lista = m.get(rid); if (lista) lista.push(e); else m.set(rid, [e]); }; // sem copiar a lista a cada item
   for (const p of propostas) if (!ESTADOS_DE_PROPOSTA_SEM_EFEITO.has(p.estado)) for (const id of p.registroIds ?? []) add(id, { tipo: "PROPOSTA", id: p.id, estado: p.estado, operacao: p.operacao ?? null });
   for (const d of divergencias) for (const id of d.registroIds ?? []) add(id, { tipo: "DIVERGENCIA", id: d.id, estado: d.situacao ?? null });
   for (const c of correspondencias) for (const r of [...(c.ladoA ?? []), ...(c.ladoB ?? [])]) if (r.tipo === "REGISTRO_FONTE") add(r.id, { tipo: "CONCILIACAO", id: c.id, estado: c.situacao ?? null });

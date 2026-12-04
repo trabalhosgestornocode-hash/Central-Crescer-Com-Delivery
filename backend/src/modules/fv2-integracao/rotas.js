@@ -16,6 +16,7 @@ import { comIdentidadeDaRequisicao, identidadeDaRequisicao, resumoDaSessao } fro
 import { CONSULTAS, pessoasDaUnidade } from "./consultas.js";
 import { ESCRITAS } from "./escritas.js";
 import { criarCofreTemporario } from "./cofreTemporario.js";
+import { ACOES_PESADAS, CONSULTAS_PESADAS, criarLimiteDePesados } from "./limiteDePesados.js";
 import { lerPayloadSemConfiar } from "./mfaPeloProvedor.js";
 import { ACOES_MOVA, CONSULTAS_MOVA, executarAcaoMova } from "./movaRotas.js";
 
@@ -59,6 +60,9 @@ export function criarRotasFinanceiroV2({ habilitado, escritaHabilitada = false, 
   const r = Router();
   // doc 37: importar SEM GUARDAR o arquivo — ele vive só na memória do processo (30 min) entre a prévia e a confirmação.
   const cofreTemporario = criarCofreTemporario();
+  // Uma operação pesada por vez no processo (memória e laço de eventos compartilhados com o resto do backend).
+  const pesados = criarLimiteDePesados();
+  const comLimite = (tipo, res, fn) => (tipo ? pesados.executar(tipo, fn, () => !res.destroyed) : fn());
   let deps = null;
   const obter = () => (deps ??= dependencias());
 
@@ -169,7 +173,8 @@ export function criarRotasFinanceiroV2({ habilitado, escritaHabilitada = false, 
       try {
         const corpo = await comIdentidade(req, async (sessao) => {
           const { c, nucleo } = await preparar(sessao);
-          return consulta(nucleo, c.contexto, req.query);
+          // A fila vem DEPOIS da autorização: pedido sem acesso nunca ocupa a vez.
+          return comLimite(CONSULTAS_PESADAS.includes(caminho) ? "consulta" : null, res, () => consulta(nucleo, c.contexto, req.query));
         });
         res.set("cache-control", "no-store");
         return res.json(corpo);
@@ -199,7 +204,7 @@ export function criarRotasFinanceiroV2({ habilitado, escritaHabilitada = false, 
           const { c, nucleo } = await preparar(sessao, acaoSensivel ? { acao: acaoSensivel, tokenDeAcesso: token } : {});
           // Liberação operacional INDIVIDUAL: a chave geral não basta; a unidade precisa estar com a escrita ligada.
           if (c.escritaDaUnidade !== true) throw recusa(403, "ESCRITA_DA_UNIDADE_DESLIGADA", "Esta unidade ainda não foi liberada para lançamentos. Peça ao administrador financeiro da empresa.");
-          const resultado = await escrita.fazer(nucleo, c.contexto, b);
+          const resultado = await comLimite(ACOES_PESADAS[caminho] ?? null, res, () => escrita.fazer(nucleo, c.contexto, b));
           registrar({ tipo: "ACAO_FINANCEIRA", acao: caminho, unidadeId: c.contexto.unidadeId, pessoa: c.contexto.usuarioId, segundoFator: Boolean(acaoSensivel) });
           return resultado ?? { ok: true };
         }, finalidade);

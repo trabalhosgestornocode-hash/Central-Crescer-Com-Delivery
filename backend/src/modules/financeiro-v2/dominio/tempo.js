@@ -46,9 +46,24 @@ export function somarMeses(data, meses) {
   return exigirData(texto, "data resultante");
 }
 
+/**
+ * Um formatador por fuso, reaproveitado. Cada `new Intl.DateTimeFormat` reserva dezenas de KB de memória NATIVA (ICU) que só é
+ * devolvida quando o laço de eventos volta a rodar: criado a cada linha de um relatório grande (conversão de fuso do iFood),
+ * levava o processo a mais de 1,5 GB e o backend caía por falta de memória (incidente de 04/12).
+ */
+const formatadores = new Map();
+function formatadorDoDia(fuso) {
+  let f = formatadores.get(fuso);
+  if (!f) {
+    f = new Intl.DateTimeFormat("en-CA", { timeZone: fuso, year: "numeric", month: "2-digit", day: "2-digit" });
+    formatadores.set(fuso, f);
+  }
+  return f;
+}
+
 /** Data civil de hoje no fuso da operação (padrão: Brasília). */
 export function hojeEm(instante = new Date(), fuso = "America/Sao_Paulo") {
-  return new Intl.DateTimeFormat("en-CA", { timeZone: fuso, year: "numeric", month: "2-digit", day: "2-digit" }).format(instante);
+  return formatadorDoDia(fuso).format(instante);
 }
 
 /** Fuso operacional padrão das unidades atuais (configurável por unidade em `fusoHorario`). */
