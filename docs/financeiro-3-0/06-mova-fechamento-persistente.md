@@ -41,6 +41,17 @@ Suíte MOVA completa: 1113 aprovados; as 4 falhas são as pré-existentes (H1, A
 Produção tem 0001–0029 (sem 0019 e 0021), hashes conferidos em leitura. 0030 e 0031 estão reservadas por PRs abertos
 (#270, #279); por isso **0032**. Se aqueles PRs forem abandonados, a numeração continua válida (o pacote aplica pela lista).
 
+**Conferência de 04/12 (produção só lida):** o registro `mova.mova_migracao` tem 27 migrações — 0001–0018, 0020, 0022–0029 —
+com sha256 **iguais** aos arquivos do Git (27/27). Não há 0019, 0021, 0030 nem 0031 aplicadas: reservar uma numeração não é ter a
+migração. A 0032 só referencia tabelas da 0001–0002 (`evento`, `evidencia`, `resposta`) e não depende de 0019/0021/0030/0031.
+Teste `fechamento-saipos-estado-producao.test.js` (PostgreSQL isolado):
+- **MP-1** banco montado com exatamente as 27 de produção → `producao/atualizar.sql` confere as 27 por nome e sha256, aplica só
+  a 0032; colunas, restrições, índices e privilégios das 3 tabelas idênticos aos da instalação completa (onde rodam FP-1..FP-10);
+  `mova_app` sem DELETE e sem UPDATE na leitura.
+- **MP-2** reaplicar aborta; sha divergente em uma das 27 aborta sem aplicar nada; a reversão volta exatamente às 27.
+Se #270/#279 forem aplicados antes, o `atualizar.sql` continua aplicável (confere as 27 e a ausência da 0032; não toca nas
+tabelas deles); basta regerar o pacote para que a lista de instaladas passe a citá-las.
+
 ## Publicação (quando autorizada)
 1. #294 (e 0038 do Financeiro) antes — a rotina grava pelo Caixa Físico.
 2. Backup do schema `mova`; aplicar `producao/atualizar.sql` (só a 0032); conferir as 3 tabelas e os privilégios.
