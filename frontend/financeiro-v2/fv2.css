@@ -1429,3 +1429,28 @@ html[data-modo="plataforma"] .faixa-demo { display: none; }
 .fd-lojas__t { font-size: var(--t-base, 14px); margin: 0 0 6px; }
 .fd-lojas__nomear { margin-top: 8px; }
 .fd-lojas__nomear summary { cursor: pointer; font-weight: 600; }
+
+/* 04/12 — Fechamento do mês (painel por unidade) */
+.fm-veredito { border-left: 5px solid var(--alerta); }
+.fm-veredito--ok { border-left-color: var(--ok); }
+.fm-veredito h2 { margin: 0 0 4px; font-size: var(--t-titulo, 18px); }
+.fm-contagem { list-style: none; display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; padding: 0; }
+.fm-cont { border-radius: 999px; padding: 3px 10px; font-size: 13px; background: var(--neutro-bg); }
+.fm-cont--ok { background: var(--ok-bg); } .fm-cont--alerta { background: var(--alerta-bg); } .fm-cont--erro { background: var(--erro-bg); } .fm-cont--info { background: var(--info-bg); }
+.fm-areas { list-style: none; margin: 16px 0 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 14px; }
+.fm-area { background: var(--card); border: 1px solid var(--linha); border-top: 4px solid var(--neutro); border-radius: var(--raio, 14px); padding: 14px 16px; display: flex; flex-direction: column; gap: 8px; box-shadow: var(--sombra, none); }
+.fm-area--ok { border-top-color: var(--ok); } .fm-area--info { border-top-color: var(--info); } .fm-area--alerta { border-top-color: var(--alerta); } .fm-area--erro { border-top-color: var(--erro); }
+.fm-area__topo { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.fm-area__titulo { margin: 0; font-size: var(--t-medio, 15px); }
+.fm-area__resumo { margin: 0; color: var(--suave); font-size: 13.5px; }
+.fm-area__itens summary { cursor: pointer; font-size: 13px; font-weight: 600; }
+.fm-area__itens li { font-size: 13px; }
+.fm-area__ir { margin-top: auto; font-weight: 600; font-size: 13.5px; }
+
+/* 04/12 — botão com aparência de link (atalhos e itens que abrem detalhe) */
+.link-botao { background: none; border: 0; padding: 0; color: var(--marca-texto, var(--marca)); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; font: inherit; text-align: left; }
+.link-botao:hover { color: var(--marca-escura, var(--marca)); }
+.link-botao:focus-visible { outline: 2px solid var(--foco, currentColor); outline-offset: 2px; }
+.fm-area__itens ul { max-height: 260px; overflow-y: auto; }
+.fm-area__ir { color: var(--marca-texto, var(--marca)); text-underline-offset: 2px; }
+.fm-veredito a { color: var(--marca-texto, var(--marca)); }
