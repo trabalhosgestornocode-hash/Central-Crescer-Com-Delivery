@@ -10,6 +10,7 @@
 //   - aplicar de novo não duplica. Se um relatório complementar mudar um dia, a versão anterior é cancelada (nunca apagada);
 //   - competência fechada não muda sem aviso: a aplicação é recusada até a competência ser reaberta pelo fluxo próprio.
 import { CATEGORIA_TITULOS_ANTERIORES } from "../dominio/planoDeContas.js";
+import { TIPO_REVERSAO, chaveClassificada, lerChaveClassificada, motivosDeRecusaDaReversao, valorLancadoDaReversao } from "../dominio/reversoes.js";
 import { CODIGO, falhar } from "../dominio/erros.js";
 import {
   ESTADO_IMPORTACAO as E, EVENTO_HISTORICO, NATUREZA_LANCAMENTO as N, RELACAO_CORRESPONDENCIA, SITUACAO_CORRESPONDENCIA, SITUACAO_LANCAMENTO, SITUACAO_MOVIMENTACAO,
@@ -43,7 +44,7 @@ const COMPONENTES = Object.freeze([
   { componente: "PROMOCOES_LOJA", campo: "promocaoLojaCentavos", sinal: -1, categorias: ["PROMOCOES_SUBSIDIADAS", "DESCONTOS_COMERCIAIS"], descricao: "Promoções custeadas pela loja no iFood" },
   { componente: "COMISSOES", campo: "comissaoCentavos", sinal: -1, categorias: ["COMISSOES_IFOOD", "COMISSOES_DE_PLATAFORMA"], descricao: "Comissões do iFood" },
   { componente: "TAXA_TRANSACAO", campo: "transacaoCentavos", sinal: -1, categorias: ["TAXAS_DE_PROCESSAMENTO"], descricao: "Taxa de transação do iFood" },
-  { componente: "ENTREGA_SOB_DEMANDA", campo: "sobDemandaCentavos", sinal: -1, categorias: ["COMISSOES_DE_PLATAFORMA"], descricao: "Entrega sob demanda contratada no iFood" },
+  { componente: "ENTREGA_SOB_DEMANDA", campo: "sobDemandaCentavos", sinal: -1, categorias: ["ENTREGA_SOB_DEMANDA_IFOOD", "COMISSOES_DE_PLATAFORMA"], descricao: "Entrega sob demanda contratada no iFood" },
   { componente: "ANUNCIOS", campo: "anunciosCentavos", sinal: -1, categorias: ["ANUNCIOS_IFOOD", "ANUNCIOS_E_DIVULGACAO"], descricao: "Anúncios no iFood" },
 ]);
 
@@ -68,7 +69,8 @@ function situacaoDoRepasse(r, hoje) {
 /** Movimentos ativos da conciliação no escopo. O escopo vem do contexto: outra unidade nunca entra. */
 const movimentosAtivos = (tx, cx) => tx.listar(cx, TIPO.REGISTRO_FONTE, { onde: { fonte: "IFOOD", tipoRelatorio: RELATORIO_CONCILIACAO_IFOOD, situacao: SITUACAO_REGISTRO_FONTE.ATIVO } });
 const repassesDaConciliacao = async (tx, cx) => (await tx.listar(cx, TIPO.RECEBIVEL, { onde: { processador: "IFOOD" } })).filter(eRepasseConciliado);
-const classificacoesDa = (config) => new Map((config?.classificacoesIfood ?? []).map((x) => [x.chave, x.categoria]));
+// Reversão (crédito que devolve despesa) tem chave própria no consolidado: nunca se soma com a classificação comum da categoria.
+const classificacoesDa = (config) => new Map((config?.classificacoesIfood ?? []).map((x) => [x.chave, chaveClassificada(x.categoria, x.reversao)]));
 
 /** Tudo o que vale agora, em todas as importações ativas: versões substituídas ficam de fora. */
 async function estadoConsolidado(tx, cx) {
@@ -80,7 +82,7 @@ async function estadoConsolidado(tx, cx) {
 /** Lançamentos que um dia deve ter. Valor sempre positivo; `bruto` guarda o sinal do relatório nos valores classificados. */
 function desejadosDoDia(dia) {
   const fixos = COMPONENTES.map((c) => ({ componente: c.componente, c, valorCentavos: c.sinal * dia[c.campo] }));
-  const classificados = Object.entries(dia.classificados ?? {}).map(([categoria, bruto]) => ({ componente: `${PREFIXO_CLASSIFICADO}${categoria}`, categoria, bruto, valorCentavos: Math.abs(bruto) }));
+  const classificados = Object.entries(dia.classificados ?? {}).map(([chave, bruto]) => { const { categoria, reversao } = lerChaveClassificada(chave); return { componente: `${PREFIXO_CLASSIFICADO}${chave}`, categoria, reversao, bruto, valorCentavos: Math.abs(bruto) }; });
   return [...fixos, ...classificados];
 }
 
@@ -225,13 +227,17 @@ export function operacoesDaConciliacaoIfood(b) {
         if (x.categoria) {
           const natureza = categorias.get(x.categoria)?.natureza;
           if (!natureza) bloqueios.push({ codigo: "CATEGORIA_INDISPONIVEL", mensagem: `A categoria ${x.categoria} escolhida não aceita mais lançamentos.` });
-          else if ((natureza === N.RECEITA) !== (x.bruto > 0)) bloqueios.push({ codigo: "CATEGORIA_INCOMPATIVEL", mensagem: `O valor de ${dataBR(dia.data)} não combina com a natureza da categoria ${x.categoria}.` });
+          else if (x.reversao) {
+            // Reversão autorizada (crédito numa despesa): a regra explícita do tipo é conferida de novo a cada plano.
+            const motivos = motivosDeRecusaDaReversao({ tipo: x.reversao, evidencia: "conferida na classificação" }, categorias.get(x.categoria), x.bruto);
+            if (motivos.length) bloqueios.push({ codigo: "REVERSAO_INVALIDA", mensagem: `O crédito de ${dataBR(dia.data)} em ${x.categoria}: ${motivos.join(" ")}` });
+          } else if ((natureza === N.RECEITA) !== (x.bruto > 0)) bloqueios.push({ codigo: "CATEGORIA_INCOMPATIVEL", mensagem: `O valor de ${dataBR(dia.data)} não combina com a natureza da categoria ${x.categoria}.` });
         }
         if (x.valorCentavos <= 0) continue;
         const k = `${dia.data}|${x.componente}`;
         desejados.add(k);
         const existente = atual.get(k);
-        if (existente?.valorCentavos === x.valorCentavos) { manter.push(existente); continue; }
+        if (existente?.valorCentavos === (x.reversao ? valorLancadoDaReversao(x.valorCentavos) : x.valorCentavos)) { manter.push(existente); continue; }
         if (existente) cancelar.push(existente);
         criar.push({ ...x, dia: dia.data, versao: (versao.get(k) ?? 0) + 1, movimentosDoDia: dia.movimentos });
       }
@@ -323,7 +329,9 @@ export function operacoesDaConciliacaoIfood(b) {
      * histórico da configuração da unidade; a linha original do relatório não muda. Só vale depois de aplicar.
      */
     classificarLancamentoIfood(ctx, entrada) {
-      semCamposDesconhecidos(entrada, ["chave", "categoria", "justificativa"], "classificacaoIfood");
+      semCamposDesconhecidos(entrada, ["chave", "categoria", "justificativa", "reversao"], "classificacaoIfood");
+      if (entrada.reversao !== undefined && entrada.reversao !== null) semCamposDesconhecidos(entrada.reversao, ["tipo", "evidencia", "documentoId"], "reversao");
+      const reversao = entrada.reversao ? { tipo: exigirTexto(entrada.reversao.tipo, "reversao.tipo", { max: 60 }), evidencia: exigirTexto(entrada.reversao.evidencia, "reversao.evidencia", { max: 500 }), documentoId: entrada.reversao.documentoId ? exigirUuid(entrada.reversao.documentoId, "reversao.documentoId") : null } : null;
       const chave = exigirTexto(entrada.chave, "chave", { max: 300 });
       const codigo = exigirTexto(entrada.categoria, "categoria", { max: 120 });
       const justificativa = exigirTexto(entrada.justificativa, "justificativa", { max: 500 });
@@ -338,8 +346,13 @@ export function operacoesDaConciliacaoIfood(b) {
         if (!pendencia && !anterior) falhar(CODIGO.NAO_ENCONTRADO, "Não há pendência de classificação com esta chave.");
         const categoria = (await categoriasClassificaveis(tx, cx)).find((c) => c.codigo === codigo);
         if (!categoria) falhar(CODIGO.CATEGORIA_INVALIDA, "Escolha uma categoria de receita, dedução ou despesa que aceite lançamentos.", { categoria: codigo });
-        if (pendencia && (categoria.natureza === N.RECEITA) !== (pendencia.valorCentavos > 0)) falhar(CODIGO.CATEGORIA_INVALIDA, "A natureza da categoria não combina com o sinal do valor.", { categoria: codigo });
-        const decisao = { chave, categoria: codigo, descricao: pendencia?.descricao ?? anterior.descricao, justificativa, em: b.agora(), por: cx.usuarioId, anteriores: anterior ? [...(anterior.anteriores ?? []), { categoria: anterior.categoria, em: anterior.em, por: anterior.por, justificativa: anterior.justificativa }] : [] };
+        if (reversao) {
+          if (!TIPO_REVERSAO[reversao.tipo]) falhar(CODIGO.OPERACAO_INVALIDA, "Tipo de reversão desconhecido.", { tipos: Object.keys(TIPO_REVERSAO) });
+          const motivos = motivosDeRecusaDaReversao(reversao, categoria, pendencia?.valorCentavos ?? anterior?.valorCentavos);
+          if (motivos.length) falhar(CODIGO.CATEGORIA_INVALIDA, motivos[0], { motivos });
+          if (reversao.documentoId) await b.exigirDocumentos(tx, cx, [reversao.documentoId]);
+        } else if (pendencia && (categoria.natureza === N.RECEITA) !== (pendencia.valorCentavos > 0)) falhar(CODIGO.CATEGORIA_INVALIDA, "A natureza da categoria não combina com o sinal do valor (crédito numa despesa só como reversão, com tipo e evidência).", { categoria: codigo });
+        const decisao = { chave, categoria: codigo, ...(reversao ? { reversao, valorCentavos: pendencia?.valorCentavos ?? anterior?.valorCentavos } : {}), descricao: pendencia?.descricao ?? anterior.descricao, justificativa, em: b.agora(), por: cx.usuarioId, anteriores: anterior ? [...(anterior.anteriores ?? []), { categoria: anterior.categoria, em: anterior.em, por: anterior.por, justificativa: anterior.justificativa }] : [] };
         await b.alterar(tx, cx, TIPO.CONFIGURACAO_UNIDADE, atual, { classificacoesIfood: [...lista.filter((x) => x.chave !== chave), decisao] }, EVENTO_HISTORICO.CONFIGURACAO, justificativa);
         return { classificacao: decisao };
       });
@@ -365,7 +378,7 @@ export function operacoesDaConciliacaoIfood(b) {
           const categoria = await categoriaDe(tx, cx, x);
           const chave = `ifood-conciliacao:${x.dia}:${x.componente}:v${x.versao}`;
           await b.lancar(tx, cx, categoria, {
-            valorCentavos: x.valorCentavos, moeda: "BRL", descricao: `${x.c?.descricao ?? `Lançamento iFood classificado (${categoria.nome})`} de ${x.dia}`, dataOperacao: x.dia, competencia: x.dia.slice(0, 7), canal: "IFOOD", retidoNoRepasse: categoria.natureza !== N.RECEITA,
+            valorCentavos: x.reversao ? valorLancadoDaReversao(x.valorCentavos) : x.valorCentavos, moeda: "BRL", descricao: `${x.c?.descricao ?? (x.reversao ? `Reversão iFood (${categoria.nome})` : `Lançamento iFood classificado (${categoria.nome})`)} de ${x.dia}`, ...(x.reversao ? { reversao: { tipo: x.reversao } } : {}), dataOperacao: x.dia, competencia: x.dia.slice(0, 7), canal: "IFOOD", retidoNoRepasse: categoria.natureza !== N.RECEITA,
             fonte: { sistema: "IFOOD", idExterno: chave }, origem: { tipo: TIPO.IMPORTACAO, id: imp.id, documentoId: imp.documentoId }, chaveIdempotencia: chave, impressao: null,
             conciliacaoIfood: { dia: x.dia, componente: x.componente, versao: x.versao, movimentosDoDia: x.movimentosDoDia, justificativa },
           }, { documentado: true });

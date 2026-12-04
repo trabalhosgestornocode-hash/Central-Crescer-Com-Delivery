@@ -1,7 +1,7 @@
 // Telas do Financeiro v2 como funções PURAS (dados do motor → HTML escapado). Nenhuma fórmula financeira aqui:
 // valores, subtotais, percentuais e situações chegam prontos do backend e só são apresentados.
 import { CLASSIFICACOES, LINHAS_DRE, competencia, dataBR, descricaoLegivel, esc, moeda, nomeCanal, percentual, situacao } from "./formatar.js";
-import { cardsFinanceirosDaVisaoGeral } from "./telasTesouraria.js";
+import { cardsFinanceirosDaVisaoGeral, situacaoDoDinheiro } from "./telasTesouraria.js";
 
 const selo = (codigo) => { const s = situacao(codigo); return `<span class="selo selo--${s.classe}" title="${esc(s.explicacao)}">${esc(s.rotulo)}</span>`; };
 const valorClasse = (c) => (c === null || c === undefined ? "valor valor--desconhecido" : c < 0 ? "valor valor--negativo" : "valor");
@@ -34,6 +34,29 @@ export function estado(tipo, mensagem = "", { titulo = null, acoes = [], compact
   return `<div class="estado estado--${t[1]}" role="${tipo === "carregando" ? "status" : "alert"}" ${tipo === "carregando" ? 'aria-busy="true"' : ""}><p>${esc(titulo ?? t[0])}</p>${mensagem ? `<p class="estado-detalhe">${esc(mensagem)}</p>` : ""}${html ? `<p class="estado-acoes">${html}</p>` : ""}${tipo === "carregando" ? esqueleto : ""}</div>`;
 }
 
+// ------------------------------------------------------------------------------------------- completude (auditoria 03/12)
+/** Dados incompletos do mês (do servidor: `completude`). Diz o que falta e se CMV/margem são confiáveis; nada é estimado. */
+export function bannerCompletude(c) {
+  if (!c || !c.lacunas?.length) return "";
+  return `<section class="aviso aviso--alerta completude" role="note" aria-labelledby="t-completude" data-completude="${esc(c.situacao)}">
+<h2 id="t-completude">Dados incompletos neste mês</h2>
+<ul class="lista-simples">${c.lacunas.map((l) => `<li>${esc(l.mensagem)}</li>`).join("")}</ul>
+<p class="nota">${c.cmvConfiavel ? "" : "CMV não confiável enquanto o mês não estiver completo. "}${c.margemConfiavel ? "" : "Margens e resultado podem estar distorcidos: os números refletem só o que foi lançado. "}<a class="botao-link" href="#/conferencias">Abrir Importações e Conferências</a></p>
+</section>`;
+}
+
+/** CSV (separador ;, vírgula decimal) da DRE: linhas e categorias de 1º nível, com % do bruto e situação. Só dados prontos do servidor. */
+export function csvDaDre(r) {
+  const cel = (t) => `"${String(t ?? "").replace(/"/g, '""')}"`;
+  const num = (c) => { if (c === null || c === undefined) return ""; const d = String(Math.abs(c)).padStart(3, "0"); return `${c < 0 ? "-" : ""}${d.slice(0, -2)},${d.slice(-2)}`; };
+  const pct = (p) => (p === null || p === undefined ? "" : String(p).replace(".", ","));
+  const linhas = [["Linha", "Item", "Valor (R$)", "% do faturamento bruto", "Situação"].map(cel).join(";")];
+  for (const l of r.dre.linhas) {
+    linhas.push([l.nome, "", num(l.valorCentavos), pct(l.percentualDoBruto), situacao(l.situacao).rotulo].map(cel).join(";"));
+    for (const c of l.componentes ?? []) linhas.push([l.nome, descricaoLegivel(c.nome), num(c.valorCentavos), pct(c.percentualDoBruto), ""].map(cel).join(";"));
+  }
+  return `\uFEFF${linhas.join("\r\n")}`;
+}
 const ESTADO_DA_COMPETENCIA = Object.freeze({ ABERTA: "Competência aberta", FECHAMENTO_PRELIMINAR: "Fechamento preliminar", FECHAMENTO_COM_PENDENCIAS: "Fechamento com pendências documentadas", FECHAMENTO_HOMOLOGADO: "Competência homologada" });
 
 // ------------------------------------------------------------------------------------------- visão geral
@@ -69,6 +92,7 @@ export function visaoGeral(vg, { unidadeNome = "", fontes = null } = {}) {
   const alertas = [...(fb.pendencias ?? []), ...(res.pendencias ?? [])].filter((p, i, a) => a.findIndex((x) => x.mensagem === p.mensagem) === i);
   return `
 <header class="cabecalho"><div><h1>Visão Geral</h1><p class="subtitulo">${esc(competencia(vg.competencia))} · ${esc(unidadeNome)}</p></div>${vg.fechamento ? `<span class="selo selo--${vg.fechamento.estado === "FECHAMENTO_HOMOLOGADO" ? "ok" : vg.fechamento.estado === "ABERTA" ? "info" : "alerta"}" data-estado-competencia="${esc(vg.fechamento.estado)}">${esc(ESTADO_DA_COMPETENCIA[vg.fechamento.estado] ?? vg.fechamento.estado)}</span>` : ""}</header>
+${bannerCompletude(vg.completude)}
 <div class="card card--receitas">
 <section class="bloco bloco--bruto" id="card-faturamento-bruto" aria-labelledby="t-fb" data-ordem="1">
   <div class="card-topo"><h2 id="t-fb">Faturamento Bruto Próprio</h2>${selo(fb.situacao)}${explicar("Faturamento Bruto Próprio", "Soma das vendas pelo valor bruto próprio (produtos, acréscimos e serviços da loja), antes de descontos. Não é saldo bancário, depósito, total Stone nem soma de formas de pagamento.")}</div>
@@ -103,6 +127,7 @@ export function visaoGeral(vg, { unidadeNome = "", fontes = null } = {}) {
   <div class="bloco-acoes">${botaoComposicao("FATURAMENTO_LIQUIDO_GERENCIAL")}</div>
 </section>
 </div>
+${situacaoDoDinheiro(vg.financeiro ?? null, vg.caixaFisico ?? null)}
 <section class="grade-secundaria" aria-label="Indicadores secundários">
   <div class="faixa" aria-labelledby="t-resultado"><h2 class="faixa-titulo" id="t-resultado">Resultado da competência</h2><div class="indicadores">
   ${cardSec("Resultado Gerencial", valor(res.valorCentavos), selo(res.situacao), "RESULTADO_GERENCIAL", "Sem ajuste de estoque. Não é lucro contábil auditado.")}
@@ -189,6 +214,8 @@ ${r.versaoHomologada ? `<p class="${r.versaoHomologada.reproduz ? "nota nota--ho
 <section class="resumo" aria-label="Resumo">
   ${["FATURAMENTO_BRUTO_PROPRIO", "RECEITA_LIQUIDA_COMERCIAL", "RESULTADO_GERENCIAL"].map((c) => `<article class="card card--sec"><h3>${esc(L[c].nome.replace(/^\([^)]*\)\s*/, ""))}</h3><p>${valor(L[c].valorCentavos)}</p>${selo(L[c].situacao)}</article>`).join("")}
 </section>
+${bannerCompletude(r.completude)}
+<div class="barra-ferramentas" role="toolbar" aria-label="Ações da DRE"><button type="button" class="botao" data-dre-expandir="1">Expandir tudo</button><button type="button" class="botao" data-dre-expandir="0">Recolher tudo</button><a class="botao" download="dre-${esc(r.competencia)}.csv" href="data:text/csv;charset=utf-8,${encodeURIComponent(csvDaDre({ dre: { linhas } }))}">Exportar CSV</a></div>
 ${usarVersao ? "" : pendencia99Food(r.pendencias)}
 ${barraCadaCem(r.cadaCem)}
 <section class="card card--dre" aria-labelledby="t-dre"><div class="card-topo"><h2 id="t-dre">Demonstrativo</h2><p class="nota">Valores e % do faturamento bruto. Abra uma linha para ver a composição.</p></div>

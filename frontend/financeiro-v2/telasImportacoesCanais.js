@@ -2,6 +2,7 @@
 // Só apresentação: o servidor diz quais formatos existem, quais estão indisponíveis (e por quê), o histórico e a prévia do
 // demonstrativo do iFood (a conta é conferida lá). O envio do arquivo, a prévia do arquivo e a confirmação são os MESMOS da Central.
 // Nada aqui soma, calcula ou presume: formato sem leitor validado aparece bloqueado, com o motivo, e não há como confirmá-lo.
+import { calendarioDeCobertura } from "./telasCaixaFisico.js";
 import { dataBR, esc, moeda } from "./formatar.js";
 import { casca as centroDeImportacao } from "./telasCentroImportacao.js";
 
@@ -89,6 +90,19 @@ ${d.historico.length ? `<div class="tabela-rolavel"><table class="tabela tabela-
 }
 
 /** A seção "Importações" de um canal. `d` = resposta de /importacoes-canal; `erro` quando a consulta falhou. */
+const NOME_DO_RELATORIO = Object.freeze({
+  SAIPOS_VENDAS: "Vendas por período", SAIPOS_FORMAS_PAGAMENTO: "Formas de pagamento", SAIPOS_MOVIMENTOS_CAIXA: "Sangrias e reforços",
+  SWF_CANAIS: "SWF 76 — canais", SWF_PAGAMENTOS: "SWF 03 — formas de pagamento", SWF_ANALISE_FATURAMENTO: "SWF 45 — faturamento", SWF_SANGRIAS: "Sangrias do PDV",
+  IFOOD_CONCILIACAO: "Conciliação financeira", NOVENTA_E_NOVE_FOOD_RELATORIO: "Relatório oficial",
+});
+/** Financeiro 3.0 — calendário de COBERTURA das importações da central (≠ calendário de faturamento e ≠ dinheiro físico). */
+export function coberturaDaFonte(ctx = {}) {
+  const r = ctx.cobRelatorio;
+  if (!r || (!ctx.cobertura && !ctx.coberturaErro)) return "";
+  const seletor = r.opcoes.length > 1 ? `<nav class="abas abas--botoes" aria-label="Relatório da cobertura">${r.opcoes.map((t) => `<button type="button" data-cob-relatorio="${esc(t)}"${t === r.atual[1] ? ' aria-current="page"' : ""}>${esc(NOME_DO_RELATORIO[t] ?? t)}</button>`).join("")}</nav>` : "";
+  return `${seletor}${calendarioDeCobertura(ctx.cobertura, { selecionado: ctx.cobDia ?? null, erro: ctx.coberturaErro ?? null, titulo: `Cobertura das importações — ${NOME_DO_RELATORIO[r.atual[1]] ?? r.atual[1]}` })}`;
+}
+
 export function importacoesDoCanal(d, ctx = {}) {
   if (ctx.erro) return `<section class="card" aria-label="Importações"><h2>Importações</h2><p class="aviso aviso--alerta" role="alert">${esc(ctx.erro)}</p></section>`;
   if (!d) return "";
@@ -153,7 +167,22 @@ function formularioDeClassificacao(x, categorias, pode) {
   return `${cabeca}<form class="acao" data-acao="/api/fv2/acoes/importacao/ifood-conciliacao/classificar" data-recarregar="lista"><input type="hidden" name="chave" value="${esc(x.chave)}">
 <label>Categoria <select name="categoria" required><option value="">Escolha</option>${opcoes.map((c) => `<option value="${esc(c.codigo)}">${esc(c.nome)}</option>`).join("")}</select></label>
 <label>Justificativa <input type="text" name="justificativa" maxlength="500" required></label>
-<label class="caixa-marcar"><input type="checkbox" name="confirmar" required> Confirmo esta classificação.</label><button type="submit" class="botao">Classificar</button><p class="resultado-acao" role="status" aria-live="polite"></p></form>`;
+<label class="caixa-marcar"><input type="checkbox" name="confirmar" required> Confirmo esta classificação.</label><button type="submit" class="botao">Classificar</button><p class="resultado-acao" role="status" aria-live="polite"></p></form>${x.valorCentavos > 0 ? formularioDeReversao(x, categorias) : ""}`;
+}
+
+/** Crédito que DEVOLVE uma despesa (ex.: estorno da mensalidade): fica na categoria da despesa, com valor negativo; nunca vira faturamento. */
+const TIPOS_REVERSAO = [["ESTORNO_DE_DESPESA", "Estorno de despesa"], ["REEMBOLSO", "Reembolso"], ["REVERSAO_DE_TAXA", "Reversão de taxa ou comissão"], ["DEVOLUCAO", "Devolução"], ["AJUSTE_FINANCEIRO_COMPROVADO", "Ajuste financeiro comprovado (com documento)"]];
+function formularioDeReversao(x, categorias) {
+  const despesas = categorias.filter((c) => c.natureza === "DESPESA" || c.natureza === "DEDUCAO");
+  if (!despesas.length) return "";
+  return `<details class="reversao"><summary>É a devolução de uma despesa já cobrada?</summary>
+<p class="nota">Use só com evidência: a reversão entra na categoria da despesa com valor negativo e reduz aquela despesa. Não é faturamento.</p>
+<form class="acao" data-acao="/api/fv2/acoes/importacao/ifood-conciliacao/classificar" data-recarregar="lista"><input type="hidden" name="chave" value="${esc(x.chave)}">
+<label>Tipo <select name="reversaoTipo" required><option value="">Escolha</option>${TIPOS_REVERSAO.map(([v, r]) => `<option value="${v}">${esc(r)}</option>`).join("")}</select></label>
+<label>Categoria da despesa revertida <select name="categoria" required><option value="">Escolha</option>${despesas.map((c) => `<option value="${esc(c.codigo)}">${esc(c.nome)}</option>`).join("")}</select></label>
+<label>Evidência <input type="text" name="reversaoEvidencia" minlength="10" maxlength="500" required placeholder="Qual cobrança é devolvida: data, valor e identificação"></label>
+<label>Justificativa <input type="text" name="justificativa" maxlength="500" required></label>
+<label class="caixa-marcar"><input type="checkbox" name="confirmar" required> Confirmo que este crédito devolve a despesa indicada.</label><button type="submit" class="botao">Registrar reversão</button><p class="resultado-acao" role="status" aria-live="polite"></p></form></details>`;
 }
 
 export function previaDaConciliacaoIfood(p, { podeAplicar = false, podeClassificar = false } = {}) {

@@ -1122,7 +1122,7 @@ html[data-modo="plataforma"] .faixa-demo { display: none; }
 .grade-comparacao { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--e4, 16px); align-items: start; margin-top: var(--e3, 12px); }
 .comp-periodo h3 { font-size: 0.95rem; margin: 0 0 4px; }
 .comp-periodo .tabela-rolavel { margin-top: 6px; }
-.comp-periodo--nao { padding: var(--e3, 12px); border: 1px dashed var(--borda, #d8dde3); border-radius: 8px; }
+.comp-periodo--nao { padding: var(--e3, 12px); border: 1px dashed var(--linha-forte); border-radius: 8px; }
 .comp-periodo:not(.comp-periodo--nao) { grid-column: 1 / -1; order: -1; }
 @media (max-width: 1100px) { .grade-comparacao { grid-template-columns: minmax(0, 1fr); } }
 
@@ -1140,6 +1140,52 @@ html[data-modo="plataforma"] .faixa-demo { display: none; }
 .centro-prog-barra { background: var(--ok, #1f8a5b); }
 .centro-prog-barra--indef { background: repeating-linear-gradient(90deg, var(--ok, #1f8a5b) 0 12px, #7fc4a5 12px 24px); }
 .centro-prog-resto { background: transparent; }
-.centro-confirmar { margin: var(--e3, 12px) 0; padding: var(--e3, 12px); border: 1px solid var(--borda, #d8dde3); border-radius: 8px; }
+.centro-confirmar { margin: var(--e3, 12px) 0; padding: var(--e3, 12px); border: 1px solid var(--linha-forte); border-radius: 8px; }
 .centro-rodape { display: flex; flex-wrap: wrap; gap: var(--e3, 12px); align-items: center; margin-top: var(--e3, 12px); }
 .centro-cons { margin-top: var(--e3, 12px); }
+
+/* Financeiro 3.0 — dinheiro físico (vermelho/amarelo/verde) e cobertura das importações (cinza/verde/azul/amarelo/vermelho).
+   Dois calendários diferentes: a cor reforça, nunca é a única pista (ícone + texto em todo estado). */
+.cal-dia--erro { border-left: 4px solid var(--erro); background: var(--erro-bg); }
+.cal-dia--alerta { border-left: 4px solid var(--alerta); background: var(--alerta-bg); }
+.cal-dia--ok { border-left: 4px solid var(--ok); background: var(--ok-bg); }
+.cal-dia--info { border-left: 4px solid var(--info); background: var(--info-bg); }
+.cal-dia--neutro { color: var(--suave); }
+.caixa-fisico .resumo, .previa-incremental .resumo { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+.lista-envelopes { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 12px; }
+.envelope { border: 1px solid var(--linha); border-radius: var(--raio-sm); padding: 12px; }
+.envelope-topo { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; }
+.grade-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+.cobertura .calendario { margin-top: 8px; }
+.cob-detalhe { margin-top: 12px; }
+.centro-incremental { margin-top: 6px; }
+.centro-incremental > summary { cursor: pointer; color: var(--info); font-size: 13px; }
+.previa-incremental details.alterado { border-top: 1px solid var(--linha); padding: 6px 0; }
+.previa-incremental details.alterado > summary { cursor: pointer; }
+@media (max-width: 760px) { .grade-2 { grid-template-columns: 1fr; } }
+
+/* Financeiro 3.0 — Situação do dinheiro (Confirmado · Previsto · Declarado · Pendente) e atalhos da Tesouraria. */
+.sd-grade { grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); }
+.indicadores.sd-grade > .sd-coluna { box-shadow: inset 0 4px 0 var(--linha-forte); }
+.indicadores.sd-grade > .sd-coluna--confirmado { box-shadow: inset 0 4px 0 var(--ok); }
+.indicadores.sd-grade > .sd-coluna--previsto { box-shadow: inset 0 4px 0 var(--info); }
+.indicadores.sd-grade > .sd-coluna--declarado { box-shadow: inset 0 4px 0 var(--breve); }
+.indicadores.sd-grade > .sd-coluna--pendente { box-shadow: inset 0 4px 0 var(--erro); }
+.sd-rotulo a { color: inherit; text-decoration: underline; text-decoration-color: var(--linha-forte); text-underline-offset: 3px; }
+.sd-rotulo a:hover, .sd-rotulo a:focus-visible { text-decoration-color: currentColor; }
+.sd-lista { list-style: none; margin: 0; padding: 0; display: grid; gap: .6rem; }
+.sd-lista li { display: grid; gap: .1rem; }
+.sd-rotulo { font-size: .85rem; color: var(--suave); }
+.sd-valor { font-variant-numeric: tabular-nums; font-weight: 600; }
+.sd-nota { font-size: .78rem; color: var(--suave); }
+.tes-atalhos { grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); }
+.tes-atalho { text-decoration: none; color: inherit; }
+.tes-atalho:hover, .tes-atalho:focus-visible { outline: 2px solid var(--foco); outline-offset: 2px; }
+
+/* Financeiro 3.0 — dados incompletos e ferramentas da DRE */
+.completude { margin: 0 0 16px; padding: 12px 16px; background: var(--alerta-bg); border: 1px solid color-mix(in srgb, var(--alerta) 25%, transparent); border-left: 4px solid var(--alerta); border-radius: 10px; }
+.completude li { border: 0; padding: 2px 0; }
+.completude .nota { color: var(--alerta); }
+.completude h2 { font-size: 1rem; margin: 0 0 6px; }
+.completude ul { margin: 0 0 6px; }
+.barra-ferramentas { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 12px; }

@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { reversaoDa0038 } from "../../scripts/fv2/reversao0038.mjs";
 import { motivoParaPular, repositorioPostgresDeTeste } from "./helpers/postgres.js";
 import { ESCOPOS_PADRAO } from "./helpers/cenario.js";
 import { atualizarAte0035, gerarKit, hashDa0035, PRODUCAO } from "../../scripts/fv2/kitEmprestimo0035.mjs";
@@ -51,6 +52,8 @@ test("KIT-0035 ensaio completo: backup verificado, reversão, atualizar.sql, has
     const conferir = async (kit) => (await q(kit["03-conferencia.sql"])).rows[0];
 
     // 28/11: o banco de teste já tem a 0036 (aplicada por cima da 0035); o ensaio da 0035 começa revertendo a 0036 pelo PRÓPRIO kit dela
+    // 0038 (caixa físico) por cima: revertida primeiro, pela reversão gerada dela
+    await comoMigrador(reversaoDa0038());
     await comoMigrador(parte(gerarKit0037({ ...PRODUCAO_0037, identidade: MOVA, proprietario: DONO, unidades: [], data: "20990102" })["05-reversao.sql"], "B"));
     const kit36 = gerarKit0036({ ...PRODUCAO_0036, identidade: MOVA, proprietario: DONO, unidades: [], data: "20990101" });
     await comoMigrador(parte(kit36["05-reversao.sql"], "B"));
@@ -110,6 +113,6 @@ test("KIT-0035 ensaio completo: backup verificado, reversão, atualizar.sql, has
     assert.deepEqual(await estado(), { n: 34, acao: false, funcao: 0 });
     await comoMigrador(atualizarAte0035());
     assert.deepEqual(await estado(), { n: 35, acao: true, funcao: 1 });
-    await comoMigrador(atualizar("0035")); // devolve a 0036 e a 0037 (banco de teste fica como estava)
-    assert.equal(Number((await q("select count(*) n from financeiro_v2.fv2_migracao")).rows[0].n), 37);
+    await comoMigrador(atualizar("0035")); // devolve a 0036, a 0037 e a 0038 (banco de teste fica como estava)
+    assert.equal(Number((await q("select count(*) n from financeiro_v2.fv2_migracao")).rows[0].n), 38);
   });

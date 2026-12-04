@@ -288,3 +288,67 @@ test("registro já importado como NÃO_RECONHECIDO é relido pela regra atual (i
   assert.equal(r.resumo.total.entregaLojaCentavos, 698, "1599 − 2800 + 699 + 1200");
   assert.equal(r.resumo.pendenciasDeClassificacao.length, 0);
 });
+
+// ------------------------------------------------------------------------------------------- testes controlados (03/12/2026)
+// Mesmo pedido, relatório corrigido do mesmo período: cada componente muda sozinho. Só o relatório oficial é fonte (sem API).
+const pedidoV = ({ promoLoja = -5, promoIfood = 4, comissao = -8, taxa = -2.5, entrada = 49, repasse = "2026-12-02" } = {}) => {
+  const saldo = entrada + promoIfood - 1 + comissao + taxa;
+  const o = { pedido: P1, cesta: 50, saldo, repasse };
+  return [
+    linha({ ...o, tipo: "Entrada Financeira", desc: "Entrada Financeira", valor: entrada }),
+    linha({ ...o, tipo: "Subsídio", desc: "Promoção custeada pela loja", valor: promoLoja, impacto: "NÃO" }),
+    linha({ ...o, tipo: "Subsídio", desc: "Promoção custeada pelo iFood", valor: promoIfood }),
+    linha({ ...o, tipo: "Retenção", desc: "Taxa de serviço iFood cobrada do cliente", valor: -1 }),
+    linha({ ...o, desc: "Comissão do iFood (entrega própria da loja)", valor: comissao }),
+    linha({ ...o, desc: "Taxa de transação", valor: taxa }),
+  ];
+};
+const COMP = ["PRODUTOS", "ENTREGAS", "PROMOCOES_LOJA", "COMISSOES", "TAXA_TRANSACAO"];
+async function corrigir(n, v1, v2) {
+  const a = await importar(n, v1); await aplicar(n, a.imp);
+  const b = await importar(n, v2, { substitui: a.imp.id });
+  const p = await n.previaDaConciliacaoIfood(c, { importacaoId: b.imp.id });
+  if (p.podeAplicar) await aplicar(n, b.imp);
+  const l = await ativos(n);
+  const ap = await n.apurarCompetencia(c, { competencia: NOV });
+  return { a, b, p, l, valores: COMP.map((k) => valorDe(l, k)), resultado: ap.indicadores.RESULTADO_GERENCIAL.valorCentavos, repasses: (await repasses(n)).map((r) => [r.dataPrevista, r.saldoCentavos]) };
+}
+for (const [nome, v2, esperado] of [
+  ["IFC-1 comissão alterada", { comissao: -9 }, { valores: [5000, 700, 500, 900, 250], resultado: 4050 }],
+  ["IFC-2 taxa de transação alterada", { taxa: -3 }, { valores: [5000, 700, 500, 800, 300], resultado: 4100 }],
+  ["IFC-3 desconto da loja alterado", { promoLoja: -6, entrada: 48 }, { valores: [5000, 700, 600, 800, 250], resultado: 4050 }],
+  ["IFC-4 incentivo do iFood alterado (cliente paga menos, iFood cobre mais)", { promoIfood: 5, entrada: 48 }, { valores: [5000, 700, 500, 800, 250], resultado: 4150, semMudanca: true }],
+]) {
+  test(`${nome}: só o componente muda (nova versão; a anterior cancelada com histórico); DRE = líquido novo; repasse previsto atualizado`, async () => {
+    const n = novo();
+    const r = await corrigir(n, pedidoV(), pedidoV(v2));
+    assert.equal(r.p.podeAplicar, true, JSON.stringify(r.p.bloqueios));
+    assert.deepEqual(r.valores, esperado.valores);
+    assert.equal(r.resultado, esperado.resultado);
+    assert.deepEqual(r.repasses, [["2026-12-02", esperado.resultado]]);
+    const todos = (await n.consultarRegistros(c, { tipo: "LANCAMENTO" })).filter((l) => l.conciliacaoIfood);
+    // Incentivo do iFood não é receita nem despesa da loja: se só ele muda (e o cliente paga a diferença), nada da loja muda.
+    assert.equal(todos.some((l) => l.situacao === "CANCELADO"), !esperado.semMudanca, "a versão anterior fica cancelada (não apagada) quando algo da loja muda");
+    assert.equal((await aplicar(n, r.b.imp)).repetido, true, "reaplicar não muda nada");
+  });
+}
+
+test("IFC-5 repasse alterado (nova data prevista): previsão substituída; com recebimento vinculado a mudança é bloqueada", async () => {
+  const n = novo();
+  const r = await corrigir(n, pedidoV(), pedidoV({ repasse: "2026-12-09" }));
+  assert.equal(r.p.podeAplicar, true, JSON.stringify(r.p.bloqueios));
+  assert.deepEqual(r.repasses, [["2026-12-09", 4150]]);
+  assert.equal(r.resultado, 4150, "mudar a data do repasse não muda a DRE");
+});
+
+test("IFC-6 ajuste retroativo em dia já aplicado + arquivo antigo depois do novo: o antigo não desfaz a correção", async () => {
+  const n = novo();
+  const v1 = await importar(n, pedidoV()); await aplicar(n, v1.imp);
+  const v2 = await importar(n, pedidoV({ comissao: -9 }), { substitui: v1.imp.id }); await aplicar(n, v2.imp);
+  const antigo = await n.receberArquivoParaImportacao(c, { fonte: "IFOOD", tipoRelatorio: "IFOOD_CONCILIACAO", tipoMime: "text/csv", conteudo: arquivo(pedidoV()), periodoInicio: "2026-11-01", periodoFim: "2026-11-17" });
+  const estado = antigo.importacao.estado;
+  if (estado === "PRONTO_PARA_IMPORTAR") await n.confirmarImportacao(c, { importacaoId: antigo.importacao.id, impressaoPrevia: antigo.importacao.impressaoPrevia, aceitarPendencias: true, justificativa: JUST }).catch(() => null);
+  const l = await ativos(n);
+  assert.equal(valorDe(l, "COMISSOES"), 900, `o arquivo antigo (estado ${estado}) não volta a comissão de 8,00`);
+  assert.equal((await n.apurarCompetencia(c, { competencia: NOV })).indicadores.RESULTADO_GERENCIAL.valorCentavos, 4050);
+});

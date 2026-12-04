@@ -12,6 +12,8 @@
 import { CLASSIFICACAO as K, NATUREZA_LANCAMENTO as N, SITUACAO_LANCAMENTO, SITUACAO_MOVIMENTACAO, TIPO } from "./catalogos.js";
 import { somar, subtrair } from "./dinheiro.js";
 import { competenciaDe } from "./tempo.js";
+import { completudeDoMes } from "./completudeDre.js";
+import { integridadeDaDre } from "./integridadeDre.js";
 
 export const METODOLOGIA = Object.freeze({ nome: "DRE_GERENCIAL_SEM_AJUSTE_DE_ESTOQUE", versao: "v1" });
 
@@ -87,6 +89,9 @@ export function comoPercentual(pontos) {
  *                   ajustes, competencias, registrosControle (registros de fonte agregados)
  * @param {{competencia:string, escopo:{organizacaoId:string, unidadeId:string}, apuradoEm:string}} p
  */
+/** Dia (Brasília) da apuração; sem data válida, null (o esperado passa a ser o fim do mês). */
+const diaDeBrasilia = (iso) => { const t = Date.parse(iso ?? ""); return Number.isFinite(t) ? new Date(t - 3 * 3600_000).toISOString().slice(0, 10) : null; };
+
 export function apurar(d, p) {
   const comp = p.competencia;
   const ativos = d.lancamentos.filter((l) => l.situacao === SITUACAO_LANCAMENTO.ATIVO && l.competencia === comp);
@@ -377,9 +382,14 @@ export function apurar(d, p) {
     },
   };
   const entradas = [...ativos.map((l) => [TIPO.LANCAMENTO, l.id, l.versao, l.valorCentavos]), ...pendencias.map((x) => ["PENDENCIA", x.tipo, x.valorCentavos ?? null])].sort((a, b) => (`${a[0]}${a[1]}` < `${b[0]}${b[1]}` ? -1 : 1));
+  const completude = completudeDoMes(ativos, comp, diaDeBrasilia(p.apuradoEm));
   return {
     competencia: comp, escopo: p.escopo, apuradoEm: p.apuradoEm, metodologia: METODOLOGIA,
     indicadores: { FATURAMENTO_BRUTO_PROPRIO: faturamentoBruto, FATURAMENTO_LIQUIDO_GERENCIAL: faturamentoLiquido, ...Object.fromEntries(Object.entries(linhas).filter(([k]) => k !== "FATURAMENTO_BRUTO_PROPRIO")) },
     dre, cadaCem, pendencias, entradas,
+    // Fora da impressão (entradas): só informa lacunas; não muda número nem versão homologada.
+    completude,
+    // Painel de integridade (rodada final 03/12): o que falta por grupo, respeitando a empresa. Também fora da impressão.
+    integridade: integridadeDaDre({ ativos, competencia: comp, completude, codigosDoPlano: new Set(porCodigo.keys()), estadoCompetencia: estadoComp, pendencias, brutoCentavos: bruto }),
   };
 }

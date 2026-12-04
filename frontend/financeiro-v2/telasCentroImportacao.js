@@ -1,6 +1,7 @@
 // Centro de Importação compartilhado — APRESENTAÇÃO (30/11/2026). Mesmo componente nas quatro fontes (SAIPOS, SWF, iFood, 99Food).
 // Só desenha o estado da fila que a lógica (importacaoLote.js) e o controlador (centroImportacao.js) mantêm; nenhum valor é calculado aqui.
 import { dataBR, esc, moeda } from "./formatar.js";
+import { previaIncremental } from "./telasCaixaFisico.js";
 import { ETAPA, ROTULO_ETAPA, APLICACAO_PROPRIA, consolidarPrevias, duracao, ehFinal, progressoDoItem, validarItem } from "./importacaoLote.js";
 
 const NOME = Object.freeze({ SAIPOS: "SAIPOS", SWF: "SWF", IFOOD: "iFood", NOVENTA_E_NOVE_FOOD: "99Food" });
@@ -51,7 +52,16 @@ function celulaPrevia(it) {
   const p = it.previa;
   if (!p) return it.retomado ? '<span class="nota">Prévia já gerada no servidor</span>' : "—";
   const c = p.contagens ?? {};
-  return `<span class="nota">${c.registros ?? 0} registro(s): ${c.novos ?? 0} novo(s), ${c.jaImportados ?? 0} já importado(s)${c.conflitos ? `, <strong>${c.conflitos} conflito(s)</strong>` : ""}${p.totalErros ? `, <strong>${p.totalErros} erro(s)</strong>` : ""}${p.totalDivergencias ? `, ${p.totalDivergencias} divergência(s)` : ""}</span>`;
+  return `<span class="nota">${c.registros ?? 0} registro(s): ${c.novos ?? 0} novo(s), ${c.jaImportados ?? 0} já importado(s)${c.conflitos ? `, <strong>${c.conflitos} conflito(s)</strong>` : ""}${p.totalErros ? `, <strong>${p.totalErros} erro(s)</strong>` : ""}${p.totalDivergencias ? `, ${p.totalDivergencias} divergência(s)` : ""}${p.incremental?.contagens?.modificados ? `, ${p.incremental.contagens.modificados} alterado(s)` : ""}</span>${p.incremental ? `<details class="centro-incremental"><summary>O que esta importação muda</summary>${previaIncremental(p.incremental)}</details>` : ""}${p.sugestaoDePeriodo76 ? periodoSugerido76(p.sugestaoDePeriodo76) : ""}`;
+}
+/** 76 do SWF: o arquivo não imprime o período. Só mostra a sugestão do servidor; quem confirma é a pessoa (nada é trocado aqui). */
+export function periodoSugerido76(s) {
+  const per = (x) => `${dataBR(x.inicio)} a ${dataBR(x.fim)}`;
+  const igual = s.declaradoIgualAoSugerido === true;
+  const cls = s.periodo ? (igual ? "ok" : "alerta") : "info";
+  const cand = s.candidatas?.length > 1 ? `<br>Candidatas: ${s.candidatas.map(per).map(esc).join("; ")}` : "";
+  const aviso = s.periodo && !igual ? `<br><strong>O período informado (${esc(per(s.declarado))}) é diferente do sugerido.</strong> Confira antes de confirmar.` : "";
+  return `<p class="nota periodo-76 periodo-76--${cls}" role="note">${esc(s.mensagem)}${cand}${aviso}</p>`;
 }
 
 /** Fila de arquivos (tabela em cartões no celular). */

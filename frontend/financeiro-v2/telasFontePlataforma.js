@@ -2,7 +2,7 @@
 // (totais e série diária já calculados no servidor). Nada é presumido: o que a fonte não informa aparece como "Não informado".
 import { dataBR, esc, moeda } from "./formatar.js";
 import { calendarioCanal } from "./telasCalendarioCanais.js";
-import { importacoesDoCanal } from "./telasImportacoesCanais.js";
+import { coberturaDaFonte, importacoesDoCanal } from "./telasImportacoesCanais.js";
 import {
   abasFonte, alertas, ausenciaDeCobertura, cabecalhoFonte, cascata, composicao, faixaKpis, filtroDePeriodo, gaveta, comparacaoFonte, graficoEvolucao, kpi, pc, recortar, selo, semDados, tabela, valor,
 } from "./telasFontes.js";
@@ -181,7 +181,7 @@ ${ctx.semSaipos ? "" : `<section class="card"><h2>Pedidos no relatório SAIPOS �
 
 function importacoesPlataforma(d, ctx, nome) {
   return `${calendarioCanal(ctx.calendario, { selecionado: ctx.calDia ?? null, erro: ctx.calendarioErro ?? null })}
-${importacoesDoCanal(ctx.importacoes, { erro: ctx.importacoesErro ?? null })}
+${coberturaDaFonte(ctx)}${importacoesDoCanal(ctx.importacoes, { erro: ctx.importacoesErro ?? null })}
 ${d.dependeDeRelatorioOficial ? ausenciaDeCobertura(`Ainda não há relatório oficial da ${nome} nesta competência, e nenhum número é presumido.`, RELATORIO[d.canal]) : ""}`;
 }
 

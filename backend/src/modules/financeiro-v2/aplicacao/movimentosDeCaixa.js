@@ -10,6 +10,7 @@ import { CODIGO, falhar } from "../dominio/erros.js";
 import { SITUACAO_REGISTRO_FONTE, TIPO } from "../dominio/catalogos.js";
 import { formatarBRL } from "../dominio/dinheiro.js";
 import { exigirData } from "../dominio/tempo.js";
+import { fundoFixoVigente } from "../dominio/caixaFisico.js";
 import { semCamposDesconhecidos } from "../dominio/validacao.js";
 import { NATUREZA_MOVIMENTO_CAIXA as N } from "../importacao/fontes/saipos.js";
 
@@ -33,6 +34,14 @@ export function fundoFixoDe(cfg) {
   return Number.isInteger(v) && v >= 0 && v <= FUNDO_FIXO_MAXIMO_CENTAVOS ? v : null;
 }
 export async function fundoFixoDaUnidade(tx, cx) { return fundoFixoDe(await tx.buscarPorChave(cx, TIPO.CONFIGURACAO_UNIDADE, "unidade")); }
+/**
+ * Fundo fixo VIGENTE na data (Financeiro 3.0): vigências datadas (por frente ou da unidade); sem nenhuma vigência, o valor antigo da
+ * configuração. Com vigências, uma data anterior à primeira não tem fundo (nunca se presume o valor novo para trás).
+ */
+export function fundoFixoNaData(cfg, data, caixa = null) {
+  const fundos = Array.isArray(cfg?.fundosFixos) ? cfg.fundosFixos : [];
+  return fundoFixoVigente({ fundos, legado: fundoFixoDe(cfg) }, { caixa, data }).valorCentavos;
+}
 
 /**
  * Dinheiro que vai da frente de caixa para o COFRE, separado em três valores que nunca se confundem:
@@ -137,7 +146,12 @@ export function dinheiroDoDia({ resumo, fechamentos = [], vendasEmDinheiroCentav
     if (situacao === "SO_MANUAL") return { valorCentavos: manualCentavos, origem: "MANUAL" };
     return { valorCentavos: 0, origem: null };
   };
-  const c = resumo?.conferenciaComFechamento ?? { retiradas: null, reforcos: null, transferencias: null };
+  // Sem relatório de movimentos importado no dia, o que o fechamento informa vale sozinho (antes, as sangrias digitadas no
+  // fechamento eram ignoradas e o dinheiro esperado saía maior do que o real).
+  const c = resumo?.conferenciaComFechamento ?? {
+    retiradas: compararComFechamento(0, manual("retiradasCentavos")), reforcos: compararComFechamento(0, manual("reforcosCentavos")),
+    transferencias: compararComFechamento(0, manual("transferenciasCentavos")),
+  };
   const ret = escolher(resumo?.retiradas.totalCentavos ?? 0, manual("retiradasCentavos"), c.retiradas);
   const ref = escolher(resumo?.reforcos.totalCentavos ?? 0, manual("reforcosCentavos"), c.reforcos);
   const tra = escolher(resumo?.transferencias.totalCentavos ?? 0, manual("transferenciasCentavos"), c.transferencias);
@@ -186,7 +200,7 @@ export function operacoesDeMovimentosDeCaixa(b) {
         // cálculos do fechamento (diasDeFechamento), só leitura. Import tardio: fechamentoManual.js importa este módulo.
         const { diasDeFechamento } = await import("./fechamentoManual.js");
         const dinheiroPorDia = (await diasDeFechamento(tx, cx, inicio, fim)).filter((d) => d.dinheiroDoDia).map((d) => ({ data: d.data, ...d.dinheiroDoDia }));
-        return { periodoInicio: inicio, periodoFim: fim, dias, totais, dinheiroPorDia, fundoFixoCentavos: await fundoFixoDaUnidade(tx, cx), observacao: "Retiradas de caixa são despesas pagas em dinheiro, mas só viram conta quando você as lança (etapa explícita). Reforço e transferência não são despesa. Nada aqui é faturamento." };
+        return { periodoInicio: inicio, periodoFim: fim, dias, totais, dinheiroPorDia, fundoFixoCentavos: fundoFixoNaData(await tx.buscarPorChave(cx, TIPO.CONFIGURACAO_UNIDADE, "unidade"), fim), observacao: "Retiradas de caixa são despesas pagas em dinheiro, mas só viram conta quando você as lança (etapa explícita). Reforço e transferência não são despesa. Nada aqui é faturamento." };
       });
     },
   };

@@ -10,6 +10,7 @@
 //   - a mesma origem não entra duas vezes (chave fonte + tipo + identificador, única por escopo no banco);
 //   - versão corrigida de um relatório entra como SUBSTITUIÇÃO explícita: os registros anteriores ficam marcados como
 //     substituídos (nunca apagados) e a nova importação passa a valer.
+import { sugerirPeriodoDo76 } from "../dominio/periodo76.js";
 import { exigirFonteDaUnidade, fontesDaUnidade } from "./fontesDeFaturamento.js";
 import { ehRelatorioSwf } from "../importacao/fontes/swf.js";
 import { CODIGO, ErroFinanceiro, falhar } from "../dominio/erros.js";
@@ -23,6 +24,7 @@ import {
 } from "../contratos/importacao.js";
 import { DIVERGENCIA, analisarArquivo, canonico, sha256 } from "../importacao/motor.js";
 import { proporCandidatas } from "../importacao/correspondencias.js";
+import { compararIncremental, datasDoPeriodo as datasEntre, efeitosPorRegistro, itemAlterado, registrosComEfeito, resolucaoDoDiaBloqueado } from "../importacao/incremental.js";
 
 const CONCLUIDAS = [E.IMPORTADO, E.IMPORTADO_COM_PENDENCIAS];
 const LIMITE_LISTA = 200;
@@ -83,14 +85,29 @@ export function operacoesDeImportacao(b, { cofre, fontes, estabelecimentosDaUnid
       else if (existente.impressao === r.impressao) jaImportados.push(r);
       else conflitos.push(r);
     }
+    // Financeiro 3.0 — análise INCREMENTAL (período inteiro, registro a registro e data a data). Para todas as fontes ela só INFORMA
+    // (prévia e calendário de cobertura); a fonte que declara `incremental.aplicarModificados` passa a aplicar, registro a registro,
+    // as alterações sem efeito financeiro (as com efeito ficam bloqueadas como pendência de revisão, como antes).
+    const incremental = await analisarIncremental(tx, cx, imp, adaptador, analise.registros, gravados, conflitos.length > 0);
+    const aplicaModificados = adaptador.incremental?.aplicarModificados === true && !imp.substituiImportacaoId;
+    const modificar = aplicaModificados ? incremental.modificados : [];
+    const chavesModificar = new Set(modificar.map((m) => m.registro.chave));
+    const conflitosRestantes = conflitos.filter((r) => !chavesModificar.has(r.chave));
+    const ausentesComoDivergencia = aplicaModificados && !adaptador.conflitosComImportadas ? incremental.ausentes : [];
+    const substituirDias = aplicaModificados ? incremental.substituicoesDeDia.filter((s) => !s.bloqueada) : [];
+    const diasBloqueados = incremental.substituicoesDeDia.filter((s) => s.bloqueada);
     const divergencias = [
       ...analise.divergencias,
-      ...conflitos.map((r) => ({ codigo: DIVERGENCIA.CONFLITO_COM_IMPORTADO, mensagem: `Linha ${r.linha}: esta origem já foi importada com conteúdo diferente (envie como versão corrigida).`, linha: r.linha })),
+      ...conflitosRestantes.map((r) => ({ codigo: DIVERGENCIA.CONFLITO_COM_IMPORTADO, mensagem: `Linha ${r.linha}: esta origem já foi importada com conteúdo diferente (envie como versão corrigida).`, linha: r.linha })),
       ...contradicoes.divergencias,
+      ...ausentesComoDivergencia.map((g) => ({ codigo: "REGISTRO_AUSENTE_NO_ARQUIVO", mensagem: `Registro de ${g.dataReferencia} gravado antes não aparece neste arquivo: confira se é cancelamento posterior ou arquivo incompleto (nada é apagado).`, linha: g.linha })),
+      ...(aplicaModificados ? diasBloqueados : []).map((s) => ({ codigo: "DIA_ALTERADO_COM_EFEITO", mensagem: `Dia ${s.data}: o relatório mudou registros sem identificador estável e ${s.comEfeito.length} deles já têm efeito (venda, baixa, conciliação ou conferência). Nada foi trocado: mantenha a versão atual (confirme) ou desfaça os efeitos listados e importe de novo.`, data: s.data })),
     ];
     const impressao = sha256(canonico({
       importacao: imp.id, documento: imp.documentoId, erros: analise.erros, divergencias, substituir: contradicoes.ausentes.map((r) => r.id),
-      novos: novos.map((r) => [r.chave, r.impressao]), jaImportados: jaImportados.map((r) => r.chave), conflitos: conflitos.map((r) => r.chave),
+      novos: novos.map((r) => [r.chave, r.impressao]), jaImportados: jaImportados.map((r) => r.chave), conflitos: conflitosRestantes.map((r) => r.chave),
+      ...(modificar.length ? { modificar: modificar.map((m) => [m.anterior.id, m.registro.chave, m.registro.impressao]) } : {}),
+      ...(substituirDias.length ? { substituirDias: substituirDias.map((s) => [s.data, s.saem.map((g) => g.id).sort()]) } : {}),
     }));
     const resumo = {
       reconhecido: analise.reconhecido, compatibilidade: analise.compatibilidade,
@@ -99,12 +116,80 @@ export function operacoesDeImportacao(b, { cofre, fontes, estabelecimentosDaUnid
       controles: analise.controles,
       contagens: {
         linhasLidas: analise.controles.linhasLidas ?? 0, registros: analise.registros.length, novos: novos.length, jaImportados: jaImportados.length,
-        conflitos: conflitos.length, duplicadosNoArquivo: analise.duplicadosNoArquivo.length, substituiriam: contradicoes.ausentes.length,
+        conflitos: conflitosRestantes.length, duplicadosNoArquivo: analise.duplicadosNoArquivo.length, substituiriam: contradicoes.ausentes.length,
+        modificados: modificar.length, diasSubstituidos: substituirDias.length,
+      },
+      incremental: {
+        aplicaModificados, contagens: incremental.contagens, resumoDatas: incremental.resumoDatas, impacto: incremental.impacto, arquivo: incremental.arquivo,
+        datas: incremental.datas.slice(0, 100),
+        alterados: [...incremental.modificados.map(itemAlterado), ...incremental.bloqueados.map(itemAlterado)].slice(0, LIMITE_LISTA),
+        ausentes: incremental.ausentes.slice(0, 50).map((g) => ({ data: g.dataReferencia, tipoRegistro: g.tipoRegistro, idExterno: g.idExterno ?? null, valorCentavos: g.valorCentavos, importacaoId: g.importacaoId })),
+        substituicoesDeDia: incremental.substituicoesDeDia.slice(0, 62).map((s) => ({ data: s.data, saem: s.saem.length, entram: s.entram.length, saemCentavos: s.saemCentavos, entramCentavos: s.entramCentavos, diferencaCentavos: s.entramCentavos - s.saemCentavos, bloqueada: s.bloqueada, aplicada: aplicaModificados && !s.bloqueada, ...(s.resolucao ? { resolucao: s.resolucao } : {}) })),
       },
       duplicadosNoArquivo: analise.duplicadosNoArquivo.slice(0, 50),
       amostra: analise.registros.slice(0, 10).map((r) => ({ linha: r.linha, tipoRegistro: r.tipoRegistro, idExterno: r.idExterno, data: r.data, valorCentavos: r.valorCentavos })),
     };
-    return { analise, novos, jaImportados, conflitos, divergencias, erros: analise.erros, paraSubstituir: contradicoes.ausentes, impressao, resumo };
+    // Financeiro 3.0 — o 76 do SWF não imprime o período: SUGESTÃO (nunca aplicada sozinha) a partir do 45, conferida pela loja.
+    if (imp.tipoRelatorio === "SWF_CANAIS" && analise.controles?.swf) resumo.sugestaoDePeriodo76 = await sugestaoDePeriodo76(tx, cx, imp, analise.controles.swf);
+    return { analise, novos, jaImportados, conflitos: conflitosRestantes, modificar, substituirDias, incremental, divergencias, erros: analise.erros, paraSubstituir: contradicoes.ausentes, impressao, resumo };
+  }
+
+  async function sugestaoDePeriodo76(tx, cx, imp, swf) {
+    const dias45 = new Map();
+    for (const x of await tx.listar(cx, TIPO.REGISTRO_FONTE, { onde: { tipoRegistro: "TOTAL_DIA_TODOS_CANAIS", situacao: SITUACAO_REGISTRO_FONTE.ATIVO } })) if (Number.isSafeInteger(x.dados?.totalCentavos)) dias45.set(x.dataReferencia, x.dados.totalCentavos);
+    const lojas = (await tx.buscarPorChave(cx, TIPO.CONFIGURACAO_UNIDADE, "unidade"))?.lojasSwf ?? [];
+    const norm = (t) => String(t ?? "").normalize("NFD").replace(/\p{M}/gu, "").replace(/^\d+\s*-\s*/, "").trim().toLowerCase();
+    const lojaConfere = !lojas.length || !swf.lojas?.length ? null : swf.lojas.every((l) => lojas.some((c) => norm(c) === norm(l)));
+    const s = sugerirPeriodoDo76({ totalCentavos: swf.totalCentavos, porCanal: swf.porCanal ?? {}, lojaConfere }, { dias45 });
+    return { ...s, declarado: { inicio: imp.periodoInicio, fim: imp.periodoFim }, declaradoIgualAoSugerido: s.periodo ? s.periodo.inicio === imp.periodoInicio && s.periodo.fim === imp.periodoFim : null };
+  }
+
+  /** Registros ATIVOS da fonte/relatório com data no período — o intervalo vai para o banco (nunca o histórico inteiro), em páginas. */
+  async function registrosAtivosNoPeriodo(tx, cx, fonte, tipoRelatorio, periodo) {
+    const saida = [];
+    for (let deslocamento = 0; ; deslocamento += 500) {
+      const { itens } = await tx.paginar(cx, TIPO.REGISTRO_FONTE, {
+        onde: { fonte, tipoRelatorio, situacao: SITUACAO_REGISTRO_FONTE.ATIVO }, desde: { dataReferencia: periodo.inicio }, ate: { dataReferencia: periodo.fim },
+        ordem: [{ campo: "dataReferencia" }, { campo: "id" }], limite: 500, deslocamento, contar: false,
+      });
+      saida.push(...itens);
+      if (itens.length < 500) return saida;
+    }
+  }
+
+  /** Lê o necessário para a comparação incremental, em poucas consultas (nunca uma por linha). */
+  async function analisarIncremental(tx, cx, imp, adaptador, registros, gravados, temConflitos) {
+    const periodo = imp.periodoInicio && imp.periodoFim ? { inicio: imp.periodoInicio, fim: imp.periodoFim } : null;
+    const anterioresDoPeriodo = periodo && !imp.substituiImportacaoId
+      ? (await registrosAtivosNoPeriodo(tx, cx, imp.fonte, imp.tipoRelatorio, periodo)).filter((r) => r.importacaoId !== imp.id)
+      : [];
+    let comEfeito = new Set();
+    let efeitos = new Map();
+    const importacoes = new Map();
+    // Fonte com registros sem identidade estável: o efeito dos que podem sair precisa ser conhecido também sem conflito de chave.
+    const semIdentidade = adaptador.incremental?.semIdentidade ?? null;
+    if (temConflitos || (semIdentidade && anterioresDoPeriodo.some(semIdentidade))) {
+      const fontesDeEfeito = {
+        propostas: await tx.listar(cx, TIPO.PROPOSTA, { onde: { fonte: imp.fonte, tipoRelatorio: imp.tipoRelatorio } }),
+        divergencias: await tx.listar(cx, TIPO.DIVERGENCIA_FONTE), correspondencias: await tx.listar(cx, TIPO.CORRESPONDENCIA),
+      };
+      comEfeito = registrosComEfeito(fontesDeEfeito);
+      efeitos = efeitosPorRegistro(fontesDeEfeito);
+      const ids = new Set(registros.map((r) => gravados.get(r.chave)?.importacaoId).filter(Boolean));
+      for (const id of ids) { const i = await tx.obter(cx, TIPO.IMPORTACAO, id); if (i) importacoes.set(id, i); }
+    }
+    // Dia COMPROVADAMENTE completo: o arquivo foi recebido depois do fim do dia (horário de Brasília) e o total do arquivo confere.
+    const recebidoNoDia = new Date(new Date(imp.criadoEm ?? b.agora()).getTime() - 3 * 3600_000).toISOString().slice(0, 10);
+    const diasCompletos = new Set(periodo && semIdentidade ? datasEntre(periodo.inicio, periodo.fim).filter((d) => d < recebidoNoDia) : []);
+    const comparacao = compararIncremental({ registros, gravados, anterioresDoPeriodo, comEfeito, importacoes, periodo, detectarAusentes: !adaptador.conflitosComImportadas, semIdentidade, diasCompletos });
+    // Substituição explícita: o que a versão anterior tinha sai inteiro; a análise por data continua valendo como informação.
+    // Dia bloqueado: o que prende cada registro e o procedimento seguro (manter a versão atual ou desfazer os efeitos e reimportar).
+    for (const sd of comparacao.substituicoesDeDia ?? []) {
+      if (!sd.bloqueada) continue;
+      const conferidos = sd.saem.filter((g) => g.conferencia && g.conferencia !== "NAO_CONFERIDO" && !(efeitos.get(g.id)?.length)).map((g) => g.id);
+      sd.resolucao = resolucaoDoDiaBloqueado(sd, efeitos, conferidos);
+    }
+    return comparacao;
   }
 
   // A 1ª tentativa mantém a chave de sempre (as já gravadas não mudam); as seguintes, só após uma tentativa rejeitada, levam o número.
@@ -244,15 +329,30 @@ export function operacoesDeImportacao(b, { cofre, fontes, estabelecimentosDaUnid
           await b.alterar(tx, cx, TIPO.REGISTRO_FONTE, r, { situacao: SITUACAO_REGISTRO_FONTE.SUBSTITUIDO, substituidoPorImportacaoId: imp.id, chaveIdempotencia: `substituido:${r.id}` }, EVENTO_HISTORICO.SUBSTITUICAO, c.justificativa);
           substituidos += 1;
         }
+        // Financeiro 3.0 — alterações sem efeito financeiro: SÓ o registro alterado é substituído (o anterior fica no histórico).
+        for (const m of previa.modificar) {
+          await b.alterar(tx, cx, TIPO.REGISTRO_FONTE, m.anterior, { situacao: SITUACAO_REGISTRO_FONTE.SUBSTITUIDO, substituidoPorImportacaoId: imp.id, chaveIdempotencia: `substituido:${m.anterior.id}` }, EVENTO_HISTORICO.SUBSTITUICAO, "Relatório posterior alterou este registro (sem efeito financeiro gravado).");
+          substituidos += 1;
+        }
+        // Financeiro 3.0 — dia completo e comprovado de registros sem identidade estável: os que saíram do relatório são substituídos
+        // pela versão do dia (histórico preservado; os que continuam iguais não são tocados; os novos entram logo abaixo).
+        for (const s of previa.substituirDias ?? []) {
+          for (const g of s.saem) {
+            await b.alterar(tx, cx, TIPO.REGISTRO_FONTE, g, { situacao: SITUACAO_REGISTRO_FONTE.SUBSTITUIDO, substituidoPorImportacaoId: imp.id, chaveIdempotencia: `substituido:${g.id}` }, EVENTO_HISTORICO.SUBSTITUICAO, `Dia ${s.data} substituído pela versão completa do relatório (registro sem identificador estável, sem efeito financeiro).`);
+            substituidos += 1;
+          }
+        }
         // Em lote, na MESMA transação: uma falha desfaz tudo (nada fica gravado pela metade) e a chave única barra duplicidade.
-        await b.criarVarios(tx, cx, TIPO.REGISTRO_FONTE, previa.novos.map((r) => ({
+        await b.criarVarios(tx, cx, TIPO.REGISTRO_FONTE, [...previa.novos, ...previa.modificar.map((m) => m.registro)].map((r) => ({
             importacaoId: imp.id, documentoId: documento.id, fonte: imp.fonte, tipoRelatorio: imp.tipoRelatorio, tipoRegistro: r.tipoRegistro,
             idExterno: r.idExterno, identificacao: r.identificacao, linha: r.linha, dataReferencia: r.data, competencia: r.competencia,
             valorCentavos: r.valorCentavos, dados: r.dados, original: r.original, conferencia: CONFERENCIA_REGISTRO.NAO_CONFERIDO,
             situacao: SITUACAO_REGISTRO_FONTE.ATIVO, substituidoPorImportacaoId: null, chaveIdempotencia: r.chave, impressao: r.impressao,
           })));
         const relatorio = {
-          inseridos: previa.novos.length, jaImportados: previa.jaImportados.length, conflitosNaoGravados: previa.conflitos.length,
+          inseridos: previa.novos.length, jaImportados: previa.jaImportados.length, conflitosNaoGravados: previa.conflitos.length, modificadosAplicados: previa.modificar.length,
+          diasSubstituidos: (previa.substituirDias ?? []).map((s) => s.data),
+          incremental: { datasNovas: previa.incremental.resumoDatas.novas, datasAlteradas: [...new Set([...previa.incremental.resumoDatas.alteradasRetroativamente, ...previa.modificar.map((m) => m.registro.data)])].sort(), datasComBloqueio: previa.incremental.resumoDatas.comBloqueio, impacto: previa.incremental.impacto },
           duplicadosNoArquivo: previa.analise.duplicadosNoArquivo.length, divergencias: previa.divergencias.length,
           registrosSubstituidos: substituidos, controles: previa.analise.controles,
           ...(adaptador.guardarConflitos ? { conflitos: previa.conflitos.map((r) => ({ chave: r.chave, impressao: r.impressao, data: r.data, valorCentavos: r.valorCentavos, tipoRegistro: r.tipoRegistro, idExterno: r.idExterno, identificacao: r.identificacao, linha: r.linha, dados: r.dados, original: r.original })) } : {}),

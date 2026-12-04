@@ -741,3 +741,63 @@ export function cardsFinanceirosDaVisaoGeral(fin) {
     `<article class="card card--sec" data-financeiro="fluxo-de-caixa"><h3>Fluxo de caixa</h3><p>${f.realizadoNaCompetencia.movimentacoes ? valor(f.realizadoNaCompetencia.variacaoCentavos) : '<span class="valor valor--desconhecido">Sem movimentações registradas</span>'}</p><p class="nota">Realizado na competência (até ${esc(dataBR(f.realizadoNaCompetencia.ate))}). Saldo projetado em 30 dias: ${esc(moeda(f.saldoProjetado30DiasCentavos))}${f.parcial ? " (parcial)" : ""}.</p>${link("fluxo-de-caixa", "Ver fluxo")}</article>`,
   ].join("");
 }
+
+/**
+ * Financeiro 3.0 — SITUAÇÃO DO DINHEIRO em quatro colunas que nunca se misturam:
+ *   Confirmado (extrato/contagem conferida/comprovante) · Previsto (a receber/a pagar em aberto, próximos 30 dias) ·
+ *   Declarado (informado mas ainda não conferido: envelopes à conferir) · Pendente (o que exige ação: sangrias sem destino,
+ *   depósitos sem comprovante, movimentações sem vínculo). Só números prontos do backend; nada é somado entre colunas.
+ */
+export function situacaoDoDinheiro(fin, cf) {
+  const linha = (rotulo, conteudo, nota = "", rota = null) => `<li><span class="sd-rotulo">${rota ? `<a href="#/${esc(rota)}">${esc(rotulo)}</a>` : esc(rotulo)}</span><span class="sd-valor">${conteudo}</span>${nota ? `<span class="sd-nota">${esc(nota)}</span>` : ""}</li>`;
+  const qtd = (n, s, p) => `${n} ${n === 1 ? s : p}`;
+  const cofre = cf?.cofre ?? null;
+  const confirmado = [
+    fin ? linha("Saldo bancário", valor(fin.saldoBancario?.valorCentavos ?? null), fin.saldoBancario?.situacao === "SEM_CONTA" ? "Nenhuma conta bancária cadastrada." : "", "caixa-e-bancos") : "",
+    cofre ? linha("Dinheiro conferido no cofre", valor(cofre.saldoConfirmadoCentavos), "Envelopes contados pela gerência, menos depósitos e pagamentos em espécie.", "caixa-fisico") : "",
+    cofre ? linha("Depositado com comprovante", valor(cofre.depositadoCentavos), "", "caixa-fisico") : "",
+    fin?.fluxoDeCaixa ? linha("Entradas realizadas no mês", valor(fin.fluxoDeCaixa.realizadoNaCompetencia?.entradasCentavos ?? null), "", "fluxo-de-caixa") : "",
+  ];
+  const previsto = [
+    fin?.contasAReceber ? linha("A receber em aberto", fin.contasAReceber.situacao === "SEM_REGISTROS" ? '<span class="valor valor--desconhecido">Sem títulos</span>' : valor(fin.contasAReceber.saldoCentavos), "", "contas-a-receber") : "",
+    fin?.contasAPagar ? linha("A pagar em aberto", fin.contasAPagar.situacao === "SEM_REGISTROS" ? '<span class="valor valor--desconhecido">Sem contas</span>' : valor(fin.contasAPagar.saldoCentavos), "", "contas-a-pagar") : "",
+    fin?.previsto30Dias ? linha("Próximos 30 dias", `${valor(fin.previsto30Dias.entradasCentavos)} entram · ${valor(fin.previsto30Dias.saidasCentavos)} saem`, fin.previsto30Dias.parcial ? "Projeção parcial: há títulos sem data prevista." : "", "fluxo-de-caixa") : "",
+  ];
+  const declarado = [
+    cofre ? linha("Envelopes à conferir", valor(cofre.envelopesEmTransitoCentavos), `${qtd(cofre.envelopesEmTransitoQuantidade ?? 0, "envelope declarado", "envelopes declarados")} (contado − fundo fixo); só vale depois da conferência.`, "caixa-fisico") : "",
+    cofre ? linha("Pendente de depósito", valor(cofre.pendenteDeDepositoCentavos), "Conferido e ainda não destinado a depósito ou pagamento.", "caixa-fisico") : "",
+  ];
+  const pendente = [
+    cf?.sangriasPendentes ? linha("Sangrias sem destino", valor(cf.sangriasPendentes.totalCentavos), `${qtd(cf.sangriasPendentes.quantidade, "sangria", "sangrias")}: não são despesa até alguém classificar.`, "caixa-fisico") : "",
+    cofre ? linha("Depósitos sem comprovante", valor(cofre.depositosEmTransitoCentavos), cf.emTransito ? `${qtd(cf.emTransito, "depósito em trânsito", "depósitos em trânsito")}.` : "", "caixa-fisico") : "",
+    fin?.pendencias ? linha("Movimentações sem vínculo", esc(String(fin.pendencias.movimentacoesSemVinculo ?? 0)), "Extrato sem conta ou recebível ligado.", "caixa-e-bancos") : "",
+    cf && !cf.fundoFixoConfigurado ? linha("Fundo fixo", '<span class="valor valor--desconhecido">Não configurado</span>', "Sem fundo fixo o envelope do dia não é calculado.", "caixa-fisico") : "",
+  ];
+  const coluna = (id, titulo, explicacao, itens) => {
+    const corpo = itens.filter(Boolean).join("");
+    return `<article class="card card--sec sd-coluna sd-coluna--${id}" aria-labelledby="sd-${id}"><div class="card-topo"><h3 id="sd-${id}">${esc(titulo)}</h3>${explicar(titulo, explicacao)}</div>${corpo ? `<ul class="sd-lista">${corpo}</ul>` : nenhum("Nada a mostrar.")}</article>`;
+  };
+  if (!fin && !cf) return "";
+  return `<section class="faixa situacao-dinheiro" aria-labelledby="t-situacao-dinheiro"><h2 class="faixa-titulo" id="t-situacao-dinheiro">Situação do dinheiro</h2>
+<p class="nota">Quatro situações separadas: um valor declarado ou previsto nunca aparece como confirmado. As vendas em dinheiro já estão no faturamento; aqui é só onde o dinheiro está.</p>
+<div class="indicadores sd-grade">
+${coluna("confirmado", "Confirmado", "Comprovado por extrato, contagem conferida pela gerência ou comprovante de depósito.", confirmado)}
+${coluna("previsto", "Previsto", "Títulos em aberto e projeção: ainda não aconteceu.", previsto)}
+${coluna("declarado", "Declarado", "Informado (fechamento do caixa, prints do PDV) e ainda não conferido.", declarado)}
+${coluna("pendente", "Pendente", "Precisa de uma ação para ser resolvido.", pendente)}
+</div></section>`;
+}
+
+/** Financeiro 3.0 — central da Tesouraria: um painel com a situação do dinheiro e o acesso às telas (as rotas antigas continuam). */
+export function tesouraria(dados, { unidadeNome = "" } = {}) {
+  const atalho = (rota, titulo, texto) => `<a class="card card--sec tes-atalho" href="#/${esc(rota)}"><h3>${esc(titulo)}</h3><p class="nota">${esc(texto)}</p></a>`;
+  return `${cabecalho("Tesouraria", `${esc(competencia(dados.competencia))}${unidadeNome ? ` · ${esc(unidadeNome)}` : ""}`)}
+${situacaoDoDinheiro(dados.financeiro, dados.caixaFisico) || nenhum("Sem dados de tesouraria para esta competência.")}
+<section class="faixa" aria-labelledby="t-tes-telas"><h2 class="faixa-titulo" id="t-tes-telas">Telas da tesouraria</h2><div class="indicadores tes-atalhos">
+${atalho("caixa-e-bancos", "Caixa e Bancos", "Saldos por conta, extratos e vínculos.")}
+${atalho("caixa-fisico", "Caixa Físico", "Fechamento do PDV, envelopes, cofre, depósitos, sangrias e fundo fixo.")}
+${atalho("fluxo-de-caixa", "Fluxo de Caixa", "Realizado e previsto por dia, semana ou mês.")}
+${atalho("contas-a-pagar", "Contas a Pagar", "Vencimentos, baixas e comprovantes.")}
+${atalho("contas-a-receber", "Contas a Receber", "Repasses e recebíveis por operadora e canal.")}
+</div></section>`;
+}
