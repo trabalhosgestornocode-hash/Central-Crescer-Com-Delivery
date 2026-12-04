@@ -293,6 +293,16 @@ export const ESCRITAS = Object.freeze({
   } },
   "/propostas/aprovar": { campos: ["proposta", "justificativa"], fazer: (n, c, b) => n.aprovarProposta(c, { propostaId: id(b.proposta), ...(b.justificativa ? { justificativa: b.justificativa } : {}) }) },
   "/propostas/rejeitar": { campos: ["proposta", "justificativa"], fazer: (n, c, b) => n.rejeitarProposta(c, { propostaId: id(b.proposta), justificativa: b.justificativa }) },
+  // 04/12: linha do extrato que já é pagamento registrado → vínculo (conciliação), nunca outra movimentação.
+  "/propostas/vincular-pagamento": { campos: ["proposta", "movimentacoes", "justificativa"], fazer: (n, c, b) => n.vincularLinhaAoPagamento(c, { propostaId: id(b.proposta), movimentacaoIds: (Array.isArray(b.movimentacoes) ? b.movimentacoes : String(b.movimentacoes ?? "").split(",").filter(Boolean)).slice(0, 20).map(id), ...(b.justificativa ? { justificativa: b.justificativa } : {}) }) },
+  // 04/12 — Central de Conciliação Bancária. Nenhuma destas cria receita, despesa, saída ou baixa.
+  "/conciliacao-bancaria/vincular-comprovadas": { campos: ["conta", "inicio", "fim", "propostas"], fazer: (n, c, b) => n.vincularComprovadasEmLote(c, { contaId: id(b.conta), inicio: b.inicio, fim: b.fim, propostaIds: String(b.propostas ?? "").split(",").filter(Boolean).slice(0, 200).map(id) }) },
+  "/conciliacao-bancaria/desfazer": { campos: ["proposta", "justificativa"], fazer: (n, c, b) => n.desfazerVinculoDaLinha(c, { propostaId: id(b.proposta), justificativa: b.justificativa }) },
+  "/conciliacao-bancaria/classificar": { campos: ["proposta", "classificacao", "observacao"], fazer: (n, c, b) => n.classificarLinhaDoExtrato(c, { propostaId: id(b.proposta), classificacao: b.classificacao, ...(b.observacao ? { observacao: b.observacao } : {}) }) },
+  "/conciliacao-bancaria/divergencia": { campos: ["proposta", "motivo", "documentoFaltante"], fazer: (n, c, b) => n.registrarDivergenciaDaLinha(c, { propostaId: id(b.proposta), motivo: b.motivo, ...(b.documentoFaltante ? { documentoFaltante: b.documentoFaltante } : {}) }) },
+  "/conciliacao-bancaria/comprovante": { campos: ["proposta", "documento"], fazer: (n, c, b) => n.associarComprovanteDaLinha(c, { propostaId: id(b.proposta), documentoId: id(b.documento) }) },
+  "/conciliacao-bancaria/registrar-linha": { campos: ["proposta", "justificativa"], fazer: (n, c, b) => n.registrarLinhaDoExtrato(c, { propostaId: id(b.proposta), justificativa: b.justificativa }) },
+  "/propostas/marcar-nova": { campos: ["proposta", "justificativa"], fazer: (n, c, b) => n.marcarLinhaComoNova(c, { propostaId: id(b.proposta), justificativa: b.justificativa }) },
   "/propostas/aplicar": { campos: ["proposta"], fazer: (n, c, b) => n.aplicarProposta(c, { propostaId: id(b.proposta) }) },
   // Lote: aprova e aplica, uma a uma (cada uma na sua transação, com as mesmas checagens), as propostas PRONTAS (estado
   // PROPOSTA) da importação. As em revisão/aguardando evidência ficam para a revisão individual. Falha de uma não para o resto.
@@ -461,6 +471,8 @@ export const ESCRITAS = Object.freeze({
   }) },
   // Recuperação: relatório de sangrias já confirmado cujas retiradas não viraram sangria (NAO_REGISTRADAS). Idempotente pela chave de cada linha.
   "/caixa-fisico/sangrias-do-relatorio": { campos: ["importacao"], fazer: (n, c, b) => n.registrarSangriasDoRelatorio(c, { importacaoId: id(b.importacao) }) },
+  // 04/12: retirada lançada como despesa pelo fluxo antigo → sangria pendente (UMA conta por vez; a saída do caixa fica).
+  "/caixa-fisico/despesa-para-sangria": { campos: ["conta", "justificativa"], fazer: (n, c, b) => n.converterDespesaEmSangria(c, { obrigacaoId: id(b.conta), justificativa: b.justificativa, confirmar: true }) },
   "/caixa-fisico/sangria/cancelar": { campos: ["sangria", "justificativa"], fazer: (n, c, b) => n.cancelarSangria(c, { sangriaId: id(b.sangria), justificativa: b.justificativa }) },
   "/caixa-fisico/estornar": { campos: ["movimento", "justificativa"], fazer: (n, c, b) => n.estornarMovimentoDoCofre(c, { movimentoId: id(b.movimento), justificativa: b.justificativa }) },
   // Fase 08 (doc 44): faturamento manual PROVISÓRIO (ação explícita, separada do fechamento) e a substituição auditada.
@@ -497,8 +509,8 @@ export const ESCRITAS = Object.freeze({
     mensalidadeCentavos: centavos(b.mensalidade || "0,00"), servicosEPromocoesCentavos: centavos(b.servicosEPromocoes || "0,00"), ajustesCentavos: centavos(b.ajustes || "0,00"),
     liquidoInformadoCentavos: centavos(b.liquido), origem: b.origem, justificativa: b.justificativa,
   }) },
-  "/configuracoes/unidade": { campos: ["nomeExibicao", "identificacaoEmpresa", "situacao", "observacao", "justificativa", "fundoFixoCaixa"], fazer: (n, c, b) => n.configurarUnidade(c, {
-    ...semVazios(b, ["nomeExibicao", "identificacaoEmpresa", "situacao", "observacao", "justificativa"]),
+  "/configuracoes/unidade": { campos: ["nomeExibicao", "identificacaoEmpresa", "situacao", "observacao", "justificativa", "fundoFixoCaixa", "fusoHorario"], fazer: (n, c, b) => n.configurarUnidade(c, {
+    ...semVazios(b, ["nomeExibicao", "identificacaoEmpresa", "situacao", "observacao", "justificativa", "fusoHorario"]),
     // fundo fixo da frente de caixa em reais ("106,00"); vazio = mantém o atual
     ...(b.fundoFixoCaixa !== undefined && String(b.fundoFixoCaixa).trim() !== "" ? { fundoFixoCaixaCentavos: centavos(b.fundoFixoCaixa) } : {}),
   }) },

@@ -2,7 +2,7 @@
 // Um pedido tem várias linhas; a cesta se repete em todas e entra UMA vez. Linhas idênticas são movimentos distintos
 // (o saldo do iFood só fecha com todas elas): o motor as mantém separadas pelo número de ocorrência.
 // Ler não lança nada. Data prevista de repasse é previsão: só o extrato bancário confirma o recebimento.
-import { ehData } from "../../dominio/tempo.js";
+import { FUSO_PADRAO_DA_UNIDADE, diaOperacional, ehData } from "../../dominio/tempo.js";
 import { centavos, rotulo } from "../leitor.js";
 import { DIVERGENCIA, diferenca } from "../motor.js";
 import { classificarPorPalavras, col, definirFonte } from "./comum.js";
@@ -61,16 +61,28 @@ export const IFOOD_CONCILIACAO = definirFonte({
       if (!d && !(opcional && !u.bruto(campo))) u.erro("DATA_INVALIDA", `${campo} não é uma data válida.`, campo);
       return d;
     };
+    // 04/12: data_faturamento e data_criacao_pedido_associado vêm como instantes UTC ("...Z"): o DIA OPERACIONAL é o do fuso da
+    // unidade (America/Fortaleza nas atuais). Só converte texto com fuso explícito; sem fuso (ex.: débitos de anúncio "…T21:00:00")
+    // e datas puras (apuração, repasse) ficam como escritas. O carimbo original fica guardado.
+    const fuso = u.contexto?.fusoHorario ?? FUSO_PADRAO_DA_UNIDADE;
+    const instante = (campo, opcional = false) => {
+      const original = u.bruto(campo);
+      const r = diaOperacional(original, fuso);
+      if (!r.data && !(opcional && !original)) u.erro("DATA_INVALIDA", `${campo} não é uma data válida.`, campo);
+      return { ...r, original: original || null };
+    };
     const valor = u.valor("valor");
     const cesta = u.valor("cesta");
     const base = u.valor("base");
     u.valor("valorSaldo");
-    const faturamento = dia("faturamento");
+    const fat = instante("faturamento");
+    const faturamento = fat.data;
     const apuracaoInicio = dia("apuracaoInicio");
     const apuracaoFim = dia("apuracaoFim");
     const repasse = dia("repasse");
     const pedido = u.bruto("pedido") || null;
-    const criacao = dia("criacaoPedido", true);
+    const ped = instante("criacaoPedido", true);
+    const criacao = ped.data;
     const impacto = rotulo(u.bruto("impacto"));
     if (!["sim", "nao"].includes(impacto)) u.erro("VALOR_INVALIDO", "impacto_no_repasse deve ser SIM ou NÃO.", "impacto");
     if (u.erros.length) return null;
@@ -83,6 +95,12 @@ export const IFOOD_CONCILIACAO = definirFonte({
         cestaCentavos: cesta, baseCalculoCentavos: base, percentualTaxa: u.bruto("percentual"), impactaRepasse: impacto === "sim", responsavel: u.bruto("responsavel"),
         idSaldo: u.bruto("saldo"), apuracaoInicio, apuracaoFim, repasseEsperado: repasse,
         metodoPagamento: u.bruto("metodo") || null, motivoCancelamento: u.bruto("motivo") || null, estabelecimento: u.bruto("loja"),
+        // Datas separadas (04/12): carimbos originais, fuso aplicado e o dia que o leitor antigo usava (10 primeiros caracteres).
+        datas: {
+          fuso, faturamentoOriginal: fat.original, faturamentoConvertido: fat.convertido, faturamentoDiaUtc: fat.dataUtc ?? null,
+          pedidoOriginal: ped.original, pedidoConvertido: ped.convertido, pedidoDiaUtc: ped.dataUtc ?? null,
+          competenciaInformada: u.bruto("competencia") || null, cicloInicio: apuracaoInicio, cicloFim: apuracaoFim, idSaldo: u.bruto("saldo") || null, repassePrevisto: repasse,
+        },
       },
       identidade: { instante: u.bruto("faturamento"), pedido, fato: u.bruto("fato"), tipo: u.bruto("tipo"), descricao, valor, base, percentual: u.bruto("percentual"), saldo: u.bruto("saldo"), responsavel: u.bruto("responsavel") },
     };
@@ -99,6 +117,13 @@ function acumular(alvo, parcela) { for (const k of Object.keys(alvo)) alvo[k] +=
 /** Chaves das decisões de classificação: uma por descrição desconhecida e uma por pedido sem a venda original. */
 export const chaveDeDescricao = (descricao) => `descricao:${rotulo(descricao)}`;
 export const chaveDePedidoSemVenda = (pedido) => `pedido-sem-venda:${pedido}`;
+/**
+ * 04/12 (decisão do usuário): a classificação de um lançamento sem regra é POR REGISTRO, não pela descrição. Identidade estável entre
+ * reimportações: loja + id do saldo + a chave do registro (fonte, tipo e a impressão da identidade da linha: instante original, pedido,
+ * fato, tipo, descrição, valor, base, percentual, saldo, responsável) — nunca a posição da linha. A regra antiga por descrição continua
+ * valendo onde já foi decidida (compatibilidade), mas nenhuma decisão nova nasce por descrição.
+ */
+export const chaveDoRegistro = (r) => `registro:${r.dados?.estabelecimento || "-"}|${r.dados?.idSaldo || "-"}|${r.chaveIdempotencia ?? r.chave ?? `linha-${r.linha}`}`;
 /** O leitor aceita variações do cabeçalho; a cópia da linha guarda o rótulo exatamente como veio no arquivo. */
 function valorDoSaldo(r) {
   const coluna = Object.keys(r.original ?? {}).find((k) => rotulo(k) === "valor transacao");
@@ -147,14 +172,14 @@ export function consolidarConciliacaoIfood(registros, { conferirSaldos = true, c
   const noDia = (dia, parcela) => { acumular(total, parcela); dias.set(dia, acumular(dias.get(dia) ?? novoTotal(), parcela)); };
   const anotarCiclos = (dia, ciclos) => { const s = ciclosDoDia.get(dia) ?? new Set(); for (const c of ciclos) s.add(c); ciclosDoDia.set(dia, s); };
   /** Valor sem regra própria: entra no líquido e vai para a categoria decidida ou para a lista de pendências. */
-  function alocar(dia, { chave, tipo, descricao, valor, movimentos = 0 }) {
-    const categoria = classificacoes.get(chave);
+  function alocar(dia, { chave, chaveGeral = null, tipo, descricao, valor, movimentos = 0, detalhe = null }) {
+    const categoria = classificacoes.get(chave) ?? (chaveGeral ? classificacoes.get(chaveGeral) : undefined);
     if (categoria) {
       const doDia = classificadosDoDia.get(dia) ?? {};
       doDia[categoria] = (doDia[categoria] ?? 0) + valor;
       classificadosDoDia.set(dia, doDia);
     } else {
-      const p = pendentes.get(chave) ?? { chave, tipo, descricao, quantidade: 0, valorCentavos: 0 };
+      const p = pendentes.get(chave) ?? { chave, tipo, descricao, quantidade: 0, valorCentavos: 0, ...(detalhe ? { data: dia, ...detalhe } : {}) };
       p.quantidade += 1; p.valorCentavos += valor;
       pendentes.set(chave, p);
     }
@@ -165,7 +190,11 @@ export function consolidarConciliacaoIfood(registros, { conferirSaldos = true, c
     // indústria") é relido pela regra atual, sem reimportar o arquivo. Os já reconhecidos nunca mudam.
     const d = r.dados.componente === "NAO_RECONHECIDO" && componenteDe(r.dados.descricaoOriginal) ? { ...r.dados, componente: componenteDe(r.dados.descricaoOriginal) } : r.dados;
     const dataDaLinha = r.data ?? r.dataReferencia; // na leitura do banco o campo se chama dataReferencia
-    if (d.componente === "NAO_RECONHECIDO" && !classificacoes.has(chaveDeDescricao(d.descricaoOriginal))) divergencias.push({ codigo: DIVERGENCIA.VALOR_A_CLASSIFICAR, mensagem: `Lançamento "${d.descricaoOriginal}" sem classificação definida.`, linha: r.linha });
+    const pendenciaDoRegistro = () => ({
+      chave: chaveDoRegistro(r), chaveGeral: chaveDeDescricao(d.descricaoOriginal), tipo: "LANCAMENTO_DESCONHECIDO", descricao: d.descricaoOriginal, valor: r.valorCentavos,
+      detalhe: { loja: d.estabelecimento ?? null, idSaldo: d.idSaldo ?? null, pedido: d.pedidoCurto ?? d.pedido ?? null, competenciaInformada: d.competenciaInformada ?? null, cicloInicio: d.apuracaoInicio, cicloFim: d.apuracaoFim, repassePrevisto: d.repasseEsperado, instanteOriginal: d.datas?.faturamentoOriginal ?? null },
+    });
+    if (d.componente === "NAO_RECONHECIDO" && !classificacoes.has(chaveDoRegistro(r)) && !classificacoes.has(chaveDeDescricao(d.descricaoOriginal))) divergencias.push({ codigo: DIVERGENCIA.VALOR_A_CLASSIFICAR, mensagem: `Lançamento "${d.descricaoOriginal}" sem classificação definida.`, linha: r.linha });
     if (d.competenciaInformada !== r.competencia) divergencias.push({ codigo: DIVERGENCIA.PERIODO_DO_DOCUMENTO, mensagem: `Competência ${d.competenciaInformada} diferente da data do faturamento.`, linha: r.linha });
     // O saldo de um ciclo aberto cresce a cada exportação: fica fora da identidade do movimento e só confere dentro do arquivo.
     const informado = conferirSaldos ? valorDoSaldo(r) : 0;
@@ -188,7 +217,7 @@ export function consolidarConciliacaoIfood(registros, { conferirSaldos = true, c
       if (campo) noDia(dataDaLinha, { movimentos: 1, [campo]: r.valorCentavos, liquidoCentavos: r.valorCentavos });
       else {
         if (!semRegra && !d.impactaRepasse && d.componente !== C.ENTRADA) foraDoRepasseCentavos += r.valorCentavos;
-        alocar(dataDaLinha, { chave: chaveDeDescricao(d.descricaoOriginal), tipo: "LANCAMENTO_DESCONHECIDO", descricao: d.descricaoOriginal, valor: r.valorCentavos, movimentos: 1 });
+        alocar(dataDaLinha, { ...pendenciaDoRegistro(), movimentos: 1 });
       }
       continue;
     }
@@ -200,7 +229,7 @@ export function consolidarConciliacaoIfood(registros, { conferirSaldos = true, c
     p.ciclos.add(chaveRepasse);
     const campo = CAMPO_DO_PEDIDO[d.componente];
     if (campo) p[campo] = (p[campo] ?? 0) + r.valorCentavos;
-    else p.desconhecidos.push({ chave: chaveDeDescricao(d.descricaoOriginal), tipo: "LANCAMENTO_DESCONHECIDO", descricao: d.descricaoOriginal, valor: r.valorCentavos });
+    else p.desconhecidos.push(pendenciaDoRegistro());
     if (d.componente === C.ENTRADA && rotulo(d.fatoGerador) === "cancelamento parcial") p.entradaParcial += r.valorCentavos;
     pedidos.set(d.pedido, p);
   }
