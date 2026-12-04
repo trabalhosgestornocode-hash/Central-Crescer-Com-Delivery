@@ -1352,3 +1352,71 @@ html[data-modo="plataforma"] .faixa-demo { display: none; }
 .abas--fonte { overflow-x: auto; scrollbar-width: thin; padding-bottom: 4px; scroll-snap-type: x proximity; }
 .abas--fonte > * { flex: 0 0 auto; scroll-snap-align: start; }
 @media (min-width: 1181px) { .kpis { grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); } }
+
+/* ------------------------------------------------------------------ faturamento diário (04/12) */
+.card--fd, .card--fd-cal { grid-column: 1 / -1; padding: var(--e4); }
+.card--fd-cal:empty { display: none; }
+.card--fd .card-topo { align-items: center; }
+.fd-nav { display: flex; align-items: center; gap: var(--e1); flex-wrap: wrap; }
+.fd-nav .botao--icone { width: 32px; min-width: 32px; padding-inline: 0; font-size: var(--t-medio); line-height: 1; }
+.fd-data input { font: inherit; font-size: var(--t-pequeno); padding: 5px 8px; border: 1px solid var(--linha-forte); border-radius: var(--raio-sm); background: var(--card); color: var(--texto); }
+.fd-data input:focus-visible { outline: 2px solid var(--foco); outline-offset: 1px; }
+.fd-dia { display: grid; grid-template-columns: minmax(240px, 320px) 1fr; gap: var(--e5); align-items: start; margin-top: var(--e3); }
+.fd-quando { margin: 0 0 var(--e1); color: var(--suave); font-size: var(--t-pequeno); display: flex; gap: var(--e2); align-items: center; flex-wrap: wrap; }
+.fd-quando::first-letter { text-transform: uppercase; }
+.fd-total { margin: 0 0 var(--e3); font-size: var(--t-pagina); font-weight: 600; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+.fd-total.valor--desconhecido { font-size: var(--t-titulo); color: var(--suave); }
+.fd-indicadores { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--e2); margin: 0 0 var(--e3); }
+.fd-indicadores div { border-left: 2px solid var(--linha); padding-left: var(--e2); }
+.fd-indicadores dt { font-size: var(--t-micro); color: var(--suave); }
+.fd-indicadores dd { margin: 0; font-size: var(--t-medio); font-weight: 600; font-variant-numeric: tabular-nums; }
+.fd-barra { margin: 0 0 var(--e3); }
+.fd-aviso { margin: 0; padding: var(--e2) var(--e3); border-radius: var(--raio-sm); background: var(--alerta-bg); color: var(--alerta); font-size: var(--t-pequeno); }
+.fd-tabela .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.fd-tabela tfoot th, .fd-tabela tfoot td { font-weight: 600; border-top: 1px solid var(--linha-forte); }
+.fd-tabela .linha--sem th, .fd-tabela .linha--sem td { color: var(--suave); }
+.fd-tabela .fd-fonte { color: var(--suave); font-size: var(--t-micro); }
+.fd-fontes { margin-top: var(--e3); font-size: var(--t-pequeno); color: var(--suave); }
+.fd-fontes summary { cursor: pointer; color: var(--texto); }
+.fd-mes { display: grid; grid-template-columns: minmax(0, 2fr) minmax(260px, 1fr); gap: var(--e5); margin-top: var(--e3); }
+.fd-cal { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: var(--e1); }
+.fd-cal-cab { font-size: var(--t-micro); color: var(--suave); text-align: center; padding-bottom: 2px; }
+.fd-cal-dia { position: relative; width: 100%; min-height: 58px; display: flex; flex-direction: column; align-items: flex-start; justify-content: space-between; gap: 2px;
+  padding: 6px 6px 8px; border: 1px solid var(--linha); border-radius: var(--raio-sm); background: var(--card); color: var(--texto); font: inherit; text-align: left; cursor: pointer; overflow: hidden;
+  transition: border-color var(--transicao), background var(--transicao); }
+.fd-cal-dia:hover { border-color: var(--linha-forte); background: var(--hover); }
+.fd-cal-dia:focus-visible { outline: 2px solid var(--foco); outline-offset: 1px; }
+.fd-cal-n { font-size: var(--t-micro); font-weight: 600; }
+.fd-cal-v { font-size: var(--t-micro); font-variant-numeric: tabular-nums; color: var(--suave); white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.fd-cal-medida { position: absolute; left: 0; bottom: 0; width: 100%; height: 3px; background: linear-gradient(90deg, var(--marca) var(--h), transparent var(--h)); opacity: .85; }
+.fd-cal-dia--completo { border-left: 3px solid var(--ok); }
+.fd-cal-dia--parcial { border-left: 3px solid var(--breve); }
+.fd-cal-dia--sem-dados { background: repeating-linear-gradient(135deg, var(--superficie) 0 6px, var(--card) 6px 12px); }
+.fd-cal-dia--sem-dados .fd-cal-v { font-style: italic; }
+.fd-cal-dia--sem-operacao { border-left: 3px solid var(--info); }
+.fd-cal-dia--futuro, .fd-cal-dia--antes-do-controle { opacity: .5; }
+.fd-cal-dia--sel { border-color: var(--marca); box-shadow: inset 0 0 0 1px var(--marca); }
+.fd-cal-dia--sel .fd-cal-v { color: var(--texto); }
+.fd-mes-resumo { margin: 0; display: grid; grid-template-columns: 1fr; gap: var(--e2); }
+.fd-mes-resumo div { display: flex; justify-content: space-between; gap: var(--e3); padding-bottom: var(--e2); border-bottom: 1px solid var(--linha); }
+.fd-mes-resumo dt { font-size: var(--t-pequeno); color: var(--suave); }
+.fd-mes-resumo dd { margin: 0; font-size: var(--t-pequeno); font-weight: 600; text-align: right; font-variant-numeric: tabular-nums; }
+.fd-mes-canais { grid-column: 1 / -1; list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: var(--e2) var(--e5); font-size: var(--t-pequeno); }
+.fd-mes-canais .ponto { margin-right: 6px; }
+@media (max-width: 900px) {
+  .fd-dia, .fd-mes { grid-template-columns: 1fr; }
+}
+@media (max-width: 520px) {
+  .fd-cal-v { display: none; }
+  .fd-cal-dia { min-height: 40px; }
+  .fd-indicadores { grid-template-columns: 1fr 1fr; }
+  .fd-nav { width: 100%; }
+}
+.fd-legenda { display: flex; flex-wrap: wrap; gap: var(--e1) var(--e4); margin: var(--e2) 0 0; padding: 0; list-style: none; font-size: var(--t-micro); color: var(--suave); }
+.fd-legenda i { display: inline-block; width: 12px; height: 12px; margin-right: 6px; vertical-align: -2px; border-radius: 3px; border: 1px solid var(--linha); background: var(--card); }
+.fd-legenda .l-completo { border-left: 3px solid var(--ok); } .fd-legenda .l-parcial { border-left: 3px solid var(--breve); }
+.fd-legenda .l-sem-dados { background: repeating-linear-gradient(135deg, var(--superficie) 0 3px, var(--card) 3px 6px); } .fd-legenda .l-sem-operacao { border-left: 3px solid var(--info); }
+@media (prefers-reduced-motion: reduce) { .fd-cal-dia { transition: none; } }
+.fd-sem { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--e2); font-size: var(--t-pequeno); }
+.fd-sem li { padding: var(--e2) var(--e3); border: 1px dashed var(--linha-forte); border-radius: var(--raio-sm); color: var(--suave); }
+.fd-sem .ponto { margin-right: 6px; }

@@ -5,6 +5,7 @@ import { criarConsultor, definirTransporte, enviar, invalidarCache, lerJson } fr
 import { ROTAS_PLATAFORMA, aquecerCredenciais, credenciaisDaPlataforma, criarTransportePlataforma, emModoPlataforma, estadoDoErro, renovarCredenciaisDaPlataforma } from "./plataforma.js";
 import * as telas from "./telas.js";
 import * as evo from "./telasEvolucao.js";
+import * as fdia from "./telasFaturamentoDiario.js";
 import * as tes from "./telasTesouraria.js";
 import { definirFontesDaUnidade, esc, sistemaDeLoja } from "./formatar.js";
 import { iniciarMenuRecolhivel } from "./menu.js";
@@ -504,6 +505,7 @@ async function carregar() {
   aplicarPesos(conteudo);
   montarCentroDeImportacao();
   carregarEvolucao(meuCarregamento, conteudo);
+  carregarFaturamentoDiario(meuCarregamento, conteudo);
   if (revisarAoCarregar && estado.rota === "conferencias") {
     // Ligação de outra tela (ex.: Caixa e Bancos → crédito não identificado): abre a pendência; se não existir, o painel diz.
     const chave = revisarAoCarregar;
@@ -524,6 +526,56 @@ async function carregarEvolucao(meuCarregamento, conteudo) {
     const tipo = alvo.dataset.evolucaoAlvo;
     alvo.innerHTML = tipo === "comparativo" ? evo.comparativoMensal(r.dados) : tipo === "grafico" ? evo.graficoEvolucao(r.dados) : `${evo.graficoEvolucao(r.dados)}${evo.comparativoComAnterior(r.dados)}`;
   }
+}
+
+// ------------------------------------------------------------------ faturamento diário (04/12)
+/** Visão Geral: o bruto do dia por canal e o calendário do mês. Trocar de dia não recarrega a tela; outro mês = uma consulta (guardada). */
+const fdMeses = new Map();
+let fdDia = null;
+const consultorFd = criarConsultor();
+async function mesDoFaturamento(mes) {
+  const chave = `${estado.unidade ?? ""}|${mes}`;
+  if (fdMeses.has(chave)) return fdMeses.get(chave);
+  const r = await consultorFd.consultar(`/api/fv2/faturamento-diario?${qs({ competencia: undefined, mes })}`, cabecalhos());
+  if (r?.ok) fdMeses.set(chave, r.dados);
+  return r;
+}
+function desenharFaturamentoDiario(conteudo, fd, dia) {
+  const alvo = conteudo.querySelector("[data-faturamento-diario]");
+  const cal = conteudo.querySelector("[data-faturamento-diario-cal]");
+  if (!alvo) return;
+  alvo.innerHTML = `${fdia.blocoDoDia(fd, dia)}${fdia.fontesDosCanais(fd)}`;
+  if (cal) cal.innerHTML = fdia.calendarioDoMes(fd, dia);
+  aplicarPesos(alvo);
+}
+async function irParaDiaDoFaturamento(conteudo, dia, meuCarregamento = numeroDoCarregamento) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dia ?? "")) return;
+  const r = await mesDoFaturamento(dia.slice(0, 7));
+  if (meuCarregamento !== numeroDoCarregamento) return;
+  const fd = r?.ok ? r.dados : fdMeses.get(`${estado.unidade ?? ""}|${dia.slice(0, 7)}`) ?? r;
+  if (!fd || r?.ok === false) {
+    const alvo = conteudo.querySelector("[data-faturamento-diario]");
+    if (alvo) alvo.innerHTML = `<div class="card-topo"><h2 id="t-fd">Faturamento do dia</h2></div><p class="nota">${esc(r?.mensagem || "Não foi possível carregar o faturamento diário.")} O restante da Visão Geral não é afetado.</p>`;
+    return;
+  }
+  fdDia = dia;
+  desenharFaturamentoDiario(conteudo, fd, dia);
+}
+async function carregarFaturamentoDiario(meuCarregamento, conteudo) {
+  const alvo = conteudo.querySelector("[data-faturamento-diario]");
+  if (!alvo) return;
+  const secoes = [alvo, conteudo.querySelector("[data-faturamento-diario-cal]")].filter(Boolean);
+  for (const s of secoes) {
+    s.addEventListener("click", (e) => { const b = e.target.closest("[data-fd-dia]"); if (b && !b.disabled) irParaDiaDoFaturamento(conteudo, b.dataset.fdDia); });
+    s.addEventListener("change", (e) => { if (e.target.matches("[data-fd-escolher]")) irParaDiaDoFaturamento(conteudo, e.target.value); });
+  }
+  const mes = estado.competencia;
+  const r = await mesDoFaturamento(mes);
+  if (r === null || meuCarregamento !== numeroDoCarregamento) return;
+  if (!r?.ok && !fdMeses.has(`${estado.unidade ?? ""}|${mes}`)) { await irParaDiaDoFaturamento(conteudo, `${mes}-01`, meuCarregamento); return; }
+  const fd = fdMeses.get(`${estado.unidade ?? ""}|${mes}`);
+  const dia = fdDia && fdDia.slice(0, 7) === mes ? fdDia : fdia.diaInicial(fd);
+  if (dia) { fdDia = dia; desenharFaturamentoDiario(conteudo, fd, dia); }
 }
 
 // ------------------------------------------------------------------ MOVA (28/11)
