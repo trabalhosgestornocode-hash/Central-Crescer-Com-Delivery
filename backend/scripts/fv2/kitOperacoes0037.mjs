@@ -8,7 +8,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { ACOES_OPERACIONAIS_DO_MOVA } from "./pacoteProducao.mjs";
+import { ACOES_OPERACIONAIS_DO_MOVA, atualizar as atualizarPacote } from "./pacoteProducao.mjs";
 
 const AQUI = path.dirname(fileURLToPath(import.meta.url));
 const RAIZ = path.resolve(AQUI, "../../..");
@@ -45,9 +45,10 @@ const arr = (xs) => `array[${xs.map(lit).join(", ")}]`;
 
 export function hashDa0037() {
   const arquivo = sha(fs.readFileSync(path.join(MIGRACOES, MIGRACAO)));
-  const atualizar = fs.readFileSync(path.join(RAIZ, "database/financeiro-v2/producao/atualizar.sql"), "utf8");
+  // 04/12: a 0037 já está em produção e o atualizar.sql passou a ter base 0037; confere pela atualização LIMITADA (a que foi aplicada)
+  const atualizar = atualizarPacote("0036", "0037");
   const m = new RegExp(`values \\('${MIGRACAO.replace(/\./g, "\\.")}', '([0-9a-f]{64})'`).exec(atualizar);
-  if (!m) throw new Error("atualizar.sql não aplica a 0037 — gerar o pacote de produção antes");
+  if (!m) throw new Error("a atualização 0036→0037 não aplica a 0037");
   if (m[1] !== arquivo) throw new Error("hash da 0037 no atualizar.sql difere do arquivo da migração");
   return arquivo;
 }
