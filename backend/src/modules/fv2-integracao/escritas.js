@@ -293,6 +293,9 @@ export const ESCRITAS = Object.freeze({
   } },
   "/propostas/aprovar": { campos: ["proposta", "justificativa"], fazer: (n, c, b) => n.aprovarProposta(c, { propostaId: id(b.proposta), ...(b.justificativa ? { justificativa: b.justificativa } : {}) }) },
   "/propostas/rejeitar": { campos: ["proposta", "justificativa"], fazer: (n, c, b) => n.rejeitarProposta(c, { propostaId: id(b.proposta), justificativa: b.justificativa }) },
+  // 04/12: linha do extrato que já é pagamento registrado → vínculo (conciliação), nunca outra movimentação.
+  "/propostas/vincular-pagamento": { campos: ["proposta", "movimentacoes", "justificativa"], fazer: (n, c, b) => n.vincularLinhaAoPagamento(c, { propostaId: id(b.proposta), movimentacaoIds: (Array.isArray(b.movimentacoes) ? b.movimentacoes : []).map(id), ...(b.justificativa ? { justificativa: b.justificativa } : {}) }) },
+  "/propostas/marcar-nova": { campos: ["proposta", "justificativa"], fazer: (n, c, b) => n.marcarLinhaComoNova(c, { propostaId: id(b.proposta), justificativa: b.justificativa }) },
   "/propostas/aplicar": { campos: ["proposta"], fazer: (n, c, b) => n.aplicarProposta(c, { propostaId: id(b.proposta) }) },
   // Lote: aprova e aplica, uma a uma (cada uma na sua transação, com as mesmas checagens), as propostas PRONTAS (estado
   // PROPOSTA) da importação. As em revisão/aguardando evidência ficam para a revisão individual. Falha de uma não para o resto.
