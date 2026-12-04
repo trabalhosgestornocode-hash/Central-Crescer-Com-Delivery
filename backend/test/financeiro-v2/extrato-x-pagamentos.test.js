@@ -29,7 +29,7 @@ async function pagamentoManual(m, { valor, data, nome }) {
 test("UX-1 regras puras: favorecido + valor comprova; só valor é provável; dois candidatos é ambíguo; soma do mesmo favorecido é agrupada; nada é nova", () => {
   const l = (valor, hist, data = "2026-09-10") => ({ data, sentido: "SAIDA", valorCentavos: valor, historico: hist });
   const cand = [
-    { id: "m1", dataEfetiva: "2026-09-10", sentido: "SAIDA", valorCentavos: 7978, nomes: ["Atacado Alfa Sintético"] },
+    { id: "m1", dataEfetiva: "2026-09-10", sentido: "SAIDA", valorCentavos: 6450, nomes: ["Atacado Alfa Sintético"] },
     { id: "m2", dataEfetiva: "2026-09-09", sentido: "SAIDA", valorCentavos: 5000, nomes: [] },
     { id: "m3", dataEfetiva: "2026-09-08", sentido: "SAIDA", valorCentavos: 1200, nomes: ["Gráfica Beta"] },
     { id: "m4", dataEfetiva: "2026-09-08", sentido: "SAIDA", valorCentavos: 1200, nomes: ["Papelaria Gama"] },
@@ -37,7 +37,7 @@ test("UX-1 regras puras: favorecido + valor comprova; só valor é provável; do
     { id: "m6", dataEfetiva: "2026-09-08", sentido: "SAIDA", valorCentavos: 4500, nomes: ["Distribuidora Delta"] },
   ];
   assert.deepEqual(partesDoHistorico("DEBITO PAGAMENTO PIX ( Doc.: PGTO PIX / ATACADO ALFA SINTETICO )"), { documento: "PGTO PIX", favorecido: "ATACADO ALFA SINTETICO", endToEndId: null });
-  const r1 = classificarLinhaDoExtrato(l(7978, "DEBITO PAGAMENTO PIX ( Doc.: PGTO PIX / ATACADO ALFA SINTETICO )"), cand);
+  const r1 = classificarLinhaDoExtrato(l(6450, "DEBITO PAGAMENTO PIX ( Doc.: PGTO PIX / ATACADO ALFA SINTETICO )"), cand);
   assert.deepEqual([r1.classe, r1.movimentacaoIds], ["COMPROVADA", ["m1"]]);
   const r2 = classificarLinhaDoExtrato(l(5000, "DEBITO PAGAMENTO PIX ( Doc.: PGTO PIX / PESSOA QUALQUER )"), cand);
   assert.deepEqual([r2.classe, r2.movimentacaoIds], ["PROVAVEL", ["m2"]], "valor e data sozinhos nunca comprovam");
@@ -46,8 +46,8 @@ test("UX-1 regras puras: favorecido + valor comprova; só valor é provável; do
   assert.deepEqual([r4.classe, r4.movimentacaoIds.sort()], ["AGRUPADA", ["m5", "m6"]]);
   assert.equal(classificarLinhaDoExtrato(l(9999, "DEBITO PAGAMENTO PIX ( Doc.: PGTO PIX / DISTRIBUIDORA DELTA )"), cand).classe, "DIVERGENTE");
   assert.equal(classificarLinhaDoExtrato(l(4321, "TARIFA BANCARIA"), cand).classe, "NOVA");
-  assert.equal(classificarLinhaDoExtrato(l(7978, "DEBITO PIX ( Doc.: PGTO PIX / ATACADO ALFA SINTETICO )", "2026-09-20"), cand).classe, "NOVA", "fora da janela de datas");
-  assert.equal(classificarLinhaDoExtrato({ ...l(7978, "ATACADO ALFA"), sentido: "ENTRADA" }, cand).classe, "NOVA", "sentido diferente não casa");
+  assert.equal(classificarLinhaDoExtrato(l(6450, "DEBITO PIX ( Doc.: PGTO PIX / ATACADO ALFA SINTETICO )", "2026-09-20"), cand).classe, "NOVA", "fora da janela de datas");
+  assert.equal(classificarLinhaDoExtrato({ ...l(6450, "ATACADO ALFA"), sentido: "ENTRADA" }, cand).classe, "NOVA", "sentido diferente não casa");
   const dupla = classificarExtrato([l(5000, "PIX A"), l(5000, "PIX B")], cand);
   assert.deepEqual(dupla.map((x) => x.classe), ["AMBIGUA", "AMBIGUA"], "duas linhas disputando o mesmo pagamento: nenhuma leva");
 });
@@ -55,13 +55,13 @@ test("UX-1 regras puras: favorecido + valor comprova; só valor é provável; do
 test("UX-2 importar o extrato com pagamentos manuais: nada duplica; comprovada vincula e concilia; nova segue como antes; agrupado 1:N", async () => {
   const m = await montarComCadastros();
   const { nucleo: n, c, banco } = m;
-  const a = await pagamentoManual(m, { valor: 7978, data: "2026-09-10", nome: "Atacado Alfa Sintético" });
+  const a = await pagamentoManual(m, { valor: 6450, data: "2026-09-10", nome: "Atacado Alfa Sintético" });
   const d1 = await pagamentoManual(m, { valor: 3000, data: "2026-09-07", nome: "Distribuidora Delta" });
   const d2 = await pagamentoManual(m, { valor: 4500, data: "2026-09-08", nome: "Distribuidora Delta" });
   const p = await pagamentoManual(m, { valor: 5000, data: "2026-09-09", nome: "Fornecedor Pi" });
   const movsAntes = (await n.consultarRegistros(c, { tipo: "MOVIMENTACAO" })).length;
   const imp = await importar(n, c, unicredExtrato({ saldoInicial: 100000, lancamentos: [
-    { data: "10/09/2026", historico: "DEBITO PAGAMENTO PIX ( Doc.: PGTO PIX / ATACADO ALFA SINTETICO )", valor: -7978 },
+    { data: "10/09/2026", historico: "DEBITO PAGAMENTO PIX ( Doc.: PGTO PIX / ATACADO ALFA SINTETICO )", valor: -6450 },
     { data: "09/09/2026", historico: "DEBITO PAGAMENTO PIX ( Doc.: PGTO PIX / DISTRIBUIDORA DELTA )", valor: -7500 },
     { data: "09/09/2026", historico: "DEBITO PAGAMENTO PIX ( Doc.: PGTO PIX / NOME DIFERENTE )", valor: -5000 },
     { data: "11/09/2026", historico: "TARIFA PACOTE DE SERVICOS", valor: -990 },
@@ -70,17 +70,17 @@ test("UX-2 importar o extrato com pagamentos manuais: nada duplica; comprovada v
   const ps = await n.listarPropostas(c, { operacao: "MOVIMENTACAO_BANCARIA" });
   const classe = (v) => ps.find((x) => x.valorCentavos === v);
   const cls = (x) => (x.extras ?? x).correspondenciaComPagamento?.classe ?? null;
-  assert.deepEqual([7978, 7500, 5000, 990].map((v) => cls(classe(v))), ["COMPROVADA", "AGRUPADA", "PROVAVEL", "NOVA"]);
-  for (const v of [7978, 7500, 5000]) assert.equal(classe(v).estado, "AGUARDANDO_REVISAO", `${v} não fica pronta para o lote`);
+  assert.deepEqual([6450, 7500, 5000, 990].map((v) => cls(classe(v))), ["COMPROVADA", "AGRUPADA", "PROVAVEL", "NOVA"]);
+  for (const v of [6450, 7500, 5000]) assert.equal(classe(v).estado, "AGUARDANDO_REVISAO", `${v} não fica pronta para o lote`);
   assert.equal(classe(990).estado, "PROPOSTA");
 
   // Aplicar uma linha com pagamento existente é recusado (seria a mesma saída duas vezes).
-  await n.aprovarProposta(c, { propostaId: classe(7978).id, justificativa: "Teste: tentar aplicar." });
-  await rejeita(n.aplicarProposta(c, { propostaId: classe(7978).id }), CODIGO.OPERACAO_INVALIDA);
+  await n.aprovarProposta(c, { propostaId: classe(6450).id, justificativa: "Teste: tentar aplicar." });
+  await rejeita(n.aplicarProposta(c, { propostaId: classe(6450).id }), CODIGO.OPERACAO_INVALIDA);
   assert.equal((await n.consultarRegistros(c, { tipo: "MOVIMENTACAO" })).length, movsAntes);
 
   // Comprovada: vincular → conciliação confirmada, saída existente CONCILIADA, proposta encerrada, nenhuma saída nova.
-  const v1 = await n.vincularLinhaAoPagamento(c, { propostaId: classe(7978).id, movimentacaoIds: [a.mov.id] });
+  const v1 = await n.vincularLinhaAoPagamento(c, { propostaId: classe(6450).id, movimentacaoIds: [a.mov.id] });
   assert.equal(v1.situacao, "CONFIRMADA");
   // Agrupada 1:N e provável exigem justificativa.
   await rejeita(n.vincularLinhaAoPagamento(c, { propostaId: classe(7500).id, movimentacaoIds: [d1.mov.id, d2.mov.id] }), CODIGO.OPERACAO_INVALIDA);
@@ -102,7 +102,7 @@ test("UX-2 importar o extrato com pagamentos manuais: nada duplica; comprovada v
   assert.deepEqual(await n.verificarConservacao(c), []);
 
   // A mesma saída não pode ser vinculada a outra linha (conciliada acima do valor).
-  const imp2 = await importar(n, c, unicredExtrato({ saldoInicial: 50000, lancamentos: [{ data: "10/09/2026", historico: "DEBITO PIX ( Doc.: PGTO PIX / ATACADO ALFA SINTETICO )", valor: -7978, documento: "X2" }] }));
+  const imp2 = await importar(n, c, unicredExtrato({ saldoInicial: 50000, lancamentos: [{ data: "10/09/2026", historico: "DEBITO PIX ( Doc.: PGTO PIX / ATACADO ALFA SINTETICO )", valor: -6450, documento: "X2" }] }));
   await n.gerarPropostas(c, { importacaoId: imp2.id, contaBancariaId: banco.id });
   const nova = (await n.listarPropostas(c, { operacao: "MOVIMENTACAO_BANCARIA" })).find((x) => !["APLICADA", "REJEITADA"].includes(x.estado));
   assert.equal(cls(nova), "NOVA", "saída já conciliada não é mais candidata");
