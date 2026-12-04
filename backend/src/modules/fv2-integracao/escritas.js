@@ -461,6 +461,8 @@ export const ESCRITAS = Object.freeze({
   }) },
   // Recuperação: relatório de sangrias já confirmado cujas retiradas não viraram sangria (NAO_REGISTRADAS). Idempotente pela chave de cada linha.
   "/caixa-fisico/sangrias-do-relatorio": { campos: ["importacao"], fazer: (n, c, b) => n.registrarSangriasDoRelatorio(c, { importacaoId: id(b.importacao) }) },
+  // 04/12: retirada lançada como despesa pelo fluxo antigo → sangria pendente (UMA conta por vez; a saída do caixa fica).
+  "/caixa-fisico/despesa-para-sangria": { campos: ["conta", "justificativa"], fazer: (n, c, b) => n.converterDespesaEmSangria(c, { obrigacaoId: id(b.conta), justificativa: b.justificativa, confirmar: true }) },
   "/caixa-fisico/sangria/cancelar": { campos: ["sangria", "justificativa"], fazer: (n, c, b) => n.cancelarSangria(c, { sangriaId: id(b.sangria), justificativa: b.justificativa }) },
   "/caixa-fisico/estornar": { campos: ["movimento", "justificativa"], fazer: (n, c, b) => n.estornarMovimentoDoCofre(c, { movimentoId: id(b.movimento), justificativa: b.justificativa }) },
   // Fase 08 (doc 44): faturamento manual PROVISÓRIO (ação explícita, separada do fechamento) e a substituição auditada.
