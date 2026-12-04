@@ -2,7 +2,9 @@
 // Só apresentação: o servidor diz quais formatos existem, quais estão indisponíveis (e por quê), o histórico e a prévia do
 // demonstrativo do iFood (a conta é conferida lá). O envio do arquivo, a prévia do arquivo e a confirmação são os MESMOS da Central.
 // Nada aqui soma, calcula ou presume: formato sem leitor validado aparece bloqueado, com o motivo, e não há como confirmá-lo.
+import { calendarioDeCobertura } from "./telasCaixaFisico.js";
 import { dataBR, esc, moeda } from "./formatar.js";
+import { casca as centroDeImportacao } from "./telasCentroImportacao.js";
 
 /** Unidade sem SAIPOS (usa o SWF): a conferência não se aplica; o iFood/99Food do SWF 76 é conferido na área SWF. */
 const semSaipos = (conf) => conf?.situacao === "NAO_APLICAVEL";
@@ -28,13 +30,6 @@ function formatosDoCanal(d) {
 }
 
 // -------------------------------------------------------------------------------------------------- envio de arquivo
-/** Versão corrigida de um relatório oficial: escolha explícita. Sem escolha, o arquivo é complementar e nada anterior é retirado. */
-function substituiveis(d) {
-  const lista = (d.historico ?? []).filter((i) => ["IFOOD_CONCILIACAO", "NOVENTA_E_NOVE_FOOD_RELATORIO", "SWF_CANAIS", "SWF_PAGAMENTOS", "SWF_ANALISE_FATURAMENTO"].includes(i.tipoRelatorio) && ["IMPORTADO", "IMPORTADO_COM_PENDENCIAS"].includes(i.estado));
-  if (!lista.length) return "";
-  return `<label class="campo--largo">Este arquivo corrige outro? <select name="substitui"><option value="">Não: é um relatório novo ou complementar</option>${lista.map((i) => `<option value="${esc(i.id)}">Sim: substitui ${esc(dataBR(i.periodoInicio))} a ${esc(dataBR(i.periodoFim))}</option>`).join("")}</select></label>`;
-}
-
 function formularioDeArquivo(d, ctx) {
   const aceitos = d.formatos.filter((f) => f.aceitaArquivo);
   const nome = NOME_DO_CANAL[d.canal];
@@ -55,24 +50,8 @@ function formularioDeArquivo(d, ctx) {
   if (!d.acoes.importar) {
     return `<section class="card imp-envio" aria-labelledby="t-env-${esc(d.canal)}"><h3 id="t-env-${esc(d.canal)}">Enviar relatório ${esc(nome)}</h3>${unidade}<p class="nota">Você não tem permissão para importar nesta unidade (exige "Importar"). O histórico abaixo continua visível.</p></section>`;
   }
-  const hoje = ctx.periodoPadrao ?? { inicio: "", fim: "" };
-  return `<section class="card imp-envio" aria-labelledby="t-env-${esc(d.canal)}"><h3 id="t-env-${esc(d.canal)}">Enviar relatório ${esc(nome)}</h3>${unidade}
-<ol class="passos"><li>Escolher o relatório e o período</li><li>Enviar e conferir a prévia</li><li>Confirmar a importação</li><li>Gerar e aplicar as propostas</li><li>Conferir o calendário e os cards</li></ol>
-<form class="acao acao--formulario" data-acao="/api/fv2/acoes/importacao/receber" data-recarregar="resultado:documento" data-envio-evidencia>
-  <div class="campos-form">
-  <label class="campo--largo">Relatório <select name="tipoRelatorio" required>${aceitos.map((f) => `<option value="${esc(f.tipoRelatorio)}"${f.principal ? " selected" : ""}>${esc(f.nome)}${f.principal ? " — recomendado" : ""}</option>`).join("")}</select></label>
-  <label>Início do período <input type="date" name="periodoInicio" value="${esc(hoje.inicio)}" required></label>
-  <label>Fim do período <input type="date" name="periodoFim" value="${esc(hoje.fim)}" required></label>
-  <label class="campo--largo">Arquivo <input type="file" name="arquivo" accept="${d.canal === "NOVENTA_E_NOVE_FOOD" ? ".xlsx,.zip" : d.canal === "SWF" ? ".xlsx" : ".xlsx,.pdf,.csv"}" required></label>
-  ${substituiveis(d)}
-  </div>
-  <label class="caixa-marcar"><input type="checkbox" name="confirmar" required> Confirmo que é o arquivo original exportado ${d.canal === "SWF" ? "do" : "da"} ${esc(nome)}, do período informado, para a unidade ${esc(d.unidade?.nome ?? "")}. Nada entra no financeiro antes da confirmação da prévia.</label>
-  <div class="acoes-form"><button type="submit" class="botao botao--primario">Enviar e gerar a prévia</button></div>
-  <p class="resultado-acao" role="status" aria-live="polite"></p>
-</form>
-<p class="nota">O arquivo é lido e descartado: ficam só a impressão digital e as linhas extraídas. A prévia mostra os pedidos por canal, as duplicidades, as pendências e os erros antes de você confirmar.</p></section>`;
+  return centroDeImportacao(d);
 }
-
 // ---------------------------------------------------------------------------- demonstrativo oficial do iFood (prévia)
 function formularioDoDemonstrativo(d) {
   if (!d.acoes.registrarDemonstrativo) return `<section class="card imp-envio"><h3>Registrar demonstrativo oficial do iFood</h3><p class="nota">Você não tem permissão para registrar o demonstrativo nesta unidade (exige "Registrar").</p></section>`;
@@ -111,6 +90,19 @@ ${d.historico.length ? `<div class="tabela-rolavel"><table class="tabela tabela-
 }
 
 /** A seção "Importações" de um canal. `d` = resposta de /importacoes-canal; `erro` quando a consulta falhou. */
+const NOME_DO_RELATORIO = Object.freeze({
+  SAIPOS_VENDAS: "Vendas por período", SAIPOS_FORMAS_PAGAMENTO: "Formas de pagamento", SAIPOS_MOVIMENTOS_CAIXA: "Sangrias e reforços",
+  SWF_CANAIS: "SWF 76 — canais", SWF_PAGAMENTOS: "SWF 03 — formas de pagamento", SWF_ANALISE_FATURAMENTO: "SWF 45 — faturamento", SWF_SANGRIAS: "Sangrias do PDV",
+  IFOOD_CONCILIACAO: "Conciliação financeira", NOVENTA_E_NOVE_FOOD_RELATORIO: "Relatório oficial",
+});
+/** Financeiro 3.0 — calendário de COBERTURA das importações da central (≠ calendário de faturamento e ≠ dinheiro físico). */
+export function coberturaDaFonte(ctx = {}) {
+  const r = ctx.cobRelatorio;
+  if (!r || (!ctx.cobertura && !ctx.coberturaErro)) return "";
+  const seletor = r.opcoes.length > 1 ? `<nav class="abas abas--botoes" aria-label="Relatório da cobertura">${r.opcoes.map((t) => `<button type="button" data-cob-relatorio="${esc(t)}"${t === r.atual[1] ? ' aria-current="page"' : ""}>${esc(NOME_DO_RELATORIO[t] ?? t)}</button>`).join("")}</nav>` : "";
+  return `${seletor}${calendarioDeCobertura(ctx.cobertura, { selecionado: ctx.cobDia ?? null, erro: ctx.coberturaErro ?? null, titulo: `Cobertura das importações — ${NOME_DO_RELATORIO[r.atual[1]] ?? r.atual[1]}` })}`;
+}
+
 export function importacoesDoCanal(d, ctx = {}) {
   if (ctx.erro) return `<section class="card" aria-label="Importações"><h2>Importações</h2><p class="aviso aviso--alerta" role="alert">${esc(ctx.erro)}</p></section>`;
   if (!d) return "";
@@ -175,7 +167,22 @@ function formularioDeClassificacao(x, categorias, pode) {
   return `${cabeca}<form class="acao" data-acao="/api/fv2/acoes/importacao/ifood-conciliacao/classificar" data-recarregar="lista"><input type="hidden" name="chave" value="${esc(x.chave)}">
 <label>Categoria <select name="categoria" required><option value="">Escolha</option>${opcoes.map((c) => `<option value="${esc(c.codigo)}">${esc(c.nome)}</option>`).join("")}</select></label>
 <label>Justificativa <input type="text" name="justificativa" maxlength="500" required></label>
-<label class="caixa-marcar"><input type="checkbox" name="confirmar" required> Confirmo esta classificação.</label><button type="submit" class="botao">Classificar</button><p class="resultado-acao" role="status" aria-live="polite"></p></form>`;
+<label class="caixa-marcar"><input type="checkbox" name="confirmar" required> Confirmo esta classificação.</label><button type="submit" class="botao">Classificar</button><p class="resultado-acao" role="status" aria-live="polite"></p></form>${x.valorCentavos > 0 ? formularioDeReversao(x, categorias) : ""}`;
+}
+
+/** Crédito que DEVOLVE uma despesa (ex.: estorno da mensalidade): fica na categoria da despesa, com valor negativo; nunca vira faturamento. */
+const TIPOS_REVERSAO = [["ESTORNO_DE_DESPESA", "Estorno de despesa"], ["REEMBOLSO", "Reembolso"], ["REVERSAO_DE_TAXA", "Reversão de taxa ou comissão"], ["DEVOLUCAO", "Devolução"], ["AJUSTE_FINANCEIRO_COMPROVADO", "Ajuste financeiro comprovado (com documento)"]];
+function formularioDeReversao(x, categorias) {
+  const despesas = categorias.filter((c) => c.natureza === "DESPESA" || c.natureza === "DEDUCAO");
+  if (!despesas.length) return "";
+  return `<details class="reversao"><summary>É a devolução de uma despesa já cobrada?</summary>
+<p class="nota">Use só com evidência: a reversão entra na categoria da despesa com valor negativo e reduz aquela despesa. Não é faturamento.</p>
+<form class="acao" data-acao="/api/fv2/acoes/importacao/ifood-conciliacao/classificar" data-recarregar="lista"><input type="hidden" name="chave" value="${esc(x.chave)}">
+<label>Tipo <select name="reversaoTipo" required><option value="">Escolha</option>${TIPOS_REVERSAO.map(([v, r]) => `<option value="${v}">${esc(r)}</option>`).join("")}</select></label>
+<label>Categoria da despesa revertida <select name="categoria" required><option value="">Escolha</option>${despesas.map((c) => `<option value="${esc(c.codigo)}">${esc(c.nome)}</option>`).join("")}</select></label>
+<label>Evidência <input type="text" name="reversaoEvidencia" minlength="10" maxlength="500" required placeholder="Qual cobrança é devolvida: data, valor e identificação"></label>
+<label>Justificativa <input type="text" name="justificativa" maxlength="500" required></label>
+<label class="caixa-marcar"><input type="checkbox" name="confirmar" required> Confirmo que este crédito devolve a despesa indicada.</label><button type="submit" class="botao">Registrar reversão</button><p class="resultado-acao" role="status" aria-live="polite"></p></form></details>`;
 }
 
 export function previaDaConciliacaoIfood(p, { podeAplicar = false, podeClassificar = false } = {}) {
@@ -188,7 +195,7 @@ export function previaDaConciliacaoIfood(p, { podeAplicar = false, podeClassific
 <button type="submit" class="botao botao--primario">Aplicar ao Financeiro</button><p class="resultado-acao" role="status" aria-live="polite"></p></form>` : "";
   return `${fechar("Conciliação iFood: conferir antes de aplicar")}
 <p class="nota">${esc(dataBR(p.periodo.inicio))} a ${esc(dataBR(p.periodo.fim))} · ${p.pedidos} pedido(s) · ${p.movimentos} movimento(s). Nada foi gravado ainda.</p>
-<dl class="ficha ficha--compacta">${linhas.map(([t, c]) => `<dt>${esc(t)}</dt><dd>${valor(c)}</dd>`).join("")}<dt>Repasse previsto</dt><dd>${valor(v.repassePrevistoCentavos)}</dd><dt>Pago direto à loja (já no faturamento)</dt><dd>${valor(v.recebidoDiretoCentavos)}</dd>${v.promocoesIfoodCentavos ? `<dt>Promoções custeadas pelo iFood (já na cesta; informativo)</dt><dd>${valor(v.promocoesIfoodCentavos)}</dd>` : ""}${v.promocoesRedeCentavos ? `<dt>Subsídio promocional da rede (já na cesta; informativo)</dt><dd>${valor(v.promocoesRedeCentavos)}</dd>` : ""}</dl>
+<dl class="ficha ficha--compacta">${linhas.map(([t, c]) => `<dt>${esc(t)}</dt><dd>${valor(c)}</dd>`).join("")}<dt>Repasse previsto</dt><dd>${valor(v.repassePrevistoCentavos)}</dd><dt>Pago direto à loja (já no faturamento)</dt><dd>${valor(v.recebidoDiretoCentavos)}</dd>${v.promocoesIfoodCentavos ? `<dt>Promoções custeadas pelo iFood (já na cesta; informativo)</dt><dd>${valor(v.promocoesIfoodCentavos)}</dd>` : ""}${v.promocoesRedeCentavos ? `<dt>Subsídio promocional da rede (já na cesta; informativo)</dt><dd>${valor(v.promocoesRedeCentavos)}</dd>` : ""}${v.promocoesIndustriaCentavos ? `<dt>Subsídio promocional da indústria (já na cesta; informativo)</dt><dd>${valor(v.promocoesIndustriaCentavos)}</dd>` : ""}</dl>
 ${(p.porCompetencia ?? []).length ? `<h3>Líquido por competência</h3><p class="nota">Competência é a data do fato; a data de repasse só indica quando o valor é descontado ou pago.</p><div class="tabela-rolavel"><table class="tabela"><caption class="sr">Líquido por competência</caption><thead><tr><th scope="col">Competência</th><th scope="col">Bruto</th><th scope="col">Anúncios</th><th scope="col">Líquido</th><th scope="col">Descontado nos repasses de</th></tr></thead><tbody>${p.porCompetencia.map((m) => `<tr><th scope="row">${esc(m.competencia)}</th><td>${valor(m.brutoCentavos)}</td><td>${valor(m.anunciosCentavos)}</td><td>${valor(m.liquidoCentavos)}</td><td>${m.repassesDeDesconto.map((d) => esc(dataBR(d))).join(", ")}</td></tr>`).join("")}</tbody></table></div>` : ""}
 <h3>Repasses previstos</h3>${lista(p.repasses.itens.map((r) => `<li><span>${esc(dataBR(r.dataPrevista))}<br><span class="nota">Apuração de ${esc(dataBR(r.apuracaoInicio))} a ${esc(dataBR(r.apuracaoFim))}</span></span>${valor(r.previstoCentavos)}</li>`))}
 ${semSaipos(conf) ? notaSemSaipos("iFood") : `<h3>Conferência com a SAIPOS</h3><p class="nota">${conf.diasComparados} dia(s) comparado(s) · diferença em produtos: ${esc(moeda(conf.diferencaCentavos))} · fica pendente de conferência.</p>`}

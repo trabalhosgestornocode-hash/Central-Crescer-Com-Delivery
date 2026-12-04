@@ -293,7 +293,7 @@ export const FERRAMENTAS = [
       const soma = (l) => l.reduce((s, x) => s + (Number.isInteger(x.valorCentavos) ? x.valorCentavos : 0), 0);
       const pagas = itens.filter((x) => x.paga); const naoLancadas = itens.filter((x) => !x.lancada);
       return { dados: { pdv, periodo: `${args.inicio}..${args.fim}`, itens, totais: { retiradasCentavos: soma(itens), pagasCentavos: soma(pagas), naoLancadasCentavos: soma(naoLancadas), quantidade: itens.length },
-          nota: "Toda retirada importada entra PAGA (vencimento e pagamento no dia da retirada). 'classificacaoProvisoria' = finalidade a revisar; o pagamento já está feito." },
+          nota: "Desde 02/12/2026 a retirada importada entra como SANGRIA com destino a confirmar (cofre, envelope, pagamento de conta existente, despesa, retirada patrimonial): NÃO é despesa até alguém classificar. 'paga' só vale para as retiradas que já viraram despesa (lançadas antes, à mão ou por um passo explícito). 'classificacaoProvisoria' = finalidade a revisar." },
         fatos: fatos(fato(soma(itens), "RETIRADAS_DO_CAIXA", { entidade: "sangrias", periodo: `${args.inicio}..${args.fim}` }), fato(soma(pagas), "PAGO", { entidade: "sangrias", periodo: `${args.inicio}..${args.fim}` }),
           itens.flatMap((x) => [fato(x.valorCentavos, x.paga ? "PAGO" : "RETIRADAS_DO_CAIXA", { entidade: x.descricao, periodo: x.data }), fato(x.valorCentavos, "RETIRADAS_DO_CAIXA", { entidade: x.descricao, periodo: x.data })])) };
     },

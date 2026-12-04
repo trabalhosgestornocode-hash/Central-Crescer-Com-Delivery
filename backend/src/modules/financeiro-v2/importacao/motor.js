@@ -59,7 +59,7 @@ export const diferenca = (codigo, mensagem, esperadoCentavos, encontradoCentavos
 });
 
 /** Utilitário de conversão de UMA linha: erros são anotados com o número da linha e a linha é descartada. */
-function utilitario(celulas, mapa, numeroLinha, periodo, cabecalho = []) {
+function utilitario(celulas, mapa, numeroLinha, periodo, cabecalho = [], contexto = {}) {
   const erros = [];
   const bruto = (campo) => (campo in mapa ? (celulas[mapa[campo]] ?? "") : "");
   const pegar = (campo, opcional, conv) => {
@@ -80,6 +80,8 @@ function utilitario(celulas, mapa, numeroLinha, periodo, cabecalho = []) {
     erros,
     linha: numeroLinha,
     periodo,
+    /** Contexto da unidade para a leitura (ex.: fusoHorario). Só leitura. */
+    contexto,
     bruto,
     texto: (campo, { opcional = false } = {}) => pegar(campo, opcional, (t) => t),
     valor: (campo, { opcional = false } = {}) => pegar(campo, opcional, (t) => centavos(t, campo)),
@@ -96,7 +98,7 @@ function utilitario(celulas, mapa, numeroLinha, periodo, cabecalho = []) {
  * Analisa um arquivo com o adaptador da fonte. Nunca lança por conteúdo ruim: tudo vira erro/divergência na prévia.
  * @param {{bytes:Uint8Array, adaptador:object, periodo:{inicio:string, fim:string}, estabelecimentosDaUnidade?:string[]|null}} p
  */
-export function analisarArquivo({ bytes, adaptador, periodo, estabelecimentosDaUnidade = null }) {
+export function analisarArquivo({ bytes, adaptador, periodo, estabelecimentosDaUnidade = null, contexto = {} }) {
   const base = { fonte: adaptador.fonte, tipoRelatorio: adaptador.tipoRelatorio, compatibilidade: "SINTETICA" };
   const rejeitar = (erros) => ({ ...base, reconhecido: false, erros, divergencias: [], registros: [], duplicadosNoArquivo: [], controles: {}, estabelecimentos: [] });
 
@@ -141,7 +143,7 @@ export function analisarArquivo({ bytes, adaptador, periodo, estabelecimentosDaU
   for (let i = cab.indice + 1; i < linhas.length; i += 1) {
     const celulas = linhas[i];
     if (!celulas.some((c) => c)) continue;
-    const u = utilitario(celulas, cab.mapa, i + 1, periodo, linhas[cab.indice]);
+    const u = utilitario(celulas, cab.mapa, i + 1, periodo, linhas[cab.indice], contexto);
     if (adaptador.ehTotal?.(u)) {
       const total = adaptador.lerTotal?.(u) ?? null;
       if (total) declarados.push({ ...total, linha: i + 1 });

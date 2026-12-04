@@ -21,10 +21,36 @@ const MIME = { ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+
 const PAPEIS = {
   admin: { papelRotulo: "Administrador", permissoes: ["dashboard.ver", "produtos.ver", "produtos.editar", "insumos.ver", "insumos.editar", "cmv.ver", "configuracoes.ver", "configuracoes.gerenciar"] },
   consulta: { papelRotulo: "Consulta", permissoes: ["dashboard.ver", "produtos.ver", "insumos.ver", "cmv.ver", "configuracoes.ver"] },
+  // Hipotético perfil de cozinha (proposta da 2.1): vê produtos, edita a ficha, mas SEM cmv.ver.
+  cozinha: { papelRotulo: "Cozinha", permissoes: ["dashboard.ver", "produtos.ver", "produtos.editar"] },
+  // Papéis REAIS de cozinha (migration 165): conta dedicada, sem cmv.ver; edição só com a concessão explícita.
+  kitchen: { papelRotulo: "Cozinha", permissoes: ["produtos.ver"] },
+  kitchen_editor: { papelRotulo: "Cozinha (edita ficha operacional)", permissoes: ["produtos.ver", "ficha_operacional.editar"] },
 };
+// Lista da página Produção (ids no formato UUID, como na API real)
+const FICHA_CB = "0f1e2d3c-4b5a-4968-8776-655443322110";
+const LISTA_PRODUCAO = [
+  { id: FICHA_CB, nome: "CREME BASE", natureza: "preparacao", unidade_rendimento: "g", tem_modo_preparo: true },
+  { id: "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d", nome: "BOLO BASE", natureza: "produto_final", unidade_rendimento: null, tem_modo_preparo: false },
+  { id: "2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e", nome: "COOKIE TRADICIONAL", natureza: "produto_final", unidade_rendimento: null, tem_modo_preparo: false },
+];
+// Ficha operacional sintética (estado do servidor falso, por produto)
+const OPS = new Map();
+const opVazia = () => ({ versao: 0, operacional: null });
+function respOperacional(id, papel) {
+  const s = OPS.get(id) ?? opVazia();
+  const o = s.operacional ?? {};
+  const itens = [["etapas", "Modo de preparo", (o.etapas ?? []).length > 0], ["tempo", "Tempo de preparo ativo", o.tempo_preparo_ativo_min != null], ["armazenamento", "Armazenamento", !!o.armazenamento],
+    ["validade", "Validade conferida", !!o.validade_validada_por], ["alergenos", "Alérgenos conferidos", !!o.alergenos_verificados_por]].map(([chave, rotulo, ok]) => ({ chave, rotulo, ok }));
+  const ok = itens.filter((i) => i.ok).length;
+  const verCusto = PAPEIS[papel].permissoes.includes("cmv.ver");
+  return { produto: { id, nome: "CREME BASE", natureza: "preparacao" }, operacional: s.operacional, versao: s.versao, fotos: { oficial: null, etapas: {} },
+    completude_operacional: { itens, ok, total: itens.length, pct: (ok / itens.length) * 100, completa: ok === itens.length },
+    completude_financeira: { custo_confiavel: false, motivos: ["O rendimento parece estar em outra unidade."], custo_unitario: verCusto ? 20.27 : null, custos_visiveis: verCusto } };
+}
 
 // ---------------------------------------------------------------- dados sintéticos (formato idêntico ao da API)
-const P = (id, nome, tipo, situacao, pendencias = [], extra = {}) => ({ id, nome, tipo, vendavel: tipo !== "submontagem", homologacao: "pendente", situacao, pendencias, rendimento: 1, unidade_rendimento: null, homologacao_info: {}, ...extra });
+const P = (id, nome, tipo, situacao, pendencias = [], extra = {}) => ({ id, nome, tipo, vendavel: tipo !== "submontagem", homologacao: { elegivel: false, motivos: [] }, situacao, pendencias, rendimento: 1, unidade_rendimento: null, ...extra }); // formato real de /pendencias: homologacao = elegibilidade
 const catalogo = {
   rendimento_unidade_suspeita: { criticidade: "critica", onde: "Rendimento e porcionamento", problema: "O rendimento parece estar em uma unidade diferente da informada (ex.: 2,6 kg digitado como 2,6 g).", impacto: "O custo por grama fica ~1.000× maior.", correcao: "Pese o lote pronto e informe 2.6 g." },
   insumo_sem_custo: { criticidade: "critica", onde: "Insumos e embalagens", problema: "Insumo sem preço de compra válido.", impacto: "O custo fica incompleto.", correcao: "Cadastre o preço uma vez." },
@@ -100,17 +126,46 @@ before(async () => {
       if ((m = c.match(/^\/api\/v1\/produtos\/cmv\/custo-zero\/([^/]+)\/previa$/))) return json(res, 200, { data: d.custoZero[m[1]] ?? Object.values(d.custoZero)[0] });
       if (c === "/api/v1/produtos/cmv/homologacao/previa") return json(res, 200, { data: d.homol });
       if (c === "/api/v1/produtos/cmv/homologacao/lote") return json(res, 200, { data: { homologadas: corpo.ids, recusadas: [] } });
+      if (c === "/api/v1/produtos/cmv/fichas/erro/recuperacao") return json(res, 500, { error: { message: "Falha simulada do servidor" } });
       if ((m = c.match(/^\/api\/v1\/produtos\/cmv\/fichas\/([^/]+)\/recuperacao$/))) return json(res, 200, { data: d.recuperacao[m[1]] ?? Object.values(d.recuperacao)[0] });
       if ((m = c.match(/^\/api\/v1\/produtos\/cmv\/fichas\/([^/]+)\/simular$/))) return json(res, 200, { data: d.simulacao[m[1]] ?? { produto: { id: m[1] }, canais: [{ canal: "ifood", preco_oficial: null, origem_preco: null, disponivel: true, custo: 9, preco: corpo.preco ?? 30, condicao_configurada: true, deducoes_pct: 0.295, deducoes_fixas: 0, cmv_pct: 30, margem_bruta: 21, margem_bruta_pct: 70, margem_contribuicao: 12.15, margem_contribuicao_pct: 40.5, preco_para_meta_cmv: 30, preco_para_margem_alvo: 19.6, avisos: [] }], aviso: "Simulação: nenhum preço real é alterado. Margem de contribuição não é lucro líquido (faltam despesas fixas)." } });
       if (c === "/api/v1/produtos/cmv/fichas" && req.method === "POST") return json(res, 200, { data: { id: "novo", nome: corpo.nome } });
+      if (c === "/api/v1/produtos/cmv/producao") return json(res, 200, { data: { itens: LISTA_PRODUCAO } });
+      // 2.1 — ficha operacional
+      if ((m = c.match(/^\/api\/v1\/produtos\/cmv\/fichas\/([^/]+)\/operacional$/)) && req.method === "GET") return json(res, 200, { data: respOperacional(m[1], api.papel) });
+      if ((m = c.match(/^\/api\/v1\/produtos\/cmv\/fichas\/([^/]+)\/operacional$/)) && req.method === "PUT") {
+        const s = OPS.get(m[1]) ?? opVazia();
+        if (corpo.versao !== s.versao) { res.writeHead(409, { "Content-Type": "application/json" }); return res.end(JSON.stringify({ error: "Esta ficha foi alterada por outra pessoa." })); }
+        const etapas = corpo.etapas.map((e, i) => ({ id: e.id ?? `00000000-0000-4000-8000-${String(900 + i).padStart(12, "0")}`, texto: e.texto, tempo_min: e.tempo_min ?? null }));
+        OPS.set(m[1], { versao: s.versao + 1, operacional: { ...corpo, etapas, validade_validada_por: corpo.confirmar_validade ? "Admin" : null, validade_validada_em: corpo.confirmar_validade ? "2026-11-28T12:00:00Z" : null, alergenos_verificados_por: corpo.confirmar_alergenos ? "Admin" : null, alergenos_verificados_em: corpo.confirmar_alergenos ? "2026-11-28T12:00:00Z" : null } });
+        return json(res, 200, { data: { versao: s.versao + 1, alterados: ["etapas"] } });
+      }
+      if ((m = c.match(/^\/api\/v1\/produtos\/cmv\/fichas\/([^/]+)\/producao$/))) {
+        const o = OPS.get(m[1])?.operacional ?? {};
+        return json(res, 200, { data: { nome: "CREME BASE", natureza: "preparacao", rendimento: 2600, unidade_rendimento: "g", foto: null,
+          composicao: [{ nome: "INSUMO A", tipo: "insumo", quantidade: 1200, unidade: "g" }, { nome: "INSUMO D", tipo: "insumo", quantidade: 300, unidade: "g" }],
+          etapas: (o.etapas ?? []).map((e, i) => ({ ordem: i + 1, texto: e.texto, tempo_min: e.tempo_min, foto: null })), tempos: { preparo_ativo_min: o.tempo_preparo_ativo_min ?? null, descanso_min: null, coccao_min: null },
+          dificuldade: o.dificuldade ?? null, equipamentos: o.equipamentos ?? [], parametros: o.parametros ?? [], armazenamento: o.armazenamento ?? null,
+          validade: o.validade_texto ? { texto: o.validade_texto, conferida: !!o.validade_validada_por } : null, alergenos: { lista: o.alergenos ?? [], conferidos: !!o.alergenos_verificados_por }, padrao_montagem: null, observacoes: null } });
+      }
+      if ((m = c.match(/^\/api\/v1\/produtos\/cmv\/fichas\/([^/]+)\/escalar$/))) {
+        const fator = corpo.tipo === "fator" ? corpo.valor : corpo.valor / 2600;
+        return json(res, 200, { data: { fator, rendimento: 2600 * fator, unidade_rendimento: "g", simulacao: true, avisos: ["A proporcionalidade precisa ser confirmada pela cozinha."],
+          linhas: [{ nome: "INSUMO A", unidade: "g", quantidade_original: 1200, quantidade: 1200 * fator }, { nome: "Ovo", unidade: "un", quantidade_original: 3, quantidade: 3 * fator, fracionada: !Number.isInteger(3 * fator) }] } });
+      }
       if (c.startsWith("/api/v1/insumos") && d.custoZero && !d.custoZero.agua) {
         // retrato real: insumos sem custo (das prévias) + insumos com preço vistos nas fichas
         const vistos = new Map(Object.values(d.custoZero).map((z) => [z.insumo.id, { id: z.insumo.id, nome: z.insumo.nome, unidade_medida: "ml", preco_unitario: 0, tipo: "outro" }]));
         for (const r of Object.values(d.recuperacao)) for (const x of r.dados.ingredientes) if (x.insumo_id && !vistos.has(x.insumo_id)) vistos.set(x.insumo_id, { id: x.insumo_id, nome: x.nome, unidade_medida: x.unidade_base, preco_unitario: x.custo_unitario_base ?? 0, tipo: x.categoria ?? "outro" });
         return json(res, 200, { data: [...vistos.values()] });
       }
-      if (c.startsWith("/api/v1/insumos")) return json(res, 200, { data: [{ id: "agua", nome: "AGUA", unidade_medida: "ml", preco_unitario: 0, tipo: "outro" }, { id: "lc", nome: "INSUMO A", unidade_medida: "g", preco_unitario: 0.015, tipo: "outro" }, { id: "cx", nome: "CAIXA KRAFT", unidade_medida: "un", preco_unitario: 1.2, tipo: "embalagem" }] });
-      if ((m = c.match(/^\/api\/v1\/produtos\/([^/]+)\/historico$/))) return json(res, 200, { data: [] });
+      // Formato REAL do backend (insumos.service paraApi): { data: { itens, stats } }, custo_unitario / unidade_base / categoria.
+      if (c.startsWith("/api/v1/insumos")) return json(res, 200, { data: { itens: [
+        { id: "agua", nome: "AGUA", unidade_base: "ml", custo_unitario: null, sem_custo: true, custo_zero_declarado: false, categoria: "outro" },
+        { id: "lc", nome: "INSUMO A", unidade_base: "g", custo_unitario: 0.015, sem_custo: false, custo_zero_declarado: false, categoria: "outro" },
+        { id: "cx", nome: "CAIXA KRAFT", unidade_base: "un", custo_unitario: 1.2, sem_custo: false, custo_zero_declarado: false, categoria: "embalagem" }], stats: { total: 3 } } });
+      // Formato REAL (produtos.service listarHistoricoProduto): { data: { produto, pendente, alteracoes } }
+      if ((m = c.match(/^\/api\/v1\/produtos\/([^/]+)\/historico$/))) return json(res, 200, { data: { produto: m[1], pendente: false, alteracoes: d.historico?.[m[1]] ?? [] } });
       if (c === "/api/v1/produtos/catalogo/fichas") return json(res, 200, { data: { resumo: { total: 0 }, itens: [] } });
       return json(res, 200, { data: [] });
     }
@@ -124,7 +179,7 @@ before(async () => {
 });
 after(async () => { await browser?.close(); if (servidor) await new Promise((r) => servidor.close(r)); });
 
-async function abrirApp(viewport = { width: 1440, height: 900 }) {
+async function abrirApp(viewport = { width: 1440, height: 900 }, caminho = "/") {
   const contexto = await browser.newContext({ viewport, deviceScaleFactor: 1 });
   await contexto.route((url) => url.origin !== base, (r) => r.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
   const pagina = await contexto.newPage();
@@ -134,7 +189,7 @@ async function abrirApp(viewport = { width: 1440, height: 900 }) {
     const canal = { on() { return canal; }, subscribe(cb) { try { cb?.("SUBSCRIBED"); } catch { /* */ } return canal; }, unsubscribe() {}, send() {} };
     window.supabase = { createClient: () => ({ auth: { getSession: async () => ({ data: { session: window.__sessaoSupabase } }), signOut: async () => ({ error: null }), onAuthStateChange: () => ({ data: { subscription: { unsubscribe() {} } } }), getUser: async () => ({ data: { user: window.__sessaoSupabase.user } }) }, realtime: { setAuth() {}, connect() {}, disconnect() {} }, channel: () => canal, removeChannel: async () => {} }) };
   }, { conta: CONTA });
-  await pagina.goto(base + "/");
+  await pagina.goto(base + caminho);
   await pagina.waitForFunction(() => !document.querySelector("#app")?.hidden && document.querySelector("#menu li[data-rota]"));
   return { pagina, contexto, erros };
 }
@@ -145,11 +200,27 @@ const abrirProdutos = async (pagina) => {
   try { await pagina.waitForSelector(".c2-hero, .c2-vazio", { timeout: 10000 }); }
   catch { throw new Error(`Produtos não abriu: ${await pagina.evaluate(() => document.querySelector("#view")?.innerHTML.slice(0, 500))} | ${(pagina.__erros ?? []).join(" ; ")}`); }
 };
+const abrirProdutosQualquer = async (pagina) => { await pagina.click('#menu li[data-rota="produtos"]'); await pagina.waitForSelector(".c2-modo-btn", { timeout: 10000 }); };
 const area = async (pagina, id) => {
   await pagina.click(`.c2-nav-item[data-area="${id}"]`);
   await pagina.waitForFunction(() => { const c = document.querySelector("#c2-conteudo"); return c && c.firstElementChild && !c.querySelector(".c2-esqueleto"); });
 };
 const semRolagemHorizontal = (pagina) => pagina.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1);
+// "Trocar unidade" pelo menu do usuário (sem recarregar a página) e entrar na unidade que o servidor de teste oferece.
+async function trocarUnidade(pagina) {
+  await pagina.evaluate(() => document.querySelector("#um-trocar").click());
+  await pagina.waitForFunction(() => [...document.querySelectorAll("button")].some((b) => /Acessar/.test(b.textContent) && b.offsetParent) || (document.querySelector("#menu li[data-rota]") && !document.querySelector("#app")?.hidden && !document.querySelector(".c2")), null, { timeout: 10000 });
+  for (const b of await pagina.$$("button")) if (/Acessar/.test(await b.textContent()) && await b.isVisible()) { await b.click(); break; }
+  await pagina.waitForFunction(() => !document.querySelector("#app")?.hidden && document.querySelector("#menu li[data-rota]"));
+}
+// Segura a resposta de uma rota: busca já (dados da empresa de AGORA) e só entrega quando `soltar()` for chamado.
+async function segurar(pagina, padrao) {
+  const s = { pedidos: 0 }; const liberado = new Promise((ok) => { s.soltar = ok; });
+  await pagina.route(padrao, async (r) => { s.pedidos++; const resp = await r.fetch(); await liberado; await r.fulfill({ response: resp }).catch(() => {}); });
+  return s;
+}
+const vazioD = () => { const d = sintetico(); d.saude = { ...d.saude, perfil: { modelo: "sem_catalogo", recursos: { assistente_receitas: true } }, resumo: { ...d.saude.resumo, produtos_finais: 0, preparacoes: 0, por_situacao: {} } };
+  d.pend = { ...d.pend, produtos: [], causas_raiz: [] }; return d; };
 
 describe("Produtos / CMV 2.0 — navegador real", { skip: PULAR, timeout: 600_000 }, () => {
   test("sem o módulo piloto, a tela atual de Produtos continua (nenhuma chamada /cmv/*)", async () => {
@@ -172,7 +243,8 @@ describe("Produtos / CMV 2.0 — navegador real", { skip: PULAR, timeout: 600_00
       assert.match(await pagina.textContent(".c2-nota"), /Sem pendências não significa homologada/);
       assert.match(await pagina.textContent("#c2-conteudo"), /AGUA/);
       // página da ficha: régua com o erro de rendimento destacado
-      await area(pagina, "preparacoes"); await pagina.click('.c2-linha[data-id="cb"]'); await pagina.waitForSelector(".c2-regua");
+      await area(pagina, "preparacoes"); await pagina.click('[data-acao="abrir-ficha"][data-id="cb"]'); await pagina.waitForSelector(".c2-abas");
+      await pagina.click('.c2-aba[data-aba="custos"]'); await pagina.waitForSelector(".c2-regua");
       assert.ok(await pagina.$(".c2-regua-alerta"), "rendimento suspeito destacado na régua");
       assert.match(await pagina.textContent(".c2-regua"), /20,00/);
       // recuperação: abre direto na etapa pendente; preparação não tem etapa de preço
@@ -190,7 +262,10 @@ describe("Produtos / CMV 2.0 — navegador real", { skip: PULAR, timeout: 600_00
       const ap = api.corpos.find((x) => x.chamada.endsWith("/rendimentos/aplicar"));
       assert.deepEqual(ap.corpo.itens, [{ produto_id: "cb", rendimento_atual: 2.6, rendimento_novo: 2600, justificativa: "lote pesado em 28/11: 2.6 g" }]);
       // custo zero: prévia mostra quantas continuariam com pendência; exige motivo
-      await area(pagina, "insumos"); await pagina.click('[data-acao="custo-zero"][data-id="agua"]'); await pagina.waitForSelector('[data-form="custo-zero"]');
+      await area(pagina, "insumos");
+      // a lista precisa carregar com o formato real da API (antes ficava no esqueleto para sempre)
+      { const t = await pagina.textContent("#c2-conteudo"); assert.match(t, /Insumos e embalagens/); assert.match(t, /INSUMO A/); assert.match(t, /CAIXA KRAFT/); assert.match(t, /R\$\s?1,20\/un/); assert.match(t, /Desconhecido/); }
+      await pagina.click('[data-acao="custo-zero"][data-id="agua"]'); await pagina.waitForSelector('[data-form="custo-zero"]');
       assert.match(await pagina.textContent("#c2-conteudo"), /70.*ficariam sem pendência.*7.*continuariam/s);
       // homologação: elegíveis × bloqueadas com motivo
       await area(pagina, "visao"); await pagina.click('[data-acao="homologacao"]'); await pagina.waitForSelector("#c2-hom-form");
@@ -204,6 +279,33 @@ describe("Produtos / CMV 2.0 — navegador real", { skip: PULAR, timeout: 600_00
     } finally { await contexto.close(); }
   });
 
+  test("contrato real da API: histórico (alteracoes), selo de homologada (situacao), pendências sem repetir as diretas e falha de clique com aviso", async () => {
+    const d = sintetico();
+    d.pend.produtos = d.pend.produtos.map((p) => (p.id === "cook" ? { ...p, situacao: "homologada", homologacao: { elegivel: false, motivos: ["Já homologada."] } } : p));
+    d.historico = { cook: [{ created_at: "2026-11-28T12:00:00Z", usuario_nome: "Gestora", mudancas: [{ campo: "rendimento", rotulo: "Rendimento", valor_anterior: "2,6", valor_novo: "2600" }] }] };
+    usar(d, "Loja Doces");
+    const { pagina, contexto, erros } = await abrirApp();
+    try {
+      await abrirProdutos(pagina);
+      // Central: CAPPUCCINO só tem pendência explicada pela causa AGUA (diretos) -> não se repete em "por produto"
+      await area(pagina, "pendencias");
+      const txt = await pagina.textContent("#c2-conteudo");
+      assert.equal((txt.match(/CAPPUCCINO/g) ?? []).length, 0, "ficha coberta por causa-raiz não pode reaparecer em 'por produto'");
+      // ficha homologada: selo a partir de situacao (homologacao é a elegibilidade, um objeto)
+      const abrir = (id) => pagina.evaluate((i) => { const b = document.createElement("button"); b.dataset.acao = "abrir-ficha"; b.dataset.id = i; b.hidden = true; document.querySelector("#c2").appendChild(b); b.click(); b.remove(); }, id);
+      await abrir("cook"); await pagina.waitForSelector(".c2-abas");
+      assert.match(await pagina.textContent("#c2-conteudo"), /homologado/);
+      // histórico: lê "alteracoes"
+      await pagina.click('.c2-aba[data-aba="historico"]');
+      await pagina.waitForFunction(() => /Rendimento 2,6 → 2600/.test(document.querySelector("#c2-conteudo")?.textContent ?? ""), null, { timeout: 5000 });
+      assert.match(await pagina.textContent("#c2-conteudo"), /Gestora/);
+      // clique cuja API falha: aviso na tela, nada de falha silenciosa
+      await pagina.evaluate(() => { const b = document.createElement("button"); b.dataset.acao = "recuperar"; b.dataset.id = "erro"; b.hidden = true; document.querySelector("#c2").appendChild(b); b.click(); b.remove(); });
+      await pagina.waitForFunction(() => /Não foi possível concluir/.test(document.querySelector("#toast")?.textContent ?? ""), null, { timeout: 5000 });
+      assert.deepEqual(erros, []);
+    } finally { await contexto.close(); usar(sintetico(), "Loja Doces"); }
+  });
+
   test("perfil Consulta: vê tudo, sem ações de escrita", async () => {
     usar(sintetico(), "Loja Doces"); api.papel = "consulta";
     const { pagina, contexto, erros } = await abrirApp();
@@ -214,6 +316,168 @@ describe("Produtos / CMV 2.0 — navegador real", { skip: PULAR, timeout: 600_00
       assert.equal(await pagina.$('#c2-rend-form button[type="submit"]'), null);
       assert.deepEqual(erros, []);
     } finally { api.papel = "admin"; await contexto.close(); }
+  });
+
+  test("2.1 ficha operacional: abas, etapas reordenadas e salvas com versão, produção sem custos, escalonamento", async () => {
+    usar(sintetico(), "Loja Doces"); api.papel = "admin"; OPS.clear();
+    const { pagina, contexto, erros } = await abrirApp();
+    try {
+      await abrirProdutos(pagina); await area(pagina, "preparacoes");
+      await pagina.click('[data-acao="abrir-ficha"][data-id="cb"]'); await pagina.waitForSelector(".c2-abas");
+      // Completudes separadas: custo (números da ficha) × operação (preparo), no cabeçalho.
+      assert.match(await pagina.textContent(".c2-numeros"), /Custo por .*Indisponível.*custo com pendência/s, "custo com pendência não vira número");
+      assert.match(await pagina.textContent(".c2-ficha-status"), /preparo 0 de 5/, "completude operacional à parte");
+      await pagina.click('.c2-aba[data-aba="preparo"]'); await pagina.waitForSelector(".c2-adicionar");
+      assert.match(await pagina.textContent(".c2-salvar"), /Tudo salvo · versão 0/);
+      for (const t of ["Aquecer o leite", "Misturar os demais"]) {
+        await pagina.click('[data-op="adicionar-etapa"]'); await pagina.waitForSelector(".c2-etapa-op:last-child textarea");
+        await pagina.fill(".c2-etapa-op:last-child textarea", t);
+      }
+      assert.match(await pagina.textContent(".c2-salvar"), /Alterações não salvas/);
+      await pagina.click('[data-op="subir"][data-i="1"]'); await pagina.waitForTimeout(200);
+      assert.equal(await pagina.inputValue(".c2-etapa-op:first-child textarea"), "Misturar os demais", "reordenada sem perder o rascunho");
+      await pagina.click('[data-op="salvar"]'); await pagina.waitForFunction(() => /versão 1/.test(document.querySelector(".c2-salvar")?.textContent ?? ""));
+      const put = api.corpos.find((x) => x.chamada.endsWith("/operacional"));
+      assert.equal(put.corpo.versao, 0); assert.deepEqual(put.corpo.etapas.map((e) => e.texto), ["Misturar os demais", "Aquecer o leite"]);
+      // apresentação: validade só conta com confirmação explícita
+      await pagina.click('.c2-aba[data-aba="apresentacao"]'); await pagina.waitForSelector('[data-campo="validade_texto"]');
+      assert.match(await pagina.textContent(".c2-op"), /Ainda não conferido/);
+      await pagina.fill('[data-campo="validade_texto"]', "3 dias refrigerado"); await pagina.check('[data-confirmar="validade"]');
+      await pagina.click('[data-op="salvar"]'); await pagina.waitForFunction(() => /versão 2/.test(document.querySelector(".c2-salvar")?.textContent ?? ""));
+      assert.equal(api.corpos.filter((x) => x.chamada.endsWith("/operacional")).at(-1).corpo.confirmar_validade, true);
+      assert.match(await pagina.textContent(".c2-op"), /Conferido por Admin/);
+      // escalonamento: simulação
+      await pagina.click('.c2-aba[data-aba="producao"]'); await pagina.waitForSelector("#op-escalar");
+      await pagina.fill('#op-escalar [name="valor"]', "1,5"); await pagina.click("#op-escalar button"); await pagina.waitForSelector("#op-escalar-res table");
+      assert.match(await pagina.textContent("#op-escalar-res"), /Simulação: a receita original não muda/);
+      assert.match(await pagina.textContent("#op-escalar-res"), /arredondar/, "ovo fracionado sinalizado");
+      // visão de produção: sem custo
+      await pagina.click('[data-op="producao"]'); await pagina.waitForSelector(".c2-prod");
+      const txt = await pagina.textContent(".c2-prod");
+      assert.match(txt, /Misturar os demais/); assert.ok(!/R\$|custo|margem/i.test(txt), "produção sem custos");
+      assert.deepEqual(erros, []);
+    } finally { await contexto.close(); }
+  });
+
+  test("2.1 perfil sem cmv.ver: sem aba de custos e sem custo na composição; consulta não edita a ficha", async () => {
+    usar(sintetico(), "Loja Doces"); OPS.clear(); api.papel = "cozinha";
+    let { pagina, contexto, erros } = await abrirApp();
+    try {
+      await abrirProdutos(pagina); await area(pagina, "preparacoes"); await pagina.click('[data-acao="abrir-ficha"][data-id="cb"]'); await pagina.waitForSelector(".c2-abas");
+      assert.equal(await pagina.$('.c2-aba[data-aba="custos"]'), null);
+      assert.ok(!/R\$/.test(await pagina.textContent(".c2-aba-painel")), "composição sem R$");
+      assert.deepEqual(erros, []);
+    } finally { await contexto.close(); }
+    api.papel = "consulta"; ({ pagina, contexto } = await abrirApp());
+    try {
+      await abrirProdutos(pagina); await area(pagina, "preparacoes"); await pagina.click('[data-acao="abrir-ficha"][data-id="cb"]'); await pagina.waitForSelector(".c2-abas");
+      await pagina.click('.c2-aba[data-aba="preparo"]'); await pagina.waitForSelector(".c2-op");
+      assert.equal(await pagina.$('[data-op="adicionar-etapa"]'), null); assert.equal(await pagina.$(".c2-salvar"), null);
+    } finally { api.papel = "admin"; await contexto.close(); }
+  });
+
+  test("capturas 2.1 (dados sintéticos)", { skip: !process.env.CMV21_SHOTS && "defina CMV21_SHOTS" }, async () => {
+    const pasta = process.env.CMV21_SHOTS;
+    for (const [w, h, s] of [[1440, 900, "desktop"], [390, 844, "mobile"]]) {
+      usar(sintetico(), "Loja Doces"); api.papel = "admin"; OPS.clear();
+      OPS.set("cb", { versao: 3, operacional: { etapas: [{ id: "e1", texto: "Aquecer o leite em fogo baixo até 70 °C, sem ferver.", tempo_min: 8 }, { id: "e2", texto: "Juntar os demais ingredientes e mexer até engrossar (ponto de nappé).", tempo_min: 12 }, { id: "e3", texto: "Transferir para pote raso, cobrir com filme em contato e resfriar.", tempo_min: 5 }],
+        tempo_preparo_ativo_min: 25, tempo_descanso_min: 120, tempo_coccao_min: 20, dificuldade: "media", equipamentos: ["Panela de fundo grosso", "Fouet", "Termômetro"], parametros: [{ nome: "Cozimento", valor: "70", unidade: "°C" }, { nome: "Resfriamento", valor: "≤ 5", unidade: "°C" }],
+        armazenamento: "Refrigerado de 0 a 5 °C em pote com tampa e etiqueta.", validade_texto: "3 dias refrigerado", validade_validada_por: "Admin", validade_validada_em: "2026-11-28T12:00:00Z", alergenos: ["Leite"], alergenos_verificados_por: null, padrao_montagem: null, observacoes: "Mexer sem parar para não grudar no fundo." } });
+      const { pagina, contexto } = await abrirApp();
+      try {
+        await abrirProdutos(pagina); await pagina.setViewportSize({ width: w, height: h });
+        await area(pagina, "preparacoes"); await pagina.click('[data-acao="abrir-ficha"][data-id="cb"]'); await pagina.waitForSelector(".c2-abas");
+        for (const aba of ["composicao", "preparo", "producao", "custos", "apresentacao"]) {
+          await pagina.click(`.c2-aba[data-aba="${aba}"]`); await pagina.waitForTimeout(250);
+          if (aba === "producao") { await pagina.fill('#op-escalar [name="valor"]', "1,5"); await pagina.click("#op-escalar button"); await pagina.waitForSelector("#op-escalar-res table"); }
+          await pagina.screenshot({ path: `${pasta}/21-${s}-${aba}.png`, fullPage: true });
+        }
+        await pagina.click('[data-op="producao"]'); await pagina.waitForSelector(".c2-prod"); await pagina.screenshot({ path: `${pasta}/21-${s}-visao-producao.png`, fullPage: true });
+        if (s === "desktop") { await pagina.emulateMedia({ media: "print" }); await pagina.screenshot({ path: `${pasta}/21-impressao.png`, fullPage: true }); await pagina.emulateMedia({ media: "screen" }); }
+      } finally { await contexto.close(); }
+    }
+  });
+
+  test("trocar de unidade não mantém as fichas da empresa anterior na tela (cache por contexto)", async () => {
+    usar(sintetico(), "Loja Doces");
+    const { pagina, contexto, erros } = await abrirApp();
+    try {
+      await abrirProdutos(pagina);
+      const antes = await pagina.textContent(".c2-hero-titulo");
+      // Outra empresa (vazia) e "Trocar unidade" pelo menu do usuário: a página não recarrega.
+      const d = sintetico(); d.saude = { ...d.saude, perfil: { modelo: "sem_catalogo", recursos: { assistente_receitas: true } }, resumo: { ...d.saude.resumo, produtos_finais: 0, preparacoes: 0, por_situacao: {} } };
+      d.pend = { ...d.pend, produtos: [], causas_raiz: [] };
+      usar(d, "Loja Nova");
+      await pagina.evaluate(() => document.querySelector("#um-trocar").click());
+      await pagina.waitForFunction(() => [...document.querySelectorAll("button")].some((b) => /Acessar/.test(b.textContent) && b.offsetParent) || (document.querySelector("#menu li[data-rota]") && document.querySelector("#app") && !document.querySelector("#app").hidden && !document.querySelector(".c2")), null, { timeout: 10000 });
+      const acessar = await pagina.$$("button"); for (const b of acessar) if (/Acessar/.test(await b.textContent()) && await b.isVisible()) { await b.click(); break; }
+      await pagina.waitForFunction(() => !document.querySelector("#app")?.hidden && document.querySelector("#menu li[data-rota]"));
+      await abrirProdutos(pagina);
+      assert.ok(await pagina.$(".c2-vazio"), `continuou mostrando a empresa anterior: "${antes}" → "${await pagina.evaluate(() => document.querySelector("#c2-conteudo")?.innerText.slice(0, 80))}"`);
+      assert.deepEqual(erros, []);
+    } finally { await contexto.close(); usar(sintetico(), "Loja Doces"); }
+  });
+
+  test("resposta atrasada da empresa anterior é descartada: ficha aberta e Insumos em voo durante a troca", async () => {
+    usar(sintetico(), "Loja Doces");
+    const { pagina, contexto, erros } = await abrirApp();
+    try {
+      await abrirProdutos(pagina); await area(pagina, "preparacoes");
+      await pagina.click('[data-acao="abrir-ficha"][data-id="cb"]'); await pagina.waitForSelector(".c2-abas");
+      // Ficha aberta na Loja Doces: o assistente é pedido e a resposta só chega DEPOIS de entrar na Loja Nova.
+      const ficha = await segurar(pagina, "**/api/v1/produtos/cmv/fichas/cb/recuperacao");
+      await pagina.click('[data-acao="recuperar"]');
+      await pagina.waitForFunction(() => true);
+      usar(vazioD(), "Loja Nova");
+      await trocarUnidade(pagina); await abrirProdutos(pagina);
+      assert.ok(ficha.pedidos > 0, "a ficha foi pedida antes da troca");
+      ficha.soltar(); await pagina.waitForTimeout(700);
+      assert.ok(await pagina.$(".c2-vazio"), "a Loja Nova continua no estado vazio");
+      assert.equal(await pagina.$(".c2-assist"), null, "o assistente com a ficha da empresa anterior não foi aberto na empresa nova");
+      assert.equal(await pagina.$(".c2-abas"), null, "nenhuma ficha da empresa anterior na tela");
+      assert.equal(await pagina.$(".c2-erro"), null, "nenhum erro pintado pela resposta descartada");
+      const avisos = await pagina.evaluate(() => [...document.querySelectorAll(".toast, [role=status]")].map((t) => t.textContent).join(" "));
+      assert.doesNotMatch(avisos, /Não foi possível/);
+      // Troca várias vezes seguidas, sem F5: cada entrada mostra a empresa certa.
+      for (const [dados, nome, vazio] of [[sintetico(), "Loja Doces", false], [vazioD(), "Loja Nova", true], [sintetico(), "Loja Doces", false]]) {
+        usar(dados, nome); await trocarUnidade(pagina); await abrirProdutos(pagina);
+        assert.equal(!!(await pagina.$(".c2-vazio")), vazio, `${nome}: tela da empresa certa`);
+      }
+      // Insumos em voo na Loja Doces; a resposta chega com a Loja Nova aberta.
+      const ins = await segurar(pagina, "**/api/v1/insumos**");
+      await pagina.click('.c2-nav-item[data-area="insumos"]');
+      usar(vazioD(), "Loja Nova"); await trocarUnidade(pagina); await abrirProdutos(pagina);
+      ins.soltar(); await pagina.waitForTimeout(700);
+      assert.ok(await pagina.$(".c2-vazio"), "Insumos da empresa anterior não substituíram a tela nova");
+      assert.deepEqual(erros, []);
+    } finally { await contexto.close(); usar(sintetico(), "Loja Doces"); }
+  });
+
+  test("modos: empresa em organização abre no Aprendizado; Gestão disponível, abre no Catálogo e a escolha persiste ao recarregar", async () => {
+    usar(sintetico(), "Loja Doces");
+    const { pagina, contexto, erros } = await abrirApp();
+    try {
+      await abrirProdutos(pagina);
+      const modo = () => pagina.evaluate(() => document.querySelector('.c2-modo-btn[aria-pressed="true"]')?.dataset.modo);
+      assert.equal(await modo(), "aprendizado");
+      await pagina.click('.c2-modo-btn[data-modo="gestao"]');
+      await pagina.waitForFunction(() => document.querySelector('.c2-nav-item[aria-current="page"]')?.dataset.area === "produtos" && document.querySelector(".c2-mat-compacta"));
+      assert.match(await pagina.textContent("#c2-conteudo h1"), /Catálogo/);
+      // Faixa de maturidade: resumo de uma linha; as cinco dimensões abrem e fecham sem repintar o catálogo.
+      assert.ok(await pagina.$(".c2-faixa .c2-faixa-txt strong"), "resumo da maturidade no catálogo");
+      const tog = '[data-acao="faixa-maturidade"]';
+      const aberta = async () => pagina.evaluate(() => !document.querySelector("#c2-faixa-det").hidden);
+      const antes = await aberta(); await pagina.click(tog);
+      assert.equal(await aberta(), !antes, "a faixa alterna");
+      if (!(await aberta())) await pagina.click(tog);
+      assert.equal(await pagina.$$eval("#c2-faixa-det .c2-mat li", (x) => x.length), 5);
+      assert.ok(await pagina.$(".c2-cards-vitrine .c2-vitrine"), "cards da vitrine no Modo Gestão");
+      await area(pagina, "rentabilidade"); await area(pagina, "aprender");
+      assert.equal(await pagina.$$eval(".c2-mat li", (x) => x.length), 5);
+      await pagina.reload(); await pagina.waitForSelector("#menu li[data-rota]"); await abrirProdutosQualquer(pagina);
+      assert.equal(await modo(), "gestao", "a preferência do gestor sobrevive ao recarregar");
+      assert.deepEqual(erros, []);
+    } finally { await contexto.close(); }
   });
 
   test("unidade vazia: estado inicial educativo", async () => {
@@ -229,7 +493,8 @@ describe("Produtos / CMV 2.0 — navegador real", { skip: PULAR, timeout: 600_00
     try {
       await abrirProdutos(pagina); await pagina.setViewportSize({ width: 390, height: 844 }); // o menu lateral do app vira gaveta no celular
       for (const a of ["visao", "produtos", "pendencias", "precificacao"]) { await area(pagina, a); assert.ok(await semRolagemHorizontal(pagina), `sem rolagem horizontal em ${a}`); }
-      await area(pagina, "preparacoes"); await pagina.click('.c2-linha[data-id="cb"]'); await pagina.waitForSelector(".c2-regua");
+      await area(pagina, "preparacoes"); await pagina.click('[data-acao="abrir-ficha"][data-id="cb"]'); await pagina.waitForSelector(".c2-abas");
+      await pagina.click('.c2-aba[data-aba="custos"]'); await pagina.waitForSelector(".c2-regua");
       assert.ok(await semRolagemHorizontal(pagina), "ficha sem rolagem horizontal");
     } finally { await contexto.close(); }
   });
@@ -254,7 +519,7 @@ describe("Produtos / CMV 2.0 — navegador real", { skip: PULAR, timeout: 600_00
             if (alvo) {
               await pagina.evaluate(() => 0); const id = alvo;
               await area(pagina, RETRATO[org].pend.produtos.find((p) => p.id === id)?.tipo === "submontagem" ? "preparacoes" : "produtos");
-              await pagina.click(`.c2-linha[data-id="${id}"]`); await pagina.waitForSelector(".c2-regua"); await foto(pagina, `${nome}-${vp.s}-06-ficha`);
+              await pagina.click(`[data-acao="abrir-ficha"][data-id="${id}"]`); await pagina.waitForSelector(".c2-regua"); await foto(pagina, `${nome}-${vp.s}-06-ficha`);
               if (await pagina.$('[data-acao="recuperar"]')) { await pagina.click('[data-acao="recuperar"]'); await pagina.waitForSelector(".c2-assist"); await foto(pagina, `${nome}-${vp.s}-07-recuperacao`); }
             }
             if (RETRATO[org].rend.itens.length) { await area(pagina, "pendencias"); await pagina.click('[data-acao="rendimentos"]'); await pagina.waitForSelector("#c2-rend-form"); await foto(pagina, `${nome}-${vp.s}-08-rendimentos`); }
@@ -271,5 +536,97 @@ describe("Produtos / CMV 2.0 — navegador real", { skip: PULAR, timeout: 600_00
         } finally { await contexto.close(); }
       }
     }
+  });
+});
+
+describe("Perfil COZINHA + QR Code (2.1) — navegador real", { skip: PULAR, timeout: 600_000 }, () => {
+  // As ÚNICAS chamadas que a conta da cozinha pode fazer à API do tenant (mesma lista de middlewares/perfilCozinha.js).
+  const ROTAS_COZINHA = [/^GET \/api\/v1\/produtos\/cmv\/producao$/, /^GET \/api\/v1\/produtos\/cmv\/fichas\/[0-9a-f-]{36}\/(producao|operacional)$/,
+    /^POST \/api\/v1\/produtos\/cmv\/fichas\/[0-9a-f-]{36}\/(escalar|fotos)$/, /^PUT \/api\/v1\/produtos\/cmv\/fichas\/[0-9a-f-]{36}\/operacional$/];
+  const foraDaLista = () => api.chamadas.filter((x) => !/ \/api\/v1\/(me|sessao\/|realtime\/credencial)/.test(x) && !ROTAS_COZINHA.some((r) => r.test(x)));
+  const CZ = process.env.CMV21_SHOTS;
+  const shot = async (pagina, nome) => { if (CZ) { await pagina.waitForTimeout(350); await pagina.screenshot({ path: resolve(CZ, `${nome}.png`), fullPage: true }); } };
+
+  test("cozinha: entra direto na Produção, só vê esse menu, nada de custo; imprime, escalona e gera etiqueta com QR; não edita", async () => {
+    usar(sintetico(), "Loja Doces"); OPS.clear(); api.papel = "kitchen";
+    OPS.set(FICHA_CB, { versao: 2, operacional: { etapas: [{ id: "e1", texto: "Aquecer o leite em fogo baixo até 70 °C.", tempo_min: 8 }, { id: "e2", texto: "Misturar os demais ingredientes e mexer até engrossar.", tempo_min: 12 }],
+      tempo_preparo_ativo_min: 20, armazenamento: "Refrigerado de 0 a 5 °C, pote fechado e etiquetado.", validade_texto: "3 dias refrigerado", validade_validada_por: "Chef", alergenos: ["Leite"], alergenos_verificados_por: "Chef" } });
+    const { pagina, contexto, erros } = await abrirApp({ width: 1280, height: 860 });
+    try {
+      await pagina.waitForSelector(".c2-prod-lista");
+      assert.deepEqual(await pagina.$$eval("#menu li[data-rota]", (l) => l.map((x) => x.dataset.rota)), ["producao"], "menu só com Produção");
+      assert.equal(await pagina.isHidden("#btn-agente"), true);
+      const lista = await pagina.textContent("#view");
+      assert.match(lista, /Fichas de produção/); assert.match(lista, /CREME BASE/); assert.ok(!/R\$|custo|margem|preço/i.test(lista), "lista sem custo");
+      await shot(pagina, "cz-01-lista");
+      await pagina.fill("[data-busca]", "creme"); assert.equal(await pagina.$$eval(".c2-prod-item", (l) => l.length), 1);
+      await pagina.click(`[data-abrir="${FICHA_CB}"]`); await pagina.waitForSelector(".c2-prod");
+      const ficha = await pagina.textContent("#view");
+      assert.match(ficha, /Aquecer o leite/); assert.ok(!/R\$|custo|margem|preço/i.test(ficha), "ficha de produção sem custo");
+      assert.equal(await pagina.$("[data-editar]"), null, "cozinha padrão NÃO edita");
+      await pagina.fill('#pe-form [name="valor"]', "2"); await pagina.click("#pe-form button"); await pagina.waitForSelector("#pe-res table");
+      assert.match(await pagina.textContent("#pe-res"), /Fator 2/);
+      await shot(pagina, "cz-02-ficha-producao");
+      await pagina.click('[data-op="etiqueta"]'); await pagina.waitForSelector(".c2-etq svg");
+      const svg = await pagina.$eval(".c2-etq-qr", (e) => e.innerHTML);
+      assert.match(svg, /^<svg/); assert.doesNotMatch(svg, /<script|href=/i);
+      assert.match(await pagina.textContent(".c2-etq"), /Abre só com o login da loja/);
+      await shot(pagina, "cz-03-etiqueta-qr");
+      await pagina.click('[data-etq="fechar"]');
+      assert.deepEqual(foraDaLista(), [], "a conta da cozinha não chamou nada fora da sua lista");
+      assert.ok(!api.chamadas.some((x) => /\/(saude|pendencias|simular|preco|insumos|cmv$|dashboard)/.test(x)), "nenhuma rota com custo");
+      assert.deepEqual(erros, []);
+    } finally { api.papel = "admin"; await contexto.close(); }
+  });
+
+  test("QR Code: abrir /?ficha=<id> leva direto à ficha depois do login; o id sai da barra de endereço", async () => {
+    usar(sintetico(), "Loja Doces"); api.papel = "kitchen";
+    const { pagina, contexto, erros } = await abrirApp({ width: 820, height: 1180 }, `/?ficha=${FICHA_CB}`);
+    try {
+      await pagina.waitForSelector(".c2-prod");
+      assert.match(await pagina.textContent(".c2-prod h1"), /CREME BASE/);
+      assert.ok(!(await pagina.evaluate(() => location.search)).includes("ficha="), "URL limpa");
+      await shot(pagina, "cz-04-qr-tablet");
+      assert.deepEqual(erros, []);
+    } finally { api.papel = "admin"; await contexto.close(); }
+  });
+
+  test("QR Code de ficha de OUTRA unidade: aviso e lista, nada é aberto", async () => {
+    usar(sintetico(), "Loja Doces"); api.papel = "kitchen";
+    const { pagina, contexto } = await abrirApp(undefined, "/?ficha=99999999-9999-4999-8999-999999999999");
+    try {
+      await pagina.waitForSelector(".c2-prod-lista");
+      assert.ok(!api.chamadas.some((x) => x.includes("99999999-9999")), "nenhuma chamada com o id desconhecido");
+    } finally { api.papel = "admin"; await contexto.close(); }
+  });
+
+  test("cozinha COM edição (concessão explícita): edita e salva o modo de preparo, ainda sem nenhum custo", async () => {
+    usar(sintetico(), "Loja Doces"); OPS.clear(); api.papel = "kitchen_editor";
+    const { pagina, contexto, erros } = await abrirApp({ width: 390, height: 844 });
+    try {
+      await pagina.waitForSelector(".c2-prod-lista");
+      await pagina.click(`[data-abrir="${FICHA_CB}"]`); await pagina.waitForSelector("[data-editar]");
+      await pagina.click("[data-editar]"); await pagina.waitForSelector('[data-op="adicionar-etapa"]');
+      assert.ok(!/Custo/.test(await pagina.textContent(".c2-compl")), "faixa sem completude de custo");
+      await pagina.click('[data-op="adicionar-etapa"]'); await pagina.fill('[data-campo-etapa="texto"][data-i="0"]', "Peneirar a farinha.");
+      await pagina.click('[data-op="salvar"]'); await pagina.waitForFunction(() => /versão 1/.test(document.querySelector(".c2-salvar")?.textContent ?? ""));
+      assert.ok(api.chamadas.some((x) => x === `PUT /api/v1/produtos/cmv/fichas/${FICHA_CB}/operacional`));
+      assert.equal(await pagina.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), true, "sem rolagem horizontal no celular");
+      await shot(pagina, "cz-05-editor-mobile");
+      assert.deepEqual(foraDaLista(), []);
+      assert.deepEqual(erros, []);
+    } finally { api.papel = "admin"; await contexto.close(); }
+  });
+
+  test("gestão (admin) vê o item Produção no menu e a etiqueta na visão de produção da ficha", async () => {
+    usar(sintetico(), "Loja Doces"); api.papel = "admin";
+    const { pagina, contexto, erros } = await abrirApp();
+    try {
+      assert.ok(await pagina.$('#menu li[data-rota="producao"]'));
+      await pagina.click('#menu li[data-rota="producao"]'); await pagina.waitForSelector(".c2-prod-lista");
+      await pagina.click(`[data-abrir="${FICHA_CB}"]`); await pagina.waitForSelector('[data-op="etiqueta"]');
+      assert.ok(await pagina.$("[data-editar]"), "gestão com produtos.editar edita");
+      assert.deepEqual(erros, []);
+    } finally { await contexto.close(); }
   });
 });

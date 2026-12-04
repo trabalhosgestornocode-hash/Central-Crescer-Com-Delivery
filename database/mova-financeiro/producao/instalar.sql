@@ -1,7 +1,7 @@
 -- MOVA — INSTALAÇÃO do schema PRÓPRIO `mova` no banco de PRODUÇÃO (gerado por backend/scripts/mova/pacoteProducao.mjs; NÃO editar à mão).
 -- Aplicar como `postgres` numa ÚNICA transação (psql -v ON_ERROR_STOP=1 -1 -f instalar.sql). Qualquer falha desfaz tudo.
 -- Aditivo: só cria o schema mova, o papel mova_app (sem login) e as tabelas do MOVA. Não toca em public nem no financeiro_v2.
--- Migrações: 0001_mova_fundacao.sql, 0002_mova_operacao.sql, 0003_mova_homologacao_privada.sql, 0004_mova_controle_orcamento.sql, 0005_mova_grupos_reais.sql, 0006_mova_politica_resposta.sql, 0007_mova_autonomia_operacoes.sql, 0008_mova_entregadores_automacoes.sql, 0009_mova_baixa_documental.sql, 0010_mova_despesa_documental.sql, 0011_mova_entregadores_rotina.sql, 0012_mova_juros_documental.sql, 0013_mova_entregadores_cadastro.sql, 0014_mova_unidade_sem_grupo.sql, 0015_mova_pagadores_multiunidade.sql, 0016_mova_avisos_entregadores.sql, 0017_mova_conversa_contexto.sql, 0018_mova_orcamento_renovavel.sql, 0019_mova_core_identidade_memoria.sql, 0020_mova_core_propostas.sql, 0021_mova_core_conhecimento.sql, 0022_mova_orcamento_uso.sql, 0023_mova_politica_sangria.sql, 0024_mova_grupo_multiempresa.sql, 0025_mova_contas_relatadas_intercompany_avisos.sql, 0026_mova_entregador_notificacoes_pagamento.sql, 0027_mova_correcao_de_conta.sql, 0028_mova_fila_prioridade_limites.sql, 0029_mova_identidade_fiscal.sql, 0030_mova_autorizacao_liberacao_entregador.sql
+-- Migrações: 0001_mova_fundacao.sql, 0002_mova_operacao.sql, 0003_mova_homologacao_privada.sql, 0004_mova_controle_orcamento.sql, 0005_mova_grupos_reais.sql, 0006_mova_politica_resposta.sql, 0007_mova_autonomia_operacoes.sql, 0008_mova_entregadores_automacoes.sql, 0009_mova_baixa_documental.sql, 0010_mova_despesa_documental.sql, 0011_mova_entregadores_rotina.sql, 0012_mova_juros_documental.sql, 0013_mova_entregadores_cadastro.sql, 0014_mova_unidade_sem_grupo.sql, 0015_mova_pagadores_multiunidade.sql, 0016_mova_avisos_entregadores.sql, 0017_mova_conversa_contexto.sql, 0018_mova_orcamento_renovavel.sql, 0019_mova_core_identidade_memoria.sql, 0020_mova_core_propostas.sql, 0021_mova_core_conhecimento.sql, 0022_mova_orcamento_uso.sql, 0023_mova_politica_sangria.sql, 0024_mova_grupo_multiempresa.sql, 0025_mova_contas_relatadas_intercompany_avisos.sql, 0026_mova_entregador_notificacoes_pagamento.sql, 0027_mova_correcao_de_conta.sql, 0028_mova_fila_prioridade_limites.sql, 0029_mova_identidade_fiscal.sql, 0030_mova_autorizacao_liberacao_entregador.sql, 0032_mova_fechamento_saipos_persistente.sql
 
 -- ===================================================================================== pré-condições (abortam)
 do $$ begin
@@ -1376,6 +1376,96 @@ create unique index autorizacao_liberacao_vigente on mova.autorizacao_liberacao 
 grant select, insert on mova.autorizacao_liberacao to mova_app;
 grant update (revogada_em, revogada_por, estado, resultado, consumida_em, reservada_em) on mova.autorizacao_liberacao to mova_app;
 
+-- ------------------------------------------------------------------------- 0032_mova_fechamento_saipos_persistente.sql (arquivo c79d37bd71d75e9eafaa128fc6d427530148bd29dcd0a770a02802d92c66c6dd)
+-- MOVA (03/12/2026): ROTINA DO FECHAMENTO SAIPOS POR IMAGENS — estado PERSISTENTE (sobrevive a reinício, deploy e falha).
+--
+-- Reaproveita o que o MOVA já guarda (nada é duplicado):
+--   mova.evento     a mensagem (grupo, id da mensagem, participante, hora)       → fechamento_leitura.evento_id (FK)
+--   mova.evidencia  a imagem privada (bytes no schema mova, sem URL pública)      → fechamento_leitura.evidencia_sha256 (FK)
+--   mova.fila       tentativas, falha, retomada e exclusividade por evento (lease) — inalterada
+--   mova.resposta   a mensagem consolidada (caixa de saída; SUPRIMIDA = modo observação, nunca enviada) → versão.resposta_id (FK)
+-- Novas (só o que não existia):
+--   fechamento_leitura         UMA linha por imagem: hash, situação, sessão (data × frente), dados extraídos, campos ilegíveis,
+--                              complemento de outra imagem. Imutável (sem UPDATE para o app): a correção é outra imagem.
+--   fechamento_sessao          estado atual de cada sessão de caixa (grupo × data × frente): versões lida/registrada/respondida,
+--                              tentativas e último erro do registro, vínculos com o Financeiro (fechamento, envelope, sangria).
+--   fechamento_sessao_versao   histórico append-only: cada composição registrada (eventos, efeito no Financeiro, vínculos) e a
+--                              confirmação enfileirada para ela.
+-- Idempotência garantida pelo banco: uma leitura por mensagem e por hash de imagem no grupo; uma confirmação por versão (a resposta
+-- é inserida na MESMA transação que marca a versão respondida, com a sessão travada).
+-- Sem DELETE para o app. Aditiva e reversível (recuperacao/reverter-0032.sql). Não altera nenhum dado existente.
+
+create table mova.fechamento_leitura (
+  evento_id         text primary key references mova.evento(evento_id),
+  grupo_jid         text not null,
+  organizacao_id    uuid not null,
+  unidade_id        uuid not null,
+  mensagem_id       text not null,
+  participante_jid  text not null,
+  hash_imagem       text check (hash_imagem is null or hash_imagem ~ '^[0-9a-f]{64}$'),
+  evidencia_sha256  text references mova.evidencia(sha256),
+  recebido_em       timestamptz not null,
+  situacao          text not null check (situacao in ('LIDA', 'NAO_E_FECHAMENTO', 'ILEGIVEL', 'INCOMPLETA_SEM_CABECALHO')),
+  data_caixa        date,
+  caixa             text check (caixa is null or length(caixa) between 1 and 40),
+  leitura           jsonb,
+  leitura_parcial   jsonb,
+  ilegiveis         jsonb not null default '[]'::jsonb check (jsonb_typeof(ilegiveis) = 'array'),
+  complemento_de    text references mova.fechamento_leitura(evento_id),
+  criada_em         timestamptz not null default now(),
+  unique (grupo_jid, mensagem_id),
+  check ((situacao = 'LIDA') = (data_caixa is not null and caixa is not null and leitura is not null)),
+  check (complemento_de is null or situacao = 'LIDA')
+);
+create unique index fechamento_leitura_hash_no_grupo on mova.fechamento_leitura (grupo_jid, hash_imagem) where hash_imagem is not null;
+create index fechamento_leitura_sessao on mova.fechamento_leitura (grupo_jid, data_caixa, caixa, recebido_em) where situacao = 'LIDA';
+create index fechamento_leitura_participante on mova.fechamento_leitura (grupo_jid, participante_jid, recebido_em desc) where situacao = 'LIDA';
+
+create table mova.fechamento_sessao (
+  id                   uuid primary key default gen_random_uuid(),
+  grupo_jid            text not null,
+  organizacao_id       uuid not null,
+  unidade_id           uuid not null,
+  data_caixa           date not null,
+  caixa                text not null check (length(caixa) between 1 and 40),
+  leituras             integer not null default 0 check (leituras >= 0),        -- imagens LIDAS que compõem a sessão
+  versao_registrada    integer not null default 0 check (versao_registrada >= 0), -- composição (nº de leituras) já gravada no Financeiro
+  versao_respondida    integer check (versao_respondida is null or versao_respondida > 0),
+  estado               text not null default 'ABERTA' check (estado in ('ABERTA', 'REGISTRADA', 'FALHA_REGISTRO', 'MANUAL_EXISTENTE')),
+  tentativas_registro  integer not null default 0 check (tentativas_registro >= 0),
+  ultimo_erro          text check (ultimo_erro is null or length(ultimo_erro) <= 120),
+  fechamento_id        uuid,
+  envelope_id          uuid,
+  sangria_id           uuid,
+  criada_em            timestamptz not null default now(),
+  atualizada_em        timestamptz not null default now(),
+  unique (grupo_jid, data_caixa, caixa)
+);
+create index fechamento_sessao_pendente on mova.fechamento_sessao (grupo_jid)
+  where versao_respondida is null or versao_respondida < leituras or versao_registrada < leituras;
+
+create table mova.fechamento_sessao_versao (
+  sessao_id        uuid not null references mova.fechamento_sessao(id),
+  versao           integer not null check (versao > 0),
+  eventos          text[] not null check (cardinality(eventos) between 1 and 20),
+  efeito           text check (efeito is null or efeito in ('CRIADO', 'ATUALIZADO', 'REPETIDO', 'FECHAMENTO_MANUAL_EXISTENTE')),
+  fechamento_id    uuid,
+  envelope_id      uuid,
+  sangria_id       uuid,
+  registrada_em    timestamptz,
+  resposta_id      uuid references mova.resposta(id),
+  confirmacao      text check (confirmacao is null or confirmacao in ('ENFILEIRADA', 'OBSERVACAO', 'ENVIADA_DIRETO')),
+  confirmada_em    timestamptz,
+  criada_em        timestamptz not null default now(),
+  primary key (sessao_id, versao),
+  check ((confirmacao is null) = (confirmada_em is null))
+);
+
+grant select, insert on mova.fechamento_leitura, mova.fechamento_sessao, mova.fechamento_sessao_versao to mova_app;
+grant update (leituras, versao_registrada, versao_respondida, estado, tentativas_registro, ultimo_erro, fechamento_id, envelope_id, sangria_id, atualizada_em)
+  on mova.fechamento_sessao to mova_app;
+grant update (efeito, fechamento_id, envelope_id, sangria_id, registrada_em, resposta_id, confirmacao, confirmada_em) on mova.fechamento_sessao_versao to mova_app;
+
 -- ================================================================================ registro, isolamento e conferência
 create table mova.mova_migracao (nome text primary key, sha256 text not null check (sha256 ~ '^[0-9a-f]{64}$'), aplicada_em timestamptz not null default now());
 insert into mova.mova_migracao (nome, sha256) values
@@ -1408,7 +1498,8 @@ insert into mova.mova_migracao (nome, sha256) values
   ('0027_mova_correcao_de_conta.sql', '8ddbc8f660fc14f7753b1eb1bf45f4675e8cc35d1161109a5ffe109a074e7f35'),
   ('0028_mova_fila_prioridade_limites.sql', 'c397d9bae61f1c66eb69220371d349754f3e61bd6fef5688746064af7cf39eae'),
   ('0029_mova_identidade_fiscal.sql', '0332e3af98d7c7cd48ae96936383fc1b31c67c728ab08caa3419386cb05323d5'),
-  ('0030_mova_autorizacao_liberacao_entregador.sql', '731d7f26352febb7f7631a77fabec8189b3af5871751c88b9bd051fb83867eee');
+  ('0030_mova_autorizacao_liberacao_entregador.sql', '731d7f26352febb7f7631a77fabec8189b3af5871751c88b9bd051fb83867eee'),
+  ('0032_mova_fechamento_saipos_persistente.sql', 'c79d37bd71d75e9eafaa128fc6d427530148bd29dcd0a770a02802d92c66c6dd');
 grant select on mova.mova_migracao to mova_app;
 revoke all on schema mova from public;
 do $$ begin
@@ -1417,7 +1508,7 @@ do $$ begin
   if exists (select 1 from pg_roles where rolname = 'authenticated') then execute 'revoke all on schema mova from authenticated'; execute 'revoke all on all tables in schema mova from authenticated'; end if;
 end $$;
 do $$ declare faltando text; begin
-  select string_agg(t, ', ') into faltando from unnest(array['aprovacao', 'auditoria', 'aviso_diario', 'core_conhecimento', 'core_conhecimento_evento', 'core_desafio_vinculo', 'core_memoria_conversa', 'core_proposta', 'core_tentativa_vinculo', 'core_vinculo', 'automacao', 'consumo_ia', 'controle', 'conversa_ativa', 'decisao', 'documento', 'entregador_autorizado', 'entregador_envio', 'evento', 'evidencia', 'fila', 'grupo_autorizado', 'grupo_membros', 'grupo_unidade', 'instancia_gateway', 'mensagem_pendente', 'nota_entregador', 'operacao_executada', 'orcamento_ia', 'orcamento_ia_alerta', 'orcamento_ia_politica', 'participante', 'participante_autorizado', 'politica_autonomia', 'proposta', 'resposta', 'unidade_sem_grupo', 'mova_migracao', 'pagamento_marco', 'notificacao_pagamento', 'notificacao_pagamento_item', 'atendimento_metrica', 'limite_envio', 'limite_envio_historico', 'alerta_envio', 'identidade_fiscal', 'identidade_fiscal_vinculo', 'identidade_fiscal_evidencia', 'identidade_fiscal_tomador', 'nota_leitura_fiscal']) t
+  select string_agg(t, ', ') into faltando from unnest(array['aprovacao', 'auditoria', 'aviso_diario', 'core_conhecimento', 'core_conhecimento_evento', 'core_desafio_vinculo', 'core_memoria_conversa', 'core_proposta', 'core_tentativa_vinculo', 'core_vinculo', 'automacao', 'consumo_ia', 'controle', 'conversa_ativa', 'decisao', 'documento', 'entregador_autorizado', 'entregador_envio', 'evento', 'evidencia', 'fila', 'grupo_autorizado', 'grupo_membros', 'grupo_unidade', 'instancia_gateway', 'mensagem_pendente', 'nota_entregador', 'operacao_executada', 'orcamento_ia', 'orcamento_ia_alerta', 'orcamento_ia_politica', 'participante', 'participante_autorizado', 'politica_autonomia', 'proposta', 'resposta', 'unidade_sem_grupo', 'mova_migracao', 'pagamento_marco', 'notificacao_pagamento', 'notificacao_pagamento_item', 'atendimento_metrica', 'limite_envio', 'limite_envio_historico', 'alerta_envio', 'identidade_fiscal', 'identidade_fiscal_vinculo', 'identidade_fiscal_evidencia', 'identidade_fiscal_tomador', 'nota_leitura_fiscal', 'autorizacao_liberacao', 'fechamento_leitura', 'fechamento_sessao', 'fechamento_sessao_versao']) t
    where not exists (select 1 from pg_tables where schemaname = 'mova' and tablename = t);
   if faltando is not null then raise exception 'MOVA instalação: tabelas ausentes: %', faltando; end if;
   -- Única exclusão permitida: mova.conversa_ativa (estado efêmero da conversa; 0005). Nada financeiro, nenhum histórico.

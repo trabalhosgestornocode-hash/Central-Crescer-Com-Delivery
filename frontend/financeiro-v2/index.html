@@ -35,34 +35,49 @@
       <!-- Enquanto a unidade e as fontes dela não chegam (data-boot ≠ carregando/pronto) só este esqueleto aparece: nenhum item de outra unidade é montado. -->
       <div class="nav-esqueleto" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div>
       <div class="nav-grupos">
-      <div class="nav-grupo">
-        <p class="nav-titulo" id="nav-analise">Análise</p>
-        <ul aria-labelledby="nav-analise">
+      <!-- 02/12 (Financeiro 3.0): nove entradas, na ordem do dia a dia. Nenhuma rota mudou: só o agrupamento. -->
+      <div class="nav-grupo nav-grupo--unico">
+        <p class="nav-titulo" id="nav-visao">Visão Geral</p>
+        <ul aria-labelledby="nav-visao">
           <li><a href="#/visao-geral" data-rota="visao-geral">Visão Geral</a></li>
+        </ul>
+      </div>
+      <div class="nav-grupo">
+        <p class="nav-titulo" id="nav-resultados">Resultados</p>
+        <ul aria-labelledby="nav-resultados">
           <li><a href="#/dre" data-rota="dre">DRE Gerencial</a></li>
+          <li><a href="#/fechamento-do-mes" data-rota="fechamento-do-mes">Fechamento do Mês</a></li>
         </ul>
       </div>
       <div class="nav-grupo" data-grupo="faturamento">
-        <p class="nav-titulo" id="nav-canais">Faturamento</p>
-        <ul aria-labelledby="nav-canais">
+        <p class="nav-titulo" id="nav-receitas">Receitas</p>
+        <ul aria-labelledby="nav-receitas">
           <li hidden data-fonte="SAIPOS"><a href="#/saipos" data-rota="saipos">SAIPOS</a></li>
           <li hidden data-fonte="SWF"><a href="#/swf" data-rota="swf">SWF</a></li>
           <li hidden data-fonte="IFOOD"><a href="#/ifood" data-rota="ifood">iFood</a></li>
           <li hidden data-fonte="NOVENTA_E_NOVE_FOOD"><a href="#/noventa-e-nove-food" data-rota="noventa-e-nove-food">99Food</a></li>
           <li><a href="#/vendas-e-recebimentos" data-rota="vendas-e-recebimentos">Vendas e Recebimentos</a></li>
+          <li><a href="#/contas-a-receber" data-rota="contas-a-receber">Contas a Receber</a></li>
           <li><a href="#/operadoras-taxas" data-rota="operadoras-taxas">Operadoras e Taxas</a></li>
         </ul>
       </div>
       <div class="nav-grupo">
-        <p class="nav-titulo" id="nav-tesouraria">Contas e caixa</p>
-        <ul aria-labelledby="nav-tesouraria">
-          <li><a href="#/lancamentos" data-rota="lancamentos">Lançamentos</a></li>
+        <p class="nav-titulo" id="nav-pagar">Contas a Pagar</p>
+        <ul aria-labelledby="nav-pagar">
           <li><a href="#/contas-a-pagar" data-rota="contas-a-pagar">Contas a Pagar</a></li>
-          <li><a href="#/calendario" data-rota="calendario">Calendário</a></li>
+          <li><a href="#/lancamentos" data-rota="lancamentos">Lançamentos</a></li>
           <li><a href="#/contas-entre-empresas" data-rota="contas-entre-empresas">Contas entre Empresas</a></li>
-          <li><a href="#/contas-a-receber" data-rota="contas-a-receber">Contas a Receber</a></li>
+        </ul>
+      </div>
+      <div class="nav-grupo">
+        <p class="nav-titulo" id="nav-tesouraria">Tesouraria</p>
+        <ul aria-labelledby="nav-tesouraria">
+          <li><a href="#/tesouraria" data-rota="tesouraria">Visão da Tesouraria</a></li>
           <li><a href="#/caixa-e-bancos" data-rota="caixa-e-bancos">Caixa e Bancos</a></li>
+          <li><a href="#/conciliacao-bancaria" data-rota="conciliacao-bancaria">Conciliação Bancária</a></li>
+          <li><a href="#/caixa-fisico" data-rota="caixa-fisico">Caixa Físico</a></li>
           <li><a href="#/fluxo-de-caixa" data-rota="fluxo-de-caixa">Fluxo de Caixa</a></li>
+          <li><a href="#/calendario" data-rota="calendario">Calendário</a></li>
         </ul>
       </div>
       <div class="nav-grupo">
@@ -84,15 +99,15 @@
           <li data-exige="financeiro_v2.ver"><a href="#/mova/configuracoes" data-rota="mova/configuracoes">Configurações</a></li>
         </ul>
       </div>
-      <div class="nav-grupo">
-        <p class="nav-titulo" id="nav-conferencias">Conferências</p>
-        <ul aria-labelledby="nav-conferencias">
+      <div class="nav-grupo nav-grupo--unico">
+        <p class="nav-titulo" id="nav-importacoes">Importações e Conferências</p>
+        <ul aria-labelledby="nav-importacoes">
           <li><a href="#/conferencias" data-rota="conferencias">Importações e Conferências</a></li>
         </ul>
       </div>
       <div class="nav-grupo">
-        <p class="nav-titulo" id="nav-administracao">Administração</p>
-        <ul aria-labelledby="nav-administracao">
+        <p class="nav-titulo" id="nav-configuracoes">Configurações</p>
+        <ul aria-labelledby="nav-configuracoes">
           <li><a href="#/configuracoes" data-rota="configuracoes">Configurações</a></li>
           <li data-exige="financeiro_v2.configurar"><a href="corporativo.html">Ativação por unidade</a></li>
         </ul>

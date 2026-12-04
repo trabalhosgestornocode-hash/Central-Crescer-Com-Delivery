@@ -227,3 +227,28 @@ test("calendário — vencendo (até 2 dias) amarelo piscando, vencida vermelha 
   assert.match(css, /\.cal-bloco \.cal-dia--erro \{[^}]*animation: cal-pulso/);
   assert.match(css, /prefers-reduced-motion: reduce\) \{ \* \{[^}]*animation: none !important/, "reduzir movimento desliga o piscar");
 });
+
+test("dia bloqueado na prévia: mostra o que prende o dia e as duas saídas, escapando o texto", async () => {
+  const { diasBloqueados } = await import("../financeiro-v2/telasCaixaFisico.js");
+  const html = diasBloqueados([{ data: "2026-11-10", bloqueada: true, saemCentavos: 1600, entramCentavos: 1800, resolucao: { efeitos: [{ tipo: "PROPOSTA", estado: "PROPOSTA" }], opcoes: [{ codigo: "MANTER_VERSAO_ATUAL", rotulo: "Manter a versão atual do dia", descricao: "<b>x</b>" }, { codigo: "ADOTAR_VERSAO_NOVA", rotulo: "Adotar a versão nova do dia", descricao: "Reavaliar" }] } }, { data: "2026-11-11", bloqueada: false }]);
+  assert.match(html, /Dias que não serão trocados/);
+  assert.match(html, /Preso por: Proposta \(proposta\)/);
+  assert.match(html, /Adotar a versão nova do dia/);
+  assert.ok(!html.includes("<b>x</b>"));
+  assert.equal(diasBloqueados([]), "");
+});
+
+test("DRE/Visão Geral: dados incompletos aparecem com as lacunas; mês sem lacunas não mostra nada; CSV com BOM, ; e vírgula decimal", () => {
+  const html = telas.bannerCompletude({ situacao: "INCOMPLETA", cmvConfiavel: false, margemConfiavel: false, lacunas: [{ tipo: "RECEITA_DO_CANAL_ATE", mensagem: "iFood: receita lançada só até 17/11 <x>" }] });
+  assert.match(html, /Dados incompletos neste mês/);
+  assert.match(html, /CMV não confiável/);
+  assert.ok(!html.includes("<x>"));
+  assert.equal(telas.bannerCompletude({ situacao: "SEM_LACUNAS_DETECTADAS", lacunas: [] }), "");
+  assert.equal(telas.bannerCompletude(null), "");
+  const csv = telas.csvDaDre({ dre: { linhas: [{ nome: "(+) Faturamento Bruto Próprio", valorCentavos: 123456, percentualDoBruto: 100, situacao: "PRELIMINAR", componentes: [{ nome: "VENDA_IFOOD", valorCentavos: 100000, percentualDoBruto: 81.0 }] }] } });
+  assert.equal(csv.charCodeAt(0), 0xfeff);
+  const [cab, l1, l2] = csv.slice(1).split(String.fromCharCode(13, 10));
+  assert.match(cab, /^"Linha";"Item";"Valor \(R\$\)"/);
+  assert.match(l1, /"1234,56";"100"/);
+  assert.match(l2, /"1000,00";"81"/);
+});

@@ -288,3 +288,113 @@ describe("vínculo em massa, escolha de fonte e mudança operacional", () => {
     assert.equal(p.analise.mudancas[0].texto, "Marketplace → Full Service em ago/26");
   });
 });
+
+describe("Núcleo 2.0 — configuração do configurador e exportação do histórico", () => {
+  test("configuração: ordem, períodos, ações e indicadores validados; campos desconhecidos descartados", () => {
+    const c = S.normalizarConfiguracao({
+      ordem: ["capa", "vendas", "capa", "plano"], explicacoes: { vendas: " Contexto ", inexistente: "x" }, observacoes: "Obs",
+      acoes: [{ data: "2025-11-01", titulo: "Revisão de cardápio", descricao: "d" }, { titulo: "" }],
+      periodos: { atual: { inicio: "2025-10", fim: "2026-09" }, referencia: { inicio: "2024-10", fim: "2025-09" } },
+      indicadoresResumo: ["valorVendas", "ticketMedio", "valorVendas"], campoExtra: 1,
+    });
+    assert.deepEqual(c.ordem, ["capa", "vendas", "plano"]);
+    assert.deepEqual(c.explicacoes, { vendas: "Contexto" });
+    assert.equal(c.acoes.length, 1);
+    assert.deepEqual(c.indicadoresResumo, ["valorVendas", "ticketMedio"]);
+    assert.equal(c.campoExtra, undefined);
+    assert.equal(S.normalizarConfiguracao({}).ordem, null);
+    assert.equal(S.SLIDES.length, 19);
+  });
+  test("configuração inválida é recusada", () => {
+    const bad = (cfg, re) => assert.throws(() => S.normalizarConfiguracao(cfg), re);
+    bad({ ordem: ["capa", "nao_existe"] }, /Ordem/);
+    bad({ indicadoresResumo: ["lucro"] }, /Indicador/);
+    bad({ periodos: { atual: { inicio: "2026-01", fim: "2026-03" }, referencia: { inicio: "2025-01", fim: "2025-05" } } }, /mesmo número de meses/);
+    bad({ periodos: { atual: { inicio: "2026-01", fim: "2026-03" }, referencia: { inicio: "2026-02", fim: "2026-04" } } }, /terminar antes/);
+    bad({ periodos: { atual: { inicio: "2026-13", fim: "2026-14" }, referencia: { inicio: "2025-01", fim: "2025-02" } } }, /inválidos/);
+    bad({ acoes: [{ titulo: "x", data: "ontem" }] }, /data/);
+    bad({ acoes: "x" }, /inválido/);
+    bad([], /Configuração/);
+  });
+  test("a configuração normalizada é guardada na apresentação (snapshot continua imutável)", async () => {
+    const { deps } = cenario();
+    const a = await S.gerarApresentacao({ organizacaoId: ORG_A, corpo: { configuracao: { ordem: ["capa", "plano"], observacoes: "Leitura do mentor" } }, autor: AUTOR, hojeIso: HOJE }, deps);
+    const lida = await S.obterApresentacao({ organizacaoId: ORG_A, apresentacaoId: a.apresentacao.id }, deps);
+    assert.deepEqual(lida.apresentacao.configuracao.ordem, ["capa", "plano"]);
+    assert.equal(lida.apresentacao.snapshot.versaoSnapshot, 1);
+  });
+  test("exportação do histórico: .xlsx com 4 abas, branco para ausência, sem registro privado, com auditoria", async () => {
+    const { deps, auditorias } = cenario();
+    const buf = planilhaReferencia();
+    await S.confirmarImportacao({ organizacaoId: ORG_A, corpo: corpoArquivo(buf, { arquivoSha256: lerPlanilhaHistorico(buf).sha256 }), autor: AUTOR }, deps);
+    await S.criarRegistro({ organizacaoId: ORG_A, corpo: { tipo: "estrategia", data: "2025-11-10", titulo: "Revisão pública" }, autor: AUTOR }, deps);
+    await S.criarRegistro({ organizacaoId: ORG_A, corpo: { tipo: "observacao", data: "2025-12-10", titulo: "Segredo do mentor", privado: true }, autor: AUTOR }, deps);
+    const r = await S.exportarHistorico({ organizacaoId: ORG_A, corpo: { agrupamento: "trimestre" }, autor: AUTOR, hojeIso: HOJE }, deps);
+    assert.match(r.nome, /^historico-financeiro-2024-10_2026-09\.xlsx$/);
+    const XLSX = (await import("xlsx")).default;
+    const wb = XLSX.read(Buffer.from(r.base64, "base64"), { type: "buffer" });
+    assert.deepEqual(wb.SheetNames, ["Resumo por período", "Mensal", "Fontes e fórmulas", "Marcos"]);
+    const resumo = XLSX.utils.sheet_to_json(wb.Sheets["Resumo por período"], { header: 1 });
+    assert.ok(resumo.some((l) => l[0] === "Total do período"));
+    const totalLinha = resumo.find((l) => l[0] === "Total do período");
+    assert.ok(totalLinha[8] > 0 && totalLinha[8] < 1, "percentual ponderado vira fração (formato % da planilha)");
+    assert.ok(resumo.some((l) => /tri\/24/.test(String(l[0]))));
+    const mensal = XLSX.utils.sheet_to_json(wb.Sheets["Mensal"], { header: 1 });
+    assert.equal(mensal.length, 25, "cabeçalho + 24 meses");
+    const out24 = mensal[1];
+    assert.equal(out24[0], "out/24");
+    assert.equal(out24[10], undefined, "pedidos ausentes em out/24 ficam em branco, não zero");
+    const todo = JSON.stringify(wb.SheetNames.map((n) => XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1 })));
+    assert.match(todo, /Revisão pública/);
+    assert.doesNotMatch(todo, /Segredo do mentor/);
+    const ciclos = await S.exportarHistorico({ organizacaoId: ORG_A, corpo: { visao: "ciclo" }, autor: AUTOR, hojeIso: HOJE }, deps);
+    const wb2 = XLSX.read(Buffer.from(ciclos.base64, "base64"), { type: "buffer" });
+    const rc = XLSX.utils.sheet_to_json(wb2.Sheets["Resumo por período"], { header: 1 });
+    assert.ok(rc.some((l) => l[0] === "Antes da mentoria") && rc.some((l) => /1º ano de mentoria/.test(String(l[0]))));
+    const aud = auditorias.find((x) => x.acao === S.ACOES_NUCLEO.HISTORICO_EXPORTADO);
+    assert.ok(aud);
+    assert.equal(aud.detalhes.agrupamento, "trimestre");
+  });
+  test("exportação com período personalizado: grupos e ciclos fecham com o total e com os meses", async () => {
+    const { deps } = cenario();
+    const buf = planilhaReferencia();
+    await S.confirmarImportacao({ organizacaoId: ORG_A, corpo: corpoArquivo(buf, { arquivoSha256: lerPlanilhaHistorico(buf).sha256 }), autor: AUTOR }, deps);
+    const XLSX = (await import("xlsx")).default;
+    for (const visao of ["calendario", "ciclo"]) {
+      const r = await S.exportarHistorico({ organizacaoId: ORG_A, corpo: { agrupamento: "trimestre", visao, inicio: "2025-04", fim: "2026-03" }, autor: AUTOR, hojeIso: HOJE }, deps);
+      assert.match(r.nome, /2025-04_2026-03/);
+      const wb = XLSX.read(Buffer.from(r.base64, "base64"), { type: "buffer" });
+      const resumo = XLSX.utils.sheet_to_json(wb.Sheets["Resumo por período"], { header: 1 });
+      const ini = resumo.findIndex((l) => l[0] === "Período") + 1;
+      const total = resumo.find((l) => l[0] === "Total do período");
+      const grupos = resumo.slice(ini).filter((l) => l[0] !== "Total do período");
+      assert.equal(total[1], 12, visao);
+      assert.equal(grupos.reduce((a, l) => a + l[1], 0), 12, `${visao}: meses dos grupos somam o período`);
+      assert.equal(Math.round(grupos.reduce((a, l) => a + l[3], 0) * 100), Math.round(total[3] * 100), `${visao}: vendas dos grupos somam o total`);
+      const mensal = XLSX.utils.sheet_to_json(wb.Sheets["Mensal"], { header: 1 });
+      assert.equal(mensal.length, 13, "cabeçalho + 12 meses");
+      assert.equal(Math.round(mensal.slice(1).reduce((a, l) => a + l[2], 0) * 100), Math.round(total[3] * 100), "aba Mensal soma o total");
+    }
+  });
+  test("exportação valida agrupamento e período; empresa sem histórico não exporta", async () => {
+    const { deps } = cenario();
+    await assert.rejects(S.exportarHistorico({ organizacaoId: ORG_A, corpo: { agrupamento: "dia" }, autor: AUTOR, hojeIso: HOJE }, deps), /agrupamento inválido/);
+    await assert.rejects(S.exportarHistorico({ organizacaoId: ORG_A, corpo: { inicio: "2026/01" }, autor: AUTOR, hojeIso: HOJE }, deps), /inválido/);
+    await assert.rejects(S.exportarHistorico({ organizacaoId: ORG_X, corpo: {}, autor: AUTOR, hojeIso: HOJE }, deps), (e) => e.statusCode >= 400);
+  });
+});
+
+describe("Núcleo 2.0 — prévia do configurador x snapshot guardado", () => {
+  test("snapshotDePerfil (frontend) é idêntico ao montarSnapshot (servidor), exceto o carimbo de hora", async () => {
+    const { deps } = cenario();
+    const buf = planilhaReferencia();
+    await S.confirmarImportacao({ organizacaoId: ORG_A, corpo: corpoArquivo(buf, { arquivoSha256: lerPlanilhaHistorico(buf).sha256 }), autor: AUTOR }, deps);
+    await S.criarRegistro({ organizacaoId: ORG_A, corpo: { tipo: "estrategia", data: "2025-11-10", titulo: "Revisão", descricao: "d" }, autor: AUTOR }, deps);
+    const p = await S.perfil({ organizacaoId: ORG_A, hojeIso: HOJE }, deps);
+    const { snapshotDePerfil } = await import("../../../frontend/src/nucleoConfigurador.js");
+    const { geradoEm: g1, ...servidor } = S.montarSnapshot(p);
+    const { geradoEm: g2, ...previa } = snapshotDePerfil(p);
+    assert.ok(g1 && g2);
+    assert.deepEqual(JSON.parse(JSON.stringify(previa)), JSON.parse(JSON.stringify(servidor)));
+  });
+});

@@ -30,7 +30,7 @@ describe("formatação", () => {
   test("% × p.p. e ausência", () => {
     assert.equal(V.pctSinal(50.7303), "+50,73%");
     assert.equal(V.pp(-6.1824), "−6,18 p.p.");
-    assert.equal(V.reais(90549368).replace(/ /g, " "), "R$ 905.493,68");
+    assert.equal(V.reais(12345678).replace(/ /g, " "), "R$ 123.456,78");
     assert.equal(V.reais(null), null);
     assert.equal(V.tempoMentoria(14), "1 ano e 2 meses");
     assert.equal(V.mesCurto("2025-10"), "out/25");
@@ -76,8 +76,8 @@ describe("perfil", () => {
   });
   test("comparativo: pedidos não comparáveis, nota de causalidade", () => {
     const h = V.htmlPerfil(perfil, "comparativo");
-    assert.match(h, /não comparável/);
-    assert.match(h, /não prova que a mentoria causou/);
+    assert.match(h, /sem comparação por dados incompletos|Dados incompletos/);
+    assert.match(h, /não prova que uma ação/);
   });
   test("conteúdo do usuário é escapado", () => {
     assert.match(V.htmlPerfil(perfil, "evolucao"), /Revisão do cardápio &lt;b&gt;/);
@@ -85,9 +85,11 @@ describe("perfil", () => {
 });
 
 describe("slides", () => {
-  test("10 slides com tudo disponível; registros privados nunca aparecem", () => {
+  test("19 slides respondem uma pergunta cada; registros privados nunca aparecem", () => {
     const s = V.slides(snapshot, { ocultarIndisponiveis: false });
-    assert.equal(s.length, 10);
+    assert.equal(s.length, 19);
+    assert.equal(new Set(s.map((x) => x.id)).size, 19);
+    assert.ok(s.every((x) => x.pergunta && x.titulo), "todo slide tem título e pergunta");
     assert.ok(!s.some((x) => /Nota interna/.test(x.html)));
     assert.match(s.find((x) => x.id === "vendas").html, /\+50,00%/);
     assert.match(s.find((x) => x.id === "eficiencia").html, /−6,50 p\.p\./);
@@ -98,7 +100,9 @@ describe("slides", () => {
     assert.ok(!ids.includes("metas"));
     assert.ok(!ids.includes("plano"), "plano sem texto nem metas fica oculto");
     assert.ok(ids.includes("clientes"), "há 3 meses de desempenho: o slide aparece, marcado como incompleto");
-    assert.match(s.find((x) => x.id === "clientes").html, /sem comparação/);
+    assert.match(s.find((x) => x.id === "clientes").html, /Sem comparação/);
+    assert.ok(V.slides(snapshot, {}).every((x) => x.disponivel), "o padrão esconde o que não tem dado");
+    assert.ok(V.slides(snapshot, { ocultarIndisponiveis: false }).some((x) => !x.disponivel));
   });
   test("notas privadas ficam no objeto do slide, não no HTML", () => {
     const s = V.slides(snapshot, { notas: { capa: "Abrir com o crescimento" } });
@@ -159,7 +163,7 @@ describe("pendências, escolhas de fonte e mudança operacional", () => {
     const snap2 = structuredClone(snapshot);
     snap2.analise.mudancas = [{ mes: "2026-08", de: "marketplace", para: "full_service", texto: "Marketplace → Full Service em ago/26" }];
     const h = V.slides(snap2, {}).find((x) => x.id === "eficiencia").html;
-    assert.match(h, /não é economia/);
-    assert.match(h, /nm-g-marco/);
+    assert.match(h, /não é economia/i);
+    assert.match(h, /Contexto operacional/);
   });
 });

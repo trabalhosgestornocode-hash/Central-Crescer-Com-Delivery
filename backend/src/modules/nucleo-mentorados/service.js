@@ -14,6 +14,7 @@ import { auditar } from "../../shared/auditoria.js";
 import { hojeIsoBrasil, snapshotFinanceiroMaisRecente, desempenhoParaTicketMedio, novosClientesAcumulados, diasDoMes } from "../dashboard-executivo/dashboardExecutivo.calc.js";
 import * as calc from "./calc.js";
 import { lerPlanilhaHistorico } from "./leitorPlanilha.js";
+import { gerarXlsxHistorico } from "./historicoExport.js";
 
 export const ACOES_NUCLEO = Object.freeze({
   PARTICIPANTE_SALVO: "nucleo_mentorados.participante_salvo",
@@ -23,6 +24,7 @@ export const ACOES_NUCLEO = Object.freeze({
   IMPORTACAO_CONFIRMADA: "nucleo_mentorados.importacao_confirmada",
   APRESENTACAO_GERADA: "nucleo_mentorados.apresentacao_gerada",
   APRESENTACAO_EXPORTADA: "nucleo_mentorados.apresentacao_exportada",
+  HISTORICO_EXPORTADO: "nucleo_mentorados.historico_exportado",
   VINCULO_EM_MASSA: "nucleo_mentorados.vinculo_em_massa",
   FONTE_ESCOLHIDA: "nucleo_mentorados.fonte_escolhida",
   FONTE_REVOGADA: "nucleo_mentorados.fonte_escolha_revogada",
@@ -561,16 +563,59 @@ export function montarSnapshot(p) {
   };
 }
 
-const SLIDES = ["capa", "diagnostico", "estrategias", "vendas", "evolucao", "clientes", "eficiencia", "metas", "oportunidades", "plano"];
+/** Slides da apresentação executiva 2.0 (ids estáveis; a ordem padrão é a da narrativa). */
+export const SLIDES = ["capa", "jornada", "diagnostico", "custos_antes", "resumo", "estrategias", "vendas", "evolucao", "mes_a_mes", "pedidos", "ticket", "clientes", "taxas", "servicos", "eficiencia", "logistica", "metas", "oportunidades", "plano"];
+/** Indicadores que o slide "resumo" pode destacar (chaves do comparativo calc.INDICADORES). */
+const INDICADORES_RESUMO = new Set(calc.INDICADORES.map((i) => i.chave));
 
-function normalizarConfiguracao(c = {}) {
+function listaTextos(v, nome, max, quant) {
+  if (v == null) return [];
+  if (!Array.isArray(v)) throw ApiError.badRequest(`${nome} inválido.`);
+  if (v.length > quant) throw ApiError.badRequest(`${nome}: no máximo ${quant} itens.`);
+  return v;
+}
+
+export function normalizarConfiguracao(c = {}) {
+  if (c == null || typeof c !== "object" || Array.isArray(c)) throw ApiError.badRequest("Configuração inválida.");
   const ocultos = Array.isArray(c.slidesOcultos) ? c.slidesOcultos.filter((s) => SLIDES.includes(s)) : [];
-  const notas = {};
-  for (const s of SLIDES) { const t = texto(c.notas?.[s], `Nota (${s})`, 2000); if (t) notas[s] = t; }
+  const notas = {}, explicacoes = {};
+  for (const s of SLIDES) {
+    const t = texto(c.notas?.[s], `Nota (${s})`, 2000); if (t) notas[s] = t; // privadas do mentor: só na visão do apresentador
+    const e = texto(c.explicacoes?.[s], `Explicação (${s})`, 1200); if (e) explicacoes[s] = e; // aparece no slide
+  }
+  let ordem = null;
+  if (c.ordem != null) {
+    if (!Array.isArray(c.ordem) || c.ordem.some((s) => !SLIDES.includes(s))) throw ApiError.badRequest("Ordem dos slides inválida.", { codigo: "ORDEM_INVALIDA" });
+    ordem = [...new Set(c.ordem)];
+  }
+  const acoes = listaTextos(c.acoes, "Ações executadas", 0, 24).map((x, i) => {
+    const titulo = texto(x?.titulo, `Ação ${i + 1}: título`, 140);
+    if (!titulo) return null;
+    return { data: validarData(x?.data, `Ação ${i + 1}: data`), titulo, descricao: texto(x?.descricao, `Ação ${i + 1}: descrição`, 600) };
+  }).filter(Boolean);
+  let periodos = null;
+  if (c.periodos != null) {
+    const g = (o) => (o && RE_YM.test(o.inicio ?? "") && RE_YM.test(o.fim ?? "") && o.inicio <= o.fim ? { inicio: o.inicio, fim: o.fim } : null);
+    const atual = g(c.periodos.atual), referencia = g(c.periodos.referencia);
+    if (!atual || !referencia) throw ApiError.badRequest("Períodos inválidos (use AAAA-MM, início ≤ fim).", { codigo: "PERIODO_INVALIDO" });
+    const n = calc.distanciaMeses(atual.inicio, atual.fim);
+    if (n !== calc.distanciaMeses(referencia.inicio, referencia.fim)) throw ApiError.badRequest("Os dois períodos precisam ter o mesmo número de meses.", { codigo: "PERIODO_INVALIDO" });
+    if (n > 36) throw ApiError.badRequest("Período de no máximo 36 meses.", { codigo: "PERIODO_INVALIDO" });
+    if (referencia.fim >= atual.inicio) throw ApiError.badRequest("A referência precisa terminar antes do período atual.", { codigo: "PERIODO_INVALIDO" });
+    periodos = { atual, referencia };
+  }
+  const indicadoresResumo = listaTextos(c.indicadoresResumo, "Indicadores do resumo", 0, 8);
+  if (indicadoresResumo.some((k) => !INDICADORES_RESUMO.has(k))) throw ApiError.badRequest("Indicador do resumo inválido.", { codigo: "INDICADOR_INVALIDO" });
   return {
     slidesOcultos: [...new Set(ocultos)],
     ocultarIndisponiveis: c.ocultarIndisponiveis !== false,
-    notas, // privadas do mentor: só aparecem na visão do apresentador
+    notas,
+    explicacoes,
+    ordem,
+    acoes,
+    periodos,
+    indicadoresResumo: [...new Set(indicadoresResumo)],
+    observacoes: texto(c.observacoes, "Observações", 3000),
     oportunidades: texto(c.oportunidades, "Oportunidades", 3000),
     plano: texto(c.plano, "Plano do próximo ciclo", 3000),
   };
@@ -614,6 +659,20 @@ export async function registrarExportacao({ organizacaoId, apresentacaoId, forma
   await (deps.auditar ?? auditar)({ acao: ACOES_NUCLEO.APRESENTACAO_EXPORTADA, atorId: autor?.id, atorEmail: autor?.email, perfilId: autor?.perfilId,
     entidade: "mentoria_apresentacoes", entidadeId: apresentacao.id, organizacaoId: apresentacao.organizacao_id, detalhes: { formato: f, versao: apresentacao.versao }, ip: req?.ip });
   return { registrado: true };
+}
+
+/** Histórico financeiro em .xlsx (resumo por período, mensal com origem, fontes e fórmulas, marcos). Só leitura + auditoria. */
+export async function exportarHistorico({ organizacaoId, corpo = {}, autor, req, hojeIso } = {}, deps = {}) {
+  const p = await perfil({ organizacaoId, hojeIso }, deps);
+  const agrup = umDe(corpo.agrupamento, "agrupamento", Object.keys(calc.AGRUPAMENTOS), "mes");
+  for (const k of ["inicio", "fim"]) if (corpo[k] != null && corpo[k] !== "" && !RE_YM.test(corpo[k])) throw ApiError.badRequest(`${k} inválido (use AAAA-MM).`);
+  const r = gerarXlsxHistorico(p, { agrupamento: agrup, visao: umDe(corpo.visao, "visao", ["calendario", "ciclo"], "calendario"), inicio: corpo.inicio || undefined, fim: corpo.fim || undefined });
+  if (!r) throw ApiError.badRequest("Não há histórico para exportar neste período.", { codigo: "SEM_HISTORICO" });
+  const { intervalo } = r.abas;
+  await (deps.auditar ?? auditar)({ acao: ACOES_NUCLEO.HISTORICO_EXPORTADO, atorId: autor?.id, atorEmail: autor?.email, perfilId: autor?.perfilId,
+    entidade: "mentoria_participantes", entidadeId: p.empresa.id, organizacaoId: p.empresa.id, detalhes: { formato: "xlsx", agrupamento: agrup, visao: corpo.visao === "ciclo" ? "ciclo" : "calendario", inicio: intervalo.inicio, fim: intervalo.fim }, ip: req?.ip });
+  const nome = `historico-financeiro-${intervalo.inicio}_${intervalo.fim}.xlsx`;
+  return { nome, mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", base64: r.buffer.toString("base64") };
 }
 
 const UFS = ["AC", "AL", "AP", "AM", "BA", "CE", "DF", "ES", "GO", "MA", "MT", "MS", "MG", "PA", "PB", "PR", "PE", "PI", "RJ", "RN", "RS", "RO", "RR", "SC", "SP", "SE", "TO"];

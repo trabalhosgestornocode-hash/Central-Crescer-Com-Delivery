@@ -20,6 +20,8 @@ import { painelAdmApi } from "./painelAdmApi.js";
 import { travarScroll, destravarScroll, resetScrollLock } from "./scrollLock.js";
 import { renderPerformance } from './performance.js';
 import { renderNucleoMentorados, sairNucleo } from './nucleoMentorados.js';
+import { renderSiteInstitucional, sairSiteInstitucional } from './siteInstitucional.js';
+import { renderGestaoCrescer, sairGestaoCrescer } from './gestaoCrescer.js';
 import { renderDesenvolvimento, montarCardDesenvolvimento } from './desenvolvimento.js';
 import { renderCentral, pararCentral, recarregarCentral } from './central/centralComunicacao.js';
 import { ligarGrupoInterno } from './central/centralGrupoInterno.js';
@@ -60,6 +62,8 @@ export const TELAS_PADM = [
   { id: "empresas",    label: "Empresas",             icone: "building" },
   { id: "comunicacao", label: "Comunicação",          icone: "message-circle" },
   { id: "nucleo-mentorados", label: "Núcleo Mentorados", icone: "trending-up" },
+  { id: "site-institucional", label: "Site Institucional", icone: "layers" },
+  { id: "gestao-crescer", label: "Gestão Crescer", icone: "wallet" },
   { id: "mentorados",  label: "Rede de Associados",   icone: "users" },
   { id: "relatorios",  label: "Relatórios",           icone: "archive" },
   { id: 'desenvolvimento', label: 'Agenda de Demandas', icone: 'calendar' },
@@ -168,7 +172,11 @@ export async function renderViewPadm(entrada = { tipo: "tela", id: "visao-geral"
   pararCentral();   // toda troca de tela encerra a Central (timers, assistente de conexão, listeners)
   if (entrada.id === 'comunicacao') return renderCentralComunicacao(v, api);
   sairNucleo();
+  sairSiteInstitucional();
+  sairGestaoCrescer();
   if (entrada.id === 'nucleo-mentorados') return renderNucleoMentorados(v, api, nav.aoAcessoRevogado);
+  if (entrada.id === 'site-institucional') return renderSiteInstitucional(v, api, nav.aoAcessoRevogado);
+  if (entrada.id === 'gestao-crescer') return renderGestaoCrescer(v, api, nav.aoAcessoRevogado);
   if (entrada.id === 'performance') return renderPerformance(v, api, mes, nav.aoAcessoRevogado);
   if (entrada.id === 'desenvolvimento') return renderDesenvolvimento(v, api, nav.aoAcessoRevogado);
 

@@ -54,6 +54,9 @@ export const painelAdmApi = {
   performanceCompetencia: (unidadeId, competencia) => chamar(`/performance/unidades/${encodeURIComponent(unidadeId)}/competencias/${encodeURIComponent(competencia)}`),
   performanceSalvar: (unidadeId, competencia, dados) => chamar(`/performance/unidades/${encodeURIComponent(unidadeId)}/competencias/${encodeURIComponent(competencia)}`, { method:'PATCH', json:dados }),
   desenvolvimento: (rota, params = {}) => chamar('/desenvolvimento' + rota + qs(params)),
+  /** Site Institucional: rota relativa ao módulo (ex.: "/conteudos"); `opcoes` aceita method/json como as demais. */
+  site: (rota, opcoes = {}) => chamar('/site-institucional' + rota, opcoes),
+  gestao: (rota, opcoes = {}) => chamar('/gestao-crescer' + rota, opcoes),
   salvarDemanda: (id, dados) => chamar('/desenvolvimento/demandas' + (id ? '/' + encodeURIComponent(id) : ''), { method: id ? 'PATCH' : 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(dados) }),
   excluirDemanda: (id, versao) => chamar('/desenvolvimento/demandas/' + encodeURIComponent(id), { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ versao }) }),
   atualizarDemanda: (id, dados) => chamar('/desenvolvimento/demandas/' + encodeURIComponent(id) + '/atualizacoes', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(dados) }),
@@ -114,6 +117,7 @@ export const painelAdmApi = {
   nucleoPreviaImportacao: (org, corpo) => chamar(`/nucleo-mentorados/${encodeURIComponent(org)}/importacoes/previa`, { method: "POST", json: corpo }),
   nucleoConfirmarImportacao: (org, corpo) => chamar(`/nucleo-mentorados/${encodeURIComponent(org)}/importacoes`, { method: "POST", json: corpo }),
   nucleoGerarApresentacao: (org, corpo) => chamar(`/nucleo-mentorados/${encodeURIComponent(org)}/apresentacoes`, { method: "POST", json: corpo }),
+  nucleoExportarHistorico: (org, corpo) => chamar(`/nucleo-mentorados/${encodeURIComponent(org)}/historico/exportacao`, { method: "POST", json: corpo }),
   nucleoApresentacao: (org, id) => chamar(`/nucleo-mentorados/${encodeURIComponent(org)}/apresentacoes/${encodeURIComponent(id)}`),
   nucleoRegistrarExportacao: (org, id, formato) => chamar(`/nucleo-mentorados/${encodeURIComponent(org)}/apresentacoes/${encodeURIComponent(id)}/exportacoes`, { method: "POST", json: { formato } }),
 

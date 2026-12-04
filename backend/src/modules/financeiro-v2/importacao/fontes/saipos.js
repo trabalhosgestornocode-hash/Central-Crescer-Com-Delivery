@@ -48,6 +48,10 @@ export const SAIPOS_VENDAS = definirFonte({
   },
   ehTotal: ehLinhaDeTotal("pedido"),
   lerTotal: (u) => ({ valorCentavos: u.valor("total") }),
+  // Financeiro 3.0 (02/12): a ficha presencial do layout real não tem identificador ("Pedido = Ficha", sem id do parceiro, hora ao
+  // minuto, consumidor anônimo — conferido nos relatórios reais). A identidade dela é a impressão da linha; a comparação de versões
+  // passa a ser por DIA COMPLETO comprovado (motor incremental). Só vale quando a fonte liga `aplicarModificados` (nada ligado).
+  incremental: { semIdentidade: (r) => r.tipoRegistro === "PEDIDO" && !r.idExterno },
   converter(u) {
     const quando = u.dataHora("data");
     const itens = u.valor("itens");

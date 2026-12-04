@@ -12,6 +12,36 @@ import { ligarDicas } from "./nucleoMentoradosDicas.js";
 
 let aberto = null;
 
+/** Marcação de um slide no palco (usada pela apresentação e pela prévia do configurador). */
+export function htmlSlide(s, i, total, empresa, versao, oculto = false) {
+  return `<section class="ap-slide" data-slide="${esc(s.id)}" aria-roledescription="slide" aria-label="${i + 1} de ${total}: ${esc(s.titulo)}"${oculto ? " hidden" : ""}>${s.html}
+        <footer class="ap-rodape"><span>${esc(empresa ?? "")}</span><span>Crescer com Delivery · ${esc(versao)}</span><span class="nm-num">${i + 1}/${total}</span></footer></section>`;
+}
+
+const POR_PAGINA_ANEXO = 6;
+
+/** Páginas "Fontes e fórmulas" (só para impressão): uma entrada por slide que tem fonte. Devolve os nós inseridos. */
+export function montarAnexoFontes(raiz, lista, apresentacao) {
+  const entradas = [...raiz.querySelectorAll(".ap-slide")].map((s, i) => ({ n: i + 1, titulo: lista[i]?.titulo ?? "", texto: s.querySelector(".ap-fonte > p")?.textContent.trim() ?? "" })).filter((e) => e.texto);
+  if (!entradas.length) return [];
+  const paginas = Math.ceil(entradas.length / POR_PAGINA_ANEXO);
+  const palco = raiz.querySelector(".ap-palco");
+  const nome = apresentacao.snapshot?.empresa?.nome ?? "";
+  const nos = [];
+  for (let p = 0; p < paginas; p++) {
+    const grupo = entradas.slice(p * POR_PAGINA_ANEXO, (p + 1) * POR_PAGINA_ANEXO);
+    const sec = document.createElement("section");
+    sec.className = "ap-slide ap-slide--fontes";
+    sec.setAttribute("aria-label", `Fontes e fórmulas ${p + 1} de ${paginas}`);
+    sec.innerHTML = `<header class="ap-cab"><p class="ap-sobre">Anexo</p><h2 class="ap-h2">Fontes e fórmulas</h2><p class="ap-resposta">De onde vêm os números de cada slide e como cada indicador é calculado.</p></header>
+      <div class="ap-fontes__grade">${grupo.map((e) => `<article><h3>Slide ${e.n} · ${esc(e.titulo)}</h3><p>${esc(e.texto)}</p></article>`).join("")}</div>
+      <footer class="ap-rodape"><span>${esc(nome)}</span><span>Crescer com Delivery · v${esc(apresentacao.versao)}</span><span class="nm-num">Anexo ${p + 1}/${paginas}</span></footer>`;
+    palco.appendChild(sec);
+    nos.push(sec);
+  }
+  return nos;
+}
+
 /**
  * @param {{apresentacao: object, aoExportar?: (id: string) => Promise<void>, imprimir?: boolean}} p
  */
@@ -27,8 +57,7 @@ export function abrirApresentacao({ apresentacao, aoExportar, imprimir = false, 
   raiz.setAttribute("aria-label", `Apresentação: ${apresentacao.titulo} (versão ${apresentacao.versao})`);
   raiz.innerHTML = `
     <div class="ap-palco-wrap"><div class="ap-palco">
-      ${lista.map((s, i) => `<section class="ap-slide" data-slide="${esc(s.id)}" aria-roledescription="slide" aria-label="${i + 1} de ${lista.length}: ${esc(s.titulo)}"${i ? " hidden" : ""}>${s.html}
-        <footer class="ap-rodape"><span>${esc(apresentacao.snapshot.empresa?.nome ?? "")}</span><span>Crescer com Delivery · v${apresentacao.versao}</span><span class="nm-num">${i + 1}/${lista.length}</span></footer></section>`).join("")}
+      ${lista.map((s, i) => htmlSlide(s, i, lista.length, apresentacao.snapshot.empresa?.nome, `v${apresentacao.versao}`, i > 0)).join("")}
     </div></div>
     <aside class="ap-notas" hidden aria-label="Notas do mentor (privadas)"><h2>Notas do mentor <span>privadas · não vão para o PDF</span></h2><div class="ap-notas__txt"></div></aside>
     <div class="ap-barra" role="toolbar" aria-label="Controles da apresentação">
@@ -67,13 +96,12 @@ export function abrirApresentacao({ apresentacao, aoExportar, imprimir = false, 
   const pdf = async () => {
     document.body.classList.add("ap-imprimindo");
     secoes.forEach((s) => { s.hidden = false; });
-    // No PDF, fontes e fórmulas vão sempre abertas (o leitor não tem como clicar).
-    const fontes = [...raiz.querySelectorAll(".ap-fonte")];
-    const estavamAbertas = fontes.map((d) => d.open);
-    fontes.forEach((d) => { d.open = true; });
+    // No PDF, fontes e fórmulas saem em páginas de anexo ao final (o leitor não tem como clicar e, dentro do slide,
+    // o texto longo disputaria espaço com o corpo).
+    const anexo = montarAnexoFontes(raiz, lista, apresentacao);
     try { await aoExportar?.(apresentacao.id); } catch { /* registro de auditoria não bloqueia a exportação */ }
     window.print();
-    fontes.forEach((d, i) => { d.open = estavamAbertas[i]; });
+    anexo.forEach((n) => n.remove());
     document.body.classList.remove("ap-imprimindo");
     ir(atual);
   };

@@ -26,6 +26,7 @@ import {
   listarUnidadesContexto, trocarUnidadeDoContexto,
   carregarPerfis, selecionarPerfil, limparPerfilPendente, carregarSetores, http,
 } from "./sessao.js";
+import { capturarFichaPedida, fichaPedida } from "./fichaQr.js";
 import { SETOR, SETOR_ROTULO, consumirSetorPedido, decidirSetor, chaveDoContexto, lerPreferencia, gravarPreferencia } from "./setores.js";
 import { ESTADO_FINANCEIRO, CARREGAMENTO_NEUTRO, menuDoEstado, rotaDeEntrada, resolverAcessoFinanceiro, guardarStatusPreResolvido, resolverFinanceiroV2, ENDERECO_FINANCEIRO_V2, TRANSICAO_FINANCEIRO, gravarUltimoFinanceiro, lerUltimoFinanceiro } from "./financeiroAcesso.js";
 import {
@@ -55,7 +56,7 @@ import { montarPainelGlobal, alternarPainel } from "./agentePainel.js";
 import { montarSelecao, registrarAcessoRecente } from "./selecaoAmbiente.js";
 import { montarSeletorUnidade } from "./seletorUnidade.js";
 import { iniciar as iniciarRealtime } from "./realtime/realtimeManager.js";
-import { ehPerfilExibicao, itemPermitidoAoPerfil, rotaInicialDoPerfil } from "./perfilExibicao.js";
+import { ehPerfilDedicado as ehPerfilExibicao, itemPermitidoAoPerfil, rotaInicialDoPerfil } from "./perfilExibicao.js";
 import { iniciarRenovacaoAutomatica } from "./renovacaoContexto.js";
 import { instalarMenuRetratil } from "./menuLateral.js";
 import { iniciarVerificacaoVersao } from "./versaoApp.js";
@@ -453,7 +454,8 @@ async function mostrarApp({ rotaInicial } = {}) {
   // (seção `inteligencia` + módulo `agente_ia`). Idempotente — sobrevive a
   // trocas de unidade/empresa, só reseta a conversa (ver agentePainel.js).
   if (temModulo("inteligencia") && temModulo("agente_ia")) montarPainelGlobal();
-  irPara(rotaInicial ?? primeiraRotaAcessivel());
+  // QR Code de ficha lido antes do login: entra direto na Produção (irPara cai na 1ª rota acessível se não houver módulo).
+  irPara(rotaInicial ?? (fichaPedida() ? "producao" : primeiraRotaAcessivel()));
   return carregar();
 }
 
@@ -517,6 +519,7 @@ async function entrarNoFinanceiro(g, rotaInicial) {
 
 // ---------- setor: Financeiro × Operacional ----------
 /** Consulta os setores autorizados e decide: entrar direto, perguntar ou bloquear. */
+capturarFichaPedida(); // ?ficha= do QR Code interno: guardado na sessão do navegador até depois do login (fichaQr.js)
 let setorPedido = consumirSetorPedido(); // ?setor= da URL, lido uma vez (os botões "Voltar à plataforma"/"Dashboard Operacional" do Financeiro)
 async function resolverSetor() {
   const sessao = state.sessao;
@@ -1045,6 +1048,7 @@ function wireEventos() {
       toast("Senha definida. Bem-vindo!");
       await encaminhar();   // a flag caiu → segue para seleção/painel/app
     } catch (err) {
+      if (err.voltarAoLogin) { mostrarLogin(); toast(err.message); return; }
       mostrarErroSenha(err.message);
     } finally {
       btn.classList.remove("carregando");
@@ -1098,7 +1102,14 @@ function wireEventos() {
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") fecharMenusUsuario(); });
 
   // Sessão expirada (401): o login caiu, volta para o login.
-  document.addEventListener("app:sessao-expirada", async () => { await logout(); mostrarLogin(); });
+  // Trava de reentrada (mesmo princípio da conta inativa logo abaixo): vários 401 em voo, ou um 401 durante o próprio
+  // encerramento, disparam o evento de novo — sem a trava, cada um abria outro logout.
+  let encerrandoSessao = false;
+  document.addEventListener("app:sessao-expirada", async () => {
+    if (encerrandoSessao) return;
+    encerrandoSessao = true;
+    try { await logout(); mostrarLogin(); } finally { encerrandoSessao = false; }
+  });
 
   // Conta BLOQUEADA no meio do uso (403 CONTA_INATIVA): nada de reentrada automática. Encerra o contexto (app:logout fecha o
   // Modo TV e tira os dados da tela; o servidor revoga o que ainda der), derruba o login local e mostra o login com o motivo.

@@ -4,7 +4,31 @@
 import { dataBR, esc, moeda, oSistemaDeLoja, percentual, sistemaDeLoja } from "./formatar.js";
 import { calendarioCanal } from "./telasCalendarioCanais.js";
 import { conferenciaDoDinheiro, movimentosDoDia } from "./telasMovimentosCaixa.js";
-import { importacoesDoCanal } from "./telasImportacoesCanais.js";
+import { coberturaDaFonte, importacoesDoCanal } from "./telasImportacoesCanais.js";
+import { ABAS_99FOOD, ABAS_IFOOD, gavetaDiaPlataforma, plataformaNova } from "./telasFontePlataforma.js";
+import { abasFonte, cabecalhoFonte, carregando as carregandoFonte, filtroDePeriodo } from "./telasFontes.js";
+import { ABAS_SAIPOS_NOVAS, gavetaDiaSaipos, saiposNova } from "./telasFonteSaipos.js";
+import { ABAS_SWF, gavetaDiaSwf, swfNovo } from "./telasFonteSwf.js";
+
+// ------------------------------------------------------------------------------------------------- casca das fontes (falha isolada)
+const FONTES_CASCA = Object.freeze({ saipos: ["SAIPOS", ABAS_SAIPOS_NOVAS], swf: ["SWF", ABAS_SWF], ifood: ["iFood", ABAS_IFOOD], "noventa-e-nove-food": ["99Food", ABAS_99FOOD] });
+export const ehFonteDeFaturamento = (rota) => Object.hasOwn(FONTES_CASCA, rota);
+/**
+ * Casca fixa de uma central de fonte: cabeçalho, abas e filtro de período SEMPRE disponíveis. `corpo` é o que a aba mostra (carregando,
+ * erro contextual ou o resultado). Em "Importações e Cobertura", o calendário e as importações que carregaram continuam aparecendo
+ * mesmo que a consulta principal tenha falhado: cada componente falha sozinho.
+ */
+export function cascaDaFonte(rota, ctx, corpo) {
+  const [titulo, abas] = FONTES_CASCA[rota];
+  const aba = abas.some(([k]) => k === ctx.aba) ? ctx.aba : "visao";
+  const f = ctx.periodo ?? {};
+  const semFiltro = aba === "importacoes" || aba === "conciliacao" || (rota === "swf");
+  const filtro = semFiltro ? "" : filtroDePeriodo(rota, aba, f, rota === "saipos" ? null : ctx.competencia);
+  const extra = aba === "importacoes" && (ctx.calendario || ctx.calendarioErro || ctx.importacoes || ctx.importacoesErro)
+    ? `${calendarioCanal(ctx.calendario, { selecionado: ctx.calDia ?? null, erro: ctx.calendarioErro ?? null })}${coberturaDaFonte(ctx)}${importacoesDoCanal(ctx.importacoes, { erro: ctx.importacoesErro ?? null })}` : "";
+  return `${cabecalhoFonte({ titulo, subtitulo: "" })}${abasFonte(abas, aba, titulo)}${filtro}<div class="fonte-corpo" data-fonte="${esc(rota)}" data-aba="${esc(aba)}">${corpo}${extra}</div>`;
+}
+export const cascaCarregando = (rota, ctx) => cascaDaFonte(rota, ctx, carregandoFonte("Carregando…"));
 
 const valor = (c) => `<span class="${c === null || c === undefined ? "valor valor--desconhecido" : c < 0 ? "valor valor--negativo" : "valor"}">${esc(moeda(c))}</span>`;
 const selo = (rotulo, classe, titulo = "") => `<span class="selo selo--${classe}"${titulo ? ` title="${esc(titulo)}"` : ""}>${esc(rotulo)}</span>`;
@@ -24,7 +48,6 @@ const formAcao = ({ url, titulo, campos, aviso, rotulo, recarregar = "lista", cl
 <button type="submit" class="botao botao--primario">${esc(rotulo)}</button><p class="resultado-acao" role="status" aria-live="polite"></p></form></section>`;
 };
 
-export const ABAS_SAIPOS = Object.freeze([["resumo", "Resumo"], ["presencial", "Presencial"], ["anota", "Anota Aí"], ["importacoes", "Importações"], ["fechamento", "Fechamento manual"], ["conferencias", "Conferências"]]);
 const MODALIDADES = Object.freeze({ CREDITO_A_VISTA: "Crédito (1x à vista)", DEBITO: "Débito", PIX: "Pix", DINHEIRO: "Dinheiro", VOUCHER: "Voucher / vale", OUTRA: "Outras formas" });
 const ORDEM = ["CREDITO_A_VISTA", "DEBITO", "PIX", "DINHEIRO", "VOUCHER", "OUTRA"];
 const OPERADORAS = Object.freeze({ STONE: "Stone", PAGBANK: "PagBank", MAQUININHA_IFOOD: "Maquininha do iFood", DIRETO: "Pix direto na conta", NAO_INFORMADA: "Operadora não informada", ANOTA_AI: "Anota AI (repasse)", OPERADORA_BENEFICIOS: "Operadora de benefícios" });
@@ -49,7 +72,6 @@ ${extra}<label>De <input type="date" name="inicio" value="${esc(f.inicio ?? "")}
 <label>Até <input type="date" name="fim" value="${esc(f.fim ?? "")}" required></label>
 <button type="submit" class="botao">Aplicar</button></form>`;
 }
-const abas = (atual) => `<nav class="abas abas--botoes" aria-label="Seções da SAIPOS">${ABAS_SAIPOS.map(([k, t]) => `<button type="button" data-aba-saipos="${k}"${k === atual ? ' aria-current="page"' : ""}>${esc(t)}</button>`).join("")}</nav>`;
 
 // ------------------------------------------------------------------------------------------------- cards por modalidade
 function cardModalidade(m, { canal, inicio, fim }) {
@@ -98,33 +120,12 @@ function cardsDoCanal(dadosCanal, ctx) {
 
 // ------------------------------------------------------------------------------------------------------------ SAIPOS
 export function saipos(d, f, ctx = {}) {
-  const aba = ABAS_SAIPOS.some(([k]) => k === f.aba) ? f.aba : "resumo";
-  const periodo = { inicio: f.inicio, fim: f.fim };
-  const sub = `Presencial e Anota Aí · ${esc(dataBR(f.inicio))} a ${esc(dataBR(f.fim))}`;
-  const topo = `${cabecalho("SAIPOS", sub)}${abas(aba)}${filtroPeriodo("saipos", { ...f, ...periodo }, `<input type="hidden" name="aba" value="${esc(aba)}">`)}`;
-  if (aba === "fechamento") return topo + fechamentoManual(d, ctx);
-  const c = d.canais ?? {};
-  const calendario = () => calendarioCanal(ctx.calendario, { selecionado: ctx.calDia ?? null, erro: ctx.calendarioErro ?? null });
-  if (aba === "presencial") return `${topo}<p class="aviso">Vendas presenciais (fichas) do relatório SAIPOS. Pix da maquininha do iFood é presencial — não é o canal iFood.</p>${calendario()}${cardsDoCanal(d.cards?.BALCAO, { canal: "BALCAO", ...periodo })}`;
-  if (aba === "anota") return `${topo}<p class="aviso">Pedidos do Anota Aí: faturamento separado do Presencial.</p>${calendario()}${cardsDoCanal(d.cards?.ANOTA_AI, { canal: "ANOTA_AI", ...periodo })}`;
-  if (aba === "importacoes") return `${topo}${importacoesDoCanal(ctx.importacoes, { erro: ctx.importacoesErro ?? null, periodoPadrao: { inicio: f.inicio, fim: f.fim } })}`;
-  if (aba === "conferencias") {
-    return `${topo}<section class="card"><h2>Pendências das importações</h2>
-${d.divergencias?.length ? `<ul class="lista-simples">${d.divergencias.map((x) => `<li><span><strong>${esc(x.codigo.replaceAll("_", " ").toLowerCase())}</strong><br><span class="nota">${esc(x.exemplo)}</span></span><span>${x.quantidade} · ${valor(x.valorCentavos)}</span></li>`).join("")}</ul>` : nenhum("Nenhuma pendência nas importações do período.")}
-<p class="nota">${d.propostas?.abertas ? `${d.propostas.abertas} proposta(s) ainda não aplicada(s).` : "Nenhuma proposta pendente."} <a class="botao-link" href="#/conferencias">Abrir a Central de Conferências</a></p></section>
-<section class="card"><h2>Pedidos de plataformas no relatório SAIPOS</h2><p class="nota">Ficam SÓ para conferência: o faturamento do iFood e da 99Food vem das fontes oficiais.</p>
-<ul class="lista-simples"><li><span>iFood</span><span>${d.soConferencia?.IFOOD?.pedidos ?? 0} pedido(s) · ${valor(d.soConferencia?.IFOOD?.totalCentavos ?? 0)}</span></li><li><span>99Food</span><span>${d.soConferencia?.NOVENTA_E_NOVE_FOOD?.pedidos ?? 0} pedido(s) · ${valor(d.soConferencia?.NOVENTA_E_NOVE_FOOD?.totalCentavos ?? 0)}</span></li></ul></section>`;
-  }
-  // resumo
-  const canalCard = (titulo, x, aba2) => `<article class="card card--sec"><div class="card-topo"><h3>${esc(titulo)}</h3></div><p>${x?.brutoCentavos === null || x?.brutoCentavos === undefined ? '<span class="valor valor--desconhecido">Sem vendas no período</span>' : valor(x.brutoCentavos)}</p>
-<p class="nota">${x?.vendas ?? 0} venda(s) em ${x?.dias ?? 0} dia(s)${x?.semPagamento?.vendas ? ` · ${x.semPagamento.vendas} sem pagamento identificado` : ""}${x?.provisorias?.vendas ? ` · <strong>${x.provisorias.vendas} provisória(s) manual(is): ${esc(moeda(x.provisorias.valorCentavos))}</strong>` : ""}</p><button type="button" class="botao-link" data-aba-saipos="${aba2}">Ver detalhes</button></article>`;
-  return `${topo}<section class="resumo" aria-label="Faturamento SAIPOS">
-${canalCard("Presencial", c.BALCAO, "presencial")}${canalCard("Anota Aí", c.ANOTA_AI, "anota")}
-<article class="card card--sec"><div class="card-topo"><h3>Só conferência (não é faturamento SAIPOS)</h3>${explicar("Só conferência", "Pedidos iFood e 99Food que aparecem no relatório SAIPOS. O faturamento deles vem das fontes oficiais de cada plataforma.")}</div>
-<p class="nota">iFood: ${d.soConferencia?.IFOOD?.pedidos ?? 0} pedido(s) · 99Food: ${d.soConferencia?.NOVENTA_E_NOVE_FOOD?.pedidos ?? 0} pedido(s)</p></article>
-<article class="card card--sec"><div class="card-topo"><h3>Importações e pendências</h3></div><p class="nota">${d.importacoes?.length ?? 0} relatório(s) · ${d.diasComImportacao ?? 0} dia(s) com vendas importadas · ${d.propostas?.abertas ?? 0} proposta(s) pendente(s)</p><button type="button" class="botao-link" data-aba-saipos="conferencias">Ver conferências</button></article>
-</section><p class="nota">${esc(d.observacao ?? "")}</p>`;
+  const aba = f.aba === "conferencias" ? "conciliacao" : f.aba;
+  return saiposNova(d, { ...ctx, aba, periodo: { inicio: f.inicio, fim: f.fim } }, { cardsDoCanal, fechamentoManual, nomeChave, nomeModalidade: (m) => MODALIDADES[m] ?? m, seloConf });
 }
+export { gavetaDiaSaipos } from "./telasFonteSaipos.js";
+/** Gaveta de um dia da fonte aberta (iFood/99Food ou SAIPOS), a partir dos dados já carregados. */
+export const gavetaDiaFonte = (d, data) => (d?.canais ? gavetaDiaSaipos(d, data) : d?.periodos ? gavetaDiaSwf(d, data) : gavetaDiaPlataforma(d, data));
 
 /** Painel: pagamentos (e vendas) que compõem um total de card. */
 export function detalheDoCard(d) {
@@ -230,51 +231,9 @@ ${lista}`;
 }
 
 // -------------------------------------------------------------------------------------------- iFood e 99Food (oficiais)
-const SITUACAO_PLATAFORMA = Object.freeze({
-  PRELIMINAR: ["Preliminar — sem demonstrativo oficial", "alerta"], CONFIRMADO: ["Confirmado pela fonte oficial", "ok"],
-  CONFIRMADO_COM_REPASSE_PENDENTE: ["Confirmado · repasse pendente", "info"], SEM_FONTE_OFICIAL: ["Sem relatório oficial", "neutro"],
-  IMPORTADO: ["Importado · ainda não aplicado", "alerta"], AGUARDANDO_CONFERENCIA: ["Aguardando conferência", "info"], DIVERGENTE: ["Divergente", "erro"], CONCILIADO: ["Conciliado", "ok"],
-});
-const REPASSE = Object.freeze({ SEM_CICLO: ["Aguardando identificação", "alerta"], RECEBIDO: ["Recebido", "ok"], PARCIAL: ["Parcial", "alerta"], PREVISTO: ["Previsto", "info"], ATRASADO: ["Atrasado", "erro"], SEM_RECEBIVEL: ["Sem recebível", "neutro"] });
-const depende = (texto = "Depende do relatório oficial") => `<span class="valor valor--desconhecido">${esc(texto)}</span>`;
-
-/** iFood e 99Food: SÓ fontes oficiais. Totais vêm prontos do servidor; ausência aparece como ausência (nunca zero). */
-export function plataforma(d, ctx = {}) {
-  const ifood = d.canal === "IFOOD";
-  const nome = ifood ? "iFood" : "99Food";
-  const [rs, cs] = SITUACAO_PLATAFORMA[d.situacao] ?? [d.situacao, "neutro"];
-  const t = d.totais;
-  const v = (k) => (!t ? depende() : t[k] === null ? '<span class="nota">Não informado no relatório</span>' : valor(t[k]));
-  const cards = [
-    ["Faturamento bruto", v("brutoCentavos"), "Vendas do período pelo relatório oficial da plataforma."],
-    ["Pedidos e cancelamentos", t && t.pedidos !== null ? `${t.pedidos}${t.cancelamentos === null ? "" : ` · ${t.cancelamentos}`}` : depende("Depende do relatório de pedidos"), t?.observacaoPedidos ?? "O relatório oficial de pedidos ainda não é importado."],
-    ["Descontos e promoções", v("descontosEPromocoesCentavos"), "Serviços e promoções sem decomposição no demonstrativo: dedução a classificar."],
-    ["Comissões", v("comissoesCentavos"), "Comissão do marketplace (não é taxa de maquininha)."],
-    ["Taxas", v("taxasCentavos"), "Taxa de transação do pagamento online."],
-    ["Mensalidade", v("mensalidadesCentavos"), "Mensalidade da plataforma no período."],
-    ["Ajustes", v("ajustesCentavos"), "Ajustes informados pela plataforma."],
-    ...(t?.marketingCentavos !== undefined ? [["Marketing", v("marketingCentavos"), "Despesas de marketing informadas pela 99Food."], ["Resultado gerencial preliminar", v("resultadoPreliminarCentavos"), "Vendas de itens − taxas − comissões − marketing. Pode mudar quando a diferença para o repasse for explicada."], ["Diferença em conferência", v("diferencaRepasseCentavos"), `Resultado preliminar − repasse informado. ${t?.diasDivergentes ?? 0} dia(s) divergente(s). Não é receita nem despesa.`], ["Recompensas (em conferência)", v("recompensasCentavos"), "Valor informado pela plataforma. Não entra na DRE até confirmar como compõe as vendas ou o repasse."]] : []),
-    [t?.marketingCentavos !== undefined ? "Repasse informado" : "Repasse previsto", v("repassePrevistoCentavos"), t?.marketingCentavos !== undefined ? "Valor informado pela 99Food, sem data de pagamento. Não é recebível nem depósito." : "Líquido a receber da plataforma (recebível). Não é depósito."],
-    ["Repasse recebido", t ? (t.repasseRecebidoCentavos ? valor(t.repasseRecebidoCentavos) : '<span class="nota">Nenhum repasse confirmado</span>') : depende(), "Só o que já foi liquidado com a entrada no banco."],
-  ].map(([titulo, conteudo, exp]) => `<article class="card card--sec"><div class="card-topo"><h3>${esc(titulo)}</h3>${explicar(titulo, exp)}</div><p>${conteudo}</p></article>`).join("");
-  const historico = d.historico?.length ? `<div class="tabela-rolavel"><table class="tabela tabela--cartoes"><caption class="sr">Demonstrativos oficiais registrados</caption><thead><tr><th scope="col">Período</th><th scope="col">Bruto</th><th scope="col">Repasse previsto</th><th scope="col">Recebido</th><th scope="col">Repasse</th></tr></thead><tbody>
-${d.historico.map((x) => { const [r, c] = REPASSE[x.situacaoRepasse] ?? [x.situacaoRepasse, "neutro"]; return `<tr>${td("Período", `${esc(dataBR(x.periodoInicio))} a ${esc(dataBR(x.periodoFim))}`, "esquerda")}${td("Bruto", valor(x.brutoCentavos))}${td("Repasse previsto", valor(x.repassePrevistoCentavos))}${td("Recebido", valor(x.repasseRecebidoCentavos))}${td("Repasse", selo(r, c))}</tr>`; }).join("")}
-</tbody></table></div>` : nenhum(ifood ? "Nenhum demonstrativo oficial registrado." : "Nenhum relatório oficial importado.");
-  const cs2 = d.conferenciaSaipos;
-  const aba = ctx.aba === "importacoes" ? "importacoes" : "resumo";
-  const abasDoCanal = `<nav class="abas abas--botoes" aria-label="Seções de ${esc(nome)}">${[["resumo", "Resumo"], ["importacoes", "Importações"]].map(([k, t]) => `<button type="button" data-aba-canal="${k}"${k === aba ? ' aria-current="page"' : ""}>${t}</button>`).join("")}</nav>`;
-  if (aba === "importacoes") return `${cabecalho(nome, `Importações pela fonte oficial · ${esc(d.competencia ?? "")}`)}${abasDoCanal}${importacoesDoCanal(ctx.importacoes, { erro: ctx.importacoesErro ?? null })}`;
-  return `${cabecalho(nome, `Faturamento pela fonte oficial · ${esc(d.competencia ?? "")}`)}${abasDoCanal}
-<p>${selo(rs, cs)}${d.fonteOficial ? ` <span class="nota">Fonte: ${esc(d.fonteOficial)}</span>` : ""}</p>
-${d.dependeDeRelatorioOficial ? '<p class="aviso">Ainda não há relatório oficial da 99Food nesta competência, e nenhum número é presumido. Para ver os valores, envie o arquivo Dados da loja na aba Importações.</p>' : ""}
-${calendarioCanal(ctx.calendario, { selecionado: ctx.calDia ?? null, erro: ctx.calendarioErro ?? null })}
-<section class="resumo" aria-label="Números do canal ${esc(nome)}">${cards}</section>
-${d.pendencias?.length ? `<section class="card card--alertas"><h2>Pendências de conciliação</h2><ul class="lista-simples">${d.pendencias.map((p) => `<li><span>${esc(p.mensagem)}</span>${p.valorCentavos ? valor(p.valorCentavos) : ""}</li>`).join("")}</ul></section>` : ""}
-${ifood && d.conciliacao && tem(ctx.permissoes, "financeiro_v2.conciliar") ? `<section class="card"><h2>Repasses × extrato</h2><p class="nota">Procura, nos créditos que já estão na conta, os que podem ser estes repasses. Nada é baixado aqui: a confirmação é feita em Importações e Conferências.</p>
-<form class="acao" data-acao="/api/fv2/acoes/conciliacoes/gerar-repasses-ifood" data-recarregar="lista"><label class="caixa-marcar"><input type="checkbox" name="confirmar" required> Quero procurar os créditos no extrato.</label><button type="submit" class="botao">Procurar créditos no extrato</button><p class="resultado-acao" role="status" aria-live="polite"></p></form></section>` : ""}
-<section class="card"><div class="card-topo"><h2>Histórico de importações</h2>${ifood && tem(ctx.permissoes, "financeiro_v2.registrar") ? '<button type="button" class="botao-link" data-aba-canal="importacoes">Registrar demonstrativo (aba Importações)</button>' : ""}</div>${historico}</section>
-${sistemaDeLoja() === "SWF" ? "" : `<section class="card"><h2>Pedidos no relatório SAIPOS — só conferência</h2><p class="nota">${cs2 ? `${cs2.pedidos} pedido(s) · ${cs2.cancelados} cancelado(s) · ${esc(moeda(cs2.totalCentavos))}` : "—"}. Não entram no faturamento: a SAIPOS não é fonte oficial ${ifood ? "do iFood" : "da 99Food"}.</p></section>`}`;
-}
+export { gavetaDiaPlataforma } from "./telasFontePlataforma.js";
+/** iFood e 99Food: SÓ fontes oficiais. Central analítica em telasFontePlataforma.js (totais e série diária vêm prontos do servidor). */
+export function plataforma(d, ctx = {}) { return plataformaNova(d, ctx); }
 
 // ------------------------------------------------------------------------------------------------ Operadoras e Taxas
 // 18/11/2026: taxas informadas numa GRADE (bandeira × modalidade da operadora), dentro do card de cada operadora; a grade é
@@ -437,48 +396,10 @@ export function textoDaGradeDeTaxas(entradas) {
 // 19/11/2026 (doc 54): área do sistema de loja SWF. Só o Balcão do relatório 76 é faturamento, e é TOTAL DO PERÍODO (nunca
 // repartido por dia). iFood e 99Food do SWF são conferência com as fontes oficiais; o 03 (formas) e o 45 (dia, todos os canais)
 // são controle. Todos os números chegam prontos do servidor (/conferencia-swf); nenhum rótulo da SAIPOS aparece aqui.
-const SITUACAO_BALCAO_SWF = Object.freeze({
-  APLICADO: ["Aplicado ao Financeiro", "ok"], PROPOSTA_ABERTA: ["Proposta aguardando aprovação e aplicação", "alerta"],
-  SEM_PROPOSTA: ["Importado: gere a proposta na Central", "alerta"], REJEITADO: ["Proposta rejeitada", "neutro"],
-});
-const COMPARACAO_SWF = Object.freeze({ CONFERE: ["Confere", "ok"], PENDENTE_DE_INVESTIGACAO: ["Pendente de investigação", "alerta"] });
 
-function periodoSwf(p) {
-  const [rs, cs] = SITUACAO_BALCAO_SWF[p.balcao.situacao] ?? [p.balcao.situacao, "neutro"];
-  const cards = [
-    ["Faturamento do Balcão", `${valor(p.balcao.valorCentavos)}<br><span class="nota">${p.balcao.quantidade} venda(s) · total do período</span>`, "Relatório 76 do SWF, canal Balcão. É o único faturamento reconhecido pelo SWF. Não é repartido por dia: o relatório não traz o valor de cada dia."],
-    ["iFood no SWF", `${valor(p.porCanal.IFOOD.valorCentavos)}<br><span class="nota">${p.porCanal.IFOOD.quantidade} pedido(s) · só conferência</span>`, "Não é receita: o faturamento do iFood vem do relatório oficial do iFood."],
-    ["99Food no SWF", `${valor(p.porCanal.NOVENTA_E_NOVE_FOOD.valorCentavos)}<br><span class="nota">${p.porCanal.NOVENTA_E_NOVE_FOOD.quantidade} pedido(s) · só conferência</span>`, "Não é receita: o faturamento da 99Food vem do relatório oficial da 99Food."],
-    ["Total do relatório 76", valor(p.totalCentavos), "Soma de todos os canais do SWF no período (controle)."],
-  ].map(([titulo, conteudo, exp]) => `<article class="card card--sec"><div class="card-topo"><h3>${esc(titulo)}</h3>${explicar(titulo, exp)}</div><p>${conteudo}</p></article>`).join("");
-  const comparacoes = p.comparacoes.length ? `<div class="tabela-rolavel"><table class="tabela tabela--cartoes"><caption class="sr">Conferência entre os relatórios do SWF</caption><thead><tr><th scope="col">Conferência</th><th scope="col">Valor A</th><th scope="col">Valor B</th><th scope="col">Diferença</th><th scope="col">Situação</th></tr></thead><tbody>
-${p.comparacoes.map((c) => { const [r, k] = COMPARACAO_SWF[c.situacao] ?? [c.situacao, "neutro"]; return `<tr>${td("Conferência", `${esc(c.descricao)}${c.explicacao && c.situacao !== "CONFERE" ? `<br><span class="nota">${esc(c.explicacao)}</span>` : ""}`, "esquerda")}${td("Valor A", valor(c.aCentavos))}${td("Valor B", valor(c.bCentavos))}${td("Diferença", valor(c.diferencaCentavos))}${td("Situação", selo(r, k))}</tr>`; }).join("")}
-</tbody></table></div>` : nenhum("Importe o 03 (formas de pagamento) e o 45 (análise por dia) do MESMO período para conferir o 76.");
-  return `<section class="card" aria-label="Período de ${esc(dataBR(p.periodoInicio))} a ${esc(dataBR(p.periodoFim))}"><div class="card-topo"><h2>${esc(dataBR(p.periodoInicio))} a ${esc(dataBR(p.periodoFim))}</h2>${selo(rs, cs)}</div>
-<section class="resumo" aria-label="Números do período">${cards}</section>
-<h3>Conferência 76 × 03 × 45</h3>${comparacoes}
-<p class="nota">Relatório 45: ${p.diasDo45} de ${p.diasNoPeriodo} dia(s) do período importados.${p.formas ? "" : " Relatório 03 do mesmo período: não importado."}</p></section>`;
-}
-
-/** Área SWF: Resumo (Balcão, conferência, pendências, calendário) e Importações. `d` = resposta de /conferencia-swf. */
-export function swf(d, ctx = {}) {
-  const aba = ["importacoes", "sangrias"].includes(ctx.aba) ? ctx.aba : "resumo";
-  const abasSwf = `<nav class="abas abas--botoes" aria-label="Seções do SWF">${[["resumo", "Resumo"], ["importacoes", "Importações"], ["sangrias", "Sangrias do caixa"]].map(([k, t]) => `<button type="button" data-aba-canal="${k}"${k === aba ? ' aria-current="page"' : ""}>${t}</button>`).join("")}</nav>`;
-  if (aba === "sangrias") return `${cabecalho("SWF", "Sangrias do caixa · despesas pagas em dinheiro")}${abasSwf}${sangriasSwf(d, ctx)}`;
-  if (!d.usaSwf) return `${cabecalho("SWF", "Sistema de loja da Subway")}<p class="aviso">Esta unidade não usa o SWF como fonte de faturamento. As fontes da unidade ficam em Configurações → Fontes de faturamento.</p>`;
-  if (aba === "importacoes") return `${cabecalho("SWF", `Importações do sistema de loja · ${esc(d.mes)}`)}${abasSwf}${importacoesDoCanal(ctx.importacoes, { erro: ctx.importacoesErro ?? null })}`;
-  const pendentes = d.periodos.flatMap((p) => p.comparacoes.filter((c) => c.situacao !== "CONFERE").map((c) => ({ ...c, periodo: `${dataBR(p.periodoInicio)} a ${dataBR(p.periodoFim)}` })));
-  const naoAplicados = d.periodos.filter((p) => p.balcao.situacao !== "APLICADO");
-  return `${cabecalho("SWF", `Balcão pelo sistema de loja · ${esc(d.mes)}`)}${abasSwf}
-${d.importado ? "" : '<p class="aviso">Nenhum relatório do SWF importado neste mês. Nada é presumido: envie o 76 (vendas por canais) na aba Importações.</p>'}
-<ul class="lista-simples nota">${d.regras.map((r) => `<li><span>${esc(r)}</span></li>`).join("")}</ul>
-${d.periodos.map(periodoSwf).join("")}
-${pendentes.length || naoAplicados.length ? `<section class="card card--alertas"><h2>Pendências</h2><ul class="lista-simples">
-${naoAplicados.map((p) => `<li><span>Balcão de ${esc(dataBR(p.periodoInicio))} a ${esc(dataBR(p.periodoFim))}: ${esc((SITUACAO_BALCAO_SWF[p.balcao.situacao] ?? [p.balcao.situacao])[0])}.</span>${valor(p.balcao.valorCentavos)}</li>`).join("")}
-${pendentes.map((c) => `<li><span>${esc(c.descricao)} (${esc(c.periodo)}): diferença pendente de investigação, sem presumir a causa.</span>${valor(c.diferencaCentavos)}</li>`).join("")}
-</ul><p class="nota">Aprovar e aplicar a proposta do Balcão: Central de Importações e Conferências → Propostas.</p></section>` : ""}
-${calendarioCanal(ctx.calendario, { selecionado: ctx.calDia ?? null, erro: ctx.calendarioErro ?? null })}`;
-}
+/** Área SWF: central analítica em telasFonteSwf.js. `d` = /conferencia-swf (ou /sangrias-swf na aba de sangrias). */
+export function swf(d, ctx = {}) { return swfNovo(d, ctx, { sangriasSwf }); }
+export { gavetaDiaSwf } from "./telasFonteSwf.js";
 
 const SITUACAO_SANGRIA = Object.freeze({ PAGO: ["Paga em dinheiro", "ok"], CONTA_EXISTENTE_EM_ABERTO: ["Conta existente em aberto", "alerta"], A_LANCAR: ["A lançar", "info"], A_CONFERIR: ["Para conferir", "alerta"], BLOQUEADA: ["Bloqueada: possível duplicidade", "erro"] });
 const DESTINO_SANGRIA = Object.freeze({ CRIAR_DESPESA_PAGA: "Vai criar despesa já paga", BAIXAR_OBRIGACAO_EXISTENTE: "Vai baixar obrigação já provisionada (sem despesa nova)" });

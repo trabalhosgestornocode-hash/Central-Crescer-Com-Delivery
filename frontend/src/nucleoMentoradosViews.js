@@ -4,44 +4,22 @@
 
 import { escapeHtml as esc } from "./utils.js";
 import { icon } from "./icons.js";
+import { htmlHistoricoCorpo, htmlComparativoCorpo, estadoHistoricoPadrao, estadoComparativoPadrao } from "./nucleoHistoricoComparativo.js";
+export { estadoHistoricoPadrao, estadoComparativoPadrao };
+import { gruposDoHistorico, resolverComparativo, presetsDoComparativo } from "./nucleoHistoricoComparativo.js";
+/** Grupos exibidos hoje no histórico (o controlador precisa deles para expandir/imprimir). */
+export function gruposDoHistoricoDoPerfil(p, est) {
+  const meses = (p.serie ?? []).filter((m) => m.valorVendas != null || m.qtdPedidos != null).map((m) => m.mes).sort();
+  if (!meses.length) return { grupos: [] };
+  return gruposDoHistorico(p, est, { primeiro: meses[0], ultimo: meses.at(-1) });
+}
+export const resolverComparativoDoPerfil = (p, est) => resolverComparativo(p, est, presetsDoComparativo(p));
 
 // ---------------------------------------------------------------------------
-// Formatação
+// Formatação (movida para nucleoFormato.js; reexportada aqui para os chamadores existentes)
 // ---------------------------------------------------------------------------
-const BRL = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
-const NUM = new Intl.NumberFormat("pt-BR");
-const NA = '<span class="nm-na">não informado</span>';
-const MESES_CURTOS = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"];
-const MESES_LONGOS = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"];
-
-export const reais = (c) => (c == null ? null : BRL.format(c / 100));
-export function reaisCompacto(c) {
-  if (c == null) return null;
-  const v = c / 100, a = Math.abs(v);
-  if (a >= 1e6) return `R$ ${(v / 1e6).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} mi`;
-  if (a >= 1e3) return `R$ ${(v / 1e3).toLocaleString("pt-BR", { maximumFractionDigits: 1 })} mil`;
-  return BRL.format(v);
-}
-export const pct = (v, casas = 2) => (v == null ? null : `${v.toLocaleString("pt-BR", { minimumFractionDigits: casas, maximumFractionDigits: casas })}%`);
-export const pctSinal = (v, casas = 2) => (v == null ? null : `${v > 0 ? "+" : v < 0 ? "−" : ""}${pct(Math.abs(v), casas)}`);
-export const pp = (v, casas = 2) => (v == null ? null : `${v > 0 ? "+" : v < 0 ? "−" : ""}${Math.abs(v).toLocaleString("pt-BR", { minimumFractionDigits: casas, maximumFractionDigits: casas })} p.p.`);
-export const num = (v) => (v == null ? null : NUM.format(v));
-export const mesCurto = (ym) => { if (!ym) return "—"; const [a, m] = ym.slice(0, 7).split("-"); return `${MESES_CURTOS[Number(m) - 1]}/${a.slice(2)}`; };
-export const mesLongo = (ym) => { if (!ym) return "—"; const [a, m] = ym.slice(0, 7).split("-"); return `${MESES_LONGOS[Number(m) - 1]} de ${a}`; };
-export const maiuscula = (t) => (t ? t[0].toUpperCase() + t.slice(1) : t);
-export const intervalo = (de, ate) => `${mesCurto(de)} – ${mesCurto(ate)}`;
-export const dataBr = (iso) => (iso ? iso.slice(0, 10).split("-").reverse().join("/") : "—");
-const ou = (v) => (v == null ? NA : esc(v));
-export const mesesTxt = (n) => `${n} ${n === 1 ? "mês" : "meses"}`;
-export const tempoMentoria = (meses) => (meses == null || meses <= 0 ? "início" : meses < 12 ? `${meses} ${meses === 1 ? "mês" : "meses"}` : `${Math.floor(meses / 12)} ${Math.floor(meses / 12) === 1 ? "ano" : "anos"}${meses % 12 ? ` e ${meses % 12} ${meses % 12 === 1 ? "mês" : "meses"}` : ""}`);
-
-/** Valor de um indicador formatado pelo tipo. */
-export function valorIndicador(tipo, v) {
-  if (v == null) return null;
-  if (tipo === "reais") return reais(v);
-  if (tipo === "percentual") return pct(v);
-  return num(v);
-}
+import { NA, reais, reaisSinal, reaisCompacto, pct, pctSinal, pp, num, numSinal, mesCurto, mesLongo, maiuscula, intervalo, dataBr, ou, mesesTxt, tempoMentoria, valorIndicador, diferencaIndicador } from "./nucleoFormato.js";
+export { reais, reaisSinal, reaisCompacto, pct, pctSinal, pp, num, numSinal, mesCurto, mesLongo, maiuscula, intervalo, dataBr, mesesTxt, tempoMentoria, valorIndicador, diferencaIndicador };
 
 const STATUS = { ativa: ["Ativa", "ok"], pausada: ["Pausada", "warn"], encerrada: ["Encerrada", "muted"] };
 const DISPONIBILIDADE = { completa: ["Dados completos", "ok"], parcial: ["Dados parciais", "warn"], sem_dados: ["Sem dados", "muted"] };
@@ -262,7 +240,7 @@ function alertasHtml(alertas = []) {
   return `<ul class="nm-alertas">${alertas.map((a) => `<li class="nm-alertas__${a.nivel}">${icon(a.nivel === "atencao" ? "alert-triangle" : "info", { size: 14 })}<span>${esc(a.texto)}</span></li>`).join("")}</ul>`;
 }
 
-export function htmlPerfil(p, aba = "visao") {
+export function htmlPerfil(p, aba = "visao", est = {}) {
   const e = p.empresa ?? {}, part = p.participante ?? {};
   const comp = p.analise?.comparativos?.[p.analise?.comparativoPrincipal] ?? null;
   const cab = `
@@ -279,7 +257,7 @@ export function htmlPerfil(p, aba = "visao") {
   </header>
   <nav class="nm-abas" role="tablist" aria-label="Seções do perfil">${ABAS.map(([id, r]) => `<button type="button" role="tab" id="nm-aba-${id}" aria-controls="nm-painel" aria-selected="${id === aba}" tabindex="${id === aba ? 0 : -1}" data-nm-aba="${id}">${esc(r)}</button>`).join("")}</nav>`;
   const corpo = { visao: abaVisao, historico: abaHistorico, comparativo: abaComparativo, evolucao: abaEvolucao, apresentacoes: abaApresentacoes }[aba] ?? abaVisao;
-  return `<section class="nm nm-perfil">${cab}<div id="nm-painel" role="tabpanel" aria-labelledby="nm-aba-${aba}" class="nm-painel">${corpo(p, comp)}</div></section>`;
+  return `<section class="nm nm-perfil">${cab}<div id="nm-painel" role="tabpanel" aria-labelledby="nm-aba-${aba}" class="nm-painel">${corpo(p, comp, est)}</div></section>`;
 }
 
 function abaVisao(p, comp) {
@@ -322,31 +300,25 @@ function metasHtml(metas = []) {
 
 const ROTULO_FONTE = { importacao: "Planilha", dashboard_ifood: "Dashboard iFood" };
 
-function abaHistorico(p) {
-  const meses = [...(p.serie ?? [])].reverse();
-  const div = new Map(); for (const d of p.divergencias ?? []) (div.get(d.mes) ?? div.set(d.mes, []).get(d.mes)).push(d);
-  const pctLinha = (m, ...cs) => (m.valorVendas != null && cs.every((c) => m[c] != null) ? pct(cs.reduce((s, c) => s + m[c], 0) / m.valorVendas * 100) : null);
-  const tabela = !meses.length ? vazio("Sem histórico", "Nenhum mês com dados ainda.") : `<div class="nm-tabela-wrap"><table class="nm-tabela nm-tabela--densa">
-    <caption class="nm-sr">Histórico mensal</caption>
-    <thead><tr><th scope="col">Mês</th><th scope="col" class="nm-num">Vendas no iFood</th><th scope="col" class="nm-num">Taxas e comissões</th><th scope="col" class="nm-num">Serviços e promoções</th><th scope="col" class="nm-num">Entregadores</th><th scope="col" class="nm-num">Taxas+serviços</th><th scope="col" class="nm-num" title="Pedidos · ticket médio · novos clientes (aba Desempenho)">Desempenho</th><th scope="col">Origem</th></tr></thead>
-    <tbody>${meses.map((m) => `<tr${div.has(m.mes) && div.get(m.mes).some((d) => !d.resolvidaPor) ? ' class="nm-linha-div"' : ""}>
-      <th scope="row">${mesCurto(m.mes)}${p.analise?.mesCorrente && m.mes >= p.analise.mesCorrente ? `<span class="nm-sub">em andamento</span>` : ""}</th>
-      <td class="nm-num">${ou(reais(m.valorVendas))}</td>
-      <td class="nm-num">${ou(reais(m.taxasComissoes))}<span class="nm-sub">${pctLinha(m, "taxasComissoes") ?? ""}</span></td>
-      <td class="nm-num">${ou(reais(m.servicosPromocoes))}<span class="nm-sub">${pctLinha(m, "servicosPromocoes") ?? ""}</span></td>
-      <td class="nm-num">${ou(reais(m.taxasEntregadores))}<span class="nm-sub">${pctLinha(m, "taxasEntregadores") ?? ""}</span></td>
-      <td class="nm-num">${ou(pctLinha(m, "taxasComissoes", "servicosPromocoes"))}</td>
-      <td class="nm-num">${m.qtdPedidos == null && m.novosClientes == null ? NA : `${num(m.qtdPedidos) ?? "—"} pedidos<span class="nm-sub">ticket ${m.qtdPedidos && m.valorVendasDesempenho != null ? reais(Math.round(m.valorVendasDesempenho / m.qtdPedidos)) : "—"} · ${num(m.novosClientes) ?? "—"} novos</span>`}</td>
-      <td class="nm-origem">${esc(ROTULO_FONTE[m.fonte] ?? m.fonte ?? "—")}${Object.values(m.escolhas ?? {}).some((e) => e.aplicada) ? `<span class="nm-sub">escolha registrada</span>` : ""}${m.fontes?.desempenho && m.fontes.desempenho !== m.fontes.financeiro ? `<span class="nm-sub">desempenho: ${esc(ROTULO_FONTE[m.fontes.desempenho])}</span>` : ""}${div.has(m.mes) ? (div.get(m.mes).every((d) => d.resolvidaPor) ? `<button type="button" class="nm-sub nm-link" data-nm-divergencia="${esc(m.mes)}">${icon("check-circle", { size: 12 })} divergência resolvida</button>` : `<button type="button" class="nm-sub nm-alerta nm-link" data-nm-divergencia="${esc(m.mes)}">${icon("alert-triangle", { size: 12 })} ${div.get(m.mes).filter((d) => !d.resolvidaPor).length} divergência(s)</button>`) : ""}</td>
-    </tr>`).join("")}</tbody></table></div>`;
+function abaHistorico(p, _comp, est = {}) {
   const imps = (p.importacoes ?? []).slice().reverse();
   return `
-  <div class="nm-bloco nm-bloco--linha"><div><h2>Histórico mensal</h2>
+  <div class="nm-bloco nm-bloco--linha"><div><h2>Histórico financeiro</h2>
     <p class="nm-muted">Fonte padrão: <strong>${esc(ROTULO_FONTE[p.fontes?.preferencial] ?? "—")}</strong>. A planilha complementa o histórico; quando um mês existe nas duas fontes, a outra aparece como divergência — nunca é somada — e um administrador pode escolher, com justificativa, qual vale por período e grupo. Os registros oficiais do Dashboard iFood nunca são alterados.</p></div>
     <span class="nm-cab__acoes"><button type="button" class="nm-btn" data-nm-escolher-fonte>Escolher fonte</button><button type="button" class="nm-btn nm-btn--primario" data-nm-importar>${icon("upload", { size: 14 })}Importar planilha</button></span></div>
-  ${tabela}
+  ${htmlHistoricoCorpo(p, est.hist ?? estadoHistoricoPadrao())}
+  ${divergenciasPorMes(p)}
   ${htmlEscolhas(p.escolhasFonte)}
   <div class="nm-bloco"><h2>Importações</h2>${!imps.length ? '<p class="nm-muted">Nenhuma planilha importada.</p>' : `<ul class="nm-lista-fontes">${imps.map((i) => `<li><strong>${esc(i.arquivo_nome)}</strong><span>${intervalo(i.mes_inicio, i.mes_fim)} · ${i.meses} meses · leitor ${esc(i.leitor_versao)}</span><span class="nm-sub">importada em ${dataBr(i.created_at)}${i.importado_por_email ? ` por ${esc(i.importado_por_email)}` : ""} · SHA-256 ${esc(i.arquivo_sha256.slice(0, 12))}…</span></li>`).join("")}</ul>`}</div>`;
+}
+
+/** Meses com divergência entre planilha e Dashboard: botão que abre o detalhe (aberto ou resolvido). */
+function divergenciasPorMes(p) {
+  const por = new Map(); for (const d of p.divergencias ?? []) (por.get(d.mes) ?? por.set(d.mes, []).get(d.mes)).push(d);
+  if (!por.size) return "";
+  return `<div class="nm-bloco"><h2>Divergências entre fontes</h2><ul class="nm-lista-fontes nm-lista-fontes--div">${[...por].sort(([x], [y]) => x.localeCompare(y)).map(([mes, ds]) => {
+    const abertas = ds.filter((d) => !d.resolvidaPor).length;
+    return `<li><strong>${mesCurto(mes)}</strong><span class="nm-sub">${ds.length} campo(s) divergente(s)</span>${abertas ? `<button type="button" class="nm-sub nm-alerta nm-link" data-nm-divergencia="${esc(mes)}">${icon("alert-triangle", { size: 12 })} ${abertas} divergência(s) sem escolha</button>` : `<button type="button" class="nm-sub nm-link" data-nm-divergencia="${esc(mes)}">${icon("check-circle", { size: 12 })} divergência resolvida</button>`}</li>`; }).join("")}</ul></div>`;
 }
 
 const ROTULO_GRUPO = { financeiro: "Financeiro (vendas, taxas, serviços, entregadores)", desempenho: "Desempenho (pedidos, ticket, novos clientes)" };
@@ -365,30 +337,8 @@ export function htmlDivergencias(lista = []) {
   </tbody></table>`;
 }
 
-function tabelaComparativo(c) {
-  return `<div class="nm-tabela-wrap"><table class="nm-tabela">
-    <caption class="nm-sr">${esc(c.ciclo.rotulo)}</caption>
-    <thead><tr><th scope="col">Indicador</th><th scope="col" class="nm-num">${intervalo(c.ciclo.referencia.inicio, c.ciclo.referencia.fim)}</th><th scope="col" class="nm-num">${intervalo(c.ciclo.inicio, c.ciclo.fim)}</th><th scope="col" class="nm-num">Variação</th><th scope="col" class="nm-num">Meses com dado</th></tr></thead>
-    <tbody>${c.indicadores.map((i) => {
-      const variacao = !i.comparavel ? `<span class="nm-na" title="${esc(i.motivo ?? "")}">${i.estruturaMudou ? "estrutura de custos mudou" : "não comparável"}</span>`
-        : i.tipo === "percentual" ? `<strong class="${leituraClasse(i.leitura)}">${pp(i.pontosPercentuais)}</strong>`
-        : `<strong class="${leituraClasse(i.leitura)}">${pctSinal(i.variacaoPercentual) ?? "—"}</strong><span class="nm-sub">${i.variacaoAbsoluta == null ? "" : `${i.variacaoAbsoluta > 0 ? "+" : ""}${valorIndicador(i.tipo, i.variacaoAbsoluta)}`}</span>`;
-      return `<tr><th scope="row">${esc(i.rotulo)}</th><td class="nm-num">${valorIndicador(i.tipo, i.referencia) ?? NA}</td><td class="nm-num">${valorIndicador(i.tipo, i.atual) ?? NA}</td><td class="nm-num">${variacao}</td><td class="nm-num"><span class="nm-cobertura">${i.cobertura.referencia}/${i.cobertura.esperados} · ${i.cobertura.atual}/${i.cobertura.esperados}</span></td></tr>`;
-    }).join("")}</tbody></table></div>`;
-}
-
-function abaComparativo(p) {
-  const comps = p.analise?.comparativos ?? [];
-  if (!comps.length) return vazio("Sem comparativo ainda", "O comparativo aparece quando houver ao menos um mês de mentoria encerrado com dados.");
-  const ev = (p.analise?.evolucao ?? []).filter((x) => x.valorVendas != null && (!p.analise.mesCorrente || x.mes < p.analise.mesCorrente)).slice(-12).reverse();
-  return `
-  <p class="nm-contexto">Antes da mentoria: ${p.analise.periodos.antes ? intervalo(p.analise.periodos.antes.inicio, p.analise.periodos.antes.fim) : "—"}. Cada ciclo é comparado ao período equivalente imediatamente anterior, com o mesmo número de meses. Percentuais agregados são ponderados pelos totais (Σ custos ÷ Σ vendas). Indicadores percentuais variam em pontos percentuais (p.p.).</p>
-  ${comps.map((c) => `<div class="nm-bloco"><h2>${esc(c.ciclo.rotulo)}${c.ciclo.parcial ? ` <span class="nm-selo nm-selo--warn">parcial · ${c.ciclo.meses} de 12 meses</span>` : ""}</h2>${tabelaComparativo(c)}</div>`).join("")}
-  <div class="nm-bloco"><h2>Mês contra mês e ano contra ano (vendas)</h2><div class="nm-tabela-wrap"><table class="nm-tabela nm-tabela--compacta"><thead><tr><th scope="col">Mês</th><th scope="col" class="nm-num">Vendas</th><th scope="col" class="nm-num">vs mês anterior</th><th scope="col" class="nm-num">vs mesmo mês do ano anterior</th><th scope="col" class="nm-num">Taxas+serviços</th></tr></thead><tbody>
-  ${ev.map((m) => `<tr><th scope="row">${mesCurto(m.mes)}</th><td class="nm-num">${reais(m.valorVendas)}</td><td class="nm-num">${pctSinal(m.mom.percentual) ?? NA}</td><td class="nm-num">${pctSinal(m.yoy.percentual) ?? NA}</td><td class="nm-num">${pct(m.pctTaxasMaisServicos) ?? NA}</td></tr>`).join("")}
-  </tbody></table></div></div>
-  ${(p.analise?.mudancas ?? []).length ? `<p class="nm-rodape">Mudanças de modelo operacional: ${esc(p.analise.mudancas.map((m) => m.texto).join("; "))}. Indicadores de entregadores não são comparados entre estruturas de custo diferentes.</p>` : ""}
-  <p class="nm-rodape">Comparação temporal: mostra o que mudou, não prova que a mentoria causou a mudança. Consulte as estratégias registradas na aba Evolução da mentoria.</p>`;
+function abaComparativo(p, _comp, est = {}) {
+  return `<p class="nm-contexto">Compare qualquer período com o equivalente anterior (mesmo número de meses). Percentuais agregados são ponderados pelos totais (Σ custos ÷ Σ vendas); indicadores percentuais variam em pontos percentuais (p.p.).</p>${htmlComparativoCorpo(p, est.comp ?? estadoComparativoPadrao())}`;
 }
 
 const ROTULO_INDICADOR = { taxasComissoes: "taxas e comissões", servicosPromocoes: "serviços e promoções", taxasMaisServicos: "taxas + serviços e promoções", taxasEntregadores: "entregadores", custosIfoodTotal: "total com entregadores", valorVendas: "vendas", ticketMedio: "ticket médio", qtdPedidos: "pedidos", novosClientes: "novos clientes" };
@@ -421,122 +371,6 @@ function abaApresentacoes(p) {
 }
 
 // ---------------------------------------------------------------------------
-// Slides da apresentação (a partir do SNAPSHOT guardado — nunca recalcula)
+// Slides da apresentação: movidos para nucleoSlides.js (composições individuais por slide). Reexportados aqui.
 // ---------------------------------------------------------------------------
-export const SLIDES = [
-  ["capa", "Capa"], ["diagnostico", "Diagnóstico anterior"], ["estrategias", "Estratégias executadas"], ["vendas", "Comparativo de vendas"],
-  ["evolucao", "Evolução mensal"], ["clientes", "Pedidos, clientes e ticket"], ["eficiencia", "Eficiência financeira"],
-  ["metas", "Metas e resultados"], ["oportunidades", "Oportunidades de melhoria"], ["plano", "Plano para o próximo ciclo"],
-];
-
-function fonteSlide(texto) { return `<details class="ap-fonte"><summary>Fontes e fórmulas</summary><p>${texto}</p></details>`; }
-
-/**
- * @param {object} snap snapshot da apresentação (backend: montarSnapshot)
- * @param {object} cfg configuração (slidesOcultos, ocultarIndisponiveis, notas, oportunidades, plano)
- * @returns {Array<{id: string, titulo: string, html: string, notas: string, disponivel: boolean}>}
- */
-export function slides(snap, cfg = {}) {
-  const a = snap.analise ?? {}, part = snap.participante ?? {};
-  const comp = a.comparativos?.[a.comparativoPrincipal] ?? null;
-  const ind = (k) => indicador(comp, k);
-  const publicos = (snap.registros ?? []).filter((r) => !r.privado);
-  const fonte = `${(snap.fontes?.importacoes ?? []).map((i) => `Planilha “${esc(i.arquivo)}” (${intervalo(i.inicio, i.fim)}, SHA-256 ${esc(i.sha256.slice(0, 12))}…)`).join("; ") || "Sem planilha importada"}; Dashboard iFood: ${snap.fontes?.dashboardIfood?.meses ?? 0} mês(es), snapshot mensal oficial. Fonte preferencial: ${esc(ROTULO_FONTE[snap.fontes?.preferencial] ?? "—")}. Retrato gerado em ${dataBr(snap.geradoEm)}.`;
-  const periodoTxt = comp ? `${intervalo(comp.ciclo.referencia.inicio, comp.ciclo.referencia.fim)} × ${intervalo(comp.ciclo.inicio, comp.ciclo.fim)}` : "";
-  const notas = cfg.notas ?? {};
-  const lista = [];
-  const add = (id, html, disponivel = true) => lista.push({ id, titulo: SLIDES.find(([s]) => s === id)[1], html, notas: notas[id] ?? "", disponivel });
-
-  add("capa", `<div class="ap-capa"><p class="ap-sobre">Resultados da mentoria · Crescer com Delivery</p><h1 class="ap-h1">${esc(snap.empresa?.nome ?? "")}</h1>
-    <p class="ap-lead">${[part.cidade && `${esc(part.cidade)}${part.uf ? `/${esc(part.uf)}` : ""}`, `Mentoria desde ${mesLongo(part.dataEntrada)}`, part.mentor && `Mentor: ${esc(part.mentor)}`].filter(Boolean).join(" · ")}</p>
-    ${comp ? `<p class="ap-periodo">${esc(comp.ciclo.rotulo)} · ${periodoTxt}</p>` : ""}</div>`);
-
-  const antes = a.comparativos?.[0]?.referenciaAgregada ?? null;
-  const diag = publicos.filter((r) => r.tipo === "diagnostico");
-  const pa = antes?.percentuais;
-  add("diagnostico", `<p class="ap-sobre">Antes da mentoria · ${antes ? intervalo(antes.inicio, antes.fim) : ""}</p><h2 class="ap-h2">Ponto de partida</h2>
-    <div class="ap-kpis">${[
-      ["Vendas no iFood (12 meses)", antes ? reais(antes.totais.valorVendas.total) : null],
-      ["Média mensal", antes ? reais(antes.mediaMensalVendas) : null],
-      ["Taxas e comissões / vendas", pct(pa?.taxasComissoes?.pct)],
-      ["Serviços e promoções / vendas", pct(pa?.servicosPromocoes?.pct)],
-      ["Taxas + serviços / vendas", pct(pa?.taxasMaisServicos?.pct)],
-    ].filter(([, v]) => v != null || !cfg.ocultarIndisponiveis).map(([r, v]) => `<div class="ap-kpi"><span>${esc(r)}</span><strong class="nm-num">${v ?? NA}</strong></div>`).join("")}</div>
-    ${diag.length ? `<ul class="ap-itens">${diag.map((r) => `<li><strong>${esc(r.titulo)}</strong>${r.descricao ? ` — ${esc(r.descricao)}` : ""}</li>`).join("")}</ul>` : ""}
-    ${fonteSlide(`${fonte} Percentuais = Σ componente ÷ Σ vendas dos meses com o dado.`)}`, !!antes?.totais?.valorVendas?.total);
-
-  const estr = publicos.filter((r) => r.tipo === "estrategia" || r.tipo === "evidencia" || r.tipo === "mudanca_operacional");
-  add("estrategias", `<p class="ap-sobre">O que foi feito</p><h2 class="ap-h2">Estratégias executadas</h2>
-    ${estr.length ? `<ol class="ap-linha">${estr.slice().sort((x, y) => x.data.localeCompare(y.data)).map((r) => `<li><span class="ap-data nm-num">${dataBr(r.data)}</span><div><strong>${esc(r.titulo)}</strong>${r.descricao ? `<p>${esc(r.descricao)}</p>` : ""}${r.tipo === "evidencia" ? '<span class="ap-tag">evidência</span>' : ""}${r.tipo === "mudanca_operacional" ? `<span class="ap-tag">mudança operacional · ${esc(ROTULO_MODELO_CURTO[r.modeloAnterior] ?? "—")} → ${esc(ROTULO_MODELO_CURTO[r.modeloNovo] ?? "")}</span>` : ""}</div></li>`).join("")}</ol>` : `<p class="ap-vazio">Nenhuma estratégia registrada.</p>`}`, estr.length > 0);
-
-  const v = ind("valorVendas"), mm = ind("mediaMensalVendas");
-  add("vendas", `<p class="ap-sobre">${esc(comp?.ciclo.rotulo ?? "")} · ${periodoTxt}</p><h2 class="ap-h2">Vendas no iFood</h2>
-    ${v?.comparavel ? `<div class="ap-heroi"><strong class="ap-heroi__n nm-num">${pctSinal(v.variacaoPercentual)}</strong><span>de crescimento nas vendas no iFood</span></div>
-    <div class="ap-duo"><div><span>Antes</span><strong class="nm-num">${reais(v.referencia)}</strong><em>média ${reais(mm?.referencia)}/mês</em></div><div class="ap-seta" aria-hidden="true">→</div><div><span>Com a mentoria</span><strong class="nm-num">${reais(v.atual)}</strong><em>média ${reais(mm?.atual)}/mês</em></div></div>
-    <p class="ap-nota">Diferença: ${v.variacaoAbsoluta > 0 ? "+" : ""}${reais(v.variacaoAbsoluta)} em ${comp.ciclo.meses} meses${comp.ciclo.parcial ? " (ciclo parcial, comparado aos mesmos meses do ano anterior)" : ""}.</p>
-    <p class="ap-ressalva">Valor das vendas no extrato do iFood — não é o faturamento total da empresa. A comparação mostra o que mudou entre os períodos; as ações que contribuíram estão no slide de estratégias.</p>` : `<p class="ap-vazio">${esc(v?.motivo ?? "Sem ciclo comparável.")}</p>`}
-    ${fonteSlide(`${fonte} Vendas = valor das vendas do extrato financeiro do iFood (não é o faturamento total da empresa). Crescimento = (Σ ciclo − Σ anterior) ÷ Σ anterior.`)}`, !!v?.comparavel);
-
-  const fechadoS = (m) => !a.mesCorrente || m.mes < a.mesCorrente;
-  const serieFechada = (snap.serie ?? []).filter(fechadoS);
-  const pontos = serieFechada.map((m) => ({ mes: m.mes, valor: m.valorVendas, grupo: grupoDoMes(m.mes, part.dataEntrada) })).filter((x) => x.grupo !== "fora");
-  const ult = (a.evolucao ?? []).filter((x) => x.valorVendas != null && fechadoS(x)).at(-1);
-  add("evolucao", `<p class="ap-sobre">Mês a mês</p><h2 class="ap-h2">Evolução mensal das vendas</h2>${legendaPeriodos()}
-    ${graficoBarras({ pontos, titulo: "Vendas mensais no iFood", marcos: marcosDe(a.mudancas) })}<div class="nm-dica" role="status" aria-live="polite" hidden></div>
-    ${ult ? `<p class="ap-nota">${maiuscula(mesLongo(ult.mes))}: ${reais(ult.valorVendas)}${ult.yoy.percentual != null ? ` · ${pctSinal(ult.yoy.percentual)} vs mesmo mês do ano anterior` : ""}${ult.mom.percentual != null ? ` · ${pctSinal(ult.mom.percentual)} vs mês anterior` : ""}.</p>` : ""}
-    ${fonteSlide(fonte)}`, pontos.some((x) => x.valor != null));
-
-  const atual = comp?.atualAgregado;
-  const ped = ind("qtdPedidos"), tk = ind("ticketMedio"), nc = ind("novosClientes");
-  const temDesempenho = [ped, tk, nc].some((i) => i?.atual != null);
-  const mesesDesempenho = comp ? (snap.serie ?? []).filter((m) => m.mes >= comp.ciclo.inicio && m.mes <= comp.ciclo.fim && (m.qtdPedidos != null || m.novosClientes != null)) : [];
-  const linhaDesemp = (i, rotulo) => `<div class="ap-kpi"><span>${esc(rotulo)}</span><strong class="nm-num">${valorIndicador(i?.tipo, i?.atual) ?? NA}</strong><em>${i?.comparavel ? (i.tipo === "percentual" ? pp(i.pontosPercentuais) : `${pctSinal(i.variacaoPercentual)} vs anterior`) : `${i?.cobertura?.atual ?? 0} de ${i?.cobertura?.esperados ?? 12} meses informados · sem comparação`}</em></div>`;
-  add("clientes", `<p class="ap-sobre">Aba Desempenho do iFood</p><h2 class="ap-h2">Pedidos, clientes e ticket médio</h2>
-    <div class="ap-kpis ap-kpis--3">${linhaDesemp(ped, "Pedidos")}${linhaDesemp(tk, "Ticket médio")}${linhaDesemp(nc, "Novos clientes")}</div>
-    ${mesesDesempenho.length && mesesDesempenho.length <= 12 ? `<table class="ap-tabela"><thead><tr><th scope="col">Mês</th><th scope="col">Pedidos</th><th scope="col">Ticket médio</th><th scope="col">Novos clientes</th></tr></thead><tbody>${mesesDesempenho.map((m) => `<tr><th scope="row">${mesCurto(m.mes)}</th><td>${num(m.qtdPedidos) ?? NA}</td><td>${m.qtdPedidos && m.valorVendasDesempenho != null ? reais(Math.round(m.valorVendasDesempenho / m.qtdPedidos)) : NA}</td><td>${num(m.novosClientes) ?? NA}</td></tr>`).join("")}</tbody></table>` : ""}
-    ${!ped?.comparavel ? `<p class="ap-nota">Dados de desempenho incompletos: estes números descrevem só os meses informados e não sustentam comparação com o período anterior.</p>` : ""}
-    ${snap.metas?.referencia?.ticketMedio ? `<p class="ap-nota">Referência de ticket: mínimo ${reais(snap.metas.referencia.ticketMedio.minimo * 100)}, ideal ${reais(snap.metas.referencia.ticketMedio.ideal * 100)}.</p>` : ""}
-    ${fonteSlide(`${fonte} Ticket médio = Σ valor (aba Desempenho) ÷ Σ pedidos, só meses com os dois.`)}`, temDesempenho);
-
-  const efic = ["pctTaxasComissoes", "pctServicosPromocoes", "pctTaxasMaisServicos"].map(ind);
-  const metaTS = snap.metas?.maximos?.taxasMaisServicos ?? null;
-  const pontosPct = serieFechada.map((m) => ({ mes: m.mes, grupo: grupoDoMes(m.mes, part.dataEntrada), valor: m.valorVendas && m.taxasComissoes != null && m.servicosPromocoes != null ? Math.round(((m.taxasComissoes + m.servicosPromocoes) / m.valorVendas) * 1e6) / 1e4 : null })).filter((x) => x.grupo !== "fora");
-  add("eficiencia", `<p class="ap-sobre">${periodoTxt}</p><h2 class="ap-h2">Eficiência financeira no iFood</h2>
-    <div class="ap-kpis ap-kpis--3">${efic.map((i) => i ? `<div class="ap-kpi"><span>${esc(i.rotulo)}</span><strong class="nm-num">${pct(i.referencia) ?? NA} → ${pct(i.atual) ?? NA}</strong><em class="${leituraClasse(i.leitura)}">${i.comparavel ? pp(i.pontosPercentuais) : "não comparável"}</em></div>` : "").join("")}</div>
-    ${graficoLinhaPct({ pontos: pontosPct, meta: metaTS, titulo: "Taxas, comissões, serviços e promoções sobre as vendas, mês a mês", marcos: marcosDe(a.mudancas) })}
-    ${(a.mudancas ?? []).length ? `<p class="ap-nota">${esc(a.mudancas.map((m) => m.texto).join("; "))}: custos de entregadores antes e depois não são comparáveis, e a ausência dessa taxa não é economia.</p>` : ""}<div class="nm-dica" role="status" aria-live="polite" hidden></div>
-    ${atual?.vendasPorRealPromocao != null ? `<p class="ap-nota">No ciclo: ${atual.vendasPorRealPromocao.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} reais vendidos para cada R$ 1 em serviços e promoções (antes: ${comp.referenciaAgregada.vendasPorRealPromocao?.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) ?? "—"}). Indicador de relação, não de causa.</p>` : ""}
-    ${fonteSlide(`${fonte} Percentuais ponderados: Σ (taxas + serviços) ÷ Σ vendas. Variação em pontos percentuais (p.p.) — diferença entre dois percentuais, não variação relativa.`)}`, efic.some((i) => i?.atual != null));
-
-  const metas = a.metas ?? [];
-  add("metas", `<p class="ap-sobre">Ciclo atual</p><h2 class="ap-h2">Metas e resultados</h2>
-    ${metas.length ? `<div class="ap-metas">${metas.map((m) => `<div class="ap-meta ${m.contexto || m.dentro == null ? "" : m.dentro ? "ap-meta--ok" : "ap-meta--fora"}"><span>${esc(m.rotulo)}</span><strong class="nm-num">${pct(m.realizado) ?? NA}</strong><em>meta até ${pct(m.meta, 0)} · ${m.contexto ? "não avaliável: ciclo mistura modelos operacionais" : m.dentro == null ? "sem dado" : m.dentro ? "dentro da meta" : `${pp(m.diferencaPp)} acima`}</em></div>`).join("")}</div>` : `<p class="ap-vazio">Nenhuma meta definida.</p>`}
-    ${fonteSlide(`${fonte} Metas da planilha (rótulos “Até X%”) e metas registradas pelo mentor (estas prevalecem).`)}`, metas.length > 0);
-
-  // Oportunidades: fatos mensuráveis (último trimestre acima da meta) + texto do mentor. Nunca uma causa presumida.
-  const ult3 = serieFechada.filter((m) => m.valorVendas != null).slice(-3);
-  const fatos = [];
-  if (ult3.length && snap.metas?.maximos?.servicosPromocoes != null) {
-    const acima = ult3.filter((m) => m.servicosPromocoes != null && (m.servicosPromocoes / m.valorVendas) * 100 > snap.metas.maximos.servicosPromocoes);
-    if (acima.length) fatos.push(`Serviços e promoções acima de ${pct(snap.metas.maximos.servicosPromocoes, 0)} das vendas em ${acima.map((m) => `${mesCurto(m.mes)} (${pct((m.servicosPromocoes / m.valorVendas) * 100)})`).join(", ")}.`);
-  }
-  if (ult3.length && snap.metas?.maximos?.taxasComissoes != null) {
-    const acima = ult3.filter((m) => m.taxasComissoes != null && (m.taxasComissoes / m.valorVendas) * 100 > snap.metas.maximos.taxasComissoes);
-    if (acima.length) fatos.push(`Taxas e comissões acima de ${pct(snap.metas.maximos.taxasComissoes, 0)} em ${acima.map((m) => `${mesCurto(m.mes)} (${pct((m.taxasComissoes / m.valorVendas) * 100)})`).join(", ")}.`);
-  }
-  add("oportunidades", `<p class="ap-sobre">Próximos ganhos</p><h2 class="ap-h2">Oportunidades de melhoria</h2>
-    <div class="ap-colunas">
-    ${fatos.length ? `<div><h3 class="ap-h3">Nos números (últimos 3 meses fechados)</h3><ul class="ap-itens">${fatos.map((f) => `<li>${esc(f)}</li>`).join("")}</ul></div>` : ""}
-    ${cfg.oportunidades ? `<div><h3 class="ap-h3">Recomendação do mentor</h3><div class="ap-texto">${esc(cfg.oportunidades).replace(/\n/g, "<br>")}</div></div>` : ""}
-    </div>
-    ${!fatos.length && !cfg.oportunidades ? `<p class="ap-vazio">Nenhuma oportunidade registrada.</p>` : ""}`, fatos.length > 0 || !!cfg.oportunidades);
-
-  const metasFuturas = publicos.filter((r) => r.tipo === "meta");
-  add("plano", `<p class="ap-sobre">Próximo ciclo</p><h2 class="ap-h2">Plano recomendado</h2>
-    ${cfg.plano ? `<div class="ap-texto">${esc(cfg.plano).replace(/\n/g, "<br>")}</div>` : ""}
-    ${metasFuturas.length ? `<ul class="ap-itens">${metasFuturas.map((r) => `<li><strong>${esc(r.titulo)}</strong>${r.metaValor != null ? ` — ${r.metaUnidade === "percentual" ? pct(Number(r.metaValor)) : r.metaUnidade === "reais" ? reais(Math.round(Number(r.metaValor) * 100)) : num(Number(r.metaValor))}` : ""}</li>`).join("")}</ul>` : ""}
-    ${!cfg.plano && !metasFuturas.length ? `<p class="ap-vazio">Plano ainda não definido.</p>` : ""}`, !!cfg.plano || metasFuturas.length > 0);
-
-  const ocultos = new Set(cfg.slidesOcultos ?? []);
-  return lista.filter((s) => !ocultos.has(s.id) && (s.disponivel || !cfg.ocultarIndisponiveis));
-}
+export { SLIDES, IDS_SLIDES, INDICADORES_RESUMO, slides, catalogoDisponivel, contextoDosSlides } from "./nucleoSlides.js";

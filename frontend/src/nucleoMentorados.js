@@ -4,13 +4,14 @@
 import { escapeHtml as esc, toast } from "./utils.js";
 import * as V from "./nucleoMentoradosViews.js";
 import { abrirApresentacao } from "./nucleoApresentacao.js";
+import { abrirConfigurador } from "./nucleoConfigurador.js";
 import { ligarDicas } from "./nucleoMentoradosDicas.js";
 import { gravarRota } from "./rotaPainelAdm.js";
 
-const estado = { filtros: V.filtrosPadrao(), lista: null, perfil: null, aba: "visao", org: null };
+const estado = { filtros: V.filtrosPadrao(), lista: null, perfil: null, aba: "visao", org: null, hist: V.estadoHistoricoPadrao(), comp: V.estadoComparativoPadrao() };
 let host = null, api = null, revogado = null, desligarDicas = null, liveAnterior = null;
 
-export function resetNucleo() { estado.filtros = V.filtrosPadrao(); estado.perfil = null; estado.org = null; estado.aba = "visao"; rotaPendente = null; }
+export function resetNucleo() { estado.filtros = V.filtrosPadrao(); estado.perfil = null; estado.org = null; estado.aba = "visao"; estado.hist = V.estadoHistoricoPadrao(); estado.comp = V.estadoComparativoPadrao(); rotaPendente = null; }
 
 /** Rota vinda do endereço (F5 / link direto): consumida no próximo render. */
 let rotaPendente = null;
@@ -25,7 +26,7 @@ export async function renderNucleoMentorados(alvo, apiPainel, aoAcessoRevogado) 
   // anunciar a tabela inteira. Os avisos do Núcleo usam regiões próprias (role=status/alert).
   if (liveAnterior == null) { liveAnterior = host.getAttribute("aria-live") ?? ""; host.setAttribute("aria-live", "off"); }
   desligarDicas?.(); desligarDicas = ligarDicas(host);
-  host.onclick = aoClicar; host.oninput = aoDigitar; host.onchange = aoMudar; host.onkeydown = aoTeclar;
+  host.onclick = aoClicar; host.oninput = aoDigitar; host.onchange = aoMudar; host.onkeydown = aoTeclar; host.onsubmit = aoEnviarForm;
   const r = rotaPendente; rotaPendente = null;
   if (r?.org) {
     await abrirPerfil(r.org, r.aba ?? "visao");
@@ -39,7 +40,7 @@ export async function renderNucleoMentorados(alvo, apiPainel, aoAcessoRevogado) 
 export function sairNucleo() {
   if (!host) return;
   desligarDicas?.(); desligarDicas = null;
-  host.onclick = host.oninput = host.onchange = host.onkeydown = null;
+  host.onclick = host.oninput = host.onchange = host.onkeydown = host.onsubmit = null;
   if (liveAnterior != null) { if (liveAnterior) host.setAttribute("aria-live", liveAnterior); else host.removeAttribute("aria-live"); liveAnterior = null; }
   host = null;
 }
@@ -59,6 +60,7 @@ async function carregarLista() {
 function pintarLista() { host.innerHTML = V.htmlLista(estado.lista, estado.filtros); }
 
 async function abrirPerfil(org, aba = "visao") {
+  if (estado.org !== org) { estado.hist = V.estadoHistoricoPadrao(); estado.comp = V.estadoComparativoPadrao(); }
   estado.org = org; estado.aba = aba;
   gravar();
   host.innerHTML = V.carregandoNucleo("Carregando perfil…");
@@ -68,8 +70,18 @@ async function abrirPerfil(org, aba = "visao") {
 
 function pintarPerfil() {
   gravar();
-  host.innerHTML = V.htmlPerfil(estado.perfil, estado.aba);
+  host.innerHTML = V.htmlPerfil(estado.perfil, estado.aba, { hist: estado.hist, comp: estado.comp });
   host.querySelector(".nm-h1")?.setAttribute("tabindex", "-1");
+}
+
+/** Repinta o perfil mantendo a rolagem e devolvendo o foco ao controle usado (as abas 2.0 são interativas). */
+function repintarPerfil(seletorFoco = null) {
+  const rolagem = []; for (let n = host; n; n = n.parentElement) if (n.scrollTop) rolagem.push([n, n.scrollTop]);
+  const y = window.scrollY;
+  pintarPerfil();
+  for (const [n, t] of rolagem) { const novo = n === host ? host : n; novo.scrollTop = t; }
+  window.scrollTo(0, y);
+  if (seletorFoco) host.querySelector(seletorFoco)?.focus({ preventScroll: true });
 }
 
 // ---------------------------------------------------------------------------
@@ -83,6 +95,9 @@ function aoDigitar(e) {
   const novo = host.querySelector("#nm-busca"); novo.focus(); novo.setSelectionRange(pos, pos);
 }
 function aoMudar(e) {
+  const d = e.target.dataset ?? {};
+  if (d.nmHistMetrica != null) { estado.hist.metrica = e.target.value; return repintarPerfil("[data-nm-hist-metrica]"); }
+  if (d.nmCompIndicador != null) { estado.comp.indicadorMes = e.target.value; return repintarPerfil("[data-nm-comp-indicador]"); }
   const f = e.target.dataset?.nmFiltro;
   if (f) { estado.filtros[f] = e.target.value; pintarLista(); host.querySelector(`[data-nm-filtro="${f}"]`)?.focus(); }
 }
@@ -97,9 +112,55 @@ function aoTeclar(e) {
   estado.aba = ids[i]; pintarPerfil(); host.querySelector(`[data-nm-aba="${ids[i]}"]`)?.focus();
 }
 
+function aoEnviarForm(e) {
+  const f = e.target.closest?.("[data-nm-comp-form]"); if (!f) return;
+  e.preventDefault();
+  const v = Object.fromEntries(new FormData(f));
+  Object.assign(estado.comp, { personalizado: true, atualInicio: v.atualInicio ?? "", atualFim: v.atualFim ?? "", refInicio: v.refInicio ?? "", refFim: v.refFim ?? "" });
+  // Valida já aqui para o erro aparecer no formulário (a mesma regra que o comparativo usa).
+  const r = V.resolverComparativoDoPerfil(estado.perfil, estado.comp);
+  estado.comp.erro = r.erro ?? null;
+  repintarPerfil(r.erro ? "[data-nm-comp-form] input" : "[data-nm-comp-form] button[type=submit]");
+}
+
+/** Exporta o histórico em Excel (gerado no servidor com o mesmo motor de cálculo) e entrega o arquivo. */
+async function exportarHistoricoExcel(botao) {
+  botao.disabled = true;
+  try {
+    const r = await chamar(() => api.nucleoExportarHistorico(estado.org, { agrupamento: estado.hist.agrup, visao: estado.hist.visao }));
+    const bytes = Uint8Array.from(atob(r.base64), (c) => c.charCodeAt(0));
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([bytes], { type: r.mime }));
+    a.download = r.nome; document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    toast("Excel gerado.");
+  } catch (e) { if (e?.status !== 403) toast(e?.message ?? "Não foi possível gerar o Excel."); }
+  finally { botao.disabled = false; }
+}
+
+/** PDF do histórico: abre todos os grupos, imprime só o conteúdo da aba (CSS de impressão) e restaura. */
+function imprimirHistorico() {
+  const antes = new Set(estado.hist.abertos);
+  const { grupos } = V.gruposDoHistoricoDoPerfil(estado.perfil, estado.hist);
+  for (const g of grupos) if (g.meses > 1) estado.hist.abertos.add(g.id);
+  pintarPerfil();
+  document.body.classList.add("nm-imprimindo-hist");
+  const fim = () => { document.body.classList.remove("nm-imprimindo-hist"); estado.hist.abertos = antes; if (host) pintarPerfil(); window.removeEventListener("afterprint", fim); };
+  window.addEventListener("afterprint", fim);
+  setTimeout(() => window.print(), 50);
+}
+
 async function aoClicar(e) {
   const b = e.target.closest("button"); if (!b) return;
   const d = b.dataset;
+  if (d.nmHistAgrup) { estado.hist.agrup = d.nmHistAgrup; estado.hist.abertos.clear(); return repintarPerfil(`[data-nm-hist-agrup="${d.nmHistAgrup}"]`); }
+  if (d.nmHistVisao) { estado.hist.visao = d.nmHistVisao; estado.hist.abertos.clear(); return repintarPerfil(`[data-nm-hist-visao="${d.nmHistVisao}"]`); }
+  if (d.nmHistAbrir) { const a = estado.hist.abertos; if (!a.delete(d.nmHistAbrir)) a.add(d.nmHistAbrir); return repintarPerfil(`[data-nm-hist-abrir="${CSS.escape(d.nmHistAbrir)}"]`); }
+  if (d.nmHistAbrirTodos != null) { for (const g of V.gruposDoHistoricoDoPerfil(estado.perfil, estado.hist).grupos) if (g.meses > 1) estado.hist.abertos.add(g.id); return repintarPerfil("[data-nm-hist-abrir-todos]"); }
+  if (d.nmHistFecharTodos != null) { estado.hist.abertos.clear(); return repintarPerfil("[data-nm-hist-fechar-todos]"); }
+  if (d.nmExportarHistorico != null) return exportarHistoricoExcel(b);
+  if (d.nmPdfHistorico != null) return imprimirHistorico();
+  if (d.nmCompPreset) { Object.assign(estado.comp, { preset: d.nmCompPreset, personalizado: false, erro: null }); return repintarPerfil(`[data-nm-comp-preset="${CSS.escape(d.nmCompPreset)}"]`); }
   if (d.nmAbrir) return abrirPerfil(d.nmAbrir);
   if (d.nmVoltar != null) { estado.org = null; estado.perfil = null; return carregarLista(); }
   if (d.nmAba) { estado.aba = d.nmAba; pintarPerfil(); return host.querySelector(`[data-nm-aba="${d.nmAba}"]`)?.focus(); }
@@ -289,25 +350,19 @@ async function dialogoImportacao() {
 // Apresentações
 // ---------------------------------------------------------------------------
 async function dialogoApresentacao() {
-  const corpo = `${campo("Título", input("titulo", `Resultados da mentoria — ${estado.perfil.empresa.nome ?? ""}`, 'maxlength="160"'))}
-    <fieldset><legend>Slides</legend><div class="nm-checks">${V.SLIDES.map(([id, r]) => `<label class="nm-check"><input type="checkbox" name="slide_${id}" checked /> ${esc(r)}</label>`).join("")}</div></fieldset>
-    <label class="nm-check"><input type="checkbox" name="ocultarIndisponiveis" checked /> Ocultar slides e indicadores sem dados</label>
-    ${campo("Oportunidades de melhoria (texto do mentor)", '<textarea name="oportunidades" rows="3" maxlength="3000"></textarea>')}
-    ${campo("Plano recomendado para o próximo ciclo", '<textarea name="plano" rows="3" maxlength="3000"></textarea>')}
-    ${campo("Nota privada para a capa", '<textarea name="nota_capa" rows="2" maxlength="2000" placeholder="Só aparece no painel de notas do apresentador…"></textarea>')}`;
   const org = estado.org;
-  await dialogo("Gerar nova versão da apresentação", corpo, { rotuloOk: "Gerar e abrir", largo: true, aoConfirmar: (r) => {
-    const configuracao = {
-      slidesOcultos: V.SLIDES.map(([id]) => id).filter((id) => !valor(r.form, `slide_${id}`)),
-      ocultarIndisponiveis: valor(r.form, "ocultarIndisponiveis"),
-      oportunidades: valor(r.form, "oportunidades") || null, plano: valor(r.form, "plano") || null,
-      notas: valor(r.form, "nota_capa") ? { capa: valor(r.form, "nota_capa") } : {},
-    };
-    return enviar(r, () => api.nucleoGerarApresentacao(org, { titulo: valor(r.form, "titulo"), configuracao }), async (res) => {
+  const perfil = estado.perfil;
+  await abrirConfigurador({
+    perfil,
+    versoes: perfil.apresentacoes ?? [],
+    // Partir de uma versão salva: só a configuração é reaproveitada; os números da nova versão são os de hoje.
+    aoCarregarVersao: async (id) => (await chamar(() => api.nucleoApresentacao(org, id))).apresentacao.configuracao ?? {},
+    aoSalvar: async (corpo, { slide, pdf }) => {
+      const res = await chamar(() => api.nucleoGerarApresentacao(org, corpo));
       await abrirPerfil(org, "apresentacoes");
-      await abrirVersao(res.apresentacao.id);
-    });
-  } });
+      await abrirVersao(res.apresentacao.id, { slide, imprimir: pdf });
+    },
+  });
 }
 
 async function abrirVersao(id, { imprimir = false, slide = 1 } = {}) {

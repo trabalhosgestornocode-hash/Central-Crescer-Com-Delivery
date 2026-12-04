@@ -10,6 +10,7 @@
 //   - aplicar de novo não duplica. Se um relatório complementar mudar um dia, a versão anterior é cancelada (nunca apagada);
 //   - competência fechada não muda sem aviso: a aplicação é recusada até a competência ser reaberta pelo fluxo próprio.
 import { CATEGORIA_TITULOS_ANTERIORES } from "../dominio/planoDeContas.js";
+import { TIPO_REVERSAO, chaveClassificada, lerChaveClassificada, motivosDeRecusaDaReversao, valorLancadoDaReversao } from "../dominio/reversoes.js";
 import { CODIGO, falhar } from "../dominio/erros.js";
 import {
   ESTADO_IMPORTACAO as E, EVENTO_HISTORICO, NATUREZA_LANCAMENTO as N, RELACAO_CORRESPONDENCIA, SITUACAO_CORRESPONDENCIA, SITUACAO_LANCAMENTO, SITUACAO_MOVIMENTACAO,
@@ -43,7 +44,7 @@ const COMPONENTES = Object.freeze([
   { componente: "PROMOCOES_LOJA", campo: "promocaoLojaCentavos", sinal: -1, categorias: ["PROMOCOES_SUBSIDIADAS", "DESCONTOS_COMERCIAIS"], descricao: "Promoções custeadas pela loja no iFood" },
   { componente: "COMISSOES", campo: "comissaoCentavos", sinal: -1, categorias: ["COMISSOES_IFOOD", "COMISSOES_DE_PLATAFORMA"], descricao: "Comissões do iFood" },
   { componente: "TAXA_TRANSACAO", campo: "transacaoCentavos", sinal: -1, categorias: ["TAXAS_DE_PROCESSAMENTO"], descricao: "Taxa de transação do iFood" },
-  { componente: "ENTREGA_SOB_DEMANDA", campo: "sobDemandaCentavos", sinal: -1, categorias: ["COMISSOES_DE_PLATAFORMA"], descricao: "Entrega sob demanda contratada no iFood" },
+  { componente: "ENTREGA_SOB_DEMANDA", campo: "sobDemandaCentavos", sinal: -1, categorias: ["ENTREGA_SOB_DEMANDA_IFOOD", "COMISSOES_DE_PLATAFORMA"], descricao: "Entrega sob demanda contratada no iFood" },
   { componente: "ANUNCIOS", campo: "anunciosCentavos", sinal: -1, categorias: ["ANUNCIOS_IFOOD", "ANUNCIOS_E_DIVULGACAO"], descricao: "Anúncios no iFood" },
 ]);
 
@@ -68,7 +69,8 @@ function situacaoDoRepasse(r, hoje) {
 /** Movimentos ativos da conciliação no escopo. O escopo vem do contexto: outra unidade nunca entra. */
 const movimentosAtivos = (tx, cx) => tx.listar(cx, TIPO.REGISTRO_FONTE, { onde: { fonte: "IFOOD", tipoRelatorio: RELATORIO_CONCILIACAO_IFOOD, situacao: SITUACAO_REGISTRO_FONTE.ATIVO } });
 const repassesDaConciliacao = async (tx, cx) => (await tx.listar(cx, TIPO.RECEBIVEL, { onde: { processador: "IFOOD" } })).filter(eRepasseConciliado);
-const classificacoesDa = (config) => new Map((config?.classificacoesIfood ?? []).map((x) => [x.chave, x.categoria]));
+// Reversão (crédito que devolve despesa) tem chave própria no consolidado: nunca se soma com a classificação comum da categoria.
+const classificacoesDa = (config) => new Map((config?.classificacoesIfood ?? []).map((x) => [x.chave, chaveClassificada(x.categoria, x.reversao)]));
 
 /** Tudo o que vale agora, em todas as importações ativas: versões substituídas ficam de fora. */
 async function estadoConsolidado(tx, cx) {
@@ -80,7 +82,7 @@ async function estadoConsolidado(tx, cx) {
 /** Lançamentos que um dia deve ter. Valor sempre positivo; `bruto` guarda o sinal do relatório nos valores classificados. */
 function desejadosDoDia(dia) {
   const fixos = COMPONENTES.map((c) => ({ componente: c.componente, c, valorCentavos: c.sinal * dia[c.campo] }));
-  const classificados = Object.entries(dia.classificados ?? {}).map(([categoria, bruto]) => ({ componente: `${PREFIXO_CLASSIFICADO}${categoria}`, categoria, bruto, valorCentavos: Math.abs(bruto) }));
+  const classificados = Object.entries(dia.classificados ?? {}).map(([chave, bruto]) => { const { categoria, reversao } = lerChaveClassificada(chave); return { componente: `${PREFIXO_CLASSIFICADO}${chave}`, categoria, reversao, bruto, valorCentavos: Math.abs(bruto) }; });
   return [...fixos, ...classificados];
 }
 
@@ -134,6 +136,16 @@ function situacaoGeral(lista) {
 }
 
 /** Leitura diária para o calendário e a área do iFood. Só leitura. */
+/**
+ * Nome de exibição de cada loja do iFood da unidade, pelo id OFICIAL do estabelecimento (coluna loja_id do relatório).
+ * O nome vem da configuração da unidade (definido por quem configura); sem nome, a loja principal aparece como tal e as
+ * demais pelo início do id. Nada é deduzido do valor ou do volume.
+ */
+export function nomesDasLojasIfood(config, principal) {
+  const nomes = new Map((Array.isArray(config?.lojasIfood) ? config.lojasIfood : []).map((x) => [x.id, x.nome]));
+  return (loja) => ({ nome: nomes.get(loja) ?? (loja === principal ? "Loja principal" : `Loja ${String(loja || "sem id").slice(0, 8)}`), nomeDefinido: nomes.has(loja), principal: loja === principal });
+}
+
 export async function leituraDaConciliacaoIfood(tx, cx, { inicio, fim, hoje }) {
   const { resumo, pedidos } = await estadoConsolidado(tx, cx);
   const dias = resumo.dias.filter((d) => d.data >= inicio && d.data <= fim);
@@ -149,6 +161,7 @@ export async function leituraDaConciliacaoIfood(tx, cx, { inicio, fim, hoje }) {
     return emDivergencia.has(r.id) ? "DIVERGENTE" : situacaoDoRepasse(r, hoje);
   };
   const saipos = await conferenciaComSaipos(tx, cx, dias, pedidos);
+  const nomeDaLoja = nomesDasLojasIfood(await tx.buscarPorChave(cx, TIPO.CONFIGURACAO_UNIDADE, "unidade"), resumo.lojaPrincipal);
   const porDia = new Map();
   for (const d of dias) {
     const doDia = new Map(lancamentos.filter((l) => l.conciliacaoIfood.dia === d.data).map((l) => [l.conciliacaoIfood.componente, l.valorCentavos]));
@@ -160,7 +173,10 @@ export async function leituraDaConciliacaoIfood(tx, cx, { inicio, fim, hoje }) {
     porDia.set(d.data, {
       pedidos: d.pedidos, pedidosCancelados: d.pedidosCancelados, movimentos: d.movimentos, faturamentoCentavos: d.itensCentavos + d.entregaLojaCentavos, produtosCentavos: d.itensCentavos, entregasCentavos: d.entregaLojaCentavos,
       descontosCentavos: -d.promocaoLojaCentavos, comissoesCentavos: -d.comissaoCentavos, taxasCentavos: -d.transacaoCentavos, ajustesCentavos: -(d.sobDemandaCentavos + d.anunciosCentavos + classificados), liquidoCentavos: d.liquidoCentavos, aplicado,
+      promocoesIfoodCentavos: d.promocaoIfoodCentavos ?? 0, promocoesRedeCentavos: d.promocaoRedeCentavos ?? 0, promocoesIndustriaCentavos: d.promocaoIndustriaCentavos ?? 0, entregaSobDemandaCentavos: -(d.sobDemandaCentavos ?? 0), anunciosCentavos: -(d.anunciosCentavos ?? 0), classificadosCentavos: classificados,
       situacaoConferencia: situacaoDoDia({ aplicado, conf, repasses }), saipos: conf, repasses,
+      // 04/12: por loja (id oficial do estabelecimento no relatório); a soma das lojas é o faturamento consolidado do dia.
+      lojas: (d.lojas ?? []).map((l) => ({ loja: l.loja, ...nomeDaLoja(l.loja), pedidos: l.pedidos, pedidosCancelados: l.pedidosCancelados, faturamentoCentavos: l.itensCentavos + l.entregaLojaCentavos, produtosCentavos: l.itensCentavos, entregasCentavos: l.entregaLojaCentavos })).sort((x, y) => Number(y.principal) - Number(x.principal) || x.nome.localeCompare(y.nome)),
     });
   }
   return { porDia, resumo, conferenciaSaipos: saipos.resumo, recebiveis, situacao: situacaoGeral([...porDia.values()]) };
@@ -224,13 +240,17 @@ export function operacoesDaConciliacaoIfood(b) {
         if (x.categoria) {
           const natureza = categorias.get(x.categoria)?.natureza;
           if (!natureza) bloqueios.push({ codigo: "CATEGORIA_INDISPONIVEL", mensagem: `A categoria ${x.categoria} escolhida não aceita mais lançamentos.` });
-          else if ((natureza === N.RECEITA) !== (x.bruto > 0)) bloqueios.push({ codigo: "CATEGORIA_INCOMPATIVEL", mensagem: `O valor de ${dataBR(dia.data)} não combina com a natureza da categoria ${x.categoria}.` });
+          else if (x.reversao) {
+            // Reversão autorizada (crédito numa despesa): a regra explícita do tipo é conferida de novo a cada plano.
+            const motivos = motivosDeRecusaDaReversao({ tipo: x.reversao, evidencia: "conferida na classificação" }, categorias.get(x.categoria), x.bruto);
+            if (motivos.length) bloqueios.push({ codigo: "REVERSAO_INVALIDA", mensagem: `O crédito de ${dataBR(dia.data)} em ${x.categoria}: ${motivos.join(" ")}` });
+          } else if ((natureza === N.RECEITA) !== (x.bruto > 0)) bloqueios.push({ codigo: "CATEGORIA_INCOMPATIVEL", mensagem: `O valor de ${dataBR(dia.data)} não combina com a natureza da categoria ${x.categoria}.` });
         }
         if (x.valorCentavos <= 0) continue;
         const k = `${dia.data}|${x.componente}`;
         desejados.add(k);
         const existente = atual.get(k);
-        if (existente?.valorCentavos === x.valorCentavos) { manter.push(existente); continue; }
+        if (existente?.valorCentavos === (x.reversao ? valorLancadoDaReversao(x.valorCentavos) : x.valorCentavos)) { manter.push(existente); continue; }
         if (existente) cancelar.push(existente);
         criar.push({ ...x, dia: dia.data, versao: (versao.get(k) ?? 0) + 1, movimentosDoDia: dia.movimentos });
       }
@@ -278,7 +298,7 @@ export function operacoesDaConciliacaoIfood(b) {
     dias: p.resumo.dias.length,
     valores: {
       produtosCentavos: p.resumo.total.itensCentavos, entregasCentavos: p.resumo.total.entregaLojaCentavos, faturamentoCentavos: p.resumo.total.itensCentavos + p.resumo.total.entregaLojaCentavos,
-      promocoesIfoodCentavos: p.resumo.total.promocaoIfoodCentavos, promocoesRedeCentavos: p.resumo.total.promocaoRedeCentavos,
+      promocoesIfoodCentavos: p.resumo.total.promocaoIfoodCentavos, promocoesRedeCentavos: p.resumo.total.promocaoRedeCentavos, promocoesIndustriaCentavos: p.resumo.total.promocaoIndustriaCentavos,
       promocoesLojaCentavos: -p.resumo.total.promocaoLojaCentavos, comissoesCentavos: -p.resumo.total.comissaoCentavos, taxaTransacaoCentavos: -p.resumo.total.transacaoCentavos,
       entregaSobDemandaCentavos: -p.resumo.total.sobDemandaCentavos, anunciosCentavos: -p.resumo.total.anunciosCentavos, classificadosCentavos: p.resumo.total.classificadosCentavos, semClassificacaoCentavos: p.resumo.total.semClassificacaoCentavos,
       liquidoCentavos: p.resumo.total.liquidoCentavos, repassePrevistoCentavos: p.resumo.repassePrevistoCentavos, recebidoDiretoCentavos: p.resumo.recebidoDiretoCentavos,
@@ -321,8 +341,29 @@ export function operacoesDaConciliacaoIfood(b) {
      * Decisão autorizada sobre um valor sem regra conhecida: a pessoa escolhe a categoria e justifica. A decisão fica no
      * histórico da configuração da unidade; a linha original do relatório não muda. Só vale depois de aplicar.
      */
+    /** Dá nome a uma loja do iFood da unidade (ex.: "Sanduíches", "Saladas") pelo id oficial. Só exibição; nenhum valor muda. */
+    nomearLojaIfood(ctx, entrada) {
+      semCamposDesconhecidos(entrada, ["loja", "nome", "justificativa"], "lojaIfood");
+      const loja = exigirTexto(entrada.loja, "loja", { max: 120 });
+      const nome = exigirTexto(entrada.nome, "nome", { max: 60 });
+      const justificativa = exigirTexto(entrada.justificativa, "justificativa", { max: 500 });
+      return b.executar(ctx, ACAO.CONFIGURAR, async (cx, tx) => {
+        await tx.travar(cx, "configuracao-unidade", "EXCLUSIVA");
+        const atual = await tx.buscarPorChave(cx, TIPO.CONFIGURACAO_UNIDADE, "unidade");
+        if (!atual) falhar(CODIGO.OPERACAO_INVALIDA, "Configure a unidade antes de nomear as lojas do iFood.");
+        const { resumo } = await estadoConsolidado(tx, cx);
+        const existentes = new Set(resumo.dias.flatMap((d) => (d.lojas ?? []).map((l) => l.loja)));
+        if (!existentes.has(loja)) falhar(CODIGO.NAO_ENCONTRADO, "Esta loja não aparece nos relatórios oficiais do iFood desta unidade.", { loja });
+        const lista = Array.isArray(atual.lojasIfood) ? atual.lojasIfood : [];
+        await b.alterar(tx, cx, TIPO.CONFIGURACAO_UNIDADE, atual, { lojasIfood: [...lista.filter((x) => x.id !== loja), { id: loja, nome }] }, EVENTO_HISTORICO.CONFIGURACAO, justificativa);
+        return { loja: { id: loja, nome } };
+      });
+    },
+
     classificarLancamentoIfood(ctx, entrada) {
-      semCamposDesconhecidos(entrada, ["chave", "categoria", "justificativa"], "classificacaoIfood");
+      semCamposDesconhecidos(entrada, ["chave", "categoria", "justificativa", "reversao"], "classificacaoIfood");
+      if (entrada.reversao !== undefined && entrada.reversao !== null) semCamposDesconhecidos(entrada.reversao, ["tipo", "evidencia", "documentoId"], "reversao");
+      const reversao = entrada.reversao ? { tipo: exigirTexto(entrada.reversao.tipo, "reversao.tipo", { max: 60 }), evidencia: exigirTexto(entrada.reversao.evidencia, "reversao.evidencia", { max: 500 }), documentoId: entrada.reversao.documentoId ? exigirUuid(entrada.reversao.documentoId, "reversao.documentoId") : null } : null;
       const chave = exigirTexto(entrada.chave, "chave", { max: 300 });
       const codigo = exigirTexto(entrada.categoria, "categoria", { max: 120 });
       const justificativa = exigirTexto(entrada.justificativa, "justificativa", { max: 500 });
@@ -337,8 +378,13 @@ export function operacoesDaConciliacaoIfood(b) {
         if (!pendencia && !anterior) falhar(CODIGO.NAO_ENCONTRADO, "Não há pendência de classificação com esta chave.");
         const categoria = (await categoriasClassificaveis(tx, cx)).find((c) => c.codigo === codigo);
         if (!categoria) falhar(CODIGO.CATEGORIA_INVALIDA, "Escolha uma categoria de receita, dedução ou despesa que aceite lançamentos.", { categoria: codigo });
-        if (pendencia && (categoria.natureza === N.RECEITA) !== (pendencia.valorCentavos > 0)) falhar(CODIGO.CATEGORIA_INVALIDA, "A natureza da categoria não combina com o sinal do valor.", { categoria: codigo });
-        const decisao = { chave, categoria: codigo, descricao: pendencia?.descricao ?? anterior.descricao, justificativa, em: b.agora(), por: cx.usuarioId, anteriores: anterior ? [...(anterior.anteriores ?? []), { categoria: anterior.categoria, em: anterior.em, por: anterior.por, justificativa: anterior.justificativa }] : [] };
+        if (reversao) {
+          if (!TIPO_REVERSAO[reversao.tipo]) falhar(CODIGO.OPERACAO_INVALIDA, "Tipo de reversão desconhecido.", { tipos: Object.keys(TIPO_REVERSAO) });
+          const motivos = motivosDeRecusaDaReversao(reversao, categoria, pendencia?.valorCentavos ?? anterior?.valorCentavos);
+          if (motivos.length) falhar(CODIGO.CATEGORIA_INVALIDA, motivos[0], { motivos });
+          if (reversao.documentoId) await b.exigirDocumentos(tx, cx, [reversao.documentoId]);
+        } else if (pendencia && (categoria.natureza === N.RECEITA) !== (pendencia.valorCentavos > 0)) falhar(CODIGO.CATEGORIA_INVALIDA, "A natureza da categoria não combina com o sinal do valor (crédito numa despesa só como reversão, com tipo e evidência).", { categoria: codigo });
+        const decisao = { chave, categoria: codigo, ...(reversao ? { reversao, valorCentavos: pendencia?.valorCentavos ?? anterior?.valorCentavos } : {}), descricao: pendencia?.descricao ?? anterior.descricao, justificativa, em: b.agora(), por: cx.usuarioId, anteriores: anterior ? [...(anterior.anteriores ?? []), { categoria: anterior.categoria, em: anterior.em, por: anterior.por, justificativa: anterior.justificativa }] : [] };
         await b.alterar(tx, cx, TIPO.CONFIGURACAO_UNIDADE, atual, { classificacoesIfood: [...lista.filter((x) => x.chave !== chave), decisao] }, EVENTO_HISTORICO.CONFIGURACAO, justificativa);
         return { classificacao: decisao };
       });
@@ -364,7 +410,7 @@ export function operacoesDaConciliacaoIfood(b) {
           const categoria = await categoriaDe(tx, cx, x);
           const chave = `ifood-conciliacao:${x.dia}:${x.componente}:v${x.versao}`;
           await b.lancar(tx, cx, categoria, {
-            valorCentavos: x.valorCentavos, moeda: "BRL", descricao: `${x.c?.descricao ?? `Lançamento iFood classificado (${categoria.nome})`} de ${x.dia}`, dataOperacao: x.dia, competencia: x.dia.slice(0, 7), canal: "IFOOD", retidoNoRepasse: categoria.natureza !== N.RECEITA,
+            valorCentavos: x.reversao ? valorLancadoDaReversao(x.valorCentavos) : x.valorCentavos, moeda: "BRL", descricao: `${x.c?.descricao ?? (x.reversao ? `Reversão iFood (${categoria.nome})` : `Lançamento iFood classificado (${categoria.nome})`)} de ${x.dia}`, ...(x.reversao ? { reversao: { tipo: x.reversao } } : {}), dataOperacao: x.dia, competencia: x.dia.slice(0, 7), canal: "IFOOD", retidoNoRepasse: categoria.natureza !== N.RECEITA,
             fonte: { sistema: "IFOOD", idExterno: chave }, origem: { tipo: TIPO.IMPORTACAO, id: imp.id, documentoId: imp.documentoId }, chaveIdempotencia: chave, impressao: null,
             conciliacaoIfood: { dia: x.dia, componente: x.componente, versao: x.versao, movimentosDoDia: x.movimentosDoDia, justificativa },
           }, { documentado: true });
@@ -376,7 +422,7 @@ export function operacoesDaConciliacaoIfood(b) {
           });
         }
         return { importacaoId, ...resumoDoPlano(p), repetido: !p.criar.length && !p.cancelar.length && !p.repasses.criar.length && !p.repasses.cancelar.length };
-      });
+      }, { lote: true });
     },
 
     /**

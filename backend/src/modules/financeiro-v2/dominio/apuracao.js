@@ -12,6 +12,8 @@
 import { CLASSIFICACAO as K, NATUREZA_LANCAMENTO as N, SITUACAO_LANCAMENTO, SITUACAO_MOVIMENTACAO, TIPO } from "./catalogos.js";
 import { somar, subtrair } from "./dinheiro.js";
 import { competenciaDe } from "./tempo.js";
+import { completudeDoMes } from "./completudeDre.js";
+import { integridadeDaDre } from "./integridadeDre.js";
 
 export const METODOLOGIA = Object.freeze({ nome: "DRE_GERENCIAL_SEM_AJUSTE_DE_ESTOQUE", versao: "v1" });
 
@@ -87,6 +89,9 @@ export function comoPercentual(pontos) {
  *                   ajustes, competencias, registrosControle (registros de fonte agregados)
  * @param {{competencia:string, escopo:{organizacaoId:string, unidadeId:string}, apuradoEm:string}} p
  */
+/** Dia (Brasília) da apuração; sem data válida, null (o esperado passa a ser o fim do mês). */
+const diaDeBrasilia = (iso) => { const t = Date.parse(iso ?? ""); return Number.isFinite(t) ? new Date(t - 3 * 3600_000).toISOString().slice(0, 10) : null; };
+
 export function apurar(d, p) {
   const comp = p.competencia;
   const ativos = d.lancamentos.filter((l) => l.situacao === SITUACAO_LANCAMENTO.ATIVO && l.competencia === comp);
@@ -307,9 +312,13 @@ export function apurar(d, p) {
     const porNatureza = {};
     for (const l of despesasC) porNatureza[l.classificacao] = somar(porNatureza[l.classificacao] ?? 0, l.valorCentavos);
     const totalDespesas = despesasC.reduce((s, l) => somar(s, l.valorCentavos), 0);
+    // Receitas do canal FORA do bruto (ressarcimentos e outros efeitos gerenciais, resultado financeiro): estão na DRE e pertencem ao canal por
+    // vínculo documental; sem esta parcela a decomposição por canal ficava abaixo da DRE (ex.: ressarcimentos do iFood). As despesas desse tipo já
+    // entram em `despesasC` (natureza DESPESA).
+    const outrasReceitasC = doCanal.filter((l) => l.natureza === N.RECEITA && [K.OUTROS_EFEITOS_GERENCIAIS, K.DESPESAS_FINANCEIRAS].includes(l.classificacao)).reduce((s, l) => somar(s, l.valorCentavos), 0);
     return {
-      canal, brutoCentavos: brutoC, deducoesCentavos: deducoesC, despesasAtribuidasCentavos: totalDespesas, despesasPorClassificacao: porNatureza,
-      liquidoGerencialCentavos: temRegistros ? subtrair(subtrair(brutoC, deducoesC), totalDespesas) : null,
+      canal, brutoCentavos: brutoC, deducoesCentavos: deducoesC, despesasAtribuidasCentavos: totalDespesas, despesasPorClassificacao: porNatureza, outrasReceitasDoCanalCentavos: outrasReceitasC,
+      liquidoGerencialCentavos: temRegistros ? somar(subtrair(subtrair(brutoC, deducoesC), totalDespesas), outrasReceitasC) : null,
       registros: doCanal.map((l) => l.id).sort(),
     };
   });
@@ -373,9 +382,14 @@ export function apurar(d, p) {
     },
   };
   const entradas = [...ativos.map((l) => [TIPO.LANCAMENTO, l.id, l.versao, l.valorCentavos]), ...pendencias.map((x) => ["PENDENCIA", x.tipo, x.valorCentavos ?? null])].sort((a, b) => (`${a[0]}${a[1]}` < `${b[0]}${b[1]}` ? -1 : 1));
+  const completude = completudeDoMes(ativos, comp, diaDeBrasilia(p.apuradoEm));
   return {
     competencia: comp, escopo: p.escopo, apuradoEm: p.apuradoEm, metodologia: METODOLOGIA,
     indicadores: { FATURAMENTO_BRUTO_PROPRIO: faturamentoBruto, FATURAMENTO_LIQUIDO_GERENCIAL: faturamentoLiquido, ...Object.fromEntries(Object.entries(linhas).filter(([k]) => k !== "FATURAMENTO_BRUTO_PROPRIO")) },
     dre, cadaCem, pendencias, entradas,
+    // Fora da impressão (entradas): só informa lacunas; não muda número nem versão homologada.
+    completude,
+    // Painel de integridade (rodada final 03/12): o que falta por grupo, respeitando a empresa. Também fora da impressão.
+    integridade: integridadeDaDre({ ativos, competencia: comp, completude, codigosDoPlano: new Set(porCodigo.keys()), estadoCompetencia: estadoComp, pendencias, brutoCentavos: bruto }),
   };
 }

@@ -4,13 +4,17 @@
 import { criarConsultor, definirTransporte, enviar, invalidarCache, lerJson } from "./consulta.js";
 import { ROTAS_PLATAFORMA, aquecerCredenciais, credenciaisDaPlataforma, criarTransportePlataforma, emModoPlataforma, estadoDoErro, renovarCredenciaisDaPlataforma } from "./plataforma.js";
 import * as telas from "./telas.js";
+import * as evo from "./telasEvolucao.js";
+import * as fdia from "./telasFaturamentoDiario.js";
 import * as tes from "./telasTesouraria.js";
-import { definirFontesDaUnidade, esc } from "./formatar.js";
+import * as fm from "./telasFechamentoMes.js";
+import * as cb from "./telasConciliacaoBancaria.js";
+import { definirFontesDaUnidade, esc, sistemaDeLoja } from "./formatar.js";
 import { iniciarMenuRecolhivel } from "./menu.js";
 
 // Módulos das telas pesadas: baixados SOB DEMANDA (só o da tela aberta entra no caminho da primeira pintura) e aquecidos logo depois
 // da primeira tela útil. Os nomes abaixo são os mesmos usados no resto do arquivo (adm, conf, ven, can, calCanais, impCanais, ent).
-let adm, conf, ven, can, calCanais, impCanais, ent, mova;
+let adm, conf, ven, can, calCanais, impCanais, ent, mova, cf;
 const CARREGADORES = {
   adm: () => import("./telasAdministracao.js").then((m) => { adm = m; return m; }),
   conf: () => import("./telasConferencias.js").then((m) => { conf = m; return m; }),
@@ -21,6 +25,8 @@ const CARREGADORES = {
   ent: () => import("./telasEntregadores.js").then((m) => { ent = m; return m; }),
   // 28/11: o MOVA é uma seção do próprio Financeiro (#/mova/<seção>), com a mesma sessão — não mais uma página à parte.
   mova: () => import("./telasMova.js").then((m) => { mova = m; return m; }),
+  // Financeiro 3.0: caixa físico (envelopes, cofre, depósitos) e calendário de cobertura das importações.
+  cf: () => import("./telasCaixaFisico.js").then((m) => { cf = m; return m; }),
 };
 const importados = new Map();
 /** Garante os módulos pedidos. Falha de rede NÃO fica guardada: a próxima tentativa baixa de novo. */
@@ -31,8 +37,8 @@ function garantir(...nomes) {
   }));
 }
 const garantirTodos = () => garantir(...Object.keys(CARREGADORES));
-const CANAIS_MODULOS = ["can", "calCanais", "impCanais"];
-const MODULOS_DA_ROTA = { "entregadores-proprios": ["ent"], saipos: CANAIS_MODULOS, swf: CANAIS_MODULOS, ifood: CANAIS_MODULOS, "noventa-e-nove-food": CANAIS_MODULOS, "operadoras-taxas": ["can"], configuracoes: ["adm"], documentos: ["adm"], "vendas-e-recebimentos": ["ven"], conferencias: ["conf"] };
+const CANAIS_MODULOS = ["can", "calCanais", "impCanais", "cf"];
+const MODULOS_DA_ROTA = { "entregadores-proprios": ["ent"], saipos: CANAIS_MODULOS, swf: CANAIS_MODULOS, ifood: CANAIS_MODULOS, "noventa-e-nove-food": CANAIS_MODULOS, "operadoras-taxas": ["can"], configuracoes: ["adm"], documentos: ["adm"], "vendas-e-recebimentos": ["ven"], conferencias: ["conf"], "caixa-fisico": ["cf"] };
 let aquecido = false;
 /** Depois da primeira tela útil, baixa o resto em tempo ocioso (a navegação entre abas fica instantânea). */
 function aquecerModulos() {
@@ -59,6 +65,9 @@ const consultor = criarConsultor();
 const consultorPainel = criarConsultor();
 const consultorCalendario = criarConsultor();
 const consultorImportacoes = criarConsultor();
+const consultorCobertura = criarConsultor();
+const consultorComparacao = criarConsultor();
+const consultorEvolucao = criarConsultor(); // rodada final: evolução mensal (Visão Geral e DRE), depois que a tela já apareceu
 // 23/11: Entregadores Próprios → Informações dos entregadores. UM consultor POR consulta: o consultor descarta a anterior
 // quando outra começa, e as duas são feitas ao mesmo tempo (contatos do MOVA + entregadores oficiais).
 const consultorCadastro = criarConsultor();
@@ -82,14 +91,16 @@ const estado = {
   calCanal: null, calDia: null,
   // Fase 11: importações do canal da tela (formatos, histórico, demonstrativos) — só quando a aba Importações está aberta.
   impCanal: null,
+  // 30/11: comparação da fonte (período anterior, mês anterior, ano anterior) — calculada no servidor, só na Visão Geral.
+  compFonte: null,
 };
 function filtrosIniciais() {
-  return { saipos: { aba: "resumo" }, swf: { aba: "resumo" }, ifood: { aba: "resumo" }, "noventa-e-nove-food": { aba: "resumo" }, "contas-a-pagar": {}, "contas-a-receber": {}, "caixa-e-bancos": {}, "fluxo-de-caixa": { preset: "competencia", granularidade: "SEMANA" }, "vendas-e-recebimentos": { aba: "vendas" }, conferencias: { secao: "resumo" }, configuracoes: { secao: "unidade" }, documentos: {}, "entregadores-proprios": { aba: "resumo" } };
+  return { saipos: { aba: "visao" }, swf: { aba: "visao" }, ifood: { aba: "resumo" }, "noventa-e-nove-food": { aba: "resumo" }, "contas-a-pagar": {}, "contas-a-receber": {}, "caixa-e-bancos": {}, "caixa-fisico": { visao: "mes" }, "fluxo-de-caixa": { preset: "competencia", granularidade: "SEMANA" }, "vendas-e-recebimentos": { aba: "vendas" }, conferencias: { secao: "resumo" }, configuracoes: { secao: "unidade" }, documentos: {}, "entregadores-proprios": { aba: "resumo" } };
 }
 let focoAntesDoPainel = null;
 let recarregarAoFechar = false;
 let revisarAoCarregar = null;
-const ROTAS = ["mova", "visao-geral", "dre", "saipos", "swf", "ifood", "noventa-e-nove-food", "operadoras-taxas", "lancamentos", "contas-a-pagar", "calendario", "contas-entre-empresas", "contas-a-receber", "caixa-e-bancos", "fluxo-de-caixa", "vendas-e-recebimentos", "entregadores-proprios", "conferencias", "configuracoes", "documentos"];
+const ROTAS = ["mova", "visao-geral", "dre", "fechamento-do-mes", "saipos", "swf", "ifood", "noventa-e-nove-food", "operadoras-taxas", "lancamentos", "contas-a-pagar", "calendario", "contas-entre-empresas", "contas-a-receber", "caixa-e-bancos", "caixa-fisico", "fluxo-de-caixa", "tesouraria", "conciliacao-bancaria", "vendas-e-recebimentos", "entregadores-proprios", "conferencias", "configuracoes", "documentos"];
 /** Filtros aceitos na URL da Central (ligações de outras telas). `revisar` abre o painel da pendência indicada. */
 const FILTROS_URL_CONFERENCIAS = ["secao", "grupo", "situacao", "estado"];
 const ENDPOINT_DA_SECAO = { resumo: "conferencias", pendencias: "conferencias/pendencias", documentos: "conferencias/documentos", propostas: "conferencias/propostas", conciliacoes: "conferencias/correspondencias", fechamento: "conferencias/fechamento" };
@@ -183,10 +194,10 @@ function aplicarFontes(fontes) {
 /** Sessão vencida: some tudo que era financeiro (dados, unidade, painel, cache) e a tela passa a dizer só o que fazer. */
 function sessaoExpirada(r) {
   numeroDoCarregamento += 1;
-  for (const c of [consultor, consultorPainel, consultorCalendario, consultorImportacoes, consultorAdiantado, consultorFontes]) c.cancelar();
+  for (const c of [consultor, consultorPainel, consultorCalendario, consultorImportacoes, consultorComparacao, consultorEvolucao, consultorAdiantado, consultorFontes]) c.cancelar();
   invalidarCache();
   definirFontesDaUnidade(null);
-  Object.assign(estado, { unidades: [], unidade: null, fontesDaUnidade: null, calendario: null, calCanal: null, calDia: null, impCanal: null, pessoas: null, configuracoes: null, pessoasDemo: [], csrf: null, diaSelecionado: null, dataBase: null });
+  Object.assign(estado, { unidades: [], unidade: null, fontesDaUnidade: null, calendario: null, calCanal: null, calDia: null, impCanal: null, compFonte: null, pessoas: null, configuracoes: null, pessoasDemo: [], csrf: null, diaSelecionado: null, dataBase: null });
   recarregarAoFechar = false; revisarAoCarregar = null;
   fecharPainel(false);
   const alvo = $("#painel .painel-conteudo");
@@ -208,8 +219,17 @@ function aplicarPesos(raiz) {
 
 /** Fase 10 — calendário de faturamento do canal da tela (SAIPOS Presencial/Anota Aí, iFood, 99Food): UMA consulta mensal consolidada. */
 function consultaDoCalendario() {
-  const canal = estado.rota === "saipos" ? { presencial: "BALCAO", anota: "ANOTA_AI" }[estado.filtros.saipos?.aba] : estado.rota === "swf" && !["importacoes", "sangrias"].includes(estado.filtros.swf?.aba) ? "BALCAO" : estado.rota === "ifood" && estado.filtros.ifood?.aba !== "importacoes" ? "IFOOD" : estado.rota === "noventa-e-nove-food" && estado.filtros["noventa-e-nove-food"]?.aba !== "importacoes" ? "NOVENTA_E_NOVE_FOOD" : null;
+  const canal = estado.rota === "saipos" ? (estado.filtros.saipos?.aba === "importacoes" ? "BALCAO" : null) : estado.rota === "swf" && ["presencial", "importacoes"].includes(estado.filtros.swf?.aba) ? "BALCAO" : estado.rota === "ifood" && estado.filtros.ifood?.aba === "importacoes" ? "IFOOD" : estado.rota === "noventa-e-nove-food" && estado.filtros["noventa-e-nove-food"]?.aba === "importacoes" ? "NOVENTA_E_NOVE_FOOD" : null;
   return canal ? `/api/fv2/calendario-faturamento?${qs({ competencia: undefined, canal, mes: estado.competencia })}` : null;
+}
+/** 30/11 — comparação com outros períodos: só na Visão Geral de uma fonte; o servidor calcula (dias pareados) e a tela só mostra. */
+function consultaDaComparacao() {
+  const fonte = { saipos: "SAIPOS", swf: "SWF", ifood: "IFOOD", "noventa-e-nove-food": "NOVENTA_E_NOVE_FOOD" }[estado.rota];
+  const f = estado.filtros[estado.rota] ?? {};
+  if (!fonte || (f.aba ?? "visao") !== "visao") return null;
+  const dentro = (x) => (typeof x === "string" && x.slice(0, 7) === estado.competencia ? x : undefined);
+  const inicio = dentro(f.inicio) ?? inicioDoMes(estado.competencia), fim = dentro(f.fim) ?? fimDoMes(estado.competencia);
+  return `/api/fv2/comparacao-fonte?${qs({ competencia: undefined, fonte, periodoInicio: inicio, periodoFim: fim })}`;
 }
 /** 23/11 — Informações dos entregadores: só com a aba aberta. Mesma fonte de contatos do MOVA (duas leituras). */
 function consultasDoCadastro() {
@@ -222,12 +242,39 @@ function consultaDasImportacoes() {
     "noventa-e-nove-food": estado.filtros["noventa-e-nove-food"]?.aba === "importacoes" ? "NOVENTA_E_NOVE_FOOD" : null }[estado.rota] ?? null;
   return canal ? `/api/fv2/importacoes-canal?${qs({ competencia: undefined, canal })}` : null;
 }
-const contextoDasImportacoes = () => ({ importacoes: estado.impCanal?.dados ?? null, importacoesErro: estado.impCanal?.erro ?? null });
+const contextoDaComparacao = () => ({ comparacao: estado.compFonte?.dados ?? null, comparacaoErro: estado.compFonte?.erro ?? null });
+const contextoDasImportacoes = () => ({ importacoes: estado.impCanal?.dados ?? null, importacoesErro: estado.impCanal?.erro ?? null, cobertura: estado.cobFonte?.dados ?? null, coberturaErro: estado.cobFonte?.erro ?? null, cobDia: estado.cobDia ?? null, cobRelatorio: relatorioDaCobertura() });
+/** Financeiro 3.0 — relatório cuja cobertura aparece na aba Importações de cada central (escolhível na própria aba). */
+const RELATORIOS_DA_COBERTURA = Object.freeze({
+  saipos: [["SAIPOS", "SAIPOS_VENDAS"], ["SAIPOS", "SAIPOS_FORMAS_PAGAMENTO"], ["SAIPOS", "SAIPOS_MOVIMENTOS_CAIXA"]],
+  swf: [["OUTRO", "SWF_CANAIS"], ["OUTRO", "SWF_PAGAMENTOS"], ["OUTRO", "SWF_ANALISE_FATURAMENTO"], ["OUTRO", "SWF_SANGRIAS"]],
+  ifood: [["IFOOD", "IFOOD_CONCILIACAO"]], "noventa-e-nove-food": [["OUTRO", "NOVENTA_E_NOVE_FOOD_RELATORIO"]],
+});
+function relatorioDaCobertura() {
+  const opcoes = RELATORIOS_DA_COBERTURA[estado.rota];
+  if (!opcoes) return null;
+  const escolhido = estado.filtros[estado.rota]?.cobRelatorio;
+  return { opcoes: opcoes.map(([, t]) => t), atual: (opcoes.find(([, t]) => t === escolhido) ?? opcoes[0]) };
+}
+function consultaDaCobertura() {
+  if (!consultaDasImportacoes()) return null;
+  const r = relatorioDaCobertura();
+  return r ? `/api/fv2/cobertura-importacoes?${qs({ competencia: undefined, fonte: r.atual[0], tipoRelatorio: r.atual[1], periodoInicio: inicioDoMes(estado.competencia), periodoFim: fimDoMes(estado.competencia) })}` : null;
+}
 /** Contexto do calendário que as telas de canal recebem (só dados do servidor e o dia escolhido). */
 const contextoDoCalendario = () => ({
   calendario: estado.calCanal?.dados ?? null, calendarioErro: estado.calCanal?.erro ?? null,
   calDia: estado.calDia && estado.calDia.startsWith(estado.competencia) ? estado.calDia : null,
+  ...contextoDaComparacao(),
 });
+
+/** Contexto da casca de uma central de fonte (cabeçalho, abas e filtro): só estado da tela, nenhuma consulta. */
+const ctxDaFonte = (comExtras = false) => {
+  const f = estado.filtros[estado.rota] ?? {};
+  return { aba: f.aba, periodo: { inicio: f.inicio, fim: f.fim }, competencia: estado.competencia, ...(comExtras ? { ...contextoDoCalendario(), ...contextoDasImportacoes() } : {}) };
+};
+/** Falha de uma consulta de fonte que NÃO é de sessão/permissão: fica contida na aba (a casca continua utilizável). */
+const erroIsolavel = (r) => r.status !== 401 && r.status !== 403 && !(MODO_PLATAFORMA && ["sem-sessao", "sem-contexto", "negado"].includes(estadoDoErro(r).tipo));
 
 /** Consulta de cada rota: caminho + parâmetros, montados SÓ a partir do estado da tela. */
 function consultaDaRota() {
@@ -235,6 +282,13 @@ function consultaDaRota() {
   const pagina = estado.pagina[estado.rota] ?? 1;
   switch (estado.rota) {
     case "dre": return `/api/fv2/dre?${qs()}`;
+    case "tesouraria": return `/api/fv2/tesouraria?${qs()}`;
+    case "fechamento-do-mes": return `/api/fv2/fechamento-do-mes?${qs()}`; // 04/12: painel do fechamento da competência
+    case "conciliacao-bancaria": {
+      // 04/12: período padrão = o mês da competência escolhida; filtros vêm do formulário da própria tela.
+      const ini = f.inicio || inicioDoMes(estado.competencia); const fim = f.fim || fimDoMes(estado.competencia);
+      return `/api/fv2/conciliacao-bancaria?${qs({ competencia: undefined, conta: f.conta || undefined, inicio: ini, fim, situacao: f.situacao || undefined, classe: f.classe || undefined, sentido: f.sentido || undefined, favorecido: f.favorecido || undefined, classificacao: f.classificacao || undefined })}`;
+    }
     case "entregadores-proprios": return `/api/fv2/entregadores?${qs({ competencia: undefined, semana: f.semana, selecao: f.semana ? undefined : "ULTIMA_FECHADA", mes: f.mes, entregador: f.entregador, situacao: f.situacao })}`;
     case "saipos": {
       // Período da área SAIPOS: o escolhido; senão o mês da competência (até a data-base, se for o mês corrente).
@@ -244,7 +298,7 @@ function consultaDaRota() {
         estado.filtros.saipos = f;
       }
       const periodo = { competencia: undefined, periodoInicio: f.inicio, periodoFim: f.fim };
-      return f.aba === "fechamento" ? `/api/fv2/fechamento-manual?${qs(periodo)}` : `/api/fv2/saipos?${qs(periodo)}`;
+      return f.aba === "fechamento" ? `/api/fv2/fechamento-manual?${qs(periodo)}` : f.aba === "sangrias" ? `/api/fv2/movimentos-caixa?${qs(periodo)}` : `/api/fv2/saipos?${qs(periodo)}`;
     }
     case "operadoras-taxas": {
       // 18/11/2026: período do painel — o escolhido; senão o mês da competência (até a data-base, se for o mês corrente).
@@ -256,13 +310,17 @@ function consultaDaRota() {
       return `/api/fv2/operadoras?${qs({ competencia: undefined, periodoInicio: f.inicio, periodoFim: f.fim })}`;
     }
     case "swf": return f.aba === "sangrias" ? `/api/fv2/sangrias-swf?${qs({ competencia: undefined, periodoInicio: inicioDoMes(estado.competencia), periodoFim: fimDoMes(estado.competencia) })}` : `/api/fv2/conferencia-swf?${qs({ competencia: undefined, mes: estado.competencia })}`;
-    case "ifood": case "noventa-e-nove-food": return `/api/fv2/canal-plataforma?${qs({ canal: estado.rota === "ifood" ? "IFOOD" : "NOVENTA_E_NOVE_FOOD" })}`;
+    case "ifood": case "noventa-e-nove-food": { // período do filtro (dentro da competência): os totais são calculados no servidor
+      const dentro = (x) => (typeof x === "string" && x.slice(0, 7) === estado.competencia ? x : undefined);
+      return `/api/fv2/canal-plataforma?${qs({ canal: estado.rota === "ifood" ? "IFOOD" : "NOVENTA_E_NOVE_FOOD", periodoInicio: dentro(f.inicio), periodoFim: dentro(f.fim) })}`;
+    }
     case "configuracoes": return f.secao === "fontes" ? `/api/fv2/fontes-faturamento?${qs({ competencia: undefined })}` : f.secao === "plano" ? `/api/fv2/configuracoes/plano?${qs({ competencia: undefined })}` : f.secao === "permissoes" ? `/api/fv2/permissoes?${qs({ competencia: undefined })}` : f.secao === "abertura" ? `/api/fv2/abertura?${qs({ competencia: undefined })}` : f.secao === "taxas" ? `/api/fv2/taxas-contratadas?${qs({})}` : `/api/fv2/configuracoes?${qs({ competencia: undefined })}`;
     case "documentos": return `/api/fv2/documentos?${qs({ competencia: f.soCompetencia ? estado.competencia : "", situacao: f.situacao, pagina, tamanho: 25 })}`;
     case "contas-a-pagar": return `/api/fv2/contas-a-pagar?${qs({ competencia: f.soCompetencia ? estado.competencia : "", situacao: f.situacao, contraparteId: f.contraparteId, categoria: f.categoria, vencimentoDe: f.vencimentoDe, vencimentoAte: f.vencimentoAte, pagina, tamanho: 25 })}`;
     case "contas-a-receber": return `/api/fv2/contas-a-receber?${qs({ competencia: f.soCompetencia ? estado.competencia : "", situacao: f.situacao, tipo: f.tipo, processador: f.processador, pagina, tamanho: 25 })}`;
     case "lancamentos": return `/api/fv2/caixa-e-bancos?${qs({ competencia: undefined, inicio: inicioDoMes(estado.competencia), fim: fimDoMes(estado.competencia), pagina: 1, tamanho: 30 })}`;
     case "caixa-e-bancos": return `/api/fv2/caixa-e-bancos?${qs({ competencia: undefined, inicio: f.inicio || inicioDoMes(estado.competencia), fim: f.fim || fimDoMes(estado.competencia), contaId: f.contaId, pagina, tamanho: 30 })}`;
+    case "caixa-fisico": return `/api/fv2/caixa-fisico?${qs({ competencia: undefined, periodoInicio: inicioDoMes(estado.competencia), periodoFim: fimDoMes(estado.competencia) })}`;
     case "calendario": return `/api/fv2/calendario?${qs({ competencia: undefined, mes: estado.competencia })}`;
     case "contas-entre-empresas": return `/api/fv2/contas-entre-empresas?${qs({ competencia: undefined })}`;
     case "conferencias": {
@@ -291,12 +349,15 @@ function consultaDaRota() {
 function desenhar(dados) {
   const f = estado.filtros[estado.rota] ?? {};
   switch (estado.rota) {
-    case "dre": return telas.dre(dados, { unidadeNome: nomeUnidade() });
+    case "dre": return telas.dre(dados, { unidadeNome: nomeUnidade(), aba: estado.filtros.dre?.aba });
+    case "tesouraria": return tes.tesouraria(dados, { unidadeNome: nomeUnidade() });
+    case "fechamento-do-mes": return fm.fechamentoDoMes(dados, { unidadeNome: nomeUnidade() });
+    case "conciliacao-bancaria": return cb.conciliacaoBancaria(dados, { permissoes: permissoesDaUnidade() });
     case "entregadores-proprios": return ent.entregadoresProprios(dados, f, { permissoes: permissoesDaUnidade(), unidadeNome: nomeUnidade(), cadastro: estado.cadEnt });
-    case "saipos": return can.saipos(dados, estado.filtros.saipos ?? {}, { permissoes: permissoesDaUnidade(), ...contextoDoCalendario(), ...contextoDasImportacoes(), abrirProvisorio: estado.filtros.saipos?.foco === "provisorio" });
+    case "saipos": estado.dadosDaFonte = dados; return can.saipos(dados, estado.filtros.saipos ?? {}, { competencia: estado.competencia, movimentos: estado.filtros.saipos?.aba === "sangrias" ? dados : null, permissoes: permissoesDaUnidade(), ...contextoDoCalendario(), ...contextoDasImportacoes(), abrirProvisorio: estado.filtros.saipos?.foco === "provisorio" });
     case "operadoras-taxas": return can.operadorasTaxas(dados, { permissoes: permissoesDaUnidade(), filtro: estado.filtros["operadoras-taxas"] ?? {} });
-    case "swf": return can.swf(dados, { permissoes: permissoesDaUnidade(), aba: f.aba, ...contextoDoCalendario(), ...contextoDasImportacoes() });
-    case "ifood": case "noventa-e-nove-food": return can.plataforma(dados, { permissoes: permissoesDaUnidade(), aba: f.aba, ...contextoDoCalendario(), ...contextoDasImportacoes() });
+    case "swf": if (f.aba !== "sangrias") estado.dadosDaFonte = dados; return can.swf(dados, { permissoes: permissoesDaUnidade(), aba: f.aba, ...contextoDoCalendario(), ...contextoDasImportacoes() });
+    case "ifood": case "noventa-e-nove-food": estado.dadosDaFonte = dados; return can.plataforma(dados, { permissoes: permissoesDaUnidade(), aba: f.aba, periodo: { inicio: f.inicio, fim: f.fim }, semSaipos: sistemaDeLoja() === "SWF", ...contextoDoCalendario(), ...contextoDasImportacoes() });
     case "configuracoes": {
       const perm = permissoesDaUnidade();
       const ctx = { unidadeNome: nomeUnidade(), podeConfigurar: perm.includes("financeiro_v2.configurar"), pessoasDemo: estado.pessoasDemo ?? [], permissoes: perm };
@@ -309,6 +370,7 @@ function desenhar(dados) {
     case "contas-a-pagar": return tes.contasAPagar(dados, f, { permissoes: permissoesDaUnidade() });
     case "contas-a-receber": return tes.contasAReceber(dados, f, { permissoes: permissoesDaUnidade(), competencia: estado.competencia });
     case "lancamentos": return tes.lancamentos(dados, f, { permissoes: permissoesDaUnidade() });
+    case "caixa-fisico": estado.caixaFisico = dados; return cf.caixaFisico(dados, { selecionado: estado.cfDia?.startsWith(estado.competencia) ? estado.cfDia : null, permissoes: permissoesDaUnidade(), visao: f.visao });
     case "caixa-e-bancos": if (!f.contaId) f.contas = dados.contas.map((c) => ({ id: c.id, nome: c.nome })); return tes.caixaEBancos(dados, f, { permissoes: permissoesDaUnidade() });
     case "calendario": estado.calendario = dados; return tes.calendario(dados, { selecionado: estado.diaSelecionado?.startsWith(dados.mes) ? estado.diaSelecionado : null, ctx: ctxPainel() });
     case "contas-entre-empresas": return tes.contasEntreEmpresas(dados, { unidadeNome: nomeUnidade() });
@@ -327,6 +389,8 @@ async function carregar() {
   conteudo.setAttribute("aria-busy", "true");
   fecharPainel(false);
   definirDados("carregando");
+  // Centrais de fonte: a casca (cabeçalho, abas, filtro) fica de pé enquanto a aba carrega; só o corpo mostra "carregando".
+  if (can?.ehFonteDeFaturamento(estado.rota) && estado.unidade && estado.fontesDaUnidade?.unidade === estado.unidade) conteudo.innerHTML = can.cascaCarregando(estado.rota, ctxDaFonte());
   // Etapa da entrada: sem unidade conhecida = identificando; unidade conhecida mas sem as fontes dela = configurando. Nada de menu antes disso.
   if (!estado.unidade) definirBoot(BOOT.IDENTIFICANDO);
   else if (estado.fontesDaUnidade?.unidade !== estado.unidade) definirBoot(BOOT.CONFIGURANDO);
@@ -373,8 +437,12 @@ async function carregar() {
   if (estado.rota === "mova") { await abrirMova(meuCarregamento, conteudo); return; }
   const urlDoCalendario = consultaDoCalendario();
   const doCalendario = urlDoCalendario ? consultorCalendario.consultar(urlDoCalendario, cabecalhos()) : null;
+  const urlDaComparacao = consultaDaComparacao();
+  const daComparacao = urlDaComparacao ? consultorComparacao.consultar(urlDaComparacao, cabecalhos()) : null;
   const urlDasImportacoes = consultaDasImportacoes();
   const dasImportacoes = urlDasImportacoes ? consultorImportacoes.consultar(urlDasImportacoes, cabecalhos()) : null;
+  const urlDaCobertura = consultaDaCobertura();
+  const daCobertura = urlDaCobertura ? consultorCobertura.consultar(urlDaCobertura, cabecalhos()) : null;
   const urlsDoCadastro = consultasDoCadastro();
   const doCadastro = urlsDoCadastro ? Promise.all([consultorCadastro.consultar(urlsDoCadastro[0], cabecalhos()), consultorOficiais.consultar(urlsDoCadastro[1], cabecalhos()), consultorNotificacoes.consultar(urlsDoCadastro[2], cabecalhos())]) : null;
   const urlDaRota = consultaDaRota();
@@ -392,12 +460,25 @@ async function carregar() {
   if (!r.ok) {
     if (ehSessaoExpirada(r)) { sessaoExpirada(r); return; }
     definirBoot(BOOT.PRONTO); definirDados("erro"); // a unidade e o menu estão certos; só esta consulta falhou
+    await modulosDaTela.catch(() => {}); // a casca precisa do módulo das telas (pode ainda estar chegando)
+    if (can?.ehFonteDeFaturamento(estado.rota) && erroIsolavel(r)) {
+      // Falha isolada: cabeçalho, filtros e abas continuam; o que as outras consultas trouxeram é preservado; só esta aba mostra o erro.
+      estado.calCanal = null; estado.impCanal = null; estado.compFonte = null;
+      if (daComparacao) { const rp = await daComparacao; if (rp === null) return; estado.compFonte = rp.ok ? { dados: rp.dados } : { erro: rp.mensagem || "Não foi possível calcular a comparação com outros períodos." }; }
+      if (dasImportacoes) { const ri = await dasImportacoes; if (ri === null) return; estado.impCanal = ri.ok ? { dados: ri.dados } : { erro: ri.mensagem || "Não foi possível carregar as importações deste canal." }; }
+      if (doCalendario) { const rc = await doCalendario; if (rc === null) return; estado.calCanal = rc.ok ? { dados: rc.dados } : { erro: rc.mensagem || "Não foi possível carregar o calendário deste canal." }; }
+      if (meuCarregamento !== numeroDoCarregamento) return;
+      conteudo.innerHTML = can.cascaDaFonte(estado.rota, ctxDaFonte(true), mensagemDeErro(r, { compacto: true }));
+      return;
+    }
     conteudo.innerHTML = mensagemDeErro(r);
     return;
   }
   estado.calCanal = null;
   estado.impCanal = null;
+  estado.compFonte = null;
   estado.cadEnt = null;
+  if (daComparacao) { const rp = await daComparacao; if (rp === null) return; estado.compFonte = rp.ok ? { dados: rp.dados } : { erro: rp.mensagem || "Não foi possível calcular a comparação com outros períodos." }; }
   if (doCadastro) {
     const [rc, ro, rn] = await doCadastro;
     if (rc === null || ro === null || rn === null) return;
@@ -409,6 +490,12 @@ async function carregar() {
     const ri = await dasImportacoes;
     if (ri === null) return;
     estado.impCanal = ri.ok ? { dados: ri.dados } : { erro: ri.mensagem || "Não foi possível carregar as importações deste canal." };
+  }
+  estado.cobFonte = null;
+  if (daCobertura) {
+    const rc = await daCobertura;
+    if (rc === null) return;
+    estado.cobFonte = rc.ok ? { dados: rc.dados } : { erro: rc.mensagem || "Não foi possível carregar a cobertura das importações." };
   }
   if (doCalendario) {
     const rc = await doCalendario;
@@ -426,12 +513,79 @@ async function carregar() {
   definirDados("disponivel");
   definirBoot(BOOT.PRONTO);
   aplicarPesos(conteudo);
+  montarCentroDeImportacao();
+  carregarEvolucao(meuCarregamento, conteudo);
+  carregarFaturamentoDiario(meuCarregamento, conteudo);
   if (revisarAoCarregar && estado.rota === "conferencias") {
     // Ligação de outra tela (ex.: Caixa e Bancos → crédito não identificado): abre a pendência; se não existir, o painel diz.
     const chave = revisarAoCarregar;
     revisarAoCarregar = null;
     abrirDetalhe(`pendencia:${chave}`, conteudo);
   }
+}
+
+// ------------------------------------------------------------------ evolução mensal (rodada final, 03/12)
+/** Visão Geral e DRE: os meses anteriores chegam DEPOIS da tela (não atrasam o mês atual). Falha = aviso no próprio bloco. */
+async function carregarEvolucao(meuCarregamento, conteudo) {
+  const alvos = [...conteudo.querySelectorAll("[data-evolucao-alvo]")];
+  if (!alvos.length) return;
+  const r = await consultorEvolucao.consultar(`/api/fv2/evolucao?${qs({ meses: 6 })}`, cabecalhos());
+  if (r === null || meuCarregamento !== numeroDoCarregamento) return;
+  for (const alvo of alvos) {
+    if (!r.ok) { alvo.innerHTML = `<p class="nota">${esc(r.mensagem || "Não foi possível carregar os meses anteriores.")} O mês atual acima não é afetado.</p>`; continue; }
+    const tipo = alvo.dataset.evolucaoAlvo;
+    alvo.innerHTML = tipo === "comparativo" ? evo.comparativoMensal(r.dados) : tipo === "grafico" ? evo.graficoEvolucao(r.dados) : `${evo.graficoEvolucao(r.dados)}${evo.comparativoComAnterior(r.dados)}`;
+  }
+}
+
+// ------------------------------------------------------------------ faturamento diário (04/12)
+/** Visão Geral: o bruto do dia por canal e o calendário do mês. Trocar de dia não recarrega a tela; outro mês = uma consulta (guardada). */
+const fdMeses = new Map();
+let fdDia = null;
+const consultorFd = criarConsultor();
+async function mesDoFaturamento(mes) {
+  const chave = `${estado.unidade ?? ""}|${mes}`;
+  if (fdMeses.has(chave)) return fdMeses.get(chave);
+  const r = await consultorFd.consultar(`/api/fv2/faturamento-diario?${qs({ competencia: undefined, mes })}`, cabecalhos());
+  if (r?.ok) fdMeses.set(chave, r.dados);
+  return r;
+}
+function desenharFaturamentoDiario(conteudo, fd, dia) {
+  const alvo = conteudo.querySelector("[data-faturamento-diario]");
+  const cal = conteudo.querySelector("[data-faturamento-diario-cal]");
+  if (!alvo) return;
+  alvo.innerHTML = `${fdia.blocoDoDia(fd, dia)}${fdia.fontesDosCanais(fd)}`;
+  if (cal) cal.innerHTML = fdia.calendarioDoMes(fd, dia);
+  aplicarPesos(alvo);
+}
+async function irParaDiaDoFaturamento(conteudo, dia, meuCarregamento = numeroDoCarregamento) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dia ?? "")) return;
+  const r = await mesDoFaturamento(dia.slice(0, 7));
+  if (meuCarregamento !== numeroDoCarregamento) return;
+  const fd = r?.ok ? r.dados : fdMeses.get(`${estado.unidade ?? ""}|${dia.slice(0, 7)}`) ?? r;
+  if (!fd || r?.ok === false) {
+    const alvo = conteudo.querySelector("[data-faturamento-diario]");
+    if (alvo) alvo.innerHTML = `<div class="card-topo"><h2 id="t-fd">Faturamento do dia</h2></div><p class="nota">${esc(r?.mensagem || "Não foi possível carregar o faturamento diário.")} O restante da Visão Geral não é afetado.</p>`;
+    return;
+  }
+  fdDia = dia;
+  desenharFaturamentoDiario(conteudo, fd, dia);
+}
+async function carregarFaturamentoDiario(meuCarregamento, conteudo) {
+  const alvo = conteudo.querySelector("[data-faturamento-diario]");
+  if (!alvo) return;
+  const secoes = [alvo, conteudo.querySelector("[data-faturamento-diario-cal]")].filter(Boolean);
+  for (const s of secoes) {
+    s.addEventListener("click", (e) => { const b = e.target.closest("[data-fd-dia]"); if (b && !b.disabled) irParaDiaDoFaturamento(conteudo, b.dataset.fdDia); });
+    s.addEventListener("change", (e) => { if (e.target.matches("[data-fd-escolher]")) irParaDiaDoFaturamento(conteudo, e.target.value); });
+  }
+  const mes = estado.competencia;
+  const r = await mesDoFaturamento(mes);
+  if (r === null || meuCarregamento !== numeroDoCarregamento) return;
+  if (!r?.ok && !fdMeses.has(`${estado.unidade ?? ""}|${mes}`)) { await irParaDiaDoFaturamento(conteudo, `${mes}-01`, meuCarregamento); return; }
+  const fd = fdMeses.get(`${estado.unidade ?? ""}|${mes}`);
+  const dia = fdDia && fdDia.slice(0, 7) === mes ? fdDia : fdia.diaInicial(fd);
+  if (dia) { fdDia = dia; desenharFaturamentoDiario(conteudo, fd, dia); }
 }
 
 // ------------------------------------------------------------------ MOVA (28/11)
@@ -530,6 +684,7 @@ const DETALHES = {
   "documento-cofre": ["documento", (d) => adm.detalheDocumentoCofre(d)],
   documento: ["conferencias/documento", (d) => conf.detalheDocumento(d, ctxPainel())], proposta: ["conferencias/proposta", (d) => conf.detalheProposta(d, ctxPainel())],
   correspondencia: ["conferencias/correspondencia", (d) => conf.detalheCorrespondencia(d, ctxPainel())],
+  "cb-linha": ["conciliacao-bancaria/linha", (d) => cb.detalheDaLinha(d, ctxPainel())],
 };
 /** 08C — reclassificação: "reclassificacao:<lançamento>[|<categoria da prévia>]" e "reclassificacao-mov:<movimentação>". */
 const DETALHE_RECLASSIFICACAO = (d) => conf.detalheReclassificacao(d);
@@ -544,6 +699,8 @@ function detalheDe(chave) {
   // 08E: prévia do vínculo de uma saída do extrato com a conta — "vinculo:<conta>|<saída>".
   // Baixa agrupada: "agrupada:<conta,conta,...>[|<saída>]" (prévia; só a ação confirma) e "pagamento:<saída>" (composição e reversão).
   if (tipo === "agrupada") { const [obrigacoes, movimentacao] = id.split("|"); return [`/api/fv2/baixa-agrupada?${qs({ competencia: undefined, obrigacoes, movimentacao })}`, (d) => tes.detalheBaixaAgrupada(d, ctxPainel())]; }
+  // 04/12: lote de comprovadas da Central de Conciliação — "cb-lote:<conta>|<início>|<fim>" (prévia revalidada; só a ação grava).
+  if (tipo === "cb-lote") { const [conta, inicio, fim] = id.split("|"); return [`/api/fv2/conciliacao-bancaria/previa-comprovadas?${qs({ competencia: undefined, conta, inicio, fim })}`, (d) => cb.loteDeComprovadas(d, ctxPainel())]; }
   if (tipo === "pagamento") return [`/api/fv2/pagamento-agrupado?${qs({ competencia: undefined, movimentacao: id })}`, (d) => tes.detalhePagamentoAgrupado(d, ctxPainel())];
   if (tipo === "vinculo") { const [obrigacao, movimentacao] = id.split("|"); return [`/api/fv2/vinculo-extrato?${qs({ competencia: undefined, obrigacao, movimentacao })}`, (d) => tes.detalheVinculoExtrato(d, ctxPainel())]; }
   // Fase 05: lançamentos que compõem um card — "card:<canal>|<modalidade>|<bandeira/operadora>|<início>|<fim>".
@@ -615,6 +772,14 @@ async function baixarDocumentoDoEntregador(botao) {
   a.href = url; a.download = r.dados.nome; document.body.appendChild(a); a.click(); a.remove();
   URL.revokeObjectURL(url);
 }
+/** Gaveta lateral de um dia da fonte (dados já carregados na tela: nenhuma nova consulta). */
+function abrirGavetaDoDia(data, origem) {
+  const painel = $("#painel");
+  if (!painel.contains(origem) || !focoAntesDoPainel) focoAntesDoPainel = origem;
+  painel.querySelector(".painel-conteudo").innerHTML = can.gavetaDiaFonte(estado.dadosDaFonte, data);
+  painel.hidden = false;
+  painel.querySelector("[data-fechar-painel]")?.focus();
+}
 function fecharPainel(restaurarFoco = true) {
   const painel = $("#painel");
   if (!painel || painel.hidden) return;
@@ -638,6 +803,19 @@ function fecharPainel(restaurarFoco = true) {
  * Executa uma AÇÃO da demonstração (formulário `data-acao`): exige a caixa de confirmação, envia o token CSRF e mostra o
  * resultado real. Botão desabilitado durante o envio (sem confirmação duplicada por clique repetido).
  */
+/** 30/11 — Centro de Importação compartilhado (SAIPOS, SWF, iFood, 99Food): módulo baixado só quando a aba de importações está na tela. */
+async function montarCentroDeImportacao() {
+  const dados = estado.impCanal?.dados;
+  if (!dados || !conteudo.querySelector("[data-centro-importacao]")) return;
+  try {
+    const m = await import("./centroImportacao.js");
+    m.montarCentro(conteudo, {
+      dados, competencia: estado.competencia, unidade: () => estado.unidade, cabecalhos, csrf: () => estado.csrf, enviar, lerJson,
+      urlConsulta: (caminho, params = {}) => `${caminho}?${qs({ ...params })}`, arquivoEmBase64, ehSessaoExpirada, sessaoExpirada,
+      recarregar: () => { invalidarCache(); carregar(); }, armazenamento: window.sessionStorage,
+    });
+  } catch { const a = conteudo.querySelector("[data-centro-importacao] [data-resultado]"); if (a) a.textContent = "Não foi possível carregar o Centro de Importação agora. Confira a conexão e recarregue a tela; nada foi enviado."; }
+}
 /** 08D: arquivo → base64 (o servidor decodifica; o núcleo confere formato, tamanho e conteúdo). */
 const LIMITE_DE_EVIDENCIA = 10 * 1024 * 1024;
 async function arquivoEmBase64(arquivo) {
@@ -757,7 +935,7 @@ function acaoDoDiaDoCanal(acao, data, origem) {
     abrirNoPainel(`/api/fv2/vendas?${qs({ competencia: undefined, canal, inicio: data, fim: data, pagina: 1, tamanho: 25 })}`, (d) => calCanais.vendasDoDia(d, { canal, data }), origem);
     return;
   }
-  const aba = { importacoes: "importacoes", fechamentos: "fechamento", provisorio: "fechamento", conferencias: "conferencias" }[acao];
+  const aba = { importacoes: "importacoes", fechamentos: "fechamento", provisorio: "fechamento", conferencias: "conciliacao" }[acao];
   if (!aba) return;
   estado.filtros.saipos = { ...(estado.filtros.saipos ?? {}), aba, inicio: data, fim: data, competenciaBase: estado.competencia, foco: acao === "provisorio" ? "provisorio" : undefined };
   carregar().then(() => { if (estado.filtros.saipos) estado.filtros.saipos.foco = undefined; });
@@ -791,6 +969,11 @@ function aplicarFiltrosDaUrl({ comRevisao = false } = {}) {
     const p = new URLSearchParams(consulta);
     estado.filtros[estado.rota] = { aba: "vendas", ...Object.fromEntries(FILTROS_URL_VENDAS.filter((k) => p.get(k)).map((k) => [k, p.get(k)])) };
     estado.pagina[estado.rota] = 1;
+  }
+  // Ligação para uma aba de central de fonte (ex.: painel de integridade → Importações do iFood): só abas conhecidas da própria central.
+  if (["saipos", "swf", "ifood", "noventa-e-nove-food"].includes(estado.rota) && consulta) {
+    const aba = new URLSearchParams(consulta).get("aba");
+    if (/^[a-z]{3,20}$/.test(aba ?? "")) estado.filtros[estado.rota] = { ...(estado.filtros[estado.rota] ?? {}), aba };
   }
   if (estado.rota === "conferencias" && consulta) {
     const p = new URLSearchParams(consulta);
@@ -846,7 +1029,31 @@ function aplicarFiltroLocal(form) {
 
 document.addEventListener("click", (e) => {
   // "Tentar novamente" (erro de LEITURA) e "Atualizar dados": relê só a tela atual, na mesma unidade, competência e filtros. Nunca reenvia gravação.
+  // Em central de fonte, "Tentar novamente" refaz só a consulta que falhou (erro nunca entra no cache: o que já carregou é reaproveitado).
+  if (e.target.closest("[data-tentar-novamente]") && !e.target.closest("#atualizar-dados") && can?.ehFonteDeFaturamento(estado.rota)) { carregar(); return; }
   if (e.target.closest("[data-tentar-novamente], #atualizar-dados")) { invalidarCache(); carregar(); return; }
+  // Abas internas da DRE: troca no navegador (os quatro painéis já vieram); a escolha fica para a próxima visita à DRE.
+  const abaDre = e.target.closest("button[data-dre-aba]");
+  if (abaDre) {
+    const k = abaDre.dataset.dreAba;
+    estado.filtros.dre = { ...(estado.filtros.dre ?? {}), aba: k };
+    for (const b of document.querySelectorAll("nav [data-dre-aba]")) { const sel = b.dataset.dreAba === k; b.setAttribute("aria-selected", String(sel)); if (sel) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current"); }
+    for (const p of document.querySelectorAll("[data-dre-painel]")) p.hidden = p.dataset.drePainel !== k;
+    document.querySelector(`nav [data-dre-aba="${k}"]`)?.focus();
+    return;
+  }
+  // Ligação da Visão Geral para uma aba da DRE (comparativo, integridade): a navegação segue pelo href.
+  const irDre = e.target.closest("a[data-dre-ir]");
+  if (irDre) estado.filtros.dre = { ...(estado.filtros.dre ?? {}), aba: irDre.dataset.dreIr };
+  // Âncoras internas da Visão Geral: rolam até a seção sem mexer na rota (o # da URL é a rota).
+  const ancora = e.target.closest("a[data-ancora]");
+  if (ancora) { e.preventDefault(); document.querySelector(ancora.getAttribute("href"))?.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" }); return; }
+  const expandir = e.target.closest("[data-dre-expandir]");
+  if (expandir) {
+    const abrir = expandir.dataset.dreExpandir === "1";
+    for (const b of document.querySelectorAll(".card--dre [data-alternar]")) { b.setAttribute("aria-expanded", String(abrir)); const alvo = document.getElementById(b.getAttribute("aria-controls")); if (alvo) alvo.hidden = !abrir; }
+    return;
+  }
   const alternar = e.target.closest("[data-alternar]");
   if (alternar) {
     const alvo = document.getElementById(alternar.getAttribute("aria-controls"));
@@ -855,13 +1062,13 @@ document.addEventListener("click", (e) => {
     if (alvo) alvo.hidden = aberto;
     return;
   }
-  const aba = e.target.closest("[data-aba]");
+  const aba = e.target.closest("button[data-aba]");
   if (aba) {
     const anterior = estado.filtros["vendas-e-recebimentos"] ?? {};
     // Filtros comuns permanecem; os específicos de cada aba não vazam para a outra.
     estado.filtros["vendas-e-recebimentos"] = { aba: aba.dataset.aba, canal: anterior.canal, forma: anterior.forma, processador: anterior.processador };
     estado.pagina["vendas-e-recebimentos"] = 1;
-    carregar().then(() => document.querySelector(`[data-aba="${aba.dataset.aba}"]`)?.focus());
+    carregar().then(() => document.querySelector(`button[data-aba="${aba.dataset.aba}"]`)?.focus());
     return;
   }
   const abaCanal = e.target.closest("[data-aba-canal]");
@@ -899,6 +1106,9 @@ document.addEventListener("click", (e) => {
   }
   const comp = e.target.closest("[data-composicao]");
   if (comp) { abrirPainel(comp.dataset.composicao, comp); return; }
+  const gavetaDia = e.target.closest("[data-gaveta-dia]");
+  if (gavetaDia && estado.dadosDaFonte) { abrirGavetaDoDia(gavetaDia.dataset.gavetaDia, gavetaDia); return; }
+  if (e.target.closest("[data-limpar-periodo]")) { const f = estado.filtros[estado.rota] ?? {}; estado.filtros[estado.rota] = { aba: f.aba }; carregar(); return; }
   const det = e.target.closest("[data-detalhe]");
   if (det) { abrirDetalhe(det.dataset.detalhe, det); return; }
   const agrupar = e.target.closest("[data-baixa-agrupada]");
@@ -909,6 +1119,28 @@ document.addEventListener("click", (e) => {
   }
   const pag = e.target.closest("[data-pagina]");
   if (pag && !pag.disabled) { estado.pagina[pag.dataset.alvo] = Number(pag.dataset.pagina); carregar(); return; }
+  // Financeiro 3.0 — caixa físico (dia e visão) e cobertura das importações (dia e relatório). Calendários separados.
+  const cfDia = e.target.closest("[data-cf-dia]");
+  if (cfDia && estado.caixaFisico && cf) {
+    estado.cfDia = cfDia.dataset.cfDia;
+    for (const b of document.querySelectorAll("[data-cf-dia]")) { b.classList.toggle("cal-dia--sel", b === cfDia); if (b.getAttribute("role") === "gridcell") b.setAttribute("aria-pressed", String(b === cfDia)); }
+    const alvo = $("#cf-dia-detalhe");
+    if (alvo) { alvo.innerHTML = cf.diaDoCaixaFisico(estado.caixaFisico.dias.find((d) => d.data === estado.cfDia), { permissoes: permissoesDaUnidade() }); alvo.scrollIntoView({ block: "nearest" }); }
+    return;
+  }
+  const cfVisao = e.target.closest("[data-cf-visao]");
+  if (cfVisao) { (estado.filtros["caixa-fisico"] ??= {}).visao = cfVisao.dataset.cfVisao; conteudo.innerHTML = cf.caixaFisico(estado.caixaFisico, { selecionado: estado.cfDia, permissoes: permissoesDaUnidade(), visao: cfVisao.dataset.cfVisao }); return; }
+  const cobDia = e.target.closest("[data-cob-dia]");
+  if (cobDia && estado.cobFonte?.dados && cf) {
+    estado.cobDia = cobDia.dataset.cobDia;
+    const sec = cobDia.closest("[data-cobertura]");
+    for (const b of sec.querySelectorAll("[data-cob-dia]")) { b.classList.toggle("cal-dia--sel", b === cobDia); b.setAttribute("aria-pressed", String(b === cobDia)); }
+    const alvo = sec.querySelector(".cob-detalhe");
+    if (alvo) alvo.innerHTML = cf.diaDaCobertura(estado.cobFonte.dados.dias.find((d) => d.data === estado.cobDia));
+    return;
+  }
+  const cobRel = e.target.closest("[data-cob-relatorio]");
+  if (cobRel) { (estado.filtros[estado.rota] ??= {}).cobRelatorio = cobRel.dataset.cobRelatorio; estado.cobDia = null; carregar(); return; }
   const diaDoCanal = e.target.closest("[data-cal-dia]");
   if (diaDoCanal && estado.calCanal?.dados) { selecionarDiaDoCanal(diaDoCanal.dataset.calDia, diaDoCanal); return; }
   const acaoDoDia = e.target.closest("[data-cal-acao]");
@@ -1017,6 +1249,21 @@ document.addEventListener("change", (e) => {
     barra.hidden = marcadas.length === 0;
     barra.querySelector("[data-qtd-agrupada]").textContent = String(marcadas.length);
     barra.querySelector("[data-baixa-agrupada]").disabled = marcadas.length < 2;
+  }
+});
+// 04/12: Central de Conciliação — atalhos do resumo (filtram a tabela) e prévia da baixa agrupada a partir de uma saída do extrato.
+document.addEventListener("click", (e) => {
+  const atalho = e.target.closest?.("[data-cb-filtrar]");
+  if (atalho) {
+    const atual = estado.filtros["conciliacao-bancaria"] ?? {};
+    estado.filtros["conciliacao-bancaria"] = { conta: atual.conta, inicio: atual.inicio, fim: atual.fim, ...Object.fromEntries(new URLSearchParams(atalho.dataset.cbFiltrar)) };
+    carregar();
+    return;
+  }
+  const agrupada = e.target.closest?.("[data-cb-previa-agrupada]");
+  if (agrupada) {
+    const ids = [...agrupada.closest("form").querySelectorAll("[data-cb-agrupar]:checked")].map((x) => x.value);
+    if (ids.length) abrirDetalhe(`agrupada:${ids.join(",")}|${agrupada.dataset.cbPreviaAgrupada}`, agrupada);
   }
 });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") fecharPainel(); });

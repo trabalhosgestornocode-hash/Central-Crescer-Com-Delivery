@@ -271,3 +271,23 @@ test("Fase F — decomposição por canal reconcilia com a DRE: sem canal, custo
   assert.equal(g.CUSTOS_OPERACIONAIS.diferencaDeArredondamentoMilionesimos, g.CUSTOS_OPERACIONAIS.centesimosDePonto * 10000 - g.CUSTOS_OPERACIONAIS.exatoMilionesimosDePonto);
   assert.ok(!ap.cadaCem.grupos.some((x) => ["RECEITA_LIQUIDA_COMERCIAL", "RESULTADO_APOS_CUSTOS"].includes(x.codigo)));
 });
+
+test("decomposição por canal inclui as receitas do canal fora do bruto (ressarcimentos do iFood) e reconcilia com a DRE", async () => {
+  const { apurar } = await import("../../src/modules/financeiro-v2/index.js");
+  let i = 0;
+  const l = (natureza, classificacao, valorCentavos, extra = {}) => ({ id: `r${(i += 1)}`, versao: 1, situacao: "ATIVO", competencia: "2026-09", natureza, classificacao, categoria: "X", valorCentavos, dataOperacao: "2026-09-02", ...extra });
+  const lancamentos = [
+    l("RECEITA", "RECEITA_OPERACIONAL", 10000, { canal: "IFOOD", origem: { tipo: "VENDA", id: "v1" } }),
+    l("DESPESA", "DESPESAS_COMERCIAIS", 1200, { canal: "IFOOD" }),
+    l("RECEITA", "OUTROS_EFEITOS_GERENCIAIS", 1434, { canal: "IFOOD" }), // ressarcimentos do iFood (R$ 14,34)
+    l("DESPESA", "OUTROS_EFEITOS_GERENCIAIS", 40, { canal: "IFOOD" }), // débito do iFood (já entra nas despesas do canal)
+  ];
+  const ap = apurar({ lancamentos, categorias: [], vendas: [], propostas: [], obrigacoes: [], movimentacoes: [], recebiveis: [], ajustes: [], competencias: [] }, { competencia: "2026-09", escopo: { organizacaoId: "o", unidadeId: "u" }, apuradoEm: "2026-10-01T00:00:00.000Z" });
+  const resultado = 10000 - 1200 + 1434 - 40;
+  assert.equal(ap.indicadores.RESULTADO_GERENCIAL.valorCentavos, resultado);
+  const liq = ap.indicadores.FATURAMENTO_LIQUIDO_GERENCIAL;
+  const ifood = liq.porCanal.find((x) => x.canal === "IFOOD");
+  assert.equal(ifood.outrasReceitasDoCanalCentavos, 1434);
+  assert.equal(ifood.liquidoGerencialCentavos, resultado);
+  assert.equal(liq.reconciliacaoComDre.reconcilia, true, "canais + não atribuído = resultado da DRE");
+});

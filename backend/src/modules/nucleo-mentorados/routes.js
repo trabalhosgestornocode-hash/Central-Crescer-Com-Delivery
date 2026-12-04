@@ -51,3 +51,5 @@ nucleoMentoradosRouter.get("/:organizacaoId/apresentacoes/:apresentacaoId", asyn
   ok(res, await s.obterApresentacao({ organizacaoId: org(req), apresentacaoId: req.params.apresentacaoId }, deps(req)))));
 nucleoMentoradosRouter.post("/:organizacaoId/apresentacoes/:apresentacaoId/exportacoes", limiteEscrita, asyncHandler(async (req, res) =>
   ok(res, await s.registrarExportacao({ organizacaoId: org(req), apresentacaoId: req.params.apresentacaoId, formato: req.body?.formato, autor: autor(req), req }, deps(req)), 201)));
+nucleoMentoradosRouter.post("/:organizacaoId/historico/exportacao", limiteEscrita, asyncHandler(async (req, res) =>
+  ok(res, await s.exportarHistorico({ organizacaoId: org(req), corpo: req.body, autor: autor(req), req, hojeIso: hoje(req) }, deps(req)))));

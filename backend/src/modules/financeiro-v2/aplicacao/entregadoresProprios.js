@@ -60,19 +60,27 @@ const APROVADAS = new Set([DOC.NF_APROVADA, DOC.LIBERADO_PAGAMENTO]);
  * quando TUDO confere. Qualquer dúvida → fica para a conferência manual, com o motivo.
  *   valor lido = total devido · tomador identificado e igual ao das notas já aprovadas desta unidade (se houver)
  *   emitente = o entregador (nome) ou um emitente já aprovado antes para ele · período escrito = a semana (se escrito)
- *   competência da nota não anterior à semana · quem anexa tem a permissão de conferir · sem divergência aberta na semana
+ *   competência da nota não anterior à semana · sem divergência aberta na semana
+ *
+ * 02/12: a nota que chega pelo WhatsApp (MOVA) é anexada por uma identidade técnica SEM a permissão de conferir. Antes ela
+ * nunca liberava sozinha ("Quem anexou não tem a permissão de conferir notas"). Agora quem anexa sem essa permissão também
+ * libera, mas só com a identidade já confirmada antes: o tomador TEM de ser o de uma nota já aprovada nesta unidade e o
+ * CNPJ/CPF do emitente TEM de ser o de uma nota já aprovada deste entregador (nome parecido não basta).
  */
 function avaliarLiberacaoAutomatica({ leitura, nota, f, outros, semana, permissoes }) {
   const motivos = [];
   if (!leitura) return { liberada: false, motivos: ["A nota não é um PDF do emissor nacional legível: confira à mão."] };
-  if (!(permissoes ?? []).includes(ACAO.CONCILIAR)) motivos.push("Quem anexou não tem a permissão de conferir notas.");
+  const conferente = (permissoes ?? []).includes(ACAO.CONCILIAR);
   if (nota.valorCentavos !== f.valorCentavos) motivos.push("O valor da nota é diferente do total devido.");
   if (leitura.tomador?.naoIdentificado || !leitura.tomador?.documento) motivos.push("A nota não identifica o tomador.");
   const aprovadasDaUnidade = outros.flatMap((x) => (x.dados.notas ?? []).filter((n) => n.vigente && APROVADAS.has(n.situacao) && n.leitura));
   const tomadores = new Set(aprovadasDaUnidade.map((n) => n.leitura.tomador?.documento).filter(Boolean));
   if (leitura.tomador?.documento && tomadores.size && !tomadores.has(leitura.tomador.documento)) motivos.push("O tomador é diferente das notas já aprovadas nesta unidade.");
+  if (!conferente && leitura.tomador?.documento && !tomadores.size) motivos.push("Ainda não há nota aprovada nesta unidade para reconhecer o tomador: a primeira é conferida à mão.");
   const emitentesConhecidos = new Set(outros.filter((x) => x.entregadorChave === f.entregadorChave).flatMap((x) => (x.dados.notas ?? []).filter((n) => n.vigente && APROVADAS.has(n.situacao)).map((n) => n.leitura?.prestador?.documento)).filter(Boolean));
-  if (!emitenteDoEntregador(f.entregadorNome, leitura.prestador?.nome) && !emitentesConhecidos.has(leitura.prestador?.documento)) motivos.push("O emitente da nota não é o entregador (confira e aprove à mão; nas próximas semanas ele passa a ser reconhecido).");
+  const emitenteReconhecido = emitentesConhecidos.has(leitura.prestador?.documento);
+  const emitenteOk = emitenteReconhecido || (conferente && emitenteDoEntregador(f.entregadorNome, leitura.prestador?.nome));
+  if (!emitenteOk) motivos.push("O emitente da nota não é o entregador (confira e aprove à mão; nas próximas semanas ele passa a ser reconhecido).");
   if (leitura.periodo && (leitura.periodo.inicio !== f.semanaInicio || leitura.periodo.fim !== f.semanaFim)) motivos.push("O período escrito na nota é diferente da semana.");
   if (leitura.competencia && leitura.competencia < f.semanaInicio) motivos.push("A competência da nota é anterior à semana.");
   if ((semana?.dados?.divergencias ?? []).some((d) => d.situacao === "ABERTA" && d.entregadorChave === f.entregadorChave)) motivos.push("Há alteração operacional sem decisão nesta semana.");

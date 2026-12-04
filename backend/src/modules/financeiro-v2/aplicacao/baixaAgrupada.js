@@ -6,16 +6,18 @@
 // idempotência, escopo da unidade, permissão própria, evidência do extrato e competência aberta. Nenhuma despesa nova,
 // nenhuma saída nova. "Pertencem ao mesmo pagamento" = liquidações válidas da mesma saída.
 // A reversão estorna TODAS as liquidações do grupo numa só transação, com o estorno auditável de cada uma.
+import { createHash } from "node:crypto";
 import { CODIGO, falhar } from "../dominio/erros.js";
-import { SITUACAO_LIQUIDACAO, SITUACAO_TITULO, TIPO } from "../dominio/catalogos.js";
+import { ALVO_LIQUIDACAO, NATUREZA_MOVIMENTACAO, SENTIDO, SITUACAO_LIQUIDACAO, SITUACAO_TITULO, TIPO } from "../dominio/catalogos.js";
 import { ACAO } from "../dominio/contexto.js";
 import { somarLista, subtrair } from "../dominio/dinheiro.js";
 import { aceitaEscrita } from "../dominio/fechamento.js";
-import { competenciaDe } from "../dominio/tempo.js";
+import { competenciaDe, exigirData } from "../dominio/tempo.js";
 import { exigirInteiro, exigirLista, exigirTexto, exigirUuid, semCamposDesconhecidos } from "../dominio/validacao.js";
 import { baseNaTransacao } from "./base.js";
 import { antecipacaoDe, baixarSaidaNaTransacao, motivoDeSaidaInelegivel } from "./baixaPorExtrato.js";
 import { operacoesDeCaixa } from "./caixa.js";
+import { operacoesEconomicas } from "./economico.js";
 
 export const MINIMO_DE_CONTAS = 2;
 export const MAXIMO_DE_CONTAS = 50;
@@ -99,7 +101,9 @@ export function operacoesDeBaixaAgrupada(b) {
             },
           };
         }
-        return { contas, somaCentavos, saidasElegiveis: elegiveis, escolhida, permissaoExigida: ACAO.VINCULAR_PAGAMENTO, voceTemPermissao: cx.permissoes.includes(ACAO.VINCULAR_PAGAMENTO) };
+        // Mesmas formas da baixa individual: "já saiu no extrato" (acima), "paguei pelo banco" e "paguei em dinheiro" (contas ativas).
+        const contasParaPagar = (await tx.listar(cx, TIPO.CONTA)).filter((x) => x.ativa).map((x) => ({ id: x.id, nome: x.nome, tipo: x.tipo }));
+        return { contas, somaCentavos, saidasElegiveis: elegiveis, escolhida, contasParaPagar, permissaoExigida: ACAO.VINCULAR_PAGAMENTO, voceTemPermissao: cx.permissoes.includes(ACAO.VINCULAR_PAGAMENTO), voceTemPermissaoDePagar: cx.permissoes.includes(ACAO.REGISTRAR) };
       });
     },
 
@@ -130,6 +134,39 @@ export function operacoesDeBaixaAgrupada(b) {
       });
     },
 
+    /**
+     * PAGAR várias contas de uma vez (banco ou dinheiro): MESMA regra do pagamento individual (`pagarContaAPagar`), para N contas.
+     * Cria UMA saída da conta escolhida, de valor = soma dos saldos, e quita cada conta pelo saldo, tudo na MESMA transação
+     * (nunca sobra saída sem vínculo). Sem juros/multa aqui: o valor é sempre a soma exata (juros: pague a conta à parte).
+     * Idempotente: o mesmo grupo (contas, conta, data, soma) não se repete.
+     */
+    pagarContasAgrupadas(ctx, e = {}) {
+      semCamposDesconhecidos(e, ["obrigacaoIds", "contaId", "dataEfetiva", "documentoId"], "pagamentoAgrupado");
+      const ids = idsDeContas(e.obrigacaoIds);
+      const contaId = exigirUuid(e.contaId, "contaId");
+      const dataEfetiva = exigirData(e.dataEfetiva, "dataEfetiva");
+      const documentoId = e.documentoId ? exigirUuid(e.documentoId, "documentoId") : null;
+      return b.executar(ctx, ACAO.REGISTRAR, async (cx, tx) => {
+        const caixa = operacoesDeCaixa(baseNaTransacao(b, tx, cx));
+        const contas = [];
+        for (const id of [...ids].sort()) {
+          const o = await b.obterOuFalhar(tx, cx, TIPO.OBRIGACAO, id, "Conta a pagar");
+          if (o.situacao === SITUACAO_TITULO.CANCELADA || !(o.saldoCentavos > 0)) falhar(CODIGO.LIQUIDACAO_INCOMPATIVEL, "Conta cancelada ou já quitada na seleção: atualize a prévia.", { obrigacaoId: id });
+          contas.push(o);
+        }
+        const somaCentavos = somarLista(contas, (o) => o.saldoCentavos);
+        const grupo = createHash("sha256").update(contas.map((o) => o.id).join(",")).digest("hex").slice(0, 32);
+        const m = await caixa.registrarMovimentacao(cx, {
+          contaId, dataEfetiva, sentido: SENTIDO.SAIDA, valorCentavos: somaCentavos, natureza: NATUREZA_MOVIMENTACAO.PAGAMENTO,
+          descricao: `Pagamento agrupado: ${contas.length} contas a pagar`, ...(documentoId ? { documentoId } : {}),
+          fonte: { sistema: "MANUAL", idExterno: `PAGAR-AGRUPADO:${grupo}:${dataEfetiva}:${somaCentavos}` },
+        });
+        if (m.repetido && m.movimentacao.alocadoCentavos >= m.movimentacao.valorCentavos) return { movimentacao: m.movimentacao, repetido: true, composicao: await composicaoDaSaida(tx, cx, m.movimentacao.id) };
+        const l = await caixa.registrarLiquidacao(cx, { movimentacaoId: m.movimentacao.id, alocacoes: contas.map((o) => ({ alvoTipo: "OBRIGACAO", alvoId: o.id, valorCentavos: o.saldoCentavos })) });
+        return { movimentacao: l.movimentacao, liquidacoes: l.liquidacoes, titulos: l.titulos, repetido: false, composicao: await composicaoDaSaida(tx, cx, l.movimentacao.id) };
+      });
+    },
+
     /** Composição do pagamento de uma saída (para expandir no calendário e em Contas a Pagar). */
     consultarPagamentoAgrupado(ctx, e = {}) {
       semCamposDesconhecidos(e, ["movimentacaoId"], "pagamento");
@@ -138,6 +175,45 @@ export function operacoesDeBaixaAgrupada(b) {
         const m = await b.obterOuFalhar(tx, cx, TIPO.MOVIMENTACAO, movimentacaoId, "Saída bancária");
         const contas = await composicaoDaSaida(tx, cx, m.id);
         return { movimentacao: { id: m.id, versao: m.versao, data: m.dataEfetiva, descricao: m.descricao ?? null, valorCentavos: m.valorCentavos, alocadoCentavos: m.alocadoCentavos ?? 0, disponivelCentavos: subtrair(m.valorCentavos, m.alocadoCentavos ?? 0) }, agrupado: contas.length > 1, contas, totalCentavos: somarLista(contas, (c) => c.valorCentavos) };
+      });
+    },
+
+    /**
+     * ESTORNO DA BAIXA MANUAL de UMA conta (pagamento lançado pela tela "Pagar", sem extrato nem comprovante), numa só transação:
+     *  1. estorna a liquidação (a conta volta a ficar em aberto; o estorno fica auditado, nada é apagado);
+     *  2. opcionalmente (anularSaida) anula a saída de caixa que a pagou — quando o dinheiro voltou. Só saída MANUAL, sem outra conta
+     *     alocada, sem conciliação e fora de transferência/venda (as mesmas travas do estorno da movimentação);
+     *  3. opcionalmente (cancelarConta) cancela a conta e o lançamento (a recusa do cancelamento desfaz tudo).
+     * Baixa vinda do extrato ou de comprovante NÃO passa por aqui: tem reversão própria (a saída do banco é fato do banco).
+     */
+    estornarBaixaDaConta(ctx, e = {}) {
+      semCamposDesconhecidos(e, ["liquidacaoId", "anularSaida", "cancelarConta", "justificativa", "confirmar"], "estornoDaBaixa");
+      const liquidacaoId = exigirUuid(e.liquidacaoId, "liquidacaoId");
+      const justificativa = exigirTexto(e.justificativa, "justificativa", { max: 500 });
+      if (justificativa.trim().length < 10) falhar(CODIGO.ENTRADA_INVALIDA, "Explique o estorno (mínimo 10 caracteres).", { campo: "justificativa" });
+      const anularSaida = e.anularSaida === true;
+      const cancelarConta = e.cancelarConta === true;
+      return b.executar(ctx, ACAO.CANCELAR, async (cx, tx) => {
+        if (e.confirmar !== true) falhar(CODIGO.CONFIRMACAO_EXIGIDA, "Confira o pagamento e confirme o estorno.");
+        const previa = await b.obterOuFalhar(tx, cx, TIPO.LIQUIDACAO, liquidacaoId, "Pagamento");
+        if (previa.movimentacaoId) await tx.travar(cx, `movimentacao:${previa.movimentacaoId}`, "EXCLUSIVA");
+        await tx.travar(cx, `obrigacao:${previa.alvoId}`, "EXCLUSIVA");
+        const liq = await b.obterOuFalhar(tx, cx, TIPO.LIQUIDACAO, liquidacaoId, "Pagamento");
+        if (liq.alvoTipo !== ALVO_LIQUIDACAO.OBRIGACAO) falhar(CODIGO.OPERACAO_INVALIDA, "Este pagamento não é de uma conta a pagar.");
+        if (!ativa(liq)) falhar(CODIGO.OPERACAO_INVALIDA, "Este pagamento já foi estornado.");
+        if (liq.origemDoVinculo) falhar(CODIGO.OPERACAO_INVALIDA, "Esta baixa veio do extrato ou de comprovante: reverta pela tela própria do pagamento (a saída do banco é um fato do banco).");
+        if (!liq.movimentacaoId) falhar(CODIGO.OPERACAO_INVALIDA, "Este pagamento não tem saída de caixa registrada.");
+        const mov = await b.obterOuFalhar(tx, cx, TIPO.MOVIMENTACAO, liq.movimentacaoId, "Saída");
+        if (anularSaida && mov.fonte?.sistema !== "MANUAL") falhar(CODIGO.OPERACAO_INVALIDA, "Só se anula a saída lançada à mão. Esta saída veio de outra fonte (extrato/importação).");
+        const motivo = `[Estorno da baixa] ${justificativa}`.slice(0, 500);
+        const caixa = operacoesDeCaixa(baseNaTransacao(b, tx, cx));
+        const estorno = await caixa.estornarLiquidacao(cx, { liquidacaoId, justificativa: motivo });
+        const saida = anularSaida ? await caixa.estornarMovimentacao(cx, { movimentacaoId: mov.id, justificativa: motivo }) : null;
+        const conta = cancelarConta ? await operacoesEconomicas(baseNaTransacao(b, tx, cx)).cancelarObrigacao(cx, { obrigacaoId: liq.alvoId, justificativa: motivo }) : null;
+        return {
+          estornoId: estorno.estorno.id, obrigacaoId: liq.alvoId, valorCentavos: valido(liq), saidaAnulada: Boolean(saida), contaCancelada: Boolean(conta),
+          saldoCentavos: (await tx.obter(cx, TIPO.OBRIGACAO, liq.alvoId))?.saldoCentavos ?? null,
+        };
       });
     },
 

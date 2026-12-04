@@ -5,6 +5,9 @@
 // login real, matriz aprovada) estiverem comprovadas.
 
 import { centavos } from "./escritas.js"; // mesma leitura de "1.234,56" da ação de registro (a prévia e o registro não podem divergir)
+import { complementarSaipos, resumirFormasSaipos } from "../financeiro-v2/aplicacao/analiseFontes.js";
+import { comAnaliseHorizontal, comEscalaDoGrafico, mesesAte } from "../financeiro-v2/dominio/evolucao.js";
+import { resumoExecutivo } from "../financeiro-v2/dominio/resumoExecutivo.js";
 
 const INDICADORES = new Set(["FATURAMENTO_BRUTO_PROPRIO", "FATURAMENTO_LIQUIDO_GERENCIAL", "DEDUCOES_COMERCIAIS", "RECEITA_LIQUIDA_COMERCIAL", "CUSTOS_OPERACIONAIS", "RESULTADO_APOS_CUSTOS", "DESPESAS_OPERACIONAIS", "RESULTADO_FINANCEIRO", "DEMAIS_EFEITOS_GERENCIAIS", "RESULTADO_GERENCIAL"]);
 const NUMERO = /^\d{1,9}$/;
@@ -72,18 +75,64 @@ async function comFornecedores(n, c, resultado) {
   nomear(resultado);
   return resultado;
 }
+/** Resumo do Caixa Físico do período (sem dias nem listas): o que foi declarado, conferido, depositado e o que está pendente. */
+async function resumoDoCaixaFisico(n, c, periodoInicio, periodoFim) {
+  if (typeof n.consultarCaixaFisico !== "function") return null;
+  return n.consultarCaixaFisico(c, { periodoInicio, periodoFim }).then((cf) => ({
+    periodo: { inicio: periodoInicio, fim: periodoFim }, cofre: cf.cofre, sangriasPendentes: cf.sangriasPendentes, contagem: cf.contagem ?? null,
+    emTransito: (cf.movimentos ?? []).filter((m) => m.situacao === "EM_TRANSITO").length,
+    fundoFixoConfigurado: Boolean((cf.fundosFixos?.vigentes ?? []).length || Number.isInteger(cf.fundosFixos?.legadoCentavos)),
+  })).catch(() => null);
+}
 export const CONSULTAS = Object.freeze({
   "/visao-geral": async (n, c, p) => {
     const vg = await n.apurarVisaoGeral(c, competencia(p));
     const situacao = await n.consultarCompetencia(c, competencia(p));
-    return { ...vg, financeiro: await n.consultarResumoFinanceiro(c, competencia(p)), fechamento: { estado: situacao.estado, revisoes: situacao.revisoes } };
+    // Sangrias do PDV (SWF) por destino: só em unidade com SWF; em qualquer outra (ou falha) o painel some, a Visão Geral abre igual.
+    const [ano, mes] = competencia(p).competencia.split("-").map(Number);
+    const fimDoMes = `${ano}-${String(mes).padStart(2, "0")}-${String(new Date(Date.UTC(ano, mes, 0)).getUTCDate()).padStart(2, "0")}`;
+    const sangriasPdv = typeof n.previaSangriasSwf === "function"
+      ? await n.previaSangriasSwf(c, { periodoInicio: `${ano}-${String(mes).padStart(2, "0")}-01`, periodoFim: fimDoMes }).then((r) => (r.painelPdv?.registradasNoPdv?.quantidade ? r.painelPdv : null)).catch(() => null) : null;
+    // Financeiro 3.0: o dinheiro físico do mês (declarado × conferido × depositado). Falha ⇒ a Visão Geral abre igual, sem o bloco.
+    const caixaFisico = await resumoDoCaixaFisico(n, c, `${ano}-${String(mes).padStart(2, "0")}-01`, fimDoMes);
+    return { ...vg, financeiro: { ...(await n.consultarResumoFinanceiro(c, competencia(p))), sangriasPdv }, caixaFisico, fechamento: { estado: situacao.estado, revisoes: situacao.revisoes } };
+  },
+  // Financeiro 3.0: central da Tesouraria (bancos, caixa físico, contas e fluxo num só lugar; cada tela continua na sua rota).
+  "/tesouraria": async (n, c, p) => {
+    const comp = competencia(p);
+    const [ano, mes] = comp.competencia.split("-").map(Number);
+    const fimDoMes = `${ano}-${String(mes).padStart(2, "0")}-${String(new Date(Date.UTC(ano, mes, 0)).getUTCDate()).padStart(2, "0")}`;
+    return { competencia: comp.competencia, financeiro: await n.consultarResumoFinanceiro(c, comp), caixaFisico: await resumoDoCaixaFisico(n, c, `${ano}-${String(mes).padStart(2, "0")}-01`, fimDoMes) };
   },
   "/dre": async (n, c, p) => {
     const ap = await n.apurarCompetencia(c, competencia(p));
-    return { competencia: p.competencia, impressao: ap.impressao, versaoHomologada: ap.versaoHomologada, dre: await comFornecedores(n, c, structuredClone(ap.dre)), cadaCem: ap.cadaCem, pendencias: ap.pendencias,
+    return { competencia: p.competencia, impressao: ap.impressao, versaoHomologada: ap.versaoHomologada, dre: await comFornecedores(n, c, structuredClone(ap.dre)), cadaCem: ap.cadaCem, pendencias: ap.pendencias, completude: ap.completude ?? null, integridade: ap.integridade ?? null, resumo: resumoExecutivo(ap.dre.linhas, ap.completude ?? null),
       faturamentoBruto: ap.indicadores.FATURAMENTO_BRUTO_PROPRIO, resultadoGerencial: ap.indicadores.RESULTADO_GERENCIAL, faturamentoLiquidoGerencial: ap.indicadores.FATURAMENTO_LIQUIDO_GERENCIAL,
       // Quantidade de entregas nas linhas de entrega: informativa; se a fonte falhar, a DRE abre igual (sem a quantidade).
       entregas: typeof n.quantidadesDeEntregas === "function" ? await n.quantidadesDeEntregas(c, competencia(p)).catch(() => null) : null };
+  },
+  // Rodada final (03/12): EVOLUÇÃO MENSAL da DRE (2 a 12 meses até a competência), com análise vertical (% do bruto, da apuração)
+  // e horizontal (variação contra o mês anterior, calculada no servidor). Cada mês sai da MESMA apuração da DRE; mês que falhar
+  // vem como indisponível (nunca zero).
+  "/evolucao": async (n, c, p) => {
+    const ate = competencia(p).competencia;
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(ate)) throw Object.assign(new Error("Competência inválida."), { codigoHttp: 400, codigo: "ENTRADA_INVALIDA" });
+    const quantidade = Math.min(12, Math.max(2, NUMERO.test(p.meses ?? "") ? Number(p.meses) : 6));
+    const meses = [];
+    for (const comp of mesesAte(ate, quantidade)) {
+      const ap = await n.apurarCompetencia(c, { competencia: comp }).catch(() => null);
+      if (!ap) { meses.push({ competencia: comp, indisponivel: true, linhas: [] }); continue; }
+      const fb = ap.indicadores.FATURAMENTO_BRUTO_PROPRIO;
+      meses.push({
+        competencia: comp, estadoDaCompetencia: ap.dre.estadoDaCompetencia, semRegistros: ap.cadaCem?.baseCentavos === null,
+        linhas: ap.dre.linhas.map((l) => ({ codigo: l.codigo, nome: l.nome, valorCentavos: l.valorCentavos ?? null, percentualDoBruto: l.percentualDoBruto ?? null, situacao: l.situacao })),
+        canais: (fb?.porCanal ?? []).filter((x) => (x.registros ?? []).length).map((x) => ({ canal: x.canal, valorCentavos: x.valorCentavos, percentualDoBruto: x.percentualDoBruto ?? null })),
+        integridade: ap.integridade ? { estado: ap.integridade.estado, revisar: ap.integridade.contagem?.REVISAR ?? 0 } : null,
+        completude: ap.completude ? { situacao: ap.completude.situacao, margemConfiavel: ap.completude.margemConfiavel } : null,
+        resumo: resumoExecutivo(ap.dre.linhas, ap.completude ?? null),
+      });
+    }
+    return { ate, quantidade, meses: comEscalaDoGrafico(comAnaliseHorizontal(meses)), observacao: "Valores de cada mês pela mesma apuração da DRE. Variação = mês contra o anterior; base zero ou desconhecida não tem variação." };
   },
   "/composicao": async (n, c, p) => {
     if (!INDICADORES.has(p.codigo)) throw Object.assign(new Error("Indicador desconhecido."), { codigoHttp: 400, codigo: "INDICADOR_DESCONHECIDO" });
@@ -151,18 +200,30 @@ export const CONSULTAS = Object.freeze({
   // Fases 04/05 (docs 42/43): área SAIPOS (resumo + cards de Presencial e Anota Aí) e fechamento manual com a comparação diária.
   "/saipos": async (n, c, p) => {
     const periodo = { periodoInicio: p.periodoInicio, periodoFim: p.periodoFim };
-    return { ...(await n.consultarCanalSaipos(c, periodo)), cards: Object.fromEntries(await Promise.all(["BALCAO", "ANOTA_AI"].map(async (canal) => { const r = await n.consultarLiquidoEsperado(c, { ...periodo, canal }); return [canal, { modalidades: r.modalidades, total: r.total }]; }))) };
+    const cards = Object.fromEntries(await Promise.all(["BALCAO", "ANOTA_AI"].map(async (canal) => { const r = await n.consultarLiquidoEsperado(c, { ...periodo, canal }); return [canal, { modalidades: r.modalidades, total: r.total }]; })));
+    return { ...complementarSaipos(await n.consultarCanalSaipos(c, periodo)), cards, formas: resumirFormasSaipos(cards) };
   },
   // Fase 07 (doc 44): iFood e 99Food só pela fonte oficial (demonstrativo iFood; 99Food aguarda o relatório real).
-  "/canal-plataforma": (n, c, p) => n.consultarCanalPlataforma(c, { canal: p.canal, competencia: p.competencia }),
+  // 30/11: comparação entre períodos (anterior, mês anterior, ano anterior) calculada no servidor por dias pareados.
+  "/comparacao-fonte": (n, c, p) => n.consultarComparacaoDeFonte(c, { fonte: p.fonte, periodoInicio: p.periodoInicio, periodoFim: p.periodoFim }),
+  "/canal-plataforma": (n, c, p) => n.consultarCanalPlataforma(c, { canal: p.canal, competencia: p.competencia, periodoInicio: p.periodoInicio, periodoFim: p.periodoFim }),
   // Fase 10 (doc 47): calendário de controle de faturamento — UMA consulta mensal consolidada por canal.
   "/calendario-faturamento": (n, c, p) => n.consultarCalendarioDeFaturamento(c, { canal: p.canal, mes: p.mes }),
+  // 04/12: faturamento bruto diário por canal (Visão Geral) — só leitura, mesmas fontes do calendário.
+  // 04/12: painel de fechamento mensal da unidade (só leitura).
+  "/fechamento-do-mes": (n, c, p) => n.consultarPainelDeFechamento(c, { competencia: p.competencia }),
+  "/faturamento-diario": (n, c, p) => n.consultarFaturamentoDiario(c, { mes: p.mes, ...(p.comparar === "0" ? { compararMesAnterior: false } : {}) }),
   // Sangrias, reforços e transferências em dinheiro importados da SAIPOS (nunca faturamento): totais por dia e a lista que os compõe.
+  // Financeiro 3.0: calendário do dinheiro físico (vermelho/amarelo/verde) e calendário de COBERTURA das importações (cinza/verde/azul/amarelo/vermelho).
+  "/caixa-fisico": (n, c, p) => n.consultarCaixaFisico(c, { periodoInicio: p.periodoInicio, periodoFim: p.periodoFim }),
+  "/cobertura-importacoes": (n, c, p) => n.consultarCoberturaDeImportacoes(c, { fonte: p.fonte, tipoRelatorio: p.tipoRelatorio, periodoInicio: p.periodoInicio, periodoFim: p.periodoFim }),
   "/movimentos-caixa": (n, c, p) => n.consultarMovimentosDeCaixa(c, { periodoInicio: p.periodoInicio, periodoFim: p.periodoFim }),
   // Prévia do lançamento das retiradas como despesas pagas em dinheiro (o que é NOVO × o que já foi lançado à mão ou pela importação).
   "/sangrias-despesa": (n, c, p) => n.previaSangriasComoDespesa(c, { periodoInicio: p.periodoInicio, periodoFim: p.periodoFim }),
   // Fase 11 (doc 48): importações por canal (formatos, estado de cada um e histórico) e a PRÉVIA do demonstrativo oficial do iFood.
   "/importacoes-canal": (n, c, p) => n.consultarImportacoesDoCanal(c, { canal: p.canal }),
+  // 30/11: resultado aplicado de uma importação (contagens por estado e valor aplicado, somados no servidor) — Centro de Importação.
+  "/importacao-resultado": (n, c, p) => n.consultarResultadoDaImportacao(c, { importacaoId: p.importacao }),
   "/versoes-relatorio-99food": (n, c, p) => n.listarVersoesDoDia99Food(c, { data: p.data }),
   "/previa-relatorio-99food": (n, c, p) => n.previaDoRelatorio99Food(c, { importacaoId: p.importacao }),
   "/previa-conciliacao-ifood": (n, c, p) => n.previaDaConciliacaoIfood(c, { importacaoId: p.importacao }),
@@ -203,6 +264,11 @@ export const CONSULTAS = Object.freeze({
   "/reclassificacao": (n, c, p) => n.consultarReclassificacao(c, p.movimentacao ? { movimentacaoId: uuidOu(p.movimentacao) } : { lancamentoId: id(p), ...(p.categoria ? { categoria: String(p.categoria) } : {}) }),
   "/baixa-agrupada": (n, c, p) => n.previaDaBaixaAgrupada(c, { obrigacaoIds: String(p.obrigacoes ?? "").split(",").filter(Boolean).slice(0, 50).map(uuidOu), ...(p.movimentacao ? { movimentacaoId: uuidOu(p.movimentacao) } : {}) }),
   "/pagamento-agrupado": (n, c, p) => n.consultarPagamentoAgrupado(c, { movimentacaoId: uuidOu(p.movimentacao) }),
+  // 04/12 — Central de Conciliação Bancária (só leitura).
+  "/conciliacao-bancaria": (n, c, p) => n.consultarConciliacaoBancaria(c, { ...(p.conta ? { contaId: uuidOu(p.conta) } : {}), inicio: p.inicio, fim: p.fim,
+    ...Object.fromEntries(["situacao", "classe", "sentido", "favorecido", "classificacao"].filter((k) => p[k]).map((k) => [k, String(p[k])])) }),
+  "/conciliacao-bancaria/linha": (n, c, p) => n.detalharLinhaDoExtrato(c, { propostaId: uuidOu(p.id) }),
+  "/conciliacao-bancaria/previa-comprovadas": (n, c, p) => n.previaDasComprovadas(c, { ...(p.conta ? { contaId: uuidOu(p.conta) } : {}), inicio: p.inicio, fim: p.fim }),
   "/vinculo-extrato": async (n, c, p) => {
     const r = await n.previaDoVinculoDoExtrato(c, { obrigacaoId: uuidOu(p.obrigacao), ...(p.movimentacao ? { movimentacaoId: uuidOu(p.movimentacao) } : {}) });
     if (!r?.escolhida) return r;

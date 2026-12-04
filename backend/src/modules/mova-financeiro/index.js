@@ -50,7 +50,7 @@ export { carregarConfiguracao, criarArmazenamentoPostgres, criarConsultasPostgre
  * @param {{configuracao:object, nucleo:object, concessoes:{listar:Function}, financeiro:object, extrator:{extrair:Function}, pool?:object,
  *          obterMidia?:Function, relogio?:() => Date, registrar?:Function, fila?:object}} deps
  */
-export function criarMova({ configuracao, nucleo, concessoes, financeiro, extrator, pool = null, obterMidia = null, relogio = () => new Date(), registrar = () => {}, fila, controle = null, redator = null, somenteConsultas = false, comandosDeterministicos = false, autonomia = false, operacional = null, entregadores = false, interpretadorEntregador = null, leitorDeNota = null, recebimentoDocumental = false, pagamentoPorComprovante = false, criarDespesas = false, registrarJuros = false, criarContas = false, corrigirContas = false, operarContas = false, avisosNoGrupo = {}, avisosDiarios = null, conversaNova = null, titularDaFila = null }) {
+export function criarMova({ configuracao, nucleo, concessoes, financeiro, extrator, pool = null, obterMidia = null, relogio = () => new Date(), registrar = () => {}, fila, controle = null, redator = null, somenteConsultas = false, comandosDeterministicos = false, autonomia = false, operacional = null, entregadores = false, interpretadorEntregador = null, leitorDeNota = null, fechamentoSaipos = null, recebimentoDocumental = false, pagamentoPorComprovante = false, criarDespesas = false, registrarJuros = false, criarContas = false, corrigirContas = false, operarContas = false, avisosNoGrupo = {}, avisosDiarios = null, conversaNova = null, titularDaFila = null }) {
   // 23/11: configuração VIVA (lista de entregadores recarregável) já vem validada: é usada como está, senão a recarga não chegaria aqui.
   const cfg = typeof configuracao?.recarregarEntregadores === "function" ? configuracao : validarConfiguracao(configuracao);
   const armazenamento = pool ? criarArmazenamentoPostgres({ pool }) : criarArmazenamentoMemoria({ relogio });
@@ -63,18 +63,30 @@ export function criarMova({ configuracao, nucleo, concessoes, financeiro, extrat
   const fluxoEntregadores = entregadores ? criarEntregadoresMova({ cfg, porta, armazenamento, operacional, extrator, interpretador: interpretadorEntregador, leitorDeNota, obterEvidencia: (r) => evidencias.obter(r), relogio, registrar, avisosNoGrupo }) : null;
   // 27/11: notificacao de pagamento ao entregador (so leitura do Financeiro; a automacao ENTREGADORES_PAGAMENTO liga por unidade).
   const pagamentos = entregadores ? criarNotificacoesPagamento({ cfg, porta, armazenamento, relogio, registrar, avisosNoGrupo }) : null;
-  const motor = criarMotor({ cfg, porta, extrator, armazenamento, relogio, registrar, redator, somenteConsultas, comandosDeterministicos, execucao, entregadores: fluxoEntregadores,
+  // Financeiro 3.0: rotina do fechamento SAIPOS por imagens — só com `fechamentoSaipos` (leitor, registro, envio e regras injetados).
+  // 03/12: com banco, o estado da rotina fica SEMPRE no PostgreSQL (0032) — nunca só na memória do processo. Envio ao grupo só com
+  // `envio: "GRUPO"`; o padrão é OBSERVACAO (a confirmação fica registrada e SUPRIMIDA). Memória só sem banco (testes/demonstração).
+  const rotinaFechamento = fechamentoSaipos ? criarRotinaFechamentoSaipos({ cfg, relogio, registrar, membros: armazenamento.membros,
+    ...(pool && !fechamentoSaipos.armazenamento ? { armazenamento: criarLeiturasFechamentoPostgres({ pool, modo: fechamentoSaipos.envio ?? "OBSERVACAO" }) } : {}),
+    ...Object.fromEntries(Object.entries(fechamentoSaipos).filter(([k]) => k !== "envio")) }) : null;
+  const motor = criarMotor({ cfg, porta, extrator, armazenamento, relogio, registrar, redator, somenteConsultas, comandosDeterministicos, execucao, entregadores: fluxoEntregadores, fechamentoSaipos: rotinaFechamento,
     recebimentoDocumental, obterEvidencia: (r) => evidencias.obter(r), conversaNova });
-  const receptor = criarReceptor({ cfg, motor, fila: filaUsada, evidencias, armazenamento, obterMidia, relogio, registrar, controle, recebimentoDocumental });
+  const receptor = criarReceptor({ cfg, motor, fila: filaUsada, evidencias, armazenamento, obterMidia, relogio, registrar, controle, recebimentoDocumental, rotinaFechamentoSaipos: Boolean(rotinaFechamento) });
   const aprovador = criarAprovador({ cfg, armazenamento, nucleo, financeiro, fila: filaUsada, execucao });
   const consultas = pool ? criarConsultasPostgres({ pool }) : null;
   // 26/11: aviso diário de contas a pagar no grupo (determinístico, sem IA). Só com grupos indicados na configuração.
   const avisos = avisosDiarios?.grupos?.length ? criarAvisosDiarios({ cfg, porta, armazenamento, relogio, registrar, avisos: avisosDiarios }) : null;
-  return Object.freeze({ cfg, receptor, motor, aprovador, consultas, armazenamento, evidencias, fila: filaUsada, porta, execucao, entregadores: fluxoEntregadores, pagamentos, avisos, recebimentoDocumental, pagamentoPorComprovante: Boolean(pagamentoPorComprovante) });
+  return Object.freeze({ cfg, receptor, motor, aprovador, consultas, armazenamento, evidencias, fila: filaUsada, porta, execucao, entregadores: fluxoEntregadores, fechamentoSaipos: rotinaFechamento, pagamentos, avisos, recebimentoDocumental, pagamentoPorComprovante: Boolean(pagamentoPorComprovante) });
 }
 /** Nome mantido da Execução 01. */
 export const criarMovaSimulado = criarMova;
 import { criarExecucao } from "./aplicacao/execucao.js";
+import { criarRotinaFechamentoSaipos } from "./aplicacao/fechamentoSaipos.js";
+import { criarLeiturasFechamentoPostgres } from "./infra/fechamentoSaiposPostgres.js";
+export { criarLeiturasFechamentoPostgres } from "./infra/fechamentoSaiposPostgres.js";
+export { ROTINA_FECHAMENTO_SAIPOS, criarLeiturasFechamentoMemoria, criarRotinaFechamentoSaipos, mensagemConsolidada } from "./aplicacao/fechamentoSaipos.js";
+export { ESQUEMA_FECHAMENTO_SAIPOS, centavosDoTexto, criarLeitorFechamentoAnthropic, leituraDaIa } from "./ia/fechamentoSaipos.js";
+export { ROTINA } from "./dominio/configuracao.js";
 import { criarAvisosDiarios } from "./aplicacao/avisosDiarios.js";
 export { JANELAS_PADRAO, criarAvisosDiarios, normalizarJanelas } from "./aplicacao/avisosDiarios.js";
 // Agente 2 — Central de pendências e documentos recebidos sem IA (só leitura do Financeiro; conferência humana no banco do MOVA).

@@ -250,3 +250,105 @@ test("plano SUBWAY traz as categorias de decisão do iFood; o plano da açaiteri
   const acai = MODELO_DE_PLANO.ACAITERIA.map((x) => x.codigo);
   assert.ok(!acai.includes("RESSARCIMENTOS") && !acai.includes("AJUSTES_DE_CANCELAMENTOS_E_ESTORNOS"));
 });
+
+test("promoção custeada pela INDÚSTRIA: compõe a cesta como a da rede/iFood (sem receita extra, sem pendência, sem entrega negativa); líquido fecha", async () => {
+  // Espelha os pedidos reais 6305 (cesta 35) e 2805 (entrega do iFood: o cliente paga a taxa de entrega e a indústria cobre 12).
+  const P4 = "a4a4a4a4-0000-4000-8000-000000000004";
+  const P5 = "a5a5a5a5-0000-4000-8000-000000000005";
+  const a = (desc, valor, extra = {}) => linha({ pedido: P4, tipo: extra.tipo ?? "Subsídio", desc, valor, cesta: 35, saldo: 29.57, ...extra });
+  const b = (desc, valor, extra = {}) => linha({ pedido: P5, tipo: extra.tipo ?? "Subsídio", desc, valor, cesta: 28, saldo: 22.26, ...extra });
+  const n = novo();
+  const { imp } = await importar(n, [
+    a("Entrada Financeira", 15.99, { tipo: "Entrada Financeira" }), a("Promoção custeada pelo iFood", 6.99), a("Promoção custeada pela loja", -8, { impacto: "NÃO" }), a("Promoção custeada pela Indústria", 12),
+    a("Taxa de serviço iFood cobrada do cliente", -0.99, { tipo: "Retenção" }), a("Comissão do iFood", -3.4, { tipo: "Cobrança" }), a("Taxa de transação", -1.02, { tipo: "Cobrança" }),
+    b("Entrada Financeira", 33.98, { tipo: "Entrada Financeira" }), b("Promoção custeada pela Indústria", 12), b("Taxa entrega iFood", -16.99, { tipo: "Retenção" }),
+    b("Taxa de serviço iFood cobrada do cliente", -0.99, { tipo: "Retenção" }), b("Comissão do iFood (entrega iFood)", -4.9, { tipo: "Cobrança" }), b("Taxa de transação", -0.84, { tipo: "Cobrança" }),
+  ]);
+  const p = await n.previaDaConciliacaoIfood(c, { importacaoId: imp.id });
+  assert.ok(!p.bloqueios.some((x) => x.codigo === "LINHA_NAO_FECHA"), "nenhuma entrega negativa");
+  assert.ok(!p.bloqueios.some((x) => x.codigo === "VALOR_A_CLASSIFICAR"), "a indústria não vira lançamento a classificar");
+  assert.deepEqual(p.pendenciasDeClassificacao, []);
+  assert.equal(p.valores.produtosCentavos, 6300);
+  assert.equal(p.valores.entregasCentavos, 699 + 0, "6305: 15,99−35+8+6,99+12−0,99 = 6,99; 2805: 33,98−28+12−17,98 = 0");
+  assert.equal(p.valores.promocoesIndustriaCentavos, 2400, "subsídio da indústria visível à parte, informativo");
+  assert.equal(p.valores.semClassificacaoCentavos, 0);
+  assert.equal(p.valores.liquidoCentavos, 2957 + 2226, "líquido = o que o iFood repassa (nada é somado duas vezes)");
+  assert.equal(p.valores.liquidoCentavos, p.valores.repassePrevistoCentavos);
+});
+
+test("registro já importado como NÃO_RECONHECIDO é relido pela regra atual (indústria) sem reimportar; reconhecidos não mudam", async () => {
+  const { consolidarConciliacaoIfood } = await import("../../src/modules/financeiro-v2/importacao/fontes/ifoodConciliacao.js");
+  const dados = (componente, descricaoOriginal, extra = {}) => ({ componente, descricaoOriginal, fatoGerador: "Venda", tipoLancamento: "Subsídio", competenciaInformada: NOV, pedido: "p-x", pedidoCurto: "1", dataPedido: "2026-11-03", cestaCentavos: 2800, baseCalculoCentavos: 0, impactaRepasse: true, idSaldo: "S", apuracaoInicio: "2026-11-01", apuracaoFim: "2026-11-07", repasseEsperado: "2026-12-02", estabelecimento: "L", ...extra });
+  const reg = (linhaN, d, valor) => ({ linha: linhaN, data: "2026-11-03", competencia: NOV, valorCentavos: valor, dados: d, original: { valor_transacao: "0" } });
+  const r = consolidarConciliacaoIfood([
+    reg(1, dados("ENTRADA", "Entrada Financeira"), 1599), reg(2, dados("NAO_RECONHECIDO", "Promoção custeada pela Indústria"), 1200), reg(3, dados("PROMOCAO_IFOOD", "Promoção custeada pelo iFood"), 699),
+  ], { conferirSaldos: false });
+  assert.ok(!r.divergencias.some((d) => d.codigo === "LINHA_NAO_FECHA" || d.codigo === "VALOR_A_CLASSIFICAR"), JSON.stringify(r.divergencias));
+  assert.equal(r.resumo.total.promocaoIndustriaCentavos, 1200);
+  assert.equal(r.resumo.total.entregaLojaCentavos, 698, "1599 − 2800 + 699 + 1200");
+  assert.equal(r.resumo.pendenciasDeClassificacao.length, 0);
+});
+
+// ------------------------------------------------------------------------------------------- testes controlados (03/12/2026)
+// Mesmo pedido, relatório corrigido do mesmo período: cada componente muda sozinho. Só o relatório oficial é fonte (sem API).
+const pedidoV = ({ promoLoja = -5, promoIfood = 4, comissao = -8, taxa = -2.5, entrada = 49, repasse = "2026-12-02" } = {}) => {
+  const saldo = entrada + promoIfood - 1 + comissao + taxa;
+  const o = { pedido: P1, cesta: 50, saldo, repasse };
+  return [
+    linha({ ...o, tipo: "Entrada Financeira", desc: "Entrada Financeira", valor: entrada }),
+    linha({ ...o, tipo: "Subsídio", desc: "Promoção custeada pela loja", valor: promoLoja, impacto: "NÃO" }),
+    linha({ ...o, tipo: "Subsídio", desc: "Promoção custeada pelo iFood", valor: promoIfood }),
+    linha({ ...o, tipo: "Retenção", desc: "Taxa de serviço iFood cobrada do cliente", valor: -1 }),
+    linha({ ...o, desc: "Comissão do iFood (entrega própria da loja)", valor: comissao }),
+    linha({ ...o, desc: "Taxa de transação", valor: taxa }),
+  ];
+};
+const COMP = ["PRODUTOS", "ENTREGAS", "PROMOCOES_LOJA", "COMISSOES", "TAXA_TRANSACAO"];
+async function corrigir(n, v1, v2) {
+  const a = await importar(n, v1); await aplicar(n, a.imp);
+  const b = await importar(n, v2, { substitui: a.imp.id });
+  const p = await n.previaDaConciliacaoIfood(c, { importacaoId: b.imp.id });
+  if (p.podeAplicar) await aplicar(n, b.imp);
+  const l = await ativos(n);
+  const ap = await n.apurarCompetencia(c, { competencia: NOV });
+  return { a, b, p, l, valores: COMP.map((k) => valorDe(l, k)), resultado: ap.indicadores.RESULTADO_GERENCIAL.valorCentavos, repasses: (await repasses(n)).map((r) => [r.dataPrevista, r.saldoCentavos]) };
+}
+for (const [nome, v2, esperado] of [
+  ["IFC-1 comissão alterada", { comissao: -9 }, { valores: [5000, 700, 500, 900, 250], resultado: 4050 }],
+  ["IFC-2 taxa de transação alterada", { taxa: -3 }, { valores: [5000, 700, 500, 800, 300], resultado: 4100 }],
+  ["IFC-3 desconto da loja alterado", { promoLoja: -6, entrada: 48 }, { valores: [5000, 700, 600, 800, 250], resultado: 4050 }],
+  ["IFC-4 incentivo do iFood alterado (cliente paga menos, iFood cobre mais)", { promoIfood: 5, entrada: 48 }, { valores: [5000, 700, 500, 800, 250], resultado: 4150, semMudanca: true }],
+]) {
+  test(`${nome}: só o componente muda (nova versão; a anterior cancelada com histórico); DRE = líquido novo; repasse previsto atualizado`, async () => {
+    const n = novo();
+    const r = await corrigir(n, pedidoV(), pedidoV(v2));
+    assert.equal(r.p.podeAplicar, true, JSON.stringify(r.p.bloqueios));
+    assert.deepEqual(r.valores, esperado.valores);
+    assert.equal(r.resultado, esperado.resultado);
+    assert.deepEqual(r.repasses, [["2026-12-02", esperado.resultado]]);
+    const todos = (await n.consultarRegistros(c, { tipo: "LANCAMENTO" })).filter((l) => l.conciliacaoIfood);
+    // Incentivo do iFood não é receita nem despesa da loja: se só ele muda (e o cliente paga a diferença), nada da loja muda.
+    assert.equal(todos.some((l) => l.situacao === "CANCELADO"), !esperado.semMudanca, "a versão anterior fica cancelada (não apagada) quando algo da loja muda");
+    assert.equal((await aplicar(n, r.b.imp)).repetido, true, "reaplicar não muda nada");
+  });
+}
+
+test("IFC-5 repasse alterado (nova data prevista): previsão substituída; com recebimento vinculado a mudança é bloqueada", async () => {
+  const n = novo();
+  const r = await corrigir(n, pedidoV(), pedidoV({ repasse: "2026-12-09" }));
+  assert.equal(r.p.podeAplicar, true, JSON.stringify(r.p.bloqueios));
+  assert.deepEqual(r.repasses, [["2026-12-09", 4150]]);
+  assert.equal(r.resultado, 4150, "mudar a data do repasse não muda a DRE");
+});
+
+test("IFC-6 ajuste retroativo em dia já aplicado + arquivo antigo depois do novo: o antigo não desfaz a correção", async () => {
+  const n = novo();
+  const v1 = await importar(n, pedidoV()); await aplicar(n, v1.imp);
+  const v2 = await importar(n, pedidoV({ comissao: -9 }), { substitui: v1.imp.id }); await aplicar(n, v2.imp);
+  const antigo = await n.receberArquivoParaImportacao(c, { fonte: "IFOOD", tipoRelatorio: "IFOOD_CONCILIACAO", tipoMime: "text/csv", conteudo: arquivo(pedidoV()), periodoInicio: "2026-11-01", periodoFim: "2026-11-17" });
+  const estado = antigo.importacao.estado;
+  if (estado === "PRONTO_PARA_IMPORTAR") await n.confirmarImportacao(c, { importacaoId: antigo.importacao.id, impressaoPrevia: antigo.importacao.impressaoPrevia, aceitarPendencias: true, justificativa: JUST }).catch(() => null);
+  const l = await ativos(n);
+  assert.equal(valorDe(l, "COMISSOES"), 900, `o arquivo antigo (estado ${estado}) não volta a comissão de 8,00`);
+  assert.equal((await n.apurarCompetencia(c, { competencia: NOV })).indicadores.RESULTADO_GERENCIAL.valorCentavos, 4050);
+});

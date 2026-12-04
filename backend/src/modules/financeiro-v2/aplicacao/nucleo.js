@@ -6,13 +6,19 @@ import { criarBase } from "./base.js";
 import { operacoesDeAbertura } from "./abertura.js";
 import { operacoesDeTaxasContratadas } from "./taxasContratadas.js";
 import { operacoesDeFechamentoManual } from "./fechamentoManual.js";
+import { operacoesDeCaixaFisico } from "./caixaFisico.js";
+import { operacoesDeCoberturaDeImportacoes } from "./coberturaImportacoes.js";
 import { operacoesDoCanalSaipos } from "./canalSaipos.js";
 import { operacoesDeMovimentosDeCaixa } from "./movimentosDeCaixa.js";
 import { operacoesDeSangriasComoDespesa } from "./sangriasComoDespesa.js";
 import { operacoesDePrestacaoDeSangria } from "./prestacaoDeSangria.js";
 import { operacoesEntreEmpresas } from "./intercompany.js";
 import { operacoesDoCanalPlataforma } from "./canalPlataforma.js";
+import { operacoesDaComparacaoDeFontes } from "./comparacaoFontes.js";
+import { operacoesDoResultadoDeImportacao } from "./resultadoImportacao.js";
 import { operacoesDoCalendarioFaturamento } from "./calendarioFaturamento.js";
+import { operacoesDoFaturamentoDiario } from "./faturamentoDiario.js";
+import { operacoesDoPainelDeFechamento } from "./painelFechamento.js";
 import { operacoesDeImportacoesPorCanal } from "./importacoesPorCanal.js";
 import { operacoesDeFontesDeFaturamento } from "./fontesDeFaturamento.js";
 import { operacoesDaConferenciaSwf } from "./conferenciaSwf.js";
@@ -30,6 +36,7 @@ import { operacoesDeAcesso } from "./acessos.js";
 import { operacoesDeConfiguracao } from "./configuracoes.js";
 import { operacoesDeCofreDocumental } from "./cofreDocumental.js";
 import { operacoesDeFormacao } from "./formacao.js";
+import { operacoesDaConciliacaoBancaria } from "./conciliacaoBancaria.js";
 import { operacoesDeApuracao } from "./apuracao.js";
 import { operacoesDeTesouraria } from "./tesouraria.js";
 import { operacoesDeVendasERecebimentos } from "./vendasRecebimentos.js";
@@ -100,16 +107,22 @@ export function criarNucleoFinanceiro({
     ...operacoesDeExtras(base),
     ...operacoesDeQuantidadesDeEntregas(base, { fonte: entregadores?.fonte ?? null }),
     ...operacoesDeFormacao(base),
+    ...operacoesDaConciliacaoBancaria(base, operacoesDeFormacao(base)), // 04/12: Central de Conciliação Bancária
     ...operacoesDeAbertura(base),
     ...operacoesDeTaxasContratadas(base),
     ...operacoesDeFechamentoManual(base),
+    ...operacoesDeCaixaFisico(base, { cofre }), // Financeiro 3.0 (0038): envelope, conferência, cofre e depósitos
+    ...operacoesDeCoberturaDeImportacoes(base), // Financeiro 3.0: calendário de cobertura das importações
     ...operacoesDoCanalSaipos(base),
     ...operacoesDeMovimentosDeCaixa(base),
     ...operacoesDeSangriasComoDespesa(base),
     ...operacoesDePrestacaoDeSangria(base),
     ...operacoesEntreEmpresas(base),
     ...operacoesDoCanalPlataforma(base),
+    ...operacoesDaComparacaoDeFontes(base),
+    ...operacoesDoResultadoDeImportacao(base),
     ...operacoesDoCalendarioFaturamento(base),
+    ...operacoesDoFaturamentoDiario(base, operacoesDoCalendarioFaturamento(base)),
     ...operacoesDeImportacoesPorCanal(base, { fontes }),
     ...operacoesDeFontesDeFaturamento(base),
     ...operacoesDaConferenciaSwf(base),
@@ -123,6 +136,8 @@ export function criarNucleoFinanceiro({
     ...operacoesDeConferencias(base, { fontes, cargaCompleta: cargaCompletaDeReferencia, conferirCarga: conferirCargaDirigida }),
     ...operacoesDeCompetencia(base, { repositorio, politica, cargaCompleta: cargaCompletaDeReferencia, conferirCarga: conferirCargaDirigida }),
   };
+  // 04/12: painel de fechamento mensal — só compõe as consultas acima (nenhuma regra própria de cálculo).
+  Object.assign(operacoes, operacoesDoPainelDeFechamento(base, operacoes));
   // Toda operação é assíncrona e falha por rejeição (nunca por exceção síncrona), inclusive erros de validação.
   return Object.freeze(Object.fromEntries(Object.entries(operacoes).map(([nome, op]) => [nome, async (...args) => op(...args)])));
 }

@@ -5,6 +5,7 @@ import { gestaoFinanceiraRouter } from "./modules/gestao-financeira/index.js";
 import { supabase } from "./config/supabase.js";
 import { criarFinanceiroV2DaPlataforma } from "./modules/fv2-integracao/index.js";
 import { restringirPerfilExibicao } from "./middlewares/perfilExibicao.js";
+import { restringirPerfilCozinha } from "./middlewares/perfilCozinha.js";
 import { MODULOS } from "./shared/modulos.js";
 import { produtosRouter } from "./modules/produtos/produtos.routes.js";
 import { insumosRouter } from "./modules/insumos/insumos.routes.js";
@@ -81,6 +82,8 @@ tenant.use(requireContexto);
 // Perfil de EXIBIÇÃO (computador da TV): só as rotas da lista do middleware respondem; o resto é 403 aqui, antes
 // de qualquer módulo — mesmo uma rota futura que esqueça de exigir permissão. Os demais papéis passam direto.
 tenant.use(restringirPerfilExibicao);
+// Perfil COZINHA: só as fichas de produção (sem custo). Mesmo desenho da trava acima.
+tenant.use(restringirPerfilCozinha);
 tenant.use("/produtos", requireModulo(MODULOS.PRODUTOS_CMV), produtosRouter);
 tenant.use("/insumos", requireModulo(MODULOS.INGREDIENTS), insumosRouter);
 tenant.use("/cmv", requireModulo(MODULOS.PRODUTOS_CMV), cmvRouter);

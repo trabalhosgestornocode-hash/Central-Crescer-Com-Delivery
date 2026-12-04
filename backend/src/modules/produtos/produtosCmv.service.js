@@ -18,6 +18,7 @@ import { definirHomologacao } from "./produtos.service.js";
 import { naturezaCusto } from "../insumos/insumos.calc.js";
 import { pendenciasCargaAbertas, CODIGOS_CARGA_BLOQUEANTES } from "./pendenciasCarga.js";
 import { homologadasComInconsistencia } from "./integridade.js";
+import { montarCatalogo } from "./catalogoIndicadores.js";
 
 const tabelaAusente = (e) => e && /does not exist|schema cache|could not find|column/i.test(e.message ?? "");
 
@@ -103,10 +104,11 @@ export async function saude({ organizacaoId }) {
   };
 }
 
-const moldarCausa = (c) => ({
+// "diretos" é usado pela Central de pendências para não repetir, em "por produto", fichas já explicadas por uma causa-raiz.
+export const moldarCausa = (c) => ({
   chave: c.chave, codigo: c.codigo, criticidade: c.criticidade, alvo: c.alvo, nome: c.nome, detalhe: c.detalhe ?? null,
   problema: c.problema, impacto: c.impacto, correcao: c.correcao, onde: c.onde,
-  qtd_impactados: c.qtd_impactados, qtd_diretos: c.diretos.length, impactados: c.impactados,
+  qtd_impactados: c.qtd_impactados, qtd_diretos: c.diretos.length, impactados: c.impactados, diretos: c.diretos,
 });
 
 export async function pendencias({ organizacaoId }) {
@@ -116,6 +118,11 @@ export async function pendencias({ organizacaoId }) {
     causas_raiz: diag.causasRaiz.map(moldarCausa),
     produtos: diag.produtos.map((p) => ({ ...p, rendimento: rendimentoDe(p.id, grafo), unidade_rendimento: grafo.unidadeRendimentoById.get(p.id) ?? null, homologacao: elegibilidadeHomologacao(p) })),
   };
+}
+
+/** Catálogo visual (cards/lista) com custo, preço oficial, CMV e margens por produto. Somente leitura. */
+export async function catalogo({ organizacaoId }) {
+  return montarCatalogo(await contexto(organizacaoId));
 }
 
 // ------------------------------------------------------------------ D1: custo zero declarado

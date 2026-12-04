@@ -6,6 +6,7 @@ import { ESTADO_PROPOSTA, SITUACAO_REGISTRO_FONTE, SITUACAO_VENDA, TIPO } from "
 import { exigirData } from "../dominio/tempo.js";
 import { semCamposDesconhecidos } from "../dominio/validacao.js";
 import { ehProvisoria } from "./fechamentoManual.js";
+import { resumirSaipos } from "./analiseFontes.js";
 
 const CANAIS_SAIPOS = ["BALCAO", "ANOTA_AI"];
 
@@ -53,9 +54,21 @@ export function operacoesDoCanalSaipos(b) {
             divergencias[d.codigo].valorCentavos += p.valorCentavos ?? 0;
           }
         }
+        // Série diária por canal (presentation: tudo calculado aqui, a tela só desenha). Dia sem venda importada NÃO aparece (≠ zero).
+        const serieMapa = new Map();
+        for (const v of vendas) {
+          const d = serieMapa.get(v.dataVenda) ?? { data: v.dataVenda, BALCAO: { vendas: 0, brutoCentavos: 0, descontosCentavos: 0 }, ANOTA_AI: { vendas: 0, brutoCentavos: 0, descontosCentavos: 0 }, semPagamento: 0, provisorias: 0, importado: false };
+          const c = d[v.canal];
+          c.vendas += 1; c.brutoCentavos += v.brutoCentavos; c.descontosCentavos += v.descontosCentavos ?? 0;
+          if (!v.pagamentoIds?.length) d.semPagamento += 1;
+          if (ehProvisoria(v)) d.provisorias += 1;
+          if (v.fonte?.sistema === "SAIPOS") d.importado = true;
+          serieMapa.set(v.dataVenda, d);
+        }
+        const serieDiaria = [...serieMapa.values()].sort((x, y) => x.data.localeCompare(y.data));
         const comImportacao = new Set(vendas.filter((v) => v.fonte?.sistema === "SAIPOS").map((v) => v.dataVenda));
         return {
-          periodoInicio: inicio, periodoFim: fim, canais: porCanal, soConferencia, importacoes,
+          periodoInicio: inicio, periodoFim: fim, canais: porCanal, serieDiaria, resumo: resumirSaipos(serieDiaria, { inicio, fim, hoje: b.hoje() }).resumo, soConferencia, importacoes,
           propostas: { abertas: abertas.length, porEstado: Object.fromEntries(Object.values(ESTADO_PROPOSTA).map((e) => [e, propostas.filter((p) => p.estado === e).length]).filter(([, n]) => n)) },
           divergencias: Object.values(divergencias).sort((a, x) => x.quantidade - a.quantidade), diasComImportacao: comImportacao.size,
           observacao: "Presencial e Anota Aí vêm da SAIPOS. Pedidos iFood e 99Food do relatório SAIPOS ficam só para conferência: o faturamento deles vem das fontes oficiais.",

@@ -14,7 +14,7 @@
 // Nunca: grava no Financeiro, paga, exclui, classifica em definitivo, age em competência que não esteja ABERTA, presume a
 // unidade pelo histórico do participante. Comprovante de obrigação existente = proposta de BAIXA (nunca despesa nova).
 import { camposAlterados, podeConfirmarPendencia, versaoDaConta } from "../dominio/confirmacao.js";
-import { chaveDoDocumento } from "../dominio/documentos.js";
+import { boletoDaLinha, chaveDoDocumento } from "../dominio/documentos.js";
 import { esclarecerIncertezas } from "../dominio/esclarecimento.js";
 import { SITUACAO_COMPROVANTE, avaliarComprovante } from "../dominio/comprovante.js";
 import { grupoAutorizado, mascarar, normalizar, requisitosParaOperacao } from "../dominio/configuracao.js";
@@ -93,7 +93,7 @@ export function respostaDaFalhaDeLeitura(lida, evento) {
   if (lida.motivo === "DOCUMENTO_ILEGIVEL") return RESPOSTA.falhaLeitura(); // único caso em que o MODELO leu e declarou ilegível
   return RESPOSTA.falhaTecnicaDeLeitura();
 }
-export function criarMotor({ cfg, porta, extrator, armazenamento: a, relogio = () => new Date(), registrar = () => {}, redator = null, somenteConsultas = false, comandosDeterministicos = false, execucao = null, entregadores = null, recebimentoDocumental = false, obterEvidencia = null, conversaNova = null }) {
+export function criarMotor({ cfg, porta, extrator, armazenamento: a, relogio = () => new Date(), registrar = () => {}, redator = null, somenteConsultas = false, comandosDeterministicos = false, execucao = null, entregadores = null, fechamentoSaipos = null, recebimentoDocumental = false, obterEvidencia = null, conversaNova = null }) {
   const hoje = () => relogio().toISOString().slice(0, 10);
   const ACAO = porta.acoes;
   const servico = cfg.identidadeServico.usuarioId;
@@ -292,6 +292,15 @@ export function criarMotor({ cfg, porta, extrator, armazenamento: a, relogio = (
         if (evento.midia && midiaLocal) await midiaLocal.guardar(); // entregador cadastrado (fluxo próprio, desligado em produção)
         const r = await entregadores.atender(evento, grupo);
         return concluir(evento, { decisao: r.decisao, motivo: r.motivo, escopo: r.escopo, resposta: r.resposta, extra: { entregador: true } });
+      }
+
+      // Financeiro 3.0 (02/12/2026): grupo com ROTINA de fechamento SAIPOS ⇒ fluxo próprio; nunca cai no fluxo de Contas a Pagar.
+      // Rotina não montada (padrão, inclusive em produção) ⇒ ignora em silêncio: nada é lido, registrado nem respondido.
+      if (grupo.rotina === "FECHAMENTO_SAIPOS_IMAGENS") {
+        if (!fechamentoSaipos) return concluir(evento, { decisao: DECISAO.IGNORADO, motivo: "ROTINA_FECHAMENTO_SAIPOS_DESLIGADA" });
+        if (evento.midia && midiaLocal) await midiaLocal.guardar();
+        const r = await fechamentoSaipos.atender(evento, grupo);
+        return concluir(evento, { decisao: r.decisao, motivo: r.motivo, escopo: r.escopo, extra: { rotina: "FECHAMENTO_SAIPOS_IMAGENS" } });
       }
 
       // 5. Mensagem relacionada: texto respondendo a um documento que aguarda esclarecimento (atômico; sobrevive a reinício).
@@ -1218,6 +1227,14 @@ O identificador da transação está cortado na imagem: envie o comprovante comp
     const periodo = evento.midia ? periodoDaLegenda(legenda, saida.dataPagamento) : null;
     const noPeriodo = (t) => contaCompativelComPeriodo(t, periodo);
     let candidatas = (saida.favorecido ? abertas.filter((t) => fornecedorCompativel(saida.favorecido, t)) : abertas.filter((t) => t.saldoCentavos === valor || (composicao && t.saldoCentavos === composicao.principalCentavos))).filter(noPeriodo);
+    // 02/12 (comprovantes do Banco do iFood): o favorecido do comprovante pode ser o BENEFICIÁRIO do boleto (ex.: transportadora
+    // que cobra pelo fornecedor), que não bate com o fornecedor da conta. Sem candidata pelo favorecido, vale o boleto impresso:
+    // conta em aberto com saldo = valor NOMINAL e vencimento = vencimento do código de barras (ambos com DVs conferidos).
+    // Nunca escolhe sozinho entre várias; valor pago maior que o nominal segue o fluxo de juros (pergunta ou composição impressa).
+    const boletoPago = evento.midia && saida.tipoDocumento === "COMPROVANTE_PAGAMENTO" ? boletoDaLinha(saida.linhaDigitavel, { referencia: saida.dataPagamento }) : null;
+    if (!candidatas.length && boletoPago?.valorNominalCentavos && boletoPago.vencimento) {
+      candidatas = abertas.filter((t) => t.saldoCentavos === boletoPago.valorNominalCentavos && t.vencimento === boletoPago.vencimento).filter(noPeriodo);
+    }
     let forcarNova = false; let contaEscolhida = null; let parcialConfirmado = false; let competenciaInformada = null;
     // Pagamento COM encargo de uma conta existente: um só caminho (resposta "são juros" ou composição comprovada no comprovante).
     const propostaComEncargo = (conta, encargo, confirmadoPor, comp = null) => criarProposta(ctx, {

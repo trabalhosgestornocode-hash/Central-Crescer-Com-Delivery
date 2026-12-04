@@ -13,7 +13,7 @@ const frac = (x) => (x == null || x === "" || !Number.isFinite(Number(x)) ? 0 : 
 
 /**
  * @param {{custo: number|null, preco?: number|null, metaCmv?: number|null, margemContribuicaoAlvo?: number|null,
- *          maoDeObra?: number|null, condicao?: {comissao?: number, taxas?: number, promocao?: number, tributos?: number,
+ *          maoDeObra?: number|null, embalagemCanal?: number|null, condicao?: {comissao?: number, taxas?: number, promocao?: number, tributos?: number,
  *          outras_deducoes?: Array<{nome: string, pct: number}>, entrega_responsavel?: string|null, entrega_custo?: number|null}|null}} e
  */
 export function simularPreco(e) {
@@ -22,7 +22,10 @@ export function simularPreco(e) {
   const c = e.condicao ?? null;
   // Formato de cmv.condicoes.js: outras_deducoes = [{nome, pct}] (fração); entrega_custo = R$ por pedido (só entrega própria).
   const outrasPct = (c?.outras_deducoes ?? []).reduce((s, d) => s + frac(d.pct), 0);
-  const fixos = c?.entrega_responsavel === "loja" ? frac(c?.entrega_custo) : 0;
+  // Embalagem que DEPENDE DO CANAL (ex.: caixa de delivery) e não está na ficha: custo variável por item, fora do CMV da
+  // ficha. Embalagem que já é componente da ficha NÃO deve ser informada de novo aqui (seria contada duas vezes).
+  const embalagemCanal = e.embalagemCanal != null && Number(e.embalagemCanal) > 0 ? Number(e.embalagemCanal) : 0;
+  const fixos = (c?.entrega_responsavel === "loja" ? frac(c?.entrega_custo) : 0) + embalagemCanal;
   const pct = { comissao: frac(c?.comissao), taxas: frac(c?.taxas), promocao: frac(c?.promocao), tributos: frac(c?.tributos), outras: outrasPct };
   const deducoesPct = pct.comissao + pct.taxas + pct.promocao + pct.tributos + pct.outras;
   const preco = e.preco != null && Number(e.preco) > 0 ? Number(e.preco) : null;

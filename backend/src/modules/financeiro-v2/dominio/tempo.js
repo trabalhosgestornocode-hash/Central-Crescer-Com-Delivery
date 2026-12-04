@@ -51,6 +51,28 @@ export function hojeEm(instante = new Date(), fuso = "America/Sao_Paulo") {
   return new Intl.DateTimeFormat("en-CA", { timeZone: fuso, year: "numeric", month: "2-digit", day: "2-digit" }).format(instante);
 }
 
+/** Fuso operacional padrão das unidades atuais (configurável por unidade em `fusoHorario`). */
+export const FUSO_PADRAO_DA_UNIDADE = "America/Fortaleza";
+/** Valida um nome de fuso IANA (ex.: America/Fortaleza). */
+export function fusoValido(fuso) {
+  if (typeof fuso !== "string" || !/^[A-Za-z_]+(\/[A-Za-z_+-]+){1,2}$/.test(fuso)) return false;
+  try { new Intl.DateTimeFormat("en-CA", { timeZone: fuso }); return true; } catch { return false; }
+}
+/** Instante com fuso EXPLÍCITO (Z ou ±hh:mm): ex. 2026-11-30T23:59:59.123456Z. Texto sem fuso NÃO é instante UTC. */
+const INSTANTE_COM_FUSO = /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?(Z|[+-]\d{2}:?\d{2})$/;
+/**
+ * Data operacional de um carimbo de data/hora: SÓ converte quando o texto traz o fuso (Z/offset) — aí o dia é o do fuso da unidade.
+ * Sem fuso (ex.: "2026-11-10T21:00:00") ou só data, fica a data escrita (não se presume UTC). Devolve também se houve conversão.
+ */
+export function diaOperacional(textoOriginal, fuso = FUSO_PADRAO_DA_UNIDADE) {
+  const t = String(textoOriginal ?? "").trim();
+  const m = INSTANTE_COM_FUSO.exec(t);
+  if (!m) return { data: /^\d{4}-\d{2}-\d{2}/.test(t) ? t.slice(0, 10) : null, convertido: false };
+  const ms = Date.parse(t.replace(/(\.\d{3})\d+/, "$1").replace(/([+-]\d{2})(\d{2})$/, "$1:$2"));
+  if (!Number.isFinite(ms)) return { data: null, convertido: false };
+  return { data: hojeEm(new Date(ms), fuso), convertido: true, dataUtc: m[1] };
+}
+
 const partes = (data) => exigirData(data).split("-").map(Number);
 const texto = (dt) => `${String(dt.getUTCFullYear()).padStart(4, "0")}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}-${String(dt.getUTCDate()).padStart(2, "0")}`;
 

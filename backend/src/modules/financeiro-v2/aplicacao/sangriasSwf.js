@@ -135,6 +135,31 @@ export async function situacaoDasSangriasSwf(tx, cx, inicio, fim) {
   return { conta: s.conta, motivoSemCaixa: s.motivoSemCaixa, itens, despesasDeRetiradasSubstituidas: orfas.map((o) => ({ obrigacaoId: o.id, data: o.vencimento, descricao: o.descricao, valorCentavos: o.valorBaseCentavos })) };
 }
 
+/**
+ * Visão Geral: o que o PDV registrou como sangria, separado por destino. Grupos EXCLUSIVOS (a soma fecha com o total do PDV):
+ *   transferenciasAoCofre (dinheiro que só muda de lugar), adiantamentos, aguardandoClassificacao (sem finalidade reconhecida —
+ *   a conta fica provisória até alguém classificar), beneficios (VR/VT) e despesasPagasEmDinheiro (finalidade reconhecida).
+ * Reforços de caixa não vêm no relatório de sangrias do SWF: ficam `null` (desconhecidos), nunca zero presumido.
+ * Nada aqui lança ou classifica: só lê a mesma situação da aba Sangrias do SWF.
+ */
+export function resumoDeSangriasDoPdv(itens, { fundoFixoCentavos = 10600 } = {}) {
+  const g = (f) => { const l = itens.filter(f); return { quantidade: l.length, totalCentavos: soma(l) }; };
+  const transferencia = (i) => i.naturezaSugerida === N.TRANSFERENCIA;
+  const adiantamento = (i) => !transferencia(i) && i.naturezaSugerida === N.ADIANTAMENTO;
+  const aguardando = (i) => !transferencia(i) && !adiantamento(i) && (i.classificacaoProvisoria || ![N.DESPESA, N.BENEFICIO].includes(i.naturezaSugerida));
+  const beneficio = (i) => !transferencia(i) && !adiantamento(i) && !aguardando(i) && i.naturezaSugerida === N.BENEFICIO;
+  const despesa = (i) => !transferencia(i) && !adiantamento(i) && !aguardando(i) && !beneficio(i);
+  const lancadas = g((i) => SITUACOES_JA_LANCADAS.includes(i.situacao) || i.situacaoPagamento === "PAGO");
+  return {
+    registradasNoPdv: g(() => true), transferenciasAoCofre: g(transferencia), adiantamentos: g(adiantamento), aguardandoClassificacao: g(aguardando),
+    beneficios: g(beneficio), despesasPagasEmDinheiro: g(despesa), jaContabilizadas: lancadas, aindaNaoLancadas: g((i) => !(SITUACOES_JA_LANCADAS.includes(i.situacao) || i.situacaoPagamento === "PAGO")),
+    reforcosDeCaixa: null, fundoFixoCentavos,
+    observacao: "Sangria aguardando classificação fica na categoria provisória das sangrias até a finalidade ser definida; reforços de caixa não constam do relatório de sangrias do SWF.",
+  };
+}
+
+const soma = (l) => l.reduce((t, i) => t + i.valorCentavos, 0);
+
 export function operacoesDeSangriasSwf(b) {
   const nucleoNa = (tx, cx) => { const bt = baseNaTransacao(b, tx, cx); return { ...operacoesEconomicas(bt), ...operacoesDeTesouraria(bt) }; };
   const periodoDe = (e) => {
@@ -146,8 +171,6 @@ export function operacoesDeSangriasSwf(b) {
   const exigirSwf = async (tx, cx) => {
     if (fontesDaUnidade(await tx.buscarPorChave(cx, TIPO.CONFIGURACAO_UNIDADE, "unidade")).sistemaDeLoja !== "SWF") falhar(CODIGO.OPERACAO_INVALIDA, "Esta unidade não usa o SWF.", { motivo: "FONTE_FORA_DA_UNIDADE" });
   };
-  const soma = (l) => l.reduce((t, i) => t + i.valorCentavos, 0);
-
   const previa = (ctx, entrada = {}) => {
     semCamposDesconhecidos(entrada, ["periodoInicio", "periodoFim"], "consulta");
     const { inicio, fim } = periodoDe(entrada);
@@ -162,6 +185,7 @@ export function operacoesDeSangriasSwf(b) {
           pendentes: grupo((i) => i.situacao === SITUACAO_RETIRADA.NOVA && !i.podeLancar), madrugada: grupo((i) => i.madrugada),
           beneficios: grupo((i) => i.naturezaSugerida === N.BENEFICIO), baixas: grupo((i) => i.destino === DESTINO_SANGRIA.BAIXAR), competenciaAConfirmar: grupo((i) => i.podeLancar && i.competenciaAConfirmar),
         },
+        painelPdv: resumoDeSangriasDoPdv(s.itens),
         voceTemPermissao: cx.permissoes.includes(ACAO.REGISTRAR),
         efeito: "Cada retirada escolhida vira uma conta PAGA em dinheiro pelo caixa da loja: a conta fica no dia operacional do SWF e o pagamento sai na data real do desembolso (fluxo de caixa). VR/VT vão para Benefícios de pessoal (Vale-refeição/Vale-transporte); se já houver obrigação de benefício provisionada, ela é baixada em vez de criar despesa nova; se o benefício já constar pago, a retirada fica bloqueada. O que já existe pago em dinheiro pelo caixa (no dia operacional ou na data real) não é lançado de novo.",
       };

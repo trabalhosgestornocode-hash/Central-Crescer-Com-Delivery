@@ -9,19 +9,22 @@
 //     nada é sobrescrito; o efeito anterior precisa ser revertido antes;
 //   - nada é inventado: relatório agregado vira receita AGREGADA (sem canal, pedido ou forma); Stone sem pedido
 //     correspondente fica AGUARDANDO_EVIDENCIA; extrato vira movimentação sem receita nem despesa.
+import { CLASSES_COM_PAGAMENTO, CLASSE_EXTRATO, ROTULO_CLASSE_EXTRATO, classificarExtrato } from "../dominio/extratoXPagamentos.js";
 import { createHash } from "node:crypto";
-import { CODIGO, falhar } from "../dominio/erros.js";
+import { CODIGO, ErroFinanceiro, falhar } from "../dominio/erros.js";
 import {
   CONFIANCA, ESTADO_DIVERGENCIA_FONTE, ESTADO_PROPOSTA as E, EVENTO_HISTORICO, OPERACAO_PROPOSTA as OP, RELACAO_CORRESPONDENCIA,
   SITUACAO_CORRESPONDENCIA, SITUACAO_MOVIMENTACAO, SITUACAO_REGISTRO_FONTE, SITUACAO_TITULO, SITUACAO_VENDA, TIPO,
 } from "../dominio/catalogos.js";
 import { ACAO } from "../dominio/contexto.js";
-import { somar, subtrair } from "../dominio/dinheiro.js";
+import { somar, subtrair, formatarBRL } from "../dominio/dinheiro.js";
 import { CATEGORIA_DE_VENDA, CATEGORIA_DESCONTO_A_CLASSIFICAR, CATEGORIA_VENDA_AGREGADA } from "../dominio/planoDeContas.js";
 import { exigirCentavos } from "../dominio/dinheiro.js";
 import { exigirData } from "../dominio/tempo.js";
+const proximoDia = (d) => { const x = new Date(`${d}T12:00:00Z`); x.setUTCDate(x.getUTCDate() + 1); return x.toISOString().slice(0, 10); };
 import { exigirLista, exigirTexto, exigirUuid, semCamposDesconhecidos, uuidOpcional } from "../dominio/validacao.js";
 import { baseNaTransacao } from "./base.js";
+import { operacoesDeConciliacao } from "./conciliacao.js";
 import { operacoesDeCaixa } from "./caixa.js";
 import { operacoesEconomicas } from "./economico.js";
 import { operacoesDeVendas } from "./vendas.js";
@@ -34,6 +37,21 @@ import { rotulo } from "../importacao/leitor.js";
 import { SWF_CANAIS, ehRelatorioSwf } from "../importacao/fontes/swf.js";
 
 const hash = (s) => createHash("sha256").update(s).digest("hex").slice(0, 40);
+/** Pagamentos JÁ registrados numa conta bancária (manuais, MOVA, baixas), ainda não conciliados com linha de extrato. */
+export async function pagamentosDaConta(tx, cx, contaId) {
+  const movs = (await tx.listar(cx, TIPO.MOVIMENTACAO, { predicado: (m) => m.contaId === contaId })).filter((m) => m.situacao === "VALIDA" && (m.situacaoConciliacao ?? "NAO_CONCILIADA") === "NAO_CONCILIADA" && m.fonte?.sistema !== "UNICRED");
+  if (!movs.length) return [];
+  const ids = new Set(movs.map((m) => m.id));
+  const liqs = await tx.listar(cx, TIPO.LIQUIDACAO, { predicado: (l) => ids.has(l.movimentacaoId) && l.situacao !== "ESTORNADA" });
+  const nomes = new Map();
+  for (const l of liqs) {
+    const alvo = await tx.obter(cx, l.alvoTipo === "RECEBIVEL" ? TIPO.RECEBIVEL : TIPO.OBRIGACAO, l.alvoId);
+    const cp = alvo?.contraparteId ? await tx.obter(cx, TIPO.CONTRAPARTE, alvo.contraparteId) : null;
+    nomes.set(l.movimentacaoId, [...(nomes.get(l.movimentacaoId) ?? []), cp?.nome, alvo?.descricao].filter(Boolean));
+  }
+  return movs.map((m) => ({ id: m.id, dataEfetiva: m.dataEfetiva, sentido: m.sentido, valorCentavos: m.valorCentavos, descricao: m.descricao ?? "", nomes: nomes.get(m.id) ?? [], documentos: [m.fonte?.idExterno].filter(Boolean), fonte: m.fonte?.sistema ?? "MANUAL" }));
+}
+
 /** Venda formada do relatório de formas de pagamento (total do dia por forma), não de pedido. */
 export const GRANULARIDADE_DIA_POR_FORMA = "DIA_POR_FORMA";
 /** Canais cujo faturamento vem SÓ da fonte oficial da plataforma (doc 38/39): o pedido da SAIPOS fica só para conferência. */
@@ -179,23 +197,102 @@ export function operacoesDeFormacao(b) {
     // doc 34: TOTAL DO PERÍODO POR CANAL (relatório de canais / desempenho por atendente). Uma receita agregada por canal,
     // datada no último dia do período, sem pedido nem forma de pagamento inventados. Nunca convive com pedidos do mesmo
     // canal nem com o agregado diário (sem canal) no período — a aplicação recusa (conflitoDeGranularidade).
-    for (const r of registros.filter((x) => x.tipoRegistro === "TOTAL_CANAL")) {
+    const totaisPorCanal = registros.filter((x) => x.tipoRegistro === "TOTAL_CANAL");
+    // Financeiro 3.0 (02/12): o 76 do SWF NÃO imprime o período — vale o período declarado na importação. Prova pelo 45
+    // (análise de faturamento POR DIA, todos os canais): Σ "Total" do 45 nos dias declarados = total do arquivo 76.
+    const prova76 = totaisPorCanal.some((x) => x.dados?.sistema === "SWF") ? await provaDoPeriodo76(tx, cx, totaisPorCanal.filter((x) => x.dados?.sistema === "SWF")) : null;
+    const aplicadasPorPeriodo = prova76 ? (await tx.listar(cx, TIPO.PROPOSTA, { onde: { operacao: OP.VENDA_AGREGADA, estado: E.APLICADA } }))
+      .filter((x) => x.comando?.metodologia === "TOTAL_DO_PERIODO_POR_CANAL" && x.tipoRelatorio === SWF_CANAIS) : [];
+    for (const r of totaisPorCanal) {
       if (CANAIS_SO_PELA_FONTE_OFICIAL.includes(r.dados.canal)) continue; // iFood/99Food: só pela fonte oficial (doc 38/39)
       const d = r.dados;
-      const inicio = d.periodoInicio ?? r.dataReferencia;
+      let inicio = d.periodoInicio ?? r.dataReferencia;
       const fim = d.periodoFim ?? r.dataReferencia;
+      let valor = r.valorCentavos;
       const divergencias = [{ codigo: "TOTAL_DO_PERIODO_SEM_PEDIDOS", mensagem: `Total de ${inicio} a ${fim} por canal: valor como informado pela fonte (líquido de descontos quando a fonte assim o apura); sem pedidos, formas ou descontos por canal.` }];
       if (d.canalDeduzidoDoAtendente) divergencias.push({ codigo: "CANAL_DEDUZIDO_DO_ATENDENTE", mensagem: `Atendente "${d.canalOriginal}" sem integração: tratado como Balcão.` });
       if (!d.canal) divergencias.push({ codigo: "CANAL_NAO_RECONHECIDO", mensagem: `Canal "${d.canalOriginal}" não reconhecido.` });
+      let revisar = !d.canal;
+      let complementoDe = null;
+      if (prova76 && d.sistema === "SWF") {
+        if (prova76.situacao === "NAO_CONFERE") { revisar = true; divergencias.push({ codigo: "PERIODO_DECLARADO_NAO_CONFERE", mensagem: prova76.mensagem }); }
+        else if (prova76.situacao === "NAO_COMPROVADO") divergencias.push({ codigo: "PERIODO_DECLARADO_NAO_COMPROVADO", mensagem: prova76.mensagem });
+        // Relatório ACUMULADO: o mesmo canal já tem receita aplicada de períodos contíguos começando no mesmo dia → só a diferença
+        // entra, como complemento dos dias novos. Nada é cancelado (baixas, conciliações e documentos da receita anterior ficam).
+        const cadeia = cadeiaAplicada(aplicadasPorPeriodo.filter((x) => x.comando.canal === d.canal), inicio);
+        if (cadeia) {
+          if (cadeia.ate >= fim) {
+            if (cadeia.ate === fim && cadeia.valorCentavos === valor) continue; // mesmo período e mesmo valor: já reconhecido
+            revisar = true;
+            divergencias.push({ codigo: cadeia.ate === fim ? "ALTERACAO_RETROATIVA" : "RELATORIO_DESATUALIZADO", mensagem: cadeia.ate === fim
+              ? `O período ${inicio} a ${fim} já tem ${formatarBRL(cadeia.valorCentavos)} reconhecidos e o relatório traz ${formatarBRL(valor)}: alteração retroativa — decidir antes de aplicar.`
+              : `Já há receita reconhecida até ${cadeia.ate}: este relatório (até ${fim}) é mais antigo e não altera nada sem decisão.` });
+          } else {
+            complementoDe = { periodoInicio: inicio, periodoFim: cadeia.ate, valorReconhecidoCentavos: cadeia.valorCentavos, propostas: cadeia.ids };
+            valor = valor - cadeia.valorCentavos;
+            inicio = proximoDia(cadeia.ate);
+            if (valor < 0) { revisar = true; divergencias.push({ codigo: "ALTERACAO_RETROATIVA", mensagem: `O acumulado é menor que o já reconhecido até ${cadeia.ate}: houve alteração retroativa — decidir antes de aplicar.` }); }
+            const anterior = prova76.anteriorAte?.(cadeia.ate);
+            if (anterior === false) { revisar = true; divergencias.push({ codigo: "ALTERACAO_RETROATIVA", mensagem: `Os dias ${complementoDe.periodoInicio} a ${cadeia.ate} mudaram na análise de faturamento (45) depois de reconhecidos: decidir antes de aplicar o complemento.` }); }
+            divergencias.push({ codigo: "COMPLEMENTO_DE_PERIODO_ACUMULADO", mensagem: `Relatório acumulado ${complementoDe.periodoInicio} a ${fim}: entra só a diferença dos dias ${inicio} a ${fim} (já reconhecido até ${cadeia.ate}).` });
+          }
+        }
+      }
+      if (valor === 0 && complementoDe) continue;
       saida.push({
-        operacao: OP.VENDA_AGREGADA, registro: r, competencia: r.competencia, dataOperacao: fim, natureza: "RECEITA", valorCentavos: r.valorCentavos,
+        operacao: OP.VENDA_AGREGADA, registro: r, competencia: r.competencia, dataOperacao: fim, natureza: "RECEITA", valorCentavos: valor,
         categoriaSugerida: d.canal ? CATEGORIA_DE_VENDA[d.canal] : CATEGORIA_VENDA_AGREGADA,
-        comando: { data: fim, periodoInicio: inicio, periodoFim: fim, canal: d.canal ?? null, metodologia: "TOTAL_DO_PERIODO_POR_CANAL", receitaBrutaCentavos: r.valorCentavos, descontosCentavos: 0, valorCentavos: r.valorCentavos, quantidadeVendas: d.quantidade ?? null },
-        extras: {}, divergencias, confianca: d.canal ? CONFIANCA.MEDIA : CONFIANCA.BAIXA, estado: d.canal ? E.PROPOSTA : E.AGUARDANDO_REVISAO,
-        justificativa: "Relatório de TOTAIS POR CANAL do período: uma receita agregada por canal, sem pedidos; substituível pelos pedidos quando houver o relatório detalhado.",
+        comando: { data: fim, periodoInicio: inicio, periodoFim: fim, canal: d.canal ?? null, metodologia: "TOTAL_DO_PERIODO_POR_CANAL", receitaBrutaCentavos: valor, descontosCentavos: 0, valorCentavos: valor, quantidadeVendas: complementoDe ? null : d.quantidade ?? null, ...(complementoDe ? { complementoDe } : {}) },
+        extras: {}, divergencias, confianca: d.canal && !revisar ? CONFIANCA.MEDIA : CONFIANCA.BAIXA, estado: revisar ? E.AGUARDANDO_REVISAO : E.PROPOSTA,
+        justificativa: complementoDe
+          ? "Relatório ACUMULADO de totais por canal: só a diferença sobre o período já reconhecido vira receita (dias novos); a receita anterior fica como está."
+          : "Relatório de TOTAIS POR CANAL do período: uma receita agregada por canal, sem pedidos; substituível pelos pedidos quando houver o relatório detalhado.",
       });
     }
     return saida;
+  }
+
+  /** Receita já aplicada do canal em períodos CONTÍGUOS a partir de `inicio` → { ate, valorCentavos, ids } ou null. */
+  function cadeiaAplicada(aplicadas, inicio) {
+    const porInicio = new Map();
+    for (const x of aplicadas) { const k = x.comando.periodoInicio; (porInicio.get(k) ?? porInicio.set(k, []).get(k)).push(x); }
+    let dia = inicio; let ate = null; let valor = 0; const ids = [];
+    for (;;) {
+      const lista = porInicio.get(dia);
+      if (!lista?.length) break;
+      if (lista.length > 1) return null; // dois reconhecimentos começando no mesmo dia: ambíguo, nada é presumido
+      const x = lista[0];
+      ate = x.comando.periodoFim; valor += x.comando.receitaBrutaCentavos; ids.push(x.id);
+      dia = proximoDia(ate);
+    }
+    return ate ? { ate, valorCentavos: valor, ids } : null;
+  }
+
+  /**
+   * Prova do período declarado do 76 (o arquivo não traz datas): Σ "Total" do 45 ativo nos dias declarados × Σ do 76 (todos os canais).
+   * COMPROVADO (confere ao centavo) · NAO_CONFERE (bloqueia: período declarado errado ou relatório de outra loja/período) ·
+   * NAO_COMPROVADO (falta o 45 de algum dia — segue como hoje, com o aviso). anteriorAte(dia): o 76 do período já reconhecido
+   * ainda confere com o 45 até `dia`? (false = os dias antigos mudaram depois do reconhecimento).
+   */
+  async function provaDoPeriodo76(tx, cx, regs) {
+    const inicio = regs[0].dados.periodoInicio; const fim = regs[0].dados.periodoFim;
+    const total76 = regs.reduce((t, x) => t + x.valorCentavos, 0);
+    const dias45 = new Map();
+    for (const x of await tx.listar(cx, TIPO.REGISTRO_FONTE, { onde: { tipoRegistro: "TOTAL_DIA_TODOS_CANAIS", situacao: SITUACAO_REGISTRO_FONTE.ATIVO } })) {
+      if (x.dados?.totalCentavos != null) dias45.set(x.dataReferencia, x.dados.totalCentavos);
+    }
+    const soma45 = (de, ate) => { let t = 0; for (let d = de; d <= ate; d = proximoDia(d)) { if (!dias45.has(d)) return null; t += dias45.get(d); } return t; };
+    const s = soma45(inicio, fim);
+    const brl = formatarBRL;
+    const anteriores = await tx.listar(cx, TIPO.REGISTRO_FONTE, { onde: { tipoRegistro: "TOTAL_CANAL", situacao: SITUACAO_REGISTRO_FONTE.ATIVO } });
+    const anteriorAte = (ate) => {
+      const doPeriodo = anteriores.filter((x) => x.dados?.sistema === "SWF" && x.dados.periodoInicio === inicio && x.dados.periodoFim === ate);
+      const s45 = soma45(inicio, ate);
+      return !doPeriodo.length || s45 === null ? null : doPeriodo.reduce((t, x) => t + x.valorCentavos, 0) === s45;
+    };
+    if (s === null) return { situacao: "NAO_COMPROVADO", total76, anteriorAte, mensagem: `Sem a análise de faturamento (45) de todos os dias de ${inicio} a ${fim}: o período declarado do 76 não pôde ser comprovado.` };
+    if (s !== total76) return { situacao: "NAO_CONFERE", total76, soma45: s, anteriorAte, mensagem: `O 76 soma ${brl(total76)} e a análise de faturamento (45) de ${inicio} a ${fim} soma ${brl(s)}: o período declarado não confere com o arquivo (confira as datas informadas na importação).` };
+    return { situacao: "COMPROVADO", total76, soma45: s, anteriorAte, mensagem: null };
   }
 
   async function propostasStone(tx, cx, registros) {
@@ -257,10 +354,28 @@ export function operacoesDeFormacao(b) {
     });
   }
 
-  function propostasUnicred(registros, g, imp) {
+  /**
+   * 04/12 — pagamentos e recebimentos JÁ registrados na conta do extrato (manuais, do MOVA, baixas), ainda não conciliados com
+   * outra linha de extrato, com os nomes dos favorecidos das contas que pagaram. Base da correspondência extrato × pagamento.
+   */
+  async function propostasUnicredComPagamentos(tx, cx, registros, g, imp) {
+    const linhas = registros.filter((x) => x.tipoRegistro === "LANCAMENTO_BANCARIO");
+    const classes = new Map();
+    if (g.contaBancariaId && linhas.length) {
+      const pagamentos = await pagamentosDaConta(tx, cx, g.contaBancariaId);
+      const r = classificarExtrato(linhas.map((l) => ({ id: l.id, data: l.dataReferencia, sentido: l.dados.sentido, valorCentavos: Math.abs(l.valorCentavos), historico: l.dados.historico })), pagamentos);
+      for (const x of r) classes.set(x.linha.id, x);
+    }
+    return propostasUnicred(linhas, g, imp, classes);
+  }
+
+  function propostasUnicred(registros, g, imp, classes = new Map()) {
     return registros.filter((x) => x.tipoRegistro === "LANCAMENTO_BANCARIO").map((r) => {
       const d = r.dados;
       const divergencias = [];
+      const corr = classes.get(r.id);
+      const comPagamento = corr && CLASSES_COM_PAGAMENTO.includes(corr.classe);
+      if (comPagamento) divergencias.push({ codigo: `PAGAMENTO_EXISTENTE_${corr.classe}`, mensagem: `${ROTULO_CLASSE_EXTRATO[corr.classe]} com ${corr.movimentacaoIds.length} movimentação(ões) já registrada(s) nesta conta: vincule ao pagamento existente em vez de criar outra ${d.sentido === "SAIDA" ? "saída" : "entrada"}.` });
       if (d.categoriaSugerida === "EMPRESTIMO") divergencias.push({ codigo: "PRINCIPAL_E_JUROS_NAO_SEPARADOS", mensagem: "Parcela de empréstimo: principal (patrimonial) e juros (despesa financeira) exigem o contrato/demonstrativo; nada é classificado como despesa." });
       if (!g.contaBancariaId) divergencias.push({ codigo: "CONTA_NAO_INFORMADA", mensagem: "Informe a conta bancária do extrato para formar a movimentação." });
       return {
@@ -271,8 +386,9 @@ export function operacoesDeFormacao(b) {
           natureza: d.sentido === "ENTRADA" ? "RECEBIMENTO" : "PAGAMENTO", descricao: d.historico.slice(0, 200), documentoId: r.documentoId,
           fonte: { sistema: "UNICRED", idExterno: hash(r.chaveIdempotencia) },
         },
-        extras: { categoriaBancaria: d.categoriaSugerida, saldoInformadoCentavos: d.saldoAposCentavos, historicoCompleto: d.historico, pagina: d.pagina ?? null },
-        divergencias, confianca: imp.compatibilidade === "AMOSTRA_REAL" ? CONFIANCA.ALTA : CONFIANCA.MEDIA, estado: g.contaBancariaId ? E.PROPOSTA : E.AGUARDANDO_REVISAO,
+        extras: { categoriaBancaria: d.categoriaSugerida, saldoInformadoCentavos: d.saldoAposCentavos, historicoCompleto: d.historico, pagina: d.pagina ?? null,
+          correspondenciaComPagamento: corr ? { classe: corr.classe, movimentacaoIds: corr.movimentacaoIds, evidencias: corr.evidencias, favorecido: corr.favorecido, documento: corr.documento } : null },
+        divergencias, confianca: comPagamento ? CONFIANCA.BAIXA : imp.compatibilidade === "AMOSTRA_REAL" ? CONFIANCA.ALTA : CONFIANCA.MEDIA, estado: g.contaBancariaId && !comPagamento ? E.PROPOSTA : E.AGUARDANDO_REVISAO,
         justificativa: "Movimentação da conta conforme o extrato: sem receita, despesa, venda ou obrigação automáticas; classificação é posterior.",
       };
     });
@@ -334,11 +450,35 @@ export function operacoesDeFormacao(b) {
   };
 
   // ------------------------------------------------------------------------------------- persistência das propostas
-  async function persistir(tx, cx, imp, rascunho, contagem) {
+  /** Origem e chave de idempotência da proposta: só do rascunho (a barreira da abertura não os altera) — por isso podem ser calculadas antes. */
+  function identidadeDaProposta(imp, rascunho) {
     const registros = rascunho.registros ?? [rascunho.registro];
     const origemChave = rascunho.origemChave ?? (rascunho.operacao === OP.OBRIGACAO_ENTREGADOR ? `entregador:${rascunho.comando.entregador}:${imp.periodoInicio}:${imp.periodoFim}` : rascunho.registro.chaveIdempotencia);
     const conteudo = rascunho.conteudo ?? hash(registros.map((r) => r.impressao).join("|"));
-    const chave = `proposta:${rascunho.operacao}:${hash(origemChave)}:${conteudo}`;
+    return { registros, origemChave, chave: `proposta:${rascunho.operacao}:${hash(origemChave)}:${conteudo}` };
+  }
+
+  /**
+   * #267 — pré-carrega, em poucas consultas, o que `persistir` procuraria uma proposta por vez: as chaves de idempotência (uma
+   * consulta) e as propostas anteriores de cada origem ainda sem proposta (uma consulta por operação, em lotes). Só otimização de
+   * leitura: as regras e o resultado são os mesmos; sem o recurso (transação comum) cada proposta lê como antes.
+   */
+  async function precarregarParaPersistir(tx, cx, imp, rascunhos) {
+    if (!tx.carregarPorChaves || !tx.precarregarListasPorLista || !rascunhos.length) return;
+    const ident = rascunhos.map((r) => identidadeDaProposta(imp, r));
+    await tx.carregarPorChaves(cx, TIPO.PROPOSTA, ident.map((i) => i.chave));
+    const novas = new Map();
+    for (let i = 0; i < rascunhos.length; i += 1) {
+      if (await tx.buscarPorChave(cx, TIPO.PROPOSTA, ident[i].chave)) continue; // já existe: não precisa das anteriores
+      const lista = novas.get(rascunhos[i].operacao) ?? new Set();
+      lista.add(ident[i].origemChave);
+      novas.set(rascunhos[i].operacao, lista);
+    }
+    for (const [operacao, origens] of novas) await tx.precarregarListasPorLista(cx, TIPO.PROPOSTA, { operacao }, "origemChave", [...origens]);
+  }
+
+  async function persistir(tx, cx, imp, rascunho, contagem) {
+    const { registros, origemChave, chave } = identidadeDaProposta(imp, rascunho);
     const mesma = await tx.buscarPorChave(cx, TIPO.PROPOSTA, chave);
     if (mesma) {
       // REAVALIAÇÃO: proposta ainda não decidida acompanha evidência nova (ex.: venda que passou a casar com a transação).
@@ -482,6 +622,16 @@ export function operacoesDeFormacao(b) {
     return null;
   }
 
+  /** Aprovar + aplicar UMA proposta dentro da transação corrente (travas, leitura, aprovação e aplicação). Usada pela operação individual e pelo lote. */
+  async function aprovarEAplicarNaTransacao(cx, tx, c) {
+    await travarParaAplicar(cx, tx, c.propostaId);
+    const atual = await b.obterOuFalhar(tx, cx, TIPO.PROPOSTA, c.propostaId, "Proposta");
+    if (atual.estado === E.APLICADA || atual.estado === E.APROVADA) return aplicarNaTransacao(cx, tx, { ...c, justificativa: null }, { lida: atual });
+    // Aprovada agora, nesta transação: a barreira de corte acabou de ser conferida e o registro devolvido é o atual.
+    const aprovada = await aprovarNaTransacao(cx, tx, c, atual);
+    return aplicarNaTransacao(cx, tx, { ...c, justificativa: null }, { lida: aprovada, corteConferido: true });
+  }
+
   async function aplicar(tx, cx, p) {
     const n = nucleoNa(tx, cx);
     const c = p.comando;
@@ -537,6 +687,11 @@ export function operacoesDeFormacao(b) {
       efeitos.push({ tipo: TIPO.CONTRAPARTE, id: contraparte.id }, ...r.obrigacoes.map((o) => ({ tipo: TIPO.OBRIGACAO, id: o.id })), { tipo: TIPO.LANCAMENTO, id: r.lancamento.id });
     } else if (p.operacao === OP.MOVIMENTACAO_BANCARIA) {
       if (!c.contaId) falhar(CODIGO.OPERACAO_INVALIDA, "Conta bancária não informada na proposta.");
+      // 04/12: linha com pagamento correspondente já registrado nunca vira outra movimentação (seria o mesmo dinheiro duas vezes).
+      const corr = p.correspondenciaComPagamento;
+      if (corr && CLASSES_COM_PAGAMENTO.includes(corr.classe) && corr.decisao?.tipo !== "NOVA") {
+        falhar(CODIGO.OPERACAO_INVALIDA, "Esta linha do extrato corresponde a pagamento já registrado: vincule ao pagamento existente (ou marque como movimentação nova, com justificativa).", { motivo: "PAGAMENTO_JA_REGISTRADO", classe: corr.classe });
+      }
       const m = await n.registrarMovimentacao(cx, c);
       efeitos.push({ tipo: TIPO.MOVIMENTACAO, id: (m.movimentacao ?? m).id });
     }
@@ -547,14 +702,15 @@ export function operacoesDeFormacao(b) {
     /** Interpreta os registros de UMA importação concluída e cria propostas (sem nenhum efeito financeiro). */
     gerarPropostas(ctx, entrada) {
       const g = validarGeracao(entrada);
-      return b.executar(ctx, ACAO.REGISTRAR, async (cx, tx) => {
+      // Transação em lote (#267): leituras em cache e gravações agrupadas; sem isolamento por proposta (falhou, falha tudo, como antes).
+      return b.executarEmLote(ctx, ACAO.REGISTRAR, async (cx, tx) => {
         const imp = await b.obterOuFalhar(tx, cx, TIPO.IMPORTACAO, g.importacaoId, "Importação");
         if (!CONCLUIDAS.includes(imp.estado)) falhar(CODIGO.OPERACAO_INVALIDA, "Só uma importação concluída gera propostas.", { estado: imp.estado });
         await tx.travar(cx, `formacao:${imp.fonte}`, "EXCLUSIVA");
         const registros = await tx.listar(cx, TIPO.REGISTRO_FONTE, { onde: { importacaoId: imp.id, situacao: SITUACAO_REGISTRO_FONTE.ATIVO } });
         const porFonte = {
           SAIPOS: () => propostasDeVendas(tx, cx, registros, g), STONE: () => propostasStone(tx, cx, registros),
-          FOODY: () => propostasFoody(registros, imp), UNICRED: () => propostasUnicred(registros, g, imp),
+          FOODY: () => propostasFoody(registros, imp), UNICRED: () => propostasUnicredComPagamentos(tx, cx, registros, g, imp),
           // SWF (fonte OUTRO): só o relatório 76 forma propostas — e só do Balcão (iFood/99Food ficam de fora pela regra das
           // fontes oficiais). Os relatórios 03 e 45 são controle: nenhuma proposta.
           OUTRO: () => (imp.tipoRelatorio === SWF_CANAIS ? propostasDeVendas(tx, cx, registros.filter((r) => r.tipoRegistro === "TOTAL_CANAL"), g) : []),
@@ -562,6 +718,7 @@ export function operacoesDeFormacao(b) {
         const rascunhos = porFonte[imp.fonte] ? await porFonte[imp.fonte]() : [];
         const contagem = { criadas: 0, existentes: 0, reavaliadas: 0, substituidas: 0, porEstado: {} };
         const abertura = await tx.buscarPorChave(cx, TIPO.ABERTURA, "abertura");
+        await precarregarParaPersistir(tx, cx, imp, rascunhos);
         for (const r of rascunhos) await persistir(tx, cx, imp, await barreiraDaAbertura(tx, cx, abertura, r), contagem);
         return { importacaoId: imp.id, ...contagem, semProposta: registros.length - new Set(rascunhos.flatMap((r) => (r.registros ?? [r.registro]).map((x) => x.id))).size };
       });
@@ -570,6 +727,68 @@ export function operacoesDeFormacao(b) {
     aprovarProposta(ctx, entrada) {
       const c = validarDecisao(entrada);
       return b.executar(ctx, ACAO.APROVAR, (cx, tx) => aprovarNaTransacao(cx, tx, c));
+    },
+
+    /**
+     * 04/12 — linha do extrato × pagamento JÁ registrado: em vez de criar outra movimentação, concilia a linha (registro do
+     * extrato) com a(s) movimentação(ões) existente(s) — 1:1 ou agrupado (1:N) — e encerra a proposta como REJEITADA (a
+     * movimentação nova não é criada). Tudo numa transação. A pessoa escolhe as movimentações (nunca a máquina sozinha em
+     * caso ambíguo); a soma precisa fechar com a linha. Nenhuma despesa, baixa ou saída nova.
+     */
+    vincularLinhaAoPagamento(ctx, entrada) {
+      semCamposDesconhecidos(entrada, ["propostaId", "movimentacaoIds", "justificativa"], "vinculo");
+      const propostaId = exigirUuid(entrada.propostaId, "propostaId");
+      const movimentacaoIds = [...new Set(exigirLista(entrada.movimentacaoIds, "movimentacaoIds", { min: 1, max: 20 }).map((x, i) => exigirUuid(x, `movimentacaoIds[${i}]`)))];
+      const justificativa = exigirTexto(entrada.justificativa, "justificativa", { max: 500, opcional: true });
+      b.autorizarContexto(ctx, ACAO.CONCILIAR);
+      return b.executar(ctx, ACAO.APROVAR, async (cx, tx) => {
+        await b.exigirConcessaoVigente?.(tx, cx, ACAO.CONCILIAR);
+        const p = await b.obterOuFalhar(tx, cx, TIPO.PROPOSTA, propostaId, "Proposta");
+        if (p.operacao !== OP.MOVIMENTACAO_BANCARIA) falhar(CODIGO.OPERACAO_INVALIDA, "Só linha de extrato bancário se vincula a pagamento existente.");
+        if (FINAIS.includes(p.estado)) falhar(CODIGO.TRANSICAO_INVALIDA, "Proposta já decidida.", { estado: p.estado });
+        const corr = p.correspondenciaComPagamento;
+        const classe = corr?.classe ?? CLASSE_EXTRATO.NOVA;
+        const sugeridas = new Set(corr?.movimentacaoIds ?? []);
+        const fora = movimentacaoIds.filter((id) => !sugeridas.has(id));
+        if (fora.length && !justificativa) falhar(CODIGO.OPERACAO_INVALIDA, "Movimentação fora das sugeridas: informe a justificativa.", { fora });
+        if (classe !== CLASSE_EXTRATO.COMPROVADA && !justificativa) falhar(CODIGO.OPERACAO_INVALIDA, `${ROTULO_CLASSE_EXTRATO[classe]}: vincular exige justificativa (o que comprova ser o mesmo dinheiro).`, { classe });
+        const registro = await b.obterOuFalhar(tx, cx, TIPO.REGISTRO_FONTE, p.registroIds?.[0], "Linha do extrato");
+        const contaId = p.comando?.contaId;
+        const lados = [];
+        for (const id of movimentacaoIds) {
+          const m = await b.obterOuFalhar(tx, cx, TIPO.MOVIMENTACAO, id, "Movimentação");
+          if (m.contaId !== contaId) falhar(CODIGO.OPERACAO_INVALIDA, "A movimentação é de outra conta.", { movimentacaoId: id });
+          if (m.sentido !== p.comando.sentido) falhar(CODIGO.OPERACAO_INVALIDA, "A movimentação tem sentido diferente da linha do extrato.", { movimentacaoId: id });
+          lados.push({ tipo: TIPO.MOVIMENTACAO, id, valorCentavos: m.valorCentavos });
+        }
+        const conc = operacoesDeConciliacao(baseNaTransacao(b, tx, cx));
+        const motivo = justificativa ?? `Extrato × pagamento já registrado (${(corr?.evidencias ?? []).join(", ") || "manual"}).`;
+        const candidata = await conc.criarCorrespondenciaCandidata(cx, { ladoA: [{ tipo: TIPO.REGISTRO_FONTE, id: registro.id, valorCentavos: Math.abs(registro.valorCentavos) }], ladoB: lados, justificativa: motivo });
+        const confirmada = await conc.confirmarConciliacao(cx, { correspondenciaId: candidata.id, justificativa: motivo });
+        const encerrada = await b.alterar(tx, cx, TIPO.PROPOSTA, p, {
+          estado: E.REJEITADA, decididoPor: cx.usuarioId, decididoEm: b.agora(),
+          correspondenciaComPagamento: { ...(corr ?? { classe }), decisao: { tipo: "VINCULADA", movimentacaoIds, correspondenciaId: candidata.id, por: cx.usuarioId, em: b.agora() } },
+        }, EVENTO_HISTORICO.CANCELAMENTO, `Vinculada a pagamento já registrado: ${motivo}`);
+        return { proposta: encerrada, correspondenciaId: candidata.id, situacao: confirmada.situacao, movimentacaoIds };
+      });
+    },
+
+    /** 04/12 — a pessoa conferiu que a linha NÃO é pagamento já registrado: libera a proposta para criar a movimentação (com justificativa). */
+    marcarLinhaComoNova(ctx, entrada) {
+      semCamposDesconhecidos(entrada, ["propostaId", "justificativa"], "decisao");
+      const propostaId = exigirUuid(entrada.propostaId, "propostaId");
+      const justificativa = exigirTexto(entrada.justificativa, "justificativa", { max: 500 });
+      return b.executar(ctx, ACAO.APROVAR, async (cx, tx) => {
+        const p = await b.obterOuFalhar(tx, cx, TIPO.PROPOSTA, propostaId, "Proposta");
+        if (p.operacao !== OP.MOVIMENTACAO_BANCARIA) falhar(CODIGO.OPERACAO_INVALIDA, "Só linha de extrato bancário.");
+        if (FINAIS.includes(p.estado)) falhar(CODIGO.TRANSICAO_INVALIDA, "Proposta já decidida.", { estado: p.estado });
+        const corr = p.correspondenciaComPagamento;
+        if (!corr || !CLASSES_COM_PAGAMENTO.includes(corr.classe)) falhar(CODIGO.OPERACAO_INVALIDA, "A linha não tem pagamento correspondente: siga pela aprovação normal.");
+        return b.alterar(tx, cx, TIPO.PROPOSTA, p, {
+          estado: p.comando?.contaId ? E.PROPOSTA : E.AGUARDANDO_REVISAO,
+          correspondenciaComPagamento: { ...corr, decisao: { tipo: "NOVA", justificativa, por: cx.usuarioId, em: b.agora() } },
+        }, EVENTO_HISTORICO.MUDANCA_ESTADO, `Movimentação nova (não é pagamento já registrado): ${justificativa}`);
+      });
     },
 
     rejeitarProposta(ctx, entrada) {
@@ -601,12 +820,52 @@ export function operacoesDeFormacao(b) {
       b.autorizarContexto(ctx, ACAO.APROVAR);
       return b.executar(ctx, ACAO.APLICAR, async (cx, tx) => {
         await b.exigirConcessaoVigente(tx, cx, ACAO.APROVAR);
-        await travarParaAplicar(cx, tx, c.propostaId);
-        const atual = await b.obterOuFalhar(tx, cx, TIPO.PROPOSTA, c.propostaId, "Proposta");
-        if (atual.estado === E.APLICADA || atual.estado === E.APROVADA) return aplicarNaTransacao(cx, tx, { ...c, justificativa: null }, { lida: atual });
-        // Aprovada agora, nesta transação: a barreira de corte acabou de ser conferida e o registro devolvido é o atual.
-        const aprovada = await aprovarNaTransacao(cx, tx, c, atual);
-        return aplicarNaTransacao(cx, tx, { ...c, justificativa: null }, { lida: aprovada, corteConferido: true });
+        return aprovarEAplicarNaTransacao(cx, tx, c);
+      });
+    },
+
+    /**
+     * 30/11/2026 — o MESMO que `aprovarEAplicarProposta`, para uma lista de propostas, numa transação EM LOTE: leituras em cache,
+     * travas não repetidas e gravações agrupadas (ver infra/postgres/txEmLote.js). Cada proposta roda com a MESMA lógica da
+     * operação individual (`aprovarEAplicarNaTransacao`) e com a falha ISOLADA: se uma falha, o que ela gravou é desfeito e as
+     * demais seguem. Devolve, por proposta, o resultado ou o erro de domínio. Erro que não é de domínio (ou disputa de
+     * concorrência) derruba o lote inteiro e o chamador refaz pelo caminho individual — nada fica pela metade.
+     */
+    aprovarEAplicarPropostasEmLote(ctx, entrada) {
+      semCamposDesconhecidos(entrada, ["propostaIds", "justificativa"], "lote de propostas");
+      if (!Array.isArray(entrada.propostaIds) || !entrada.propostaIds.length || entrada.propostaIds.length > 500) falhar(CODIGO.ENTRADA_INVALIDA, "O lote aceita de 1 a 500 propostas.");
+      const decisoes = entrada.propostaIds.map((propostaId) => validarDecisao({ propostaId, ...(entrada.justificativa ? { justificativa: entrada.justificativa } : {}) }));
+      b.autorizarContexto(ctx, ACAO.APROVAR);
+      return b.executarEmLote(ctx, ACAO.APLICAR, async (cx, tx, isolada) => {
+        await b.exigirConcessaoVigente(tx, cx, ACAO.APROVAR);
+        // Preparação do lote: as propostas numa consulta, TODAS as travas na mesma ordem das operações individuais (competências,
+        // depois dias, ambas crescentes) e as chaves de venda que serão procuradas — tudo antes do laço, para que o cache não seja
+        // descartado a cada trava nova.
+        const lidas = await tx.obterVarios(cx, TIPO.PROPOSTA, decisoes.map((d) => d.propostaId));
+        const competencias = new Set();
+        const dias = new Set();
+        for (const p of lidas) {
+          if ([OP.VENDA, OP.VENDA_AGREGADA, OP.PAGAMENTO_STONE].includes(p.operacao)) competencias.add(p.competencia);
+          dias.add(p.dataOperacao);
+        }
+        for (const comp of [...competencias].sort()) await tx.travar(cx, `formacao-competencia:${comp}`, "EXCLUSIVA");
+        for (const dia of [...dias].sort()) await tx.travar(cx, `formacao-dia:${dia}`, "EXCLUSIVA");
+        // trava compartilhada da competência (a que exigirCompetenciaEditavel toma): também antes, pela mesma razão
+        for (const comp of new Set(lidas.map((p) => p.competencia).filter(Boolean))) await tx.travar(cx, `competencia:${comp}`, "COMPARTILHADA");
+        // as travas descartam o cache: relê as propostas já com todas as travas tomadas
+        await tx.obterVarios(cx, TIPO.PROPOSTA, decisoes.map((d) => d.propostaId));
+        await tx.carregarPorChaves?.(cx, TIPO.VENDA, lidas.filter((p) => p.operacao === OP.VENDA && p.comando?.fonte?.idExterno).map((p) => b.chaveDe(p.comando.fonte)));
+        const resultados = [];
+        for (const c of decisoes) {
+          try {
+            const r = await isolada(() => aprovarEAplicarNaTransacao(cx, tx, c));
+            resultados.push({ propostaId: c.propostaId, aplicada: true, repetido: r.repetido === true, proposta: r.proposta });
+          } catch (e) {
+            if (!(e instanceof ErroFinanceiro) || e.repetivel) throw e;
+            resultados.push({ propostaId: c.propostaId, aplicada: false, erro: e });
+          }
+        }
+        return resultados;
       });
     },
 
