@@ -64,7 +64,11 @@ export function criarMova({ configuracao, nucleo, concessoes, financeiro, extrat
   // 27/11: notificacao de pagamento ao entregador (so leitura do Financeiro; a automacao ENTREGADORES_PAGAMENTO liga por unidade).
   const pagamentos = entregadores ? criarNotificacoesPagamento({ cfg, porta, armazenamento, relogio, registrar, avisosNoGrupo }) : null;
   // Financeiro 3.0: rotina do fechamento SAIPOS por imagens — só com `fechamentoSaipos` (leitor, registro, envio e regras injetados).
-  const rotinaFechamento = fechamentoSaipos ? criarRotinaFechamentoSaipos({ cfg, relogio, registrar, membros: armazenamento.membros, ...fechamentoSaipos }) : null;
+  // 03/12: com banco, o estado da rotina fica SEMPRE no PostgreSQL (0032) — nunca só na memória do processo. Envio ao grupo só com
+  // `envio: "GRUPO"`; o padrão é OBSERVACAO (a confirmação fica registrada e SUPRIMIDA). Memória só sem banco (testes/demonstração).
+  const rotinaFechamento = fechamentoSaipos ? criarRotinaFechamentoSaipos({ cfg, relogio, registrar, membros: armazenamento.membros,
+    ...(pool && !fechamentoSaipos.armazenamento ? { armazenamento: criarLeiturasFechamentoPostgres({ pool, modo: fechamentoSaipos.envio ?? "OBSERVACAO" }) } : {}),
+    ...Object.fromEntries(Object.entries(fechamentoSaipos).filter(([k]) => k !== "envio")) }) : null;
   const motor = criarMotor({ cfg, porta, extrator, armazenamento, relogio, registrar, redator, somenteConsultas, comandosDeterministicos, execucao, entregadores: fluxoEntregadores, fechamentoSaipos: rotinaFechamento,
     recebimentoDocumental, obterEvidencia: (r) => evidencias.obter(r), conversaNova });
   const receptor = criarReceptor({ cfg, motor, fila: filaUsada, evidencias, armazenamento, obterMidia, relogio, registrar, controle, recebimentoDocumental, rotinaFechamentoSaipos: Boolean(rotinaFechamento) });
@@ -78,6 +82,8 @@ export function criarMova({ configuracao, nucleo, concessoes, financeiro, extrat
 export const criarMovaSimulado = criarMova;
 import { criarExecucao } from "./aplicacao/execucao.js";
 import { criarRotinaFechamentoSaipos } from "./aplicacao/fechamentoSaipos.js";
+import { criarLeiturasFechamentoPostgres } from "./infra/fechamentoSaiposPostgres.js";
+export { criarLeiturasFechamentoPostgres } from "./infra/fechamentoSaiposPostgres.js";
 export { ROTINA_FECHAMENTO_SAIPOS, criarLeiturasFechamentoMemoria, criarRotinaFechamentoSaipos, mensagemConsolidada } from "./aplicacao/fechamentoSaipos.js";
 export { ESQUEMA_FECHAMENTO_SAIPOS, centavosDoTexto, criarLeitorFechamentoAnthropic, leituraDaIa } from "./ia/fechamentoSaipos.js";
 export { ROTINA } from "./dominio/configuracao.js";

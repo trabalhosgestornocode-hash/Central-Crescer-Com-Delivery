@@ -8,8 +8,8 @@ e nasce **desligada**: só funciona se for montada com as dependências; em prod
 
 ## Pré-requisitos antes de montar
 1. 0038 aplicada e #294 publicado (doc 02); fundo fixo do Açaí com vigência.
-2. **Armazenamento das leituras em PostgreSQL** (schema `mova`): hoje é em memória — um reinício perde a deduplicação e a
-   janela de complemento. Exige migração própria, autorizada. Sem ela, só observação curta e acompanhada.
+2. **Armazenamento das leituras em PostgreSQL** (schema `mova`): resolvido pela migração **0032** (doc 06-mova, PR próprio).
+   Sem a 0032 aplicada a rotina fica **bloqueada** (`ROTINA_SEM_PERSISTENCIA`) e não lê nada.
 3. Cadastro do grupo com `rotina: "FECHAMENTO_SAIPOS_IMAGENS"`, uma única unidade, política `GRUPO_FINANCEIRO`, lista de
    participantes conferida (acesso por participante, não pelo grupo).
 
