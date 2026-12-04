@@ -355,8 +355,28 @@ function blocoSangriasComoDespesa(d, doc, ctx) {
 <p class="nota">${esc(s.efeito)}</p>
 <ul class="lista-simples"><li><span>Novas (serão lançadas)</span><span>${r.novas.quantidade} · ${esc(moeda(r.novas.totalCentavos))}</span></li><li><span>Já lançadas à mão (não serão repetidas)</span><span>${r.jaLancadasManualmente.quantidade} · ${esc(moeda(r.jaLancadasManualmente.totalCentavos))}</span></li><li><span>Já lançadas por esta importação</span><span>${r.jaLancadasPelaImportacao.quantidade} · ${esc(moeda(r.jaLancadasPelaImportacao.totalCentavos))}</span></li></ul>
 <details${r.novas.quantidade ? " open" : ""}><summary><strong>Conferir retirada por retirada</strong> (${s.itens.length})</summary><div class="tabela-rolavel"><table class="tabela tabela--cartoes"><caption class="sr">Situação de cada retirada</caption><thead><tr><th scope="col">Data</th><th scope="col">Valor</th><th scope="col">Situação</th><th scope="col" class="esquerda">Conta já lançada</th></tr></thead><tbody>${linhas}</tbody></table></div></details>
-${aviso}${form}
+${blocoDesconsideradas(s, doc, ctx)}${aviso}${form}
 </section>`;
+}
+
+/**
+ * 04/12 — retirada lançada por engano no PDV (ex.: digitada com um zero a mais): a DECISÃO de desconsiderá-la fica registrada e presa à
+ * linha (vale também nas próximas importações). Não estorna nem cancela nada: isso é outra ação, com autorização própria.
+ */
+function blocoDesconsideradas(s, doc, ctx) {
+  const lista = s.desconsideradas ?? [];
+  const itens = lista.map((d) => `<li><span><strong>${esc(dataBR(d.data))} · ${esc(moeda(d.valorCentavos))}</strong>${d.descricao ? ` · ${esc(d.descricao)}` : ""}<br><span class="nota">Motivo: ${esc(d.motivo)}${d.retiradaCorreta ? ` · correta: ${esc(moeda(d.retiradaCorreta.valorCentavos))}${d.retiradaCorreta.descricao ? ` (${esc(d.retiradaCorreta.descricao)})` : ""}` : ""}</span></span><span>${d.contaLancada && d.contaLancada.situacao !== "CANCELADA" ? '<span class="selo selo--alerta">conta lançada ainda ativa</span>' : '<span class="selo selo--neutro">fora do caixa e da DRE</span>'}</span></li>`).join("");
+  const podeDecidir = tem(ctx.permissoes, "financeiro_v2.configurar") && s.itens.length > 0;
+  const opcoes = s.itens.map((i) => `<option value="${esc(i.registroId)}">${esc(dataBR(i.data))} · ${esc(moeda(i.valorCentavos))}${i.descricao ? ` · ${esc(i.descricao)}` : ""}</option>`).join("");
+  const form = podeDecidir ? `<details><summary>Desconsiderar uma retirada lançada por engano</summary>${acao({
+    url: "/api/fv2/acoes/caixa-fisico/retirada/desconsiderar", rotulo: "Registrar a decisão", recarregar: `documento:${doc.id}`, perigo: true,
+    campos: `<label>Retirada incorreta <select name="registro" required><option value="">Escolha…</option>${opcoes}</select></label>
+<label>Retirada correta do mesmo dia (opcional) <select name="retiradaCorreta"><option value="">Nenhuma</option>${opcoes}</select></label>
+<label>Motivo <textarea name="justificativa" minlength="10" maxlength="500" required></textarea></label>`,
+    aviso: "Confirmo: esta linha do relatório fica fora do caixa, não vira despesa nem sangria, inclusive em importações futuras. O registro original continua guardado. Nenhum estorno é feito aqui.",
+  })}</details>` : "";
+  if (!itens && !form) return "";
+  return `<h4>Retiradas desconsideradas por decisão</h4>${itens ? `<ul class="lista-simples">${itens}</ul>` : '<p class="nota">Nenhuma.</p>'}${form}`;
 }
 
 export function detalheDocumento(d, ctx = {}) {
