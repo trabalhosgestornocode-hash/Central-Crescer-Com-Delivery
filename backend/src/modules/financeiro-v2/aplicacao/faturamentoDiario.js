@@ -18,7 +18,7 @@ export const COBERTURA_DIA = Object.freeze({ COMPLETO: "COMPLETO", PARCIAL: "PAR
 export function valorDoCanalNoDia(canal, d) {
   if (d.futuro) return { situacao: "FUTURO" };
   if (d.semOperacao) return { situacao: "SEM_OPERACAO", brutoCentavos: 0, pedidos: 0 };
-  if (canal === "IFOOD" && d.ifoodOficial) return { situacao: "DIARIO", brutoCentavos: d.ifoodOficial.faturamentoCentavos, pedidos: d.ifoodOficial.pedidos, fonte: "Conciliação oficial iFood", conferencia: d.ifoodOficial.situacaoConferencia };
+  if (canal === "IFOOD" && d.ifoodOficial) return { situacao: "DIARIO", brutoCentavos: d.ifoodOficial.faturamentoCentavos, pedidos: d.ifoodOficial.pedidos, fonte: "Conciliação oficial iFood", conferencia: d.ifoodOficial.situacaoConferencia, lojas: (d.ifoodOficial.lojas ?? []).map((l) => ({ loja: l.loja, nome: l.nome, nomeDefinido: l.nomeDefinido, principal: l.principal, brutoCentavos: l.faturamentoCentavos, pedidos: l.pedidos, ticketCentavos: ticket(l.faturamentoCentavos, l.pedidos) })) };
   if (canal === "NOVENTA_E_NOVE_FOOD" && d.noventaOficial) return { situacao: "DIARIO", brutoCentavos: d.noventaOficial.itensCentavos, pedidos: d.noventaOficial.quantidade, fonte: "Relatório oficial 99Food", conferencia: d.noventaOficial.situacaoConferencia };
   if (canal === "BALCAO" && d.cobertura?.periodos?.length) {
     // SWF 76: só um relatório de UM dia é valor do dia; período maior fica sem valor diário (nunca rateado).
@@ -79,6 +79,13 @@ export function resumirMes(dias) {
   const melhor = dias.filter((d) => (d.brutoCentavos ?? 0) > 0).sort((a, b) => b.brutoCentavos - a.brutoCentavos)[0] ?? null;
   const porCanal = {};
   for (const d of dias) for (const c of d.canais) if (c.situacao === "DIARIO") { const x = (porCanal[c.canal] ??= { canal: c.canal, rotulo: c.rotulo, brutoCentavos: 0, pedidos: 0, dias: 0 }); x.brutoCentavos += c.brutoCentavos; x.pedidos += c.pedidos; x.dias += 1; }
+  // 04/12: iFood por loja no mês (só dias com valor oficial do dia); a soma das lojas é o iFood consolidado.
+  const lojas = new Map();
+  for (const d of dias) for (const c of d.canais) for (const l of c.situacao === "DIARIO" ? c.lojas ?? [] : []) {
+    const x = lojas.get(l.loja) ?? { loja: l.loja, nome: l.nome, nomeDefinido: l.nomeDefinido, principal: l.principal, brutoCentavos: 0, pedidos: 0, dias: 0 };
+    x.brutoCentavos += l.brutoCentavos; x.pedidos += l.pedidos; x.dias += 1; lojas.set(l.loja, x);
+  }
+  const ifoodMes = porCanal.IFOOD?.brutoCentavos ?? 0;
   return {
     acumuladoCentavos: acumulado, pedidos, ticketCentavos: ticket(acumulado, pedidos),
     mediaDiaCompletoCentavos: completos.length ? Math.round(completos.reduce((s, d) => s + d.brutoCentavos, 0) / completos.length) : null,
@@ -86,6 +93,7 @@ export function resumirMes(dias) {
     piorDiaCompleto: ord.at(-1) ? { data: ord.at(-1).data, brutoCentavos: ord.at(-1).brutoCentavos } : null,
     dias: { completos: conta(COBERTURA_DIA.COMPLETO), parciais: conta(COBERTURA_DIA.PARCIAL), semDados: conta(COBERTURA_DIA.SEM_DADOS), semOperacao: conta(COBERTURA_DIA.SEM_OPERACAO), futuros: conta(COBERTURA_DIA.FUTURO) },
     porCanal: Object.values(porCanal).map((x) => ({ ...x, ticketCentavos: ticket(x.brutoCentavos, x.pedidos), participacao: acumulado > 0 ? x.brutoCentavos / acumulado : null })),
+    lojasIfood: [...lojas.values()].map((x) => ({ ...x, ticketCentavos: ticket(x.brutoCentavos, x.pedidos), participacaoNoIfood: ifoodMes > 0 ? x.brutoCentavos / ifoodMes : null })).sort((x, y) => Number(y.principal) - Number(x.principal) || x.nome.localeCompare(y.nome)),
     acumuladoIncompleto: dias.some((d) => [COBERTURA_DIA.PARCIAL, COBERTURA_DIA.SEM_DADOS].includes(d.cobertura)),
   };
 }

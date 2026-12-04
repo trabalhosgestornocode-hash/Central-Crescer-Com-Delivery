@@ -58,3 +58,28 @@ test("FDT-3 regras de apresentação: sem dados não vira R$ 0; parcial nomeia o
   assert.match(fdia.calendarioDoMes(fd, "2026-11-30"), /Sem dados/);
   assert.match(fdia.blocoDoDia(fd, "2026-10-05"), /não está no mês carregado/);
 });
+
+test("FDT-L iFood por loja: consolidado + Sanduíches e Saladas no dia (soma = consolidado), mês por loja e formulário de nome", async () => {
+  // Demonstração com data-base 25/11: o relatório sintético do iFood traz duas lojas (ids oficiais distintos) de 17 a 20/11.
+  const d2 = await criarDemo({ relogio: () => new Date("2026-11-25T15:00:00Z") });
+  const fd = (await d2.responder("/api/fv2/faturamento-diario", { unidade: U1, mes: "2026-11" }, "gestor")).corpo;
+  const dia = fd.dias.find((d) => d.data === "2026-11-17");
+  const ifood = dia.canais.find((c) => c.canal === "IFOOD");
+  assert.equal(ifood.lojas.length, 2);
+  assert.equal(ifood.lojas.reduce((s, l) => s + l.brutoCentavos, 0), ifood.brutoCentavos);
+  assert.deepEqual(ifood.lojas.map((l) => l.nome), ["Sanduíches", "Saladas"], "loja principal primeiro");
+  const html = fdia.blocoDoDia(fd, "2026-11-17");
+  assert.ok(html.includes("iFood consolidado"));
+  assert.equal((html.match(/class="fd-loja"/g) ?? []).length, 2);
+  assert.ok(html.includes("do iFood"));
+  // Dia de UMA loja só: sem sublinhas (nada a separar), rótulo simples.
+  const so = fdia.blocoDoDia(fd, "2026-11-20");
+  assert.ok(!so.includes('class="fd-loja"') && !so.includes("iFood consolidado"));
+  // Dia sem relatório do iFood: nunca zero, sem lojas.
+  const sem = fd.dias.find((d) => d.data === "2026-11-21").canais.find((c) => c.canal === "IFOOD");
+  assert.notEqual(sem.situacao, "DIARIO");
+  assert.equal(sem.lojas, undefined);
+  const mesHtml = fdia.calendarioDoMes(fd, "2026-11-17");
+  assert.ok(mesHtml.includes("iFood por loja") && mesHtml.includes("/importacao/ifood-conciliacao/nomear-loja"));
+  assert.ok(!/style="/.test(html), "sem estilo inline (CSP)");
+});

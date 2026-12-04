@@ -1420,3 +1420,12 @@ html[data-modo="plataforma"] .faixa-demo { display: none; }
 .fd-sem { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--e2); font-size: var(--t-pequeno); }
 .fd-sem li { padding: var(--e2) var(--e3); border: 1px dashed var(--linha-forte); border-radius: var(--raio-sm); color: var(--suave); }
 .fd-sem .ponto { margin-right: 6px; }
+
+/* 04/12 — iFood por loja (Faturamento do dia / no mês) */
+.fd-tabela tr.fd-loja th { padding-left: 30px; font-weight: 400; color: var(--suave); }
+.fd-tabela tr.fd-loja th::before { content: "↳ "; color: var(--c-ifood, currentColor); }
+.fd-tabela tr.fd-loja td { font-size: 13px; color: var(--suave); }
+.fd-lojas { margin-top: 12px; }
+.fd-lojas__t { font-size: var(--t-base, 14px); margin: 0 0 6px; }
+.fd-lojas__nomear { margin-top: 8px; }
+.fd-lojas__nomear summary { cursor: pointer; font-weight: 600; }

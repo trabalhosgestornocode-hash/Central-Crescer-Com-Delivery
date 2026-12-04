@@ -30,6 +30,19 @@ export function diaInicial(fd) {
   return (comValor.at(-1) ?? dias.at(-1)).data;
 }
 
+// 04/12: iFood por loja (id oficial do estabelecimento). Só aparece com mais de uma loja; a soma das lojas é o iFood consolidado.
+// Participação na coluna = parte da loja no faturamento TOTAL do dia; a nota mostra a parte dentro do iFood.
+function lojasDoCanal(c, d) {
+  const lojas = c.situacao === "DIARIO" ? c.lojas ?? [] : [];
+  if (lojas.length < 2) return "";
+  return lojas.map((l) => `<tr class="fd-loja"><th scope="row"><span class="fd-loja__nome">${esc(l.nome)}</span>${l.nomeDefinido ? "" : ' <span class="selo selo--neutro">sem nome</span>'}</th>
+      <td data-rotulo="Bruto" class="num">${esc(moeda(l.brutoCentavos))}</td>
+      <td data-rotulo="Pedidos" class="num">${esc(String(l.pedidos))}</td>
+      <td data-rotulo="Ticket médio" class="num">${l.ticketCentavos !== null ? esc(moeda(l.ticketCentavos)) : "—"}</td>
+      <td data-rotulo="Participação" class="num">${d.brutoCentavos > 0 ? esc(pct(l.brutoCentavos / d.brutoCentavos)) : "—"}</td>
+      <td data-rotulo="Fonte" class="fd-fonte">${c.brutoCentavos > 0 ? `${esc(pct(l.brutoCentavos / c.brutoCentavos))} do iFood` : ""}</td></tr>`).join("");
+}
+
 /** Bloco do DIA: controles, indicadores, canais, distribuição e cobertura. */
 export function blocoDoDia(fd, data, { carregando = false } = {}) {
   const d = (fd?.dias ?? []).find((x) => x.data === data);
@@ -53,12 +66,12 @@ export function blocoDoDia(fd, data, { carregando = false } = {}) {
   const barra = comValor.length ? `<div class="barra barra--canais fd-barra" role="img" aria-label="Participação no dia: ${esc(comValor.map((c) => `${c.rotulo} ${pct(c.participacao)}`).join(", "))}">${comValor.map((c) => `<span class="segmento segmento--canal-${esc(classeCanal(c.canal))}" data-peso="${Math.round(c.participacao * 10000)}" title="${esc(`${c.rotulo}: ${pct(c.participacao)}`)}"></span>`).join("")}</div>` : "";
   const linhas = canais.map((c) => {
     const tem = c.situacao === "DIARIO" || c.situacao === "SEM_OPERACAO";
-    return `<tr${tem ? "" : ' class="linha--sem"'}><th scope="row"><span class="ponto segmento--canal-${esc(classeCanal(c.canal))}" aria-hidden="true"></span>${esc(c.rotulo)}${c.provisorio ? ' <span class="selo selo--alerta">Provisório</span>' : ""}</th>
+    return `<tr${tem ? "" : ' class="linha--sem"'}><th scope="row"><span class="ponto segmento--canal-${esc(classeCanal(c.canal))}" aria-hidden="true"></span>${esc((c.lojas ?? []).length > 1 && c.situacao === "DIARIO" ? `${c.rotulo} consolidado` : c.rotulo)}${c.provisorio ? ' <span class="selo selo--alerta">Provisório</span>' : ""}</th>
       <td data-rotulo="Bruto" class="num">${tem ? esc(moeda(c.brutoCentavos)) : `<span class="valor--desconhecido">${esc(SITUACAO_CANAL[c.situacao] ?? "Sem dados")}</span>`}</td>
       <td data-rotulo="Pedidos" class="num">${tem ? esc(String(c.pedidos)) : "—"}</td>
       <td data-rotulo="Ticket médio" class="num">${c.ticketCentavos !== null ? esc(moeda(c.ticketCentavos)) : "—"}</td>
       <td data-rotulo="Participação" class="num">${c.situacao === "DIARIO" ? esc(pct(c.participacao)) : "—"}</td>
-      <td data-rotulo="Fonte" class="fd-fonte">${esc(c.fonte ?? "")}</td></tr>`;
+      <td data-rotulo="Fonte" class="fd-fonte">${esc(c.fonte ?? "")}</td></tr>${lojasDoCanal(c, d)}`;
   }).join("");
   return `${cab}
   <div class="fd-dia">
@@ -114,7 +127,23 @@ export function calendarioDoMes(fd, selecionado) {
       <div><dt>Mês anterior</dt><dd>${!ant || ant.acumuladoCentavos === 0 ? "Sem dados" : `${esc(moeda(ant.acumuladoCentavos))}${variacao !== null ? ` (${variacao >= 0 ? "+" : "−"}${esc(pct(Math.abs(variacao)))})` : " (incompleto: sem comparação)"}`}</dd></div>
     </dl>
     ${r.porCanal.length ? `<ul class="fd-mes-canais" aria-label="Acumulado por canal">${r.porCanal.map((c) => `<li><span class="ponto segmento--canal-${esc(classeCanal(c.canal))}" aria-hidden="true"></span>${esc(c.rotulo)} <strong>${esc(moeda(c.brutoCentavos))}</strong> <span class="nota">${c.pedidos} pedidos · ${esc(pct(c.participacao))} · ${c.dias} dias com relatório</span></li>`).join("")}</ul>` : ""}
+    ${lojasDoMes(r.lojasIfood ?? [])}
   </div>`;
+}
+
+/** iFood por loja no mês, e o formulário para dar nome a uma loja pelo id oficial (só exibição; nenhum valor muda). */
+function lojasDoMes(lojas) {
+  if (lojas.length < 2) return "";
+  return `<div class="fd-lojas"><h3 class="fd-lojas__t">iFood por loja</h3>
+    <ul class="fd-mes-canais" aria-label="iFood por loja no mês">${lojas.map((l) => `<li>${esc(l.nome)} <strong>${esc(moeda(l.brutoCentavos))}</strong> <span class="nota">${l.pedidos} pedidos · ticket ${l.ticketCentavos !== null ? esc(moeda(l.ticketCentavos)) : "—"} · ${esc(pct(l.participacaoNoIfood))} do iFood · ${l.dias} dias</span></li>`).join("")}</ul>
+    <details class="fd-lojas__nomear"><summary>Nomear as lojas do iFood</summary>
+      <form class="acao acao--embutida" data-acao="/api/fv2/acoes/importacao/ifood-conciliacao/nomear-loja" data-recarregar="lista">
+        <label>Loja (id oficial do iFood) <select name="loja" required>${lojas.map((l) => `<option value="${esc(l.loja)}">${esc(l.nome)} · ${esc(l.loja.slice(0, 13))}…</option>`).join("")}</select></label>
+        <label>Nome de exibição <input name="nome" required maxlength="60" placeholder="Ex.: Sanduíches"></label>
+        <label>Justificativa <input name="justificativa" required maxlength="500" value="Identificação da loja no iFood"></label>
+        <label class="caixa-marcar"><input type="checkbox" name="confirmar" required> Confirmo: o nome só muda a exibição; nenhum valor é alterado.</label>
+        <button type="submit" class="botao botao--primario">Salvar nome</button><p class="resultado-acao" role="status" aria-live="polite"></p>
+      </form></details></div>`;
 }
 
 /** Fontes e observações dos canais (o que vale como faturamento de cada canal nesta unidade). */
