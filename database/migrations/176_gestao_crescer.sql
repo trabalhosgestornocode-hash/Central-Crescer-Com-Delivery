@@ -471,6 +471,8 @@ alter table public.gc_conferencias enable row level security;
 alter table public.gc_historico enable row level security;
 revoke all on public.gc_permissoes, public.gc_importacoes, public.gc_clientes, public.gc_contratos, public.gc_empresas,
   public.gc_parcelas, public.gc_despesas, public.gc_conferencias, public.gc_historico from public, anon, authenticated;
+-- A identidade do histórico também (o Supabase concede sequências novas a anon/authenticated por privilégio padrão).
+revoke all on sequence public.gc_historico_id_seq from public, anon, authenticated;
 revoke all on function public.gc_tabela(text), public.gc_colunas_editaveis(text),
   public.gc_salvar(text, uuid, jsonb, int, uuid, text), public.gc_excluir(text, uuid, int, uuid, text),
   public.gc_inserir_parcelas(uuid, jsonb, uuid, text), public.gc_copiar_despesas(date, date, uuid, text),

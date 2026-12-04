@@ -211,3 +211,5 @@ input[type="date"].gc-cel { min-width: 128px; }
   #gc-impressao .gc-num { text-align: right; white-space: nowrap; }
   @page { size: A4; margin: 12mm; }
 }
+.gc-filtros select { max-width: 240px; }
+@media (max-width: 720px) { .gc-filtros { position: static; } }

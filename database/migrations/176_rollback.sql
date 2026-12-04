@@ -1,5 +1,9 @@
 -- Rollback da 176 — Gestão Crescer. Remove SÓ o que a 176 criou. APAGA contratos, parcelas, despesas e histórico da
--- Gestão Crescer: exporte antes se houver dado real.
+-- Gestão Crescer.
+--
+-- ⚠ DESTRUTIVO. Depois que a planilha real for importada, NÃO executar sem: (1) backup das tabelas gc_* conferido
+-- (docs/gestao-crescer/publicacao.md, passo 8) e (2) autorização específica para apagar esses dados. Para tirar o
+-- módulo do ar sem perder nada, use o desligamento NÃO destrutivo do mesmo documento (revogar gc_permissoes / redeploy).
 begin;
 drop function if exists public.gc_aplicar_importacao(jsonb, uuid, text);
 drop function if exists public.gc_estado_importacao();

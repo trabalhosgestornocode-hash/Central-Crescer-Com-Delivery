@@ -30,7 +30,13 @@ describe("Gestão Crescer (Postgres local + migration 176)", { skip: motivoPular
       create table perfis (id uuid primary key, nome text, email text);
       create table painel_administrativo_usuarios (usuario_id uuid primary key, ativo boolean default true);
       create function set_updated_at() returns trigger language plpgsql as $f$ begin new.updated_at = now(); return new; end $f$;
-      insert into perfis values ('${U1}', 'Equipe Adm', 'adm@exemplo.test');`);
+      insert into perfis values ('${U1}', 'Equipe Adm', 'adm@exemplo.test');
+      -- Como no Supabase: tudo o que for criado em public nasce concedido a anon/authenticated (privilégio padrão).
+      -- A 176 precisa REVOGAR isso explicitamente; o teste de grants abaixo prova que revoga.
+      alter default privileges in schema public grant all on tables to anon, authenticated, service_role;
+      alter default privileges in schema public grant all on sequences to anon, authenticated, service_role;
+      alter default privileges in schema public grant execute on functions to anon, authenticated, service_role;
+      grant usage on schema public to anon, authenticated, service_role;`);
     sql(banco.url, null, { arquivo: MIGRACAO });
     auditoria = [];
     deps = { supabase: criarClientePg(banco.url), auditar: async (e) => { auditoria.push(e); } };
@@ -127,8 +133,15 @@ describe("Gestão Crescer (Postgres local + migration 176)", { skip: motivoPular
       assert.ok(!psqlSync(banco.url, `set role ${papel}; select gc_estado_importacao();`).ok, `${papel} estado`);
       assert.ok(!psqlSync(banco.url, `set role ${papel}; select gc_salvar('cliente', null, '{"nome":"x"}', null, null, 'x');`).ok, `${papel} escrita`);
       assert.ok(!psqlSync(banco.url, `set role ${papel}; insert into gc_clientes (nome) values ('x');`).ok, `${papel} insert direto`);
+      for (const f of ["gc_aplicar_importacao('{}'::jsonb, null, null)", "gc_excluir('cliente', gen_random_uuid(), 1, null, null)", "gc_copiar_despesas('2026-01-01', '2026-02-01', null, null)"]) {
+        assert.ok(!psqlSync(banco.url, `set role ${papel}; select ${f};`).ok, `${papel} ${f}`);
+      }
+      assert.ok(!psqlSync(banco.url, `set role ${papel}; select nextval('gc_historico_id_seq');`).ok, `${papel} sequência`);
     }
     assert.equal(sql(banco.url, "select bool_and(relrowsecurity) from pg_class where relname like 'gc\\_%' and relkind = 'r'"), "t");
+    assert.equal(sql(banco.url, "select count(*) from pg_policies where tablename like 'gc\_%'"), "0", "sem policy: só o backend (service_role) acessa");
+    assert.equal(sql(banco.url, "select count(*) from pg_proc where proname like 'gc\_%' and prosecdef"), "0", "nenhuma função security definer");
+    assert.ok(psqlSync(banco.url, "set role service_role; select count(*) from gc_parcelas; select gc_dados();").ok, "service_role (backend) continua com acesso");
   });
 
   test("exportação Excel do mês: abas Resumo/Cobranças/Despesas com os totais das telas", async () => {

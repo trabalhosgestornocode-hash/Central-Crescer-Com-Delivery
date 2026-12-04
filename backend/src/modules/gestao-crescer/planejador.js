@@ -67,6 +67,7 @@ export function planejar(lido, estado, { importarComoNovos = [] } = {}) {
   const fCliPorChave = new Map(lido.clientes.map((c) => [c.chave, c]));
   const clientesInseridos = new Set();
   const contratosUsados = new Set();
+  const clientesVistos = new Set();
 
   const contarFilhos = (fEmps, st) => {
     conta("empresas", st, fEmps.length);
@@ -120,8 +121,8 @@ export function planejar(lido, estado, { importarComoNovos = [] } = {}) {
       const cliArq = fCliPorChave.get(c.clienteChave)?.nome; const cliDb = cliPorId.get(db.cliente_id)?.nome;
       if (cliArq && cliDb && norm(cliArq) !== norm(cliDb)) {
         difs.push(`cliente "${cliArq}" × "${cliDb}"`);
-        conta("clientes", "divergente");
-      }
+        if (!clientesVistos.has(db.cliente_id)) { conta("clientes", "divergente"); clientesVistos.add(db.cliente_id); }
+      } else if (!clientesVistos.has(db.cliente_id)) { conta("clientes", "existente"); clientesVistos.add(db.cliente_id); }
       if (difs.length) {
         conta("contratos", "divergente");
         item("divergente", "contrato", `${db.descricao}: ${difs.join("; ")}. Mantido o do sistema.`);
@@ -181,7 +182,7 @@ export function planejar(lido, estado, { importarComoNovos = [] } = {}) {
     // Contrato NOVO (inclusive ambíguo que a equipe pediu para importar como novo).
     const cli = cliK.get(c.clienteChave);
     let clienteRef;
-    if (cli && !cli.excluido) { clienteRef = { clienteId: cli.id }; if (!clientesInseridos.has(c.clienteChave)) { conta("clientes", "existente"); clientesInseridos.add(c.clienteChave); } }
+    if (cli && !cli.excluido) { clienteRef = { clienteId: cli.id }; if (!clientesVistos.has(cli.id)) { conta("clientes", "existente"); clientesVistos.add(cli.id); } }
     else if (cli && cli.excluido) {
       ambiguos.push({ chave: c.chave, descricao: c.descricao, celula: c.origem.celula, motivo: "o cliente foi excluído no sistema", candidatos: [] });
       item("ambiguo", "contrato", `${c.descricao}: o cliente "${cli.nome}" foi excluído no sistema. Não importado.`);
