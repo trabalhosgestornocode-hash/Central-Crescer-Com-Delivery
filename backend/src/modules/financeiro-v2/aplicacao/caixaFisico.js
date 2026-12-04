@@ -9,10 +9,10 @@
 // Novo: ENVELOPE_CAIXA (um por dia × frente) e MOVIMENTO_COFRE (depósito ou pagamento em espécie, com alocação por envelope).
 // Nada aqui cria receita, despesa ou lançamento de DRE.
 import { CODIGO, falhar } from "../dominio/erros.js";
-import { EVENTO_HISTORICO, TIPO } from "../dominio/catalogos.js";
+import { ALVO_LIQUIDACAO, EVENTO_HISTORICO, SENTIDO, SITUACAO_LIQUIDACAO, TIPO } from "../dominio/catalogos.js";
 import { ACAO } from "../dominio/contexto.js";
 import { competenciaDe, exigirData } from "../dominio/tempo.js";
-import { exigirTexto, semCamposDesconhecidos } from "../dominio/validacao.js";
+import { exigirTexto, exigirUuid, semCamposDesconhecidos } from "../dominio/validacao.js";
 import { calcularFechamento, validarFechamentoManual } from "../dominio/fechamentoManual.js";
 import { SITUACAO_EXTRACAO, consolidarSessao, envelopeDeclarado, paraFechamentoManual } from "../dominio/fechamentoPorImagem.js";
 import {
@@ -21,6 +21,10 @@ import {
 } from "../dominio/caixaFisico.js";
 import { diasDeFechamento } from "./fechamentoManual.js";
 import { operacoesDeEvidencias } from "./evidencias.js";
+import { chaveDaRetirada } from "./sangriasComoDespesa.js";
+import { baseNaTransacao } from "./base.js";
+import { operacoesDeCaixa } from "./caixa.js";
+import { operacoesEconomicas } from "./economico.js";
 
 export const chaveDoFechamento = (data, caixa) => `fechamento-caixa:${data}:${caixa.trim().toUpperCase()}`;
 const chaveDoEnvelope = (data, caixa) => `envelope:${data}:${caixa.trim().toUpperCase()}`;
@@ -119,7 +123,7 @@ export function operacoesDeCaixaFisico(b, { cofre = null } = {}) {
    * retirada com o mesmo valor nunca entra duas vezes; com outro valor (imagem/relatório corrigido) a ativa pendente é cancelada e a nova
    * é registrada; se a ativa já foi classificada, nada é trocado: fica um alerta para revisão.
    */
-  async function gravarSangria(tx, cx, { chave, registroFonteId = null, descricao = null, documentoIds = [], sugestao = null, ...e }) {
+  async function gravarSangria(tx, cx, { chave, registroFonteId = null, descricao = null, documentoIds = [], sugestao = null, vinculos = null, ...e }) {
     const v = validarNovaSangria(e);
     const todas = await tx.listar(cx, TIPO.SANGRIA_CAIXA, { predicado: (x) => x.dados?.chaveBase === chave });
     const ativas = todas.filter((x) => x.destino !== "CANCELADA");
@@ -134,7 +138,7 @@ export function operacoesDeCaixaFisico(b, { cofre = null } = {}) {
     if (documentoIds.length) await b.exigirDocumentos(tx, cx, documentoIds);
     const sangria = await b.criar(tx, cx, TIPO.SANGRIA_CAIXA, {
       ...v, registroFonteId, envelopeId: null, lancamentoId: null, liquidacaoId: null, obrigacaoId: null, documentoIds,
-      descricao: descricao ? String(descricao).slice(0, 200) : null, dados: { chaveBase: chave, registradaPor: cx.usuarioId, classificacoes: [], ...(sugestao ? { sugestao } : {}) },
+      descricao: descricao ? String(descricao).slice(0, 200) : null, dados: { chaveBase: chave, registradaPor: cx.usuarioId, classificacoes: [], ...(sugestao ? { sugestao } : {}), ...(vinculos ? { vinculos } : {}) },
       chaveIdempotencia: `${chave}:${todas.length + 1}`.slice(0, 400), impressao: JSON.stringify({ ...v, registroFonteId }),
     });
     return { sangria, repetida: false, substituidas: ativas.length };
@@ -338,10 +342,14 @@ export function operacoesDeCaixaFisico(b, { cofre = null } = {}) {
         if (!["SAIPOS_MOVIMENTOS_CAIXA", "SWF_SANGRIAS"].includes(imp.tipoRelatorio)) falhar(CODIGO.OPERACAO_INVALIDA, "Só relatórios de sangrias/movimentações de caixa.", { motivo: "RELATORIO_SEM_SANGRIAS" });
         const registros = (await tx.listar(cx, TIPO.REGISTRO_FONTE, { onde: { importacaoId: imp.id } })).filter((r) => r.situacao === "ATIVO");
         const retiradas = imp.tipoRelatorio === "SAIPOS_MOVIMENTOS_CAIXA" ? registros.filter((r) => r.dados?.natureza === "SANGRIA" && r.dados?.considerar) : registros;
-        const resultado = { registradas: 0, repetidas: 0, substituidas: 0, divergentes: 0, ignoradas: registros.length - retiradas.length };
+        const resultado = { registradas: 0, repetidas: 0, substituidas: 0, divergentes: 0, ignoradas: registros.length - retiradas.length, jaLancadasComoDespesa: 0 };
+        // 03/12: retirada que o fluxo antigo já lançou como DESPESA paga (conta ativa com a fonte da retirada) NÃO vira sangria também — seria
+        // o mesmo dinheiro duas vezes. Só depois de estornar a baixa e cancelar essa conta (histórico preservado) a retirada entra aqui, pendente.
+        const despesasAtivas = new Set((await tx.listar(cx, TIPO.OBRIGACAO)).filter((o) => o.situacao !== "CANCELADA" && String(o.fonte?.idExterno ?? "").startsWith("sangria:")).map((o) => o.fonte.idExterno));
         for (const r of retiradas) {
           const valor = Math.abs(r.dados?.valorAbsolutoCentavos ?? r.valorCentavos ?? 0);
           if (!valor) { resultado.ignoradas += 1; continue; }
+          if (r.chaveIdempotencia && despesasAtivas.has(chaveDaRetirada(r))) { resultado.jaLancadasComoDespesa += 1; continue; }
           const sugestao = imp.tipoRelatorio === "SWF_SANGRIAS" ? { natureza: r.dados?.naturezaSugerida ?? null, categoria: r.dados?.categoriaSugerida ?? null, motivo: r.dados?.motivoDaSugestao ?? r.dados?.naturezaMotivo ?? null } : { natureza: r.dados?.natureza ?? null, motivo: r.dados?.naturezaMotivo ?? null };
           const g = await gravarSangria(tx, cx, {
             chave: `sangria:pdv:${r.chaveIdempotencia ?? r.id}`.slice(0, 380), data: r.dataReferencia, caixa: r.dados?.caixa ? String(r.dados.caixa) : "NAO_IDENTIFICADA",
@@ -402,6 +410,64 @@ export function operacoesDeCaixaFisico(b, { cofre = null } = {}) {
           documentoIds: [...new Set([...(s.documentoIds ?? []), ...documentoIds])],
           dados: { ...s.dados, classificacoes: [...(s.dados.classificacoes ?? []), registro] },
         }, EVENTO_HISTORICO.CONCILIACAO, d.justificativa ?? `Sangria classificada: ${ROTULO_DESTINO_SANGRIA[d.destino]}.`);
+      });
+    },
+
+    /**
+     * 04/12 — CORREÇÃO INDIVIDUAL de uma retirada que o fluxo antigo lançou como DESPESA paga pelo caixa da loja (decisão do usuário):
+     * a saída física do dinheiro aconteceu e FICA (não volta para a gaveta); só a classificação muda. Numa só transação:
+     *  1. estorna a BAIXA da conta (a saída de caixa continua válida, agora sem conta: destino a identificar);
+     *  2. cancela a conta e o lançamento de despesa (histórico preservado; a DRE deixa de ter a despesa);
+     *  3. registra a sangria PENDENTE (destino não identificado; nada de cofre presumido), ligada à linha do relatório oficial e,
+     *     em `dados.vinculos`, à saída preservada, à conta cancelada e à baixa estornada.
+     * Uma conta por chamada (aprovação individual). Repetir devolve a mesma sangria. Qualquer recusa desfaz tudo.
+     */
+    converterDespesaEmSangria(ctx, e = {}) {
+      semCamposDesconhecidos(e, ["obrigacaoId", "justificativa", "confirmar"], "despesaParaSangria");
+      const obrigacaoId = exigirUuid(e.obrigacaoId, "obrigacaoId");
+      const justificativa = exigirTexto(e.justificativa, "justificativa", { max: 500 });
+      if (justificativa.trim().length < 10) falhar(CODIGO.ENTRADA_INVALIDA, "Explique a correção (mínimo 10 caracteres).", { campo: "justificativa" });
+      return b.executar(ctx, ACAO.CANCELAR, async (cx, tx) => {
+        if (e.confirmar !== true) falhar(CODIGO.CONFIRMACAO_EXIGIDA, "Confira a retirada e confirme a correção.");
+        await tx.travar(cx, `obrigacao:${obrigacaoId}`, "EXCLUSIVA");
+        const conta = await b.obterOuFalhar(tx, cx, TIPO.OBRIGACAO, obrigacaoId, "Conta");
+        const fonte = String(conta.fonte?.idExterno ?? "");
+        if (!fonte.startsWith("sangria:")) falhar(CODIGO.OPERACAO_INVALIDA, "Esta conta não veio de uma retirada do relatório de caixa.", { motivo: "CONTA_NAO_E_RETIRADA" });
+        const registros = (await tx.listar(cx, TIPO.REGISTRO_FONTE, { onde: { tipoRelatorio: "SAIPOS_MOVIMENTOS_CAIXA" } }))
+          .filter((r) => r.situacao === "ATIVO" && r.chaveIdempotencia && chaveDaRetirada(r) === fonte);
+        if (registros.length !== 1) falhar(CODIGO.OPERACAO_INVALIDA, "A linha do relatório oficial desta retirada não foi encontrada (ou não é única).", { motivo: "RETIRADA_SEM_REGISTRO_OFICIAL", encontrados: registros.length });
+        const r = registros[0];
+        const chave = `sangria:pdv:${r.chaveIdempotencia}`.slice(0, 380);
+        if (conta.situacao === "CANCELADA") {
+          const feita = (await tx.listar(cx, TIPO.SANGRIA_CAIXA, { predicado: (x) => x.dados?.chaveBase === chave && x.destino !== "CANCELADA" && x.dados?.vinculos?.contaCancelada === conta.id }))[0];
+          if (feita) return { repetida: true, sangriaId: feita.id, obrigacaoId: conta.id, valorCentavos: feita.valorCentavos, saidaPreservadaId: feita.dados.vinculos.saidaPreservada };
+          falhar(CODIGO.OPERACAO_INVALIDA, "Esta conta já está cancelada.", { motivo: "CONTA_JA_CANCELADA" });
+        }
+        const valor = Math.abs(r.dados?.valorAbsolutoCentavos ?? r.valorCentavos ?? 0);
+        const liqs = (await tx.listar(cx, TIPO.LIQUIDACAO, { predicado: (l) => l.alvoTipo === ALVO_LIQUIDACAO.OBRIGACAO && l.alvoId === conta.id }))
+          .filter((l) => l.situacao !== SITUACAO_LIQUIDACAO.ESTORNADA && l.valorCentavos - (l.estornadoCentavos ?? 0) > 0);
+        if (liqs.length !== 1 || !liqs[0].movimentacaoId) falhar(CODIGO.OPERACAO_INVALIDA, "A conta precisa ter exatamente um pagamento com saída de caixa.", { motivo: "PAGAMENTO_NAO_UNICO", pagamentos: liqs.length });
+        const liq = liqs[0];
+        if (liq.origemDoVinculo) falhar(CODIGO.OPERACAO_INVALIDA, "Este pagamento veio do extrato ou de comprovante: não é uma retirada do caixa da loja.", { motivo: "PAGAMENTO_NAO_MANUAL" });
+        await tx.travar(cx, `movimentacao:${liq.movimentacaoId}`, "EXCLUSIVA");
+        const mov = await b.obterOuFalhar(tx, cx, TIPO.MOVIMENTACAO, liq.movimentacaoId, "Saída");
+        const contaDoCaixa = mov.contaId ? await tx.obter(cx, TIPO.CONTA, mov.contaId) : null;
+        if (contaDoCaixa?.tipo !== "CAIXA_FISICO" || mov.sentido !== SENTIDO.SAIDA || mov.situacao !== "VALIDA") falhar(CODIGO.OPERACAO_INVALIDA, "A saída desta conta não é do caixa físico da loja.", { motivo: "SAIDA_FORA_DO_CAIXA" });
+        if (mov.valorCentavos !== valor || conta.valorBaseCentavos !== valor || liq.valorCentavos !== valor) falhar(CODIGO.OPERACAO_INVALIDA, "Valores da retirada, da conta e da saída não batem.", { motivo: "VALOR_DIVERGENTE" });
+        const outras = (await tx.listar(cx, TIPO.LIQUIDACAO, { predicado: (l) => l.movimentacaoId === mov.id && l.id !== liq.id && l.situacao !== SITUACAO_LIQUIDACAO.ESTORNADA }));
+        if (outras.length) falhar(CODIGO.OPERACAO_INVALIDA, "A mesma saída pagou outras contas: corrija pela tela do pagamento.", { motivo: "SAIDA_COMPARTILHADA" });
+        const motivo = `[Retirada não é despesa] ${justificativa}`.slice(0, 500);
+        const bt = baseNaTransacao(b, tx, cx);
+        const estorno = await operacoesDeCaixa(bt).estornarLiquidacao(cx, { liquidacaoId: liq.id, justificativa: motivo });
+        await operacoesEconomicas(bt).cancelarObrigacao(cx, { obrigacaoId: conta.id, justificativa: motivo });
+        const g = await gravarSangria(tx, cx, {
+          chave, data: r.dataReferencia, caixa: r.dados?.caixa ? String(r.dados.caixa) : "NAO_IDENTIFICADA", valorCentavos: valor, origem: "RELATORIO_PDV",
+          registroFonteId: r.id, descricao: r.dados?.descricaoOriginal ?? null,
+          sugestao: r.dados?.natureza ? { natureza: r.dados.natureza, motivo: r.dados?.naturezaMotivo ?? null } : null,
+          vinculos: { saidaPreservada: mov.id, contaCancelada: conta.id, lancamentoCancelado: conta.lancamentoId ?? null, baixaEstornada: liq.id, estornoId: estorno.estorno?.id ?? null, justificativa },
+        });
+        if (g.repetida || g.divergente) falhar(CODIGO.OPERACAO_INVALIDA, "Já existe uma sangria ativa para esta retirada: confira antes de corrigir.", { motivo: "SANGRIA_JA_EXISTE" });
+        return { repetida: false, sangriaId: g.sangria.id, obrigacaoId: conta.id, valorCentavos: valor, saidaPreservadaId: mov.id, baixaEstornadaId: liq.id };
       });
     },
 

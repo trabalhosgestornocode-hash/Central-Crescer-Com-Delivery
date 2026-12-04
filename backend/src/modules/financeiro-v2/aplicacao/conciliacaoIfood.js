@@ -44,7 +44,7 @@ const COMPONENTES = Object.freeze([
   { componente: "PROMOCOES_LOJA", campo: "promocaoLojaCentavos", sinal: -1, categorias: ["PROMOCOES_SUBSIDIADAS", "DESCONTOS_COMERCIAIS"], descricao: "Promoções custeadas pela loja no iFood" },
   { componente: "COMISSOES", campo: "comissaoCentavos", sinal: -1, categorias: ["COMISSOES_IFOOD", "COMISSOES_DE_PLATAFORMA"], descricao: "Comissões do iFood" },
   { componente: "TAXA_TRANSACAO", campo: "transacaoCentavos", sinal: -1, categorias: ["TAXAS_DE_PROCESSAMENTO"], descricao: "Taxa de transação do iFood" },
-  { componente: "ENTREGA_SOB_DEMANDA", campo: "sobDemandaCentavos", sinal: -1, categorias: ["COMISSOES_DE_PLATAFORMA"], descricao: "Entrega sob demanda contratada no iFood" },
+  { componente: "ENTREGA_SOB_DEMANDA", campo: "sobDemandaCentavos", sinal: -1, categorias: ["ENTREGA_SOB_DEMANDA_IFOOD", "COMISSOES_DE_PLATAFORMA"], descricao: "Entrega sob demanda contratada no iFood" },
   { componente: "ANUNCIOS", campo: "anunciosCentavos", sinal: -1, categorias: ["ANUNCIOS_IFOOD", "ANUNCIOS_E_DIVULGACAO"], descricao: "Anúncios no iFood" },
 ]);
 
@@ -136,6 +136,16 @@ function situacaoGeral(lista) {
 }
 
 /** Leitura diária para o calendário e a área do iFood. Só leitura. */
+/**
+ * Nome de exibição de cada loja do iFood da unidade, pelo id OFICIAL do estabelecimento (coluna loja_id do relatório).
+ * O nome vem da configuração da unidade (definido por quem configura); sem nome, a loja principal aparece como tal e as
+ * demais pelo início do id. Nada é deduzido do valor ou do volume.
+ */
+export function nomesDasLojasIfood(config, principal) {
+  const nomes = new Map((Array.isArray(config?.lojasIfood) ? config.lojasIfood : []).map((x) => [x.id, x.nome]));
+  return (loja) => ({ nome: nomes.get(loja) ?? (loja === principal ? "Loja principal" : `Loja ${String(loja || "sem id").slice(0, 8)}`), nomeDefinido: nomes.has(loja), principal: loja === principal });
+}
+
 export async function leituraDaConciliacaoIfood(tx, cx, { inicio, fim, hoje }) {
   const { resumo, pedidos } = await estadoConsolidado(tx, cx);
   const dias = resumo.dias.filter((d) => d.data >= inicio && d.data <= fim);
@@ -151,6 +161,7 @@ export async function leituraDaConciliacaoIfood(tx, cx, { inicio, fim, hoje }) {
     return emDivergencia.has(r.id) ? "DIVERGENTE" : situacaoDoRepasse(r, hoje);
   };
   const saipos = await conferenciaComSaipos(tx, cx, dias, pedidos);
+  const nomeDaLoja = nomesDasLojasIfood(await tx.buscarPorChave(cx, TIPO.CONFIGURACAO_UNIDADE, "unidade"), resumo.lojaPrincipal);
   const porDia = new Map();
   for (const d of dias) {
     const doDia = new Map(lancamentos.filter((l) => l.conciliacaoIfood.dia === d.data).map((l) => [l.conciliacaoIfood.componente, l.valorCentavos]));
@@ -164,6 +175,8 @@ export async function leituraDaConciliacaoIfood(tx, cx, { inicio, fim, hoje }) {
       descontosCentavos: -d.promocaoLojaCentavos, comissoesCentavos: -d.comissaoCentavos, taxasCentavos: -d.transacaoCentavos, ajustesCentavos: -(d.sobDemandaCentavos + d.anunciosCentavos + classificados), liquidoCentavos: d.liquidoCentavos, aplicado,
       promocoesIfoodCentavos: d.promocaoIfoodCentavos ?? 0, promocoesRedeCentavos: d.promocaoRedeCentavos ?? 0, promocoesIndustriaCentavos: d.promocaoIndustriaCentavos ?? 0, entregaSobDemandaCentavos: -(d.sobDemandaCentavos ?? 0), anunciosCentavos: -(d.anunciosCentavos ?? 0), classificadosCentavos: classificados,
       situacaoConferencia: situacaoDoDia({ aplicado, conf, repasses }), saipos: conf, repasses,
+      // 04/12: por loja (id oficial do estabelecimento no relatório); a soma das lojas é o faturamento consolidado do dia.
+      lojas: (d.lojas ?? []).map((l) => ({ loja: l.loja, ...nomeDaLoja(l.loja), pedidos: l.pedidos, pedidosCancelados: l.pedidosCancelados, faturamentoCentavos: l.itensCentavos + l.entregaLojaCentavos, produtosCentavos: l.itensCentavos, entregasCentavos: l.entregaLojaCentavos })).sort((x, y) => Number(y.principal) - Number(x.principal) || x.nome.localeCompare(y.nome)),
     });
   }
   return { porDia, resumo, conferenciaSaipos: saipos.resumo, recebiveis, situacao: situacaoGeral([...porDia.values()]) };
@@ -328,6 +341,25 @@ export function operacoesDaConciliacaoIfood(b) {
      * Decisão autorizada sobre um valor sem regra conhecida: a pessoa escolhe a categoria e justifica. A decisão fica no
      * histórico da configuração da unidade; a linha original do relatório não muda. Só vale depois de aplicar.
      */
+    /** Dá nome a uma loja do iFood da unidade (ex.: "Sanduíches", "Saladas") pelo id oficial. Só exibição; nenhum valor muda. */
+    nomearLojaIfood(ctx, entrada) {
+      semCamposDesconhecidos(entrada, ["loja", "nome", "justificativa"], "lojaIfood");
+      const loja = exigirTexto(entrada.loja, "loja", { max: 120 });
+      const nome = exigirTexto(entrada.nome, "nome", { max: 60 });
+      const justificativa = exigirTexto(entrada.justificativa, "justificativa", { max: 500 });
+      return b.executar(ctx, ACAO.CONFIGURAR, async (cx, tx) => {
+        await tx.travar(cx, "configuracao-unidade", "EXCLUSIVA");
+        const atual = await tx.buscarPorChave(cx, TIPO.CONFIGURACAO_UNIDADE, "unidade");
+        if (!atual) falhar(CODIGO.OPERACAO_INVALIDA, "Configure a unidade antes de nomear as lojas do iFood.");
+        const { resumo } = await estadoConsolidado(tx, cx);
+        const existentes = new Set(resumo.dias.flatMap((d) => (d.lojas ?? []).map((l) => l.loja)));
+        if (!existentes.has(loja)) falhar(CODIGO.NAO_ENCONTRADO, "Esta loja não aparece nos relatórios oficiais do iFood desta unidade.", { loja });
+        const lista = Array.isArray(atual.lojasIfood) ? atual.lojasIfood : [];
+        await b.alterar(tx, cx, TIPO.CONFIGURACAO_UNIDADE, atual, { lojasIfood: [...lista.filter((x) => x.id !== loja), { id: loja, nome }] }, EVENTO_HISTORICO.CONFIGURACAO, justificativa);
+        return { loja: { id: loja, nome } };
+      });
+    },
+
     classificarLancamentoIfood(ctx, entrada) {
       semCamposDesconhecidos(entrada, ["chave", "categoria", "justificativa", "reversao"], "classificacaoIfood");
       if (entrada.reversao !== undefined && entrada.reversao !== null) semCamposDesconhecidos(entrada.reversao, ["tipo", "evidencia", "documentoId"], "reversao");

@@ -209,6 +209,10 @@ export const CONSULTAS = Object.freeze({
   "/canal-plataforma": (n, c, p) => n.consultarCanalPlataforma(c, { canal: p.canal, competencia: p.competencia, periodoInicio: p.periodoInicio, periodoFim: p.periodoFim }),
   // Fase 10 (doc 47): calendário de controle de faturamento — UMA consulta mensal consolidada por canal.
   "/calendario-faturamento": (n, c, p) => n.consultarCalendarioDeFaturamento(c, { canal: p.canal, mes: p.mes }),
+  // 04/12: faturamento bruto diário por canal (Visão Geral) — só leitura, mesmas fontes do calendário.
+  // 04/12: painel de fechamento mensal da unidade (só leitura).
+  "/fechamento-do-mes": (n, c, p) => n.consultarPainelDeFechamento(c, { competencia: p.competencia }),
+  "/faturamento-diario": (n, c, p) => n.consultarFaturamentoDiario(c, { mes: p.mes, ...(p.comparar === "0" ? { compararMesAnterior: false } : {}) }),
   // Sangrias, reforços e transferências em dinheiro importados da SAIPOS (nunca faturamento): totais por dia e a lista que os compõe.
   // Financeiro 3.0: calendário do dinheiro físico (vermelho/amarelo/verde) e calendário de COBERTURA das importações (cinza/verde/azul/amarelo/vermelho).
   "/caixa-fisico": (n, c, p) => n.consultarCaixaFisico(c, { periodoInicio: p.periodoInicio, periodoFim: p.periodoFim }),
@@ -260,6 +264,11 @@ export const CONSULTAS = Object.freeze({
   "/reclassificacao": (n, c, p) => n.consultarReclassificacao(c, p.movimentacao ? { movimentacaoId: uuidOu(p.movimentacao) } : { lancamentoId: id(p), ...(p.categoria ? { categoria: String(p.categoria) } : {}) }),
   "/baixa-agrupada": (n, c, p) => n.previaDaBaixaAgrupada(c, { obrigacaoIds: String(p.obrigacoes ?? "").split(",").filter(Boolean).slice(0, 50).map(uuidOu), ...(p.movimentacao ? { movimentacaoId: uuidOu(p.movimentacao) } : {}) }),
   "/pagamento-agrupado": (n, c, p) => n.consultarPagamentoAgrupado(c, { movimentacaoId: uuidOu(p.movimentacao) }),
+  // 04/12 — Central de Conciliação Bancária (só leitura).
+  "/conciliacao-bancaria": (n, c, p) => n.consultarConciliacaoBancaria(c, { ...(p.conta ? { contaId: uuidOu(p.conta) } : {}), inicio: p.inicio, fim: p.fim,
+    ...Object.fromEntries(["situacao", "classe", "sentido", "favorecido", "classificacao"].filter((k) => p[k]).map((k) => [k, String(p[k])])) }),
+  "/conciliacao-bancaria/linha": (n, c, p) => n.detalharLinhaDoExtrato(c, { propostaId: uuidOu(p.id) }),
+  "/conciliacao-bancaria/previa-comprovadas": (n, c, p) => n.previaDasComprovadas(c, { ...(p.conta ? { contaId: uuidOu(p.conta) } : {}), inicio: p.inicio, fim: p.fim }),
   "/vinculo-extrato": async (n, c, p) => {
     const r = await n.previaDoVinculoDoExtrato(c, { obrigacaoId: uuidOu(p.obrigacao), ...(p.movimentacao ? { movimentacaoId: uuidOu(p.movimentacao) } : {}) });
     if (!r?.escolhida) return r;
