@@ -69,8 +69,11 @@ export function validarItem(item, { competencia, formatos = [], historico = [], 
   if (!dataOk(item.periodoInicio) || !dataOk(item.periodoFim)) erros.push("Informe o período do relatório (início e fim).");
   else {
     if (item.periodoFim < item.periodoInicio) erros.push("O fim do período é anterior ao início.");
-    if (item.periodoInicio.slice(0, 7) !== competencia && item.periodoFim.slice(0, 7) !== competencia) erros.push(`O período está fora da competência ${competencia} aberta na tela: confira o mês antes de enviar.`);
-    else if (item.periodoInicio.slice(0, 7) !== competencia || item.periodoFim.slice(0, 7) !== competencia) avisos.push("O período atravessa o limite do mês: o servidor aplica cada dia na sua competência.");
+    // Período de COBERTURA × competência: relatório oficial de novembro pode trazer linhas de 31/10 e 01/12 (fuso e fechamento do
+    // ciclo). Basta o período tocar o mês aberto na tela; os dias de fora são avisados e cada um vai para a própria competência.
+    const fora = [item.periodoInicio.slice(0, 7), item.periodoFim.slice(0, 7)].filter((m) => m !== competencia);
+    if (!(item.periodoInicio.slice(0, 7) <= competencia && competencia <= item.periodoFim.slice(0, 7))) erros.push(`O período não inclui nenhum dia da competência ${competencia} aberta na tela: confira o mês antes de enviar.`);
+    else if (fora.length) avisos.push(`O período também cobre dias de ${[...new Set(fora)].join(" e ")}: o servidor aplica cada dia na sua própria competência (nada de ${competencia} é deslocado).`);
     const mesmoTipo = (outro) => outro.tipoRelatorio === item.tipoRelatorio;
     const sobrepoe = (a, b) => a.periodoInicio <= b.periodoFim && b.periodoInicio <= a.periodoFim;
     for (const o of fila) if (o.id !== item.id && mesmoTipo(o) && sobrepoe(o, item)) {
@@ -93,7 +96,7 @@ export function consolidarPrevias(itens) {
     arquivos: itens.length, comPrevia: com.length, aguardando: itens.filter((i) => i.etapa === ETAPA.ESCOLHIDO || i.etapa === ETAPA.ENVIANDO).length,
     recusados: itens.filter((i) => i.etapa === ETAPA.REJEITADO || i.etapa === ETAPA.ERRO).length,
     registros: soma((i) => i.previa.contagens?.registros), novos: soma((i) => i.previa.contagens?.novos), jaImportados: soma((i) => i.previa.contagens?.jaImportados),
-    conflitos: soma((i) => i.previa.contagens?.conflitos), erros: soma((i) => i.previa.totalErros), divergencias: soma((i) => i.previa.totalDivergencias),
+    conflitos: soma((i) => i.previa.contagens?.conflitos), conflitosTecnicos: soma((i) => i.previa.contagens?.conflitosTecnicos), mudamDeDia: soma((i) => i.previa.contagens?.conflitosPorNatureza?.DATA_OPERACIONAL), erros: soma((i) => i.previa.totalErros), divergencias: soma((i) => i.previa.totalDivergencias),
     podeConfirmar: com.filter((i) => i.etapa === ETAPA.PREVIA && !(i.previa.totalErros > 0)).length,
   };
 }

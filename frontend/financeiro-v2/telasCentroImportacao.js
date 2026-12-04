@@ -52,7 +52,22 @@ function celulaPrevia(it) {
   const p = it.previa;
   if (!p) return it.retomado ? '<span class="nota">Prévia já gerada no servidor</span>' : "—";
   const c = p.contagens ?? {};
-  return `<span class="nota">${c.registros ?? 0} registro(s): ${c.novos ?? 0} novo(s), ${c.jaImportados ?? 0} já importado(s)${c.conflitos ? `, <strong>${c.conflitos} conflito(s)</strong>` : ""}${p.totalErros ? `, <strong>${p.totalErros} erro(s)</strong>` : ""}${p.totalDivergencias ? `, ${p.totalDivergencias} divergência(s)` : ""}${p.incremental?.contagens?.modificados ? `, ${p.incremental.contagens.modificados} alterado(s)` : ""}</span>${p.incremental ? `<details class="centro-incremental"><summary>O que esta importação muda</summary>${previaIncremental(p.incremental)}</details>` : ""}${p.sugestaoDePeriodo76 ? periodoSugerido76(p.sugestaoDePeriodo76) : ""}`;
+  // Alterado só conta à parte quando a fonte aplica alterações sozinha; senão é o mesmo conjunto dos conflitos (não somar duas vezes).
+  const alterados = p.incremental?.aplicaModificados && p.incremental?.contagens?.modificados ? `, ${p.incremental.contagens.modificados} alterado(s)` : "";
+  return `<span class="nota">${c.registros ?? 0} registro(s): ${c.novos ?? 0} novo(s), ${c.jaImportados ?? 0} já importado(s)${c.conflitos ? `, ${conflitosPorNatureza(c)}` : ""}${p.totalErros ? `, <strong>${p.totalErros} erro(s)</strong>` : ""}${p.totalDivergencias ? `, ${p.totalDivergencias} divergência(s)` : ""}${alterados}</span>${mudancasDeDia(p.incremental?.mudancasDeDia)}${p.incremental ? `<details class="centro-incremental"><summary>O que esta importação muda</summary>${previaIncremental(p.incremental)}</details>` : ""}${p.sugestaoDePeriodo76 ? periodoSugerido76(p.sugestaoDePeriodo76) : ""}`;
+}
+/** Conflitos (já gravados com conteúdo diferente, que NÃO são regravados) separados pelo que de fato muda. */
+export function conflitosPorNatureza(c) {
+  const n = c.conflitosPorNatureza ?? {};
+  const tecnicos = c.conflitosTecnicos ?? 0;
+  const reais = [["DATA_OPERACIONAL", "mudam o dia"], ["COMPETENCIA", "mudam o mês"], ["VALOR", "mudam o valor"], ["CLASSIFICACAO", "mudam a classificação"], ["REPASSE", "mudam o repasse"], ["OUTROS_CAMPOS", "mudam outros campos"]]
+    .filter(([k]) => n[k]).map(([k, t]) => `<strong>${n[k]} ${t}</strong>`);
+  if (!reais.length && tecnicos === c.conflitos) return `${c.conflitos} já existente(s) só com anotação técnica (fuso), sem efeito financeiro: não são regravados`;
+  return `${c.conflitos} já existente(s) com diferença${tecnicos ? ` (${tecnicos} só técnica)` : ""}${reais.length ? `: ${reais.join(", ")}` : ""}`;
+}
+function mudancasDeDia(lista) {
+  if (!lista?.length) return "";
+  return `<details class="centro-incremental"><summary>${lista.length} registro(s) mudam de dia${lista.some((m) => m.mudaCompetencia) ? " — alguns de mês" : ""} (não aplicados)</summary><ul>${lista.slice(0, 50).map((m) => `<li>Linha ${m.linha}: ${esc(dataBR(m.antes))} → ${esc(dataBR(m.depois))}${m.mudaCompetencia ? " <strong>(muda a competência)</strong>" : ""} · ${esc(moeda(m.valorCentavos))}</li>`).join("")}</ul><p class="nota">A versão gravada continua valendo. Corrigir o dia de registros já importados exige enviar a versão corrigida (substituição autorizada).</p></details>`;
 }
 /** 76 do SWF: o arquivo não imprime o período. Só mostra a sugestão do servidor; quem confirma é a pessoa (nada é trocado aqui). */
 export function periodoSugerido76(s) {
@@ -96,7 +111,7 @@ export function consolidado(itens) {
   return `<section class="centro-cons" aria-label="Prévia consolidada"><h4>Prévia consolidada</h4><dl class="ficha ficha--compacta">
 <dt>Arquivos</dt><dd>${c.comPrevia} de ${c.arquivos} com prévia${c.recusados ? ` · ${c.recusados} recusado(s)` : ""}</dd>
 <dt>Registros lidos</dt><dd>${c.registros} (${c.novos} novo(s), ${c.jaImportados} já importado(s))</dd>
-<dt>Conflitos com o que já entrou</dt><dd>${c.conflitos}</dd><dt>Erros</dt><dd>${c.erros}</dd><dt>Divergências</dt><dd>${c.divergencias}</dd></dl>
+<dt>Conflitos com o que já entrou</dt><dd>${c.conflitos}${c.conflitosTecnicos ? ` <span class="nota">(${c.conflitosTecnicos} só anotação técnica, sem efeito)</span>` : ""}${c.mudamDeDia ? ` <strong>· ${c.mudamDeDia} mudam de dia</strong>` : ""}</dd><dt>Erros</dt><dd>${c.erros}</dd><dt>Divergências</dt><dd>${c.divergencias}</dd></dl>
 <p class="nota">Valores em R$ ficam em cada arquivo (“Ver prévia completa”): o consolidado só soma contagens de linhas.</p></section>`;
 }
 

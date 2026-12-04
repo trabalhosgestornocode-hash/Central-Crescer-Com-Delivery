@@ -25,7 +25,7 @@ import {
 } from "../contratos/importacao.js";
 import { DIVERGENCIA, analisarArquivoCedendo, canonico, sha256 } from "../importacao/motor.js";
 import { proporCandidatas } from "../importacao/correspondencias.js";
-import { compararIncremental, datasDoPeriodo as datasEntre, efeitosPorRegistro, itemAlterado, registrosComEfeito, resolucaoDoDiaBloqueado } from "../importacao/incremental.js";
+import { compararIncremental, datasDoPeriodo as datasEntre, efeitosPorRegistro, itemAlterado, naturezasDaAlteracao, registrosComEfeito, resolucaoDoDiaBloqueado, soTecnica } from "../importacao/incremental.js";
 
 const CONCLUIDAS = [E.IMPORTADO, E.IMPORTADO_COM_PENDENCIAS];
 const LIMITE_LISTA = 200;
@@ -122,12 +122,27 @@ export function operacoesDeImportacao(b, { cofre, fontes, estabelecimentosDaUnid
     const modificar = aplicaModificados ? incremental.modificados : [];
     const chavesModificar = new Set(modificar.map((m) => m.registro.chave));
     const conflitosRestantes = conflitos.filter((r) => !chavesModificar.has(r.chave));
+    // Natureza de cada conflito: o registro continua NÃO regravado (a versão gravada vale, como antes), mas só o que muda valor,
+    // dia, mês, classificação ou repasse vira divergência. Anotação técnica (campo que a fonte declara) é contada à parte.
+    const camposTecnicos = adaptador.camposTecnicos ?? [];
+    const porNatureza = {};
+    const mudancasDeDia = [];
+    const conflitosReais = [];
+    for (const r of conflitosRestantes) {
+      const g = gravados.get(r.chave);
+      const naturezas = naturezasDaAlteracao(g, r, camposTecnicos);
+      for (const x of naturezas) porNatureza[x] = (porNatureza[x] ?? 0) + 1;
+      if (soTecnica(naturezas)) continue;
+      conflitosReais.push({ r, naturezas });
+      if (naturezas.includes("DATA_OPERACIONAL") && mudancasDeDia.length < LIMITE_LISTA) mudancasDeDia.push({ linha: r.linha, antes: g?.dataReferencia ?? null, depois: r.data, mudaCompetencia: naturezas.includes("COMPETENCIA"), valorCentavos: r.valorCentavos, naturezas });
+    }
+    const NOME_NATUREZA = { DATA_OPERACIONAL: "dia operacional", COMPETENCIA: "competência", VALOR: "valor", CLASSIFICACAO: "classificação", REPASSE: "repasse", OUTROS_CAMPOS: "outros campos" };
     const ausentesComoDivergencia = aplicaModificados && !adaptador.conflitosComImportadas ? incremental.ausentes : [];
     const substituirDias = aplicaModificados ? incremental.substituicoesDeDia.filter((s) => !s.bloqueada) : [];
     const diasBloqueados = incremental.substituicoesDeDia.filter((s) => s.bloqueada);
     const divergencias = [
       ...analise.divergencias,
-      ...conflitosRestantes.map((r) => ({ codigo: DIVERGENCIA.CONFLITO_COM_IMPORTADO, mensagem: `Linha ${r.linha}: esta origem já foi importada com conteúdo diferente (envie como versão corrigida).`, linha: r.linha })),
+      ...conflitosReais.map(({ r, naturezas }) => ({ codigo: DIVERGENCIA.CONFLITO_COM_IMPORTADO, mensagem: `Linha ${r.linha}: esta origem já foi importada com conteúdo diferente — muda ${naturezas.map((x) => NOME_NATUREZA[x] ?? x).join(", ")} (envie como versão corrigida).`, linha: r.linha, naturezas })),
       ...contradicoes.divergencias,
       ...ausentesComoDivergencia.map((g) => ({ codigo: "REGISTRO_AUSENTE_NO_ARQUIVO", mensagem: `Registro de ${g.dataReferencia} gravado antes não aparece neste arquivo: confira se é cancelamento posterior ou arquivo incompleto (nada é apagado).`, linha: g.linha })),
       ...(aplicaModificados ? diasBloqueados : []).map((s) => ({ codigo: "DIA_ALTERADO_COM_EFEITO", mensagem: `Dia ${s.data}: o relatório mudou registros sem identificador estável e ${s.comEfeito.length} deles já têm efeito (venda, baixa, conciliação ou conferência). Nada foi trocado: mantenha a versão atual (confirme) ou desfaça os efeitos listados e importe de novo.`, data: s.data })),
@@ -145,13 +160,14 @@ export function operacoesDeImportacao(b, { cofre, fontes, estabelecimentosDaUnid
       controles: analise.controles,
       contagens: {
         linhasLidas: analise.controles.linhasLidas ?? 0, registros: analise.registros.length, novos: novos.length, jaImportados: jaImportados.length,
-        conflitos: conflitosRestantes.length, duplicadosNoArquivo: analise.duplicadosNoArquivo.length, substituiriam: contradicoes.ausentes.length,
+        conflitos: conflitosRestantes.length, conflitosTecnicos: porNatureza.TECNICA ?? 0, conflitosPorNatureza: porNatureza, duplicadosNoArquivo: analise.duplicadosNoArquivo.length, substituiriam: contradicoes.ausentes.length,
         modificados: modificar.length, diasSubstituidos: substituirDias.length,
       },
       incremental: {
         aplicaModificados, contagens: incremental.contagens, resumoDatas: incremental.resumoDatas, impacto: incremental.impacto, arquivo: incremental.arquivo,
         datas: incremental.datas.slice(0, 100),
-        alterados: [...incremental.modificados.map(itemAlterado), ...incremental.bloqueados.map(itemAlterado)].slice(0, LIMITE_LISTA),
+        alterados: [...incremental.modificados, ...incremental.bloqueados].slice(0, LIMITE_LISTA).map((m) => itemAlterado(m, camposTecnicos)),
+        mudancasDeDia,
         ausentes: incremental.ausentes.slice(0, 50).map((g) => ({ data: g.dataReferencia, tipoRegistro: g.tipoRegistro, idExterno: g.idExterno ?? null, valorCentavos: g.valorCentavos, importacaoId: g.importacaoId })),
         substituicoesDeDia: incremental.substituicoesDeDia.slice(0, 62).map((s) => ({ data: s.data, saem: s.saem.length, entram: s.entram.length, saemCentavos: s.saemCentavos, entramCentavos: s.entramCentavos, diferencaCentavos: s.entramCentavos - s.saemCentavos, bloqueada: s.bloqueada, aplicada: aplicaModificados && !s.bloqueada, ...(s.resolucao ? { resolucao: s.resolucao } : {}) })),
       },
