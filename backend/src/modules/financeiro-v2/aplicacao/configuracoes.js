@@ -8,6 +8,7 @@
 //   - Plano de contas: categoria nunca é apagada; inativar mantém o histórico e impede lançamentos novos.
 //   - Metodologia: consulta do catálogo versionado (dominio/metodologias.js); nada recalcula competências homologadas.
 // Toda alteração exige justificativa e fica no histórico (antes/depois, quem, quando).
+import { fusoValido } from "../dominio/tempo.js";
 import { CODIGO, falhar } from "../dominio/erros.js";
 import { CANAL, EVENTO_HISTORICO, NATUREZAS_DA_CLASSIFICACAO, PAPEL_COMERCIAL, PROCESSADOR, SITUACAO_CADASTRO, SITUACAO_SESSAO_CAIXA, TIPO } from "../dominio/catalogos.js";
 import { unidadeUsaSwf } from "./fontesDeFaturamento.js";
@@ -69,11 +70,13 @@ export function operacoesDeConfiguracao(b) {
 
     /** Identificação de exibição e situação da unidade no Financeiro v2 (um registro por escopo). */
     configurarUnidade(ctx, e = {}) {
-      semCamposDesconhecidos(e, ["nomeExibicao", "identificacaoEmpresa", "situacao", "observacao", "justificativa", "fundoFixoCaixaCentavos", "prazoPrestacaoSangriaHoras"], "unidade");
+      semCamposDesconhecidos(e, ["nomeExibicao", "identificacaoEmpresa", "situacao", "observacao", "justificativa", "fundoFixoCaixaCentavos", "prazoPrestacaoSangriaHoras", "fusoHorario"], "unidade");
       if (e.fundoFixoCaixaCentavos !== undefined && e.fundoFixoCaixaCentavos !== null && fundoFixoDe({ fundoFixoCaixaCentavos: e.fundoFixoCaixaCentavos }) === null)
         falhar(CODIGO.VALOR_INVALIDO, "Fundo fixo do caixa em centavos, inteiro, de 0 a R$ 100.000.", { campo: "fundoFixoCaixaCentavos" });
       if (e.prazoPrestacaoSangriaHoras !== undefined && e.prazoPrestacaoSangriaHoras !== null && !(Number.isInteger(e.prazoPrestacaoSangriaHoras) && e.prazoPrestacaoSangriaHoras >= 1 && e.prazoPrestacaoSangriaHoras <= 720))
         falhar(CODIGO.VALOR_INVALIDO, "Prazo da prestação de contas da sangria em horas, inteiro, de 1 a 720.", { campo: "prazoPrestacaoSangriaHoras" });
+      // 04/12: fuso operacional da unidade (dia da venda dos relatórios com horário UTC). Sem valor: America/Fortaleza.
+      if (e.fusoHorario !== undefined && e.fusoHorario !== null && !fusoValido(e.fusoHorario)) falhar(CODIGO.VALOR_INVALIDO, "Fuso horário inválido (ex.: America/Fortaleza).", { campo: "fusoHorario" });
       const c = {
         nomeExibicao: exigirTexto(e.nomeExibicao, "nomeExibicao", { max: 120 }), identificacaoEmpresa: exigirTexto(e.identificacaoEmpresa, "identificacaoEmpresa", { max: 120, opcional: true }),
         situacao: exigirUmDe(e.situacao ?? "ATIVA", SITUACAO_UNIDADE, "situacao"), observacao: exigirTexto(e.observacao, "observacao", { max: 300, opcional: true }),
@@ -81,7 +84,7 @@ export function operacoesDeConfiguracao(b) {
       const justificativa = exigirTexto(e.justificativa, "justificativa", { max: 500 });
       return b.executar(ctx, ACAO.CONFIGURAR, async (cx, tx) => {
         const atual = await tx.buscarPorChave(cx, TIPO.CONFIGURACAO_UNIDADE, "unidade");
-        for (const k of ["fundoFixoCaixaCentavos", "prazoPrestacaoSangriaHoras"]) c[k] = e[k] !== undefined ? e[k] : (atual?.[k] ?? null);
+        for (const k of ["fundoFixoCaixaCentavos", "prazoPrestacaoSangriaHoras", "fusoHorario"]) c[k] = e[k] !== undefined ? e[k] : (atual?.[k] ?? null);
         if (!atual) return b.criar(tx, cx, TIPO.CONFIGURACAO_UNIDADE, { ...c, chaveIdempotencia: "unidade", impressao: null }, justificativa);
         return b.alterar(tx, cx, TIPO.CONFIGURACAO_UNIDADE, atual, c, EVENTO_HISTORICO.CONFIGURACAO, justificativa);
       });
