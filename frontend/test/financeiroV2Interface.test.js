@@ -73,7 +73,8 @@ test("9, 13, 14, 16, 27 — DRE e Visão Geral idênticas; subtotais e percentua
 test("10, 11, 12, 26 — composição completa; expansões nunca vazias; motoboys; documentos sem link falso nem id interno", async () => {
   const d = (await get("/api/fv2/dre", { competencia: "2026-09", unidade: U1 })).corpo;
   const html = telas.dre(d);
-  const ids = [...html.matchAll(/aria-controls="([^"]+)"/g)].map((m) => m[1]);
+  // As abas da DRE (dre-painel-*) controlam painéis, não expansões da árvore.
+  const ids = [...html.matchAll(/aria-controls="([^"]+)"/g)].map((m) => m[1]).filter((id) => !id.startsWith("dre-painel-"));
   assert.ok(ids.length > 5);
   for (const id of ids) assert.match(html, new RegExp(`id="${id}"[^>]*>\\s*(<ul[^>]*>\\s*)?<li`), `expansão ${id} não pode ser vazia`);
   assert.ok(html.includes("Entregadores Próprios (Motoboys)"));
@@ -147,7 +148,7 @@ test("23, 24 — layout móvel e navegação por teclado", () => {
 });
 
 test("25 — nenhuma fórmula financeira no frontend (só apresentação)", () => {
-  for (const nome of ["telas.js", "app.js", "consulta.js", "formatar.js"]) {
+  for (const nome of ["telas.js", "app.js", "consulta.js", "formatar.js", "telasEvolucao.js"]) {
     const codigo = arquivo(nome).replace(/\/\/.*$/gm, "");
     assert.ok(!/\.reduce\(/.test(codigo), `${nome}: soma de valores`);
     assert.ok(!/[Cc]entavos\s*[-+*/]\s*\w|\w\s*[-+*/]\s*\w*[Cc]entavos\b/.test(codigo), `${nome}: aritmética com centavos`);

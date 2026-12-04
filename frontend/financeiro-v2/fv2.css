@@ -1189,3 +1189,166 @@ html[data-modo="plataforma"] .faixa-demo { display: none; }
 .completude h2 { font-size: 1rem; margin: 0 0 6px; }
 .completude ul { margin: 0 0 6px; }
 .barra-ferramentas { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 12px; }
+
+/* ======================================================================================================================
+   v4 (02/12/2026) — alinhamento com a plataforma Crescer Com Delivery (Dashboard Operacional e Parser Foody Delivery).
+   Os MESMOS tokens de src/styles.css: menu vinho (--grad-sidebar), Inter, raio 14/10, cartões com faixa superior,
+   abas em pílula com o gradiente da marca, sombras curtas. O princípio do Financeiro continua: o vermelho é MOLDURA
+   (menu, item ativo, aba ativa, ação primária), nunca dado — a faixa dos indicadores usa a cor do STATUS, não a da marca.
+   ====================================================================================================================== */
+:root {
+  --fonte: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+  --menu-1: #260609; --menu-2: #140407; --grad-menu: linear-gradient(180deg, #260609 0%, #140407 100%);
+  --grad-marca: linear-gradient(135deg, #F42433, #AE0D1A);
+  --bg: #f1f2f4; --linha: #e8e9ee; --superficie: #f6f7f9;
+  --raio: 14px; --raio-sm: 10px;
+  --sombra: 0 1px 2px rgba(20, 10, 12, .06); --sombra-media: 0 10px 28px rgba(20, 10, 12, .10);
+}
+:root[data-theme="dark"] { --menu-1: #1d0508; --menu-2: #0f0305; --grad-menu: linear-gradient(180deg, #1d0508 0%, #0f0305 100%); }
+.layout { background: linear-gradient(90deg, var(--menu-2) 248px, transparent 248px); }
+.navegacao { background: var(--grad-menu); border-right: 0; }
+.marca { border-left-color: var(--marca-viva); }
+.marca-produto { font-weight: 800; letter-spacing: -.2px; }
+.nav-grupo + .nav-grupo { margin-top: 14px; padding-top: 10px; }
+.nav-grupo--unico .nav-titulo { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.nav-grupo--unico + .nav-grupo--unico { margin-top: 2px; padding-top: 0; border-top: 0; }
+.navegacao a { border-radius: var(--raio-sm); padding: 8px 12px; }
+.navegacao a[aria-current="page"] { background: rgba(244, 36, 51, .16); box-shadow: inset 0 0 0 1px rgba(244, 36, 51, .22); }
+.navegacao a[aria-current="page"]::before { background: var(--marca-viva); }
+
+/* cartões e indicadores: faixa superior de 3 px como nos cartões do Parser; a cor diz o status */
+.card { border-radius: var(--raio); box-shadow: var(--sombra); }
+.kpi { position: relative; border-top: 3px solid var(--linha-forte); border-radius: var(--raio); box-shadow: var(--sombra); padding: 14px 15px; }
+.kpi--destaque { background: var(--card); border-top-color: var(--texto); }
+.kpi:has(.kpi-delta--bom) { border-top-color: var(--ok); }
+.kpi:has(.kpi-delta--ruim) { border-top-color: var(--erro); }
+.kpi-rotulo { font-weight: 600; }
+.kpi-valor { font-weight: 800; letter-spacing: -.5px; font-size: 21px; }
+.ent-kpi { border-radius: var(--raio-sm); }
+
+/* abas em pílula (chips do Parser): ativa com o gradiente da marca; rolagem horizontal no celular */
+.abas { gap: 6px; border-bottom: 0; flex-wrap: wrap; }
+.abas [role="tab"], .abas a, .abas button { margin-bottom: 0; min-height: 34px; border: 1.5px solid var(--linha); background: var(--superficie); color: var(--suave); border-radius: 20px; padding: 6px 14px; font-weight: 600; font-size: 12.5px; }
+.abas a[aria-current="page"], .abas button[aria-current="page"], .abas [aria-selected="true"], .abas button[aria-pressed="true"] { background: var(--grad-marca); color: #fff; border-color: transparent; box-shadow: 0 4px 12px rgba(216, 19, 36, .25); }
+.abas--fonte { flex-wrap: nowrap; }
+.abas a:hover:not([aria-current="page"]), .abas button:hover:not([aria-current="page"]) { border-color: var(--marca); color: var(--texto); }
+
+/* botões e tabelas no padrão da plataforma */
+.botao { border-radius: var(--raio-sm); }
+.botao--primario { background: var(--grad-marca); border-color: transparent; box-shadow: 0 6px 16px rgba(216, 19, 36, .22); }
+.tabela thead th { font-size: 11px; letter-spacing: .4px; font-weight: 700; color: var(--suave); background: var(--superficie); }
+.tabela-rolavel { border-radius: var(--raio-sm); }
+@media (prefers-reduced-motion: reduce) { .botao, .navegacao a { transition: none; } }
+
+/* ======================================================================================================================
+   Rodada final (03/12/2026) — Visão Geral em três dimensões, DRE com abas, evolução, comparativo e painel de integridade.
+   Mesmos componentes da plataforma: KPI com faixa superior de 3 px (cartões do Parser), chips em pílula, tabelas com cabeçalho
+   em caixa alta pequena. A cor da faixa diz o EFEITO no resultado (verde lucro, vermelho prejuízo, cinza neutro/desconhecido).
+   ====================================================================================================================== */
+.cabecalho-selos { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: flex-end; }
+.ancoras { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 var(--e4); }
+.ancoras a { display: inline-flex; align-items: center; gap: 6px; min-height: 34px; padding: 6px 14px; border-radius: 20px; border: 1.5px solid var(--linha); background: var(--card); color: var(--suave); font-size: 12.5px; font-weight: 600; text-decoration: none; }
+.ancoras a:hover { border-color: var(--marca); color: var(--texto); }
+.dimensao { margin: 0 0 var(--e6); scroll-margin-top: 96px; }
+.dimensao-cabeca { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; margin: 0 0 var(--e3); padding-bottom: var(--e2); border-bottom: 1px solid var(--linha); }
+.dimensao-cabeca h2 { margin: 0; font-size: var(--t-titulo); font-weight: 800; letter-spacing: -.3px; }
+.dimensao-cabeca .nota { margin: 0; }
+.dimensao-grade { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); gap: var(--e4); align-items: start; }
+.dimensao-grade--metades { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.dimensao-grade > .card--receitas { grid-template-columns: minmax(0, 1fr); }
+.dimensao-grade > .card--receitas > section { border-right: 0 !important; }
+.dimensao .grade-secundaria { margin-top: var(--e4); }
+@media (max-width: 1100px) { .dimensao-grade, .dimensao-grade--metades { grid-template-columns: minmax(0, 1fr); } }
+
+/* resumo executivo: faixa de KPIs (8 na DRE, 8 na Visão Geral; 2 colunas no celular) */
+.resumo-executivo { margin: 0 0 var(--e4); }
+.resumo-executivo .kpis--8 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.resumo-executivo .kpis--5 { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.resumo-executivo .kpi { border-top: 3px solid var(--linha-forte); box-shadow: var(--sombra); padding: 14px 15px; min-height: 96px; }
+.resumo-executivo .kpi-rotulo { font-size: 11px; text-transform: uppercase; letter-spacing: .4px; font-weight: 700; color: var(--suave); }
+.resumo-executivo .kpi-valor { font-size: 21px; font-weight: 800; letter-spacing: -.5px; margin: 2px 0 0; }
+.resumo-executivo .kpi-valor .valor--desconhecido { font-size: 14px; font-weight: 600; }
+.kpi-sub { margin: 0; font-size: 11.5px; color: var(--suave); }
+.kpi--bom { border-top-color: var(--ok) !important; }
+.kpi--ruim { border-top-color: var(--erro) !important; }
+.kpi--desconhecido { border-top-color: var(--linha) !important; }
+.kpi--destaque.kpi--bom { background: var(--ok-bg); }
+.kpi--destaque.kpi--ruim { background: var(--erro-bg); }
+.re-margens { display: flex; flex-wrap: wrap; gap: 6px; margin: var(--e3) 0 0; }
+.re-margem { display: inline-flex; align-items: center; min-height: 28px; padding: 3px 11px; border-radius: 20px; background: var(--card); border: 1px solid var(--linha); font-size: 12.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.re-margem--provisoria { border-style: dashed; border-color: var(--alerta); }
+@media (max-width: 1100px) { .resumo-executivo .kpis--8 { grid-template-columns: repeat(2, minmax(0, 1fr)); } .resumo-executivo .kpis--5 { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 520px) { .resumo-executivo .kpis--5 { grid-template-columns: repeat(2, minmax(0, 1fr)); } .resumo-executivo .kpi-valor { font-size: 18px; } }
+
+/* evolução: barras SVG (geometria do servidor) */
+.card--evolucao { padding: var(--e4); }
+.grafico-evolucao { width: 100%; height: auto; max-height: 240px; display: block; }
+.gr-eixo { stroke: var(--linha-forte); stroke-width: 1; }
+.gr-bruto { fill: var(--c-balcao); }
+.gr-resultado { fill: var(--s-resultado); }
+.gr-resultado--neg { fill: var(--erro); }
+.gr-vazio { fill: var(--linha-forte); }
+.gr-rotulo { font: 600 11px var(--fonte); fill: var(--texto); }
+.gr-estado { font: 500 9.5px var(--fonte); fill: var(--suave); }
+.gr-estado--alerta { fill: var(--alerta); } .gr-estado--ok { fill: var(--ok); } .gr-estado--erro { fill: var(--erro); }
+.gr-mes--alerta .gr-bruto, .gr-mes--alerta .gr-resultado { opacity: .62; }
+.gr-legenda { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin: var(--e2) 0; font-size: 12px; color: var(--suave); }
+.gr-chave { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: -8px; }
+.gr-chave--bruto { background: var(--c-balcao); } .gr-chave--resultado { background: var(--s-resultado); } .gr-chave--neg { background: var(--erro); }
+.comparativo-anterior { margin-top: var(--e3); border-top: 1px solid var(--linha); padding-top: var(--e3); }
+.comparativo-anterior h3 { margin: 0 0 var(--e2); font-size: 13px; font-weight: 700; }
+.lista-var { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.lista-var li { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) minmax(0, 1fr) auto; gap: 8px; align-items: baseline; font-size: 13px; }
+.lista-var .lv-ant { color: var(--suave); }
+.lista-var .lv-ant, .lista-var .lv-atual { text-align: right; font-variant-numeric: tabular-nums; }
+.var { display: inline-flex; justify-content: center; min-width: 58px; padding: 1px 7px; border-radius: 20px; font-size: 11.5px; font-weight: 700; background: var(--neutro-bg); color: var(--suave); font-variant-numeric: tabular-nums; }
+.var--bom { background: var(--ok-bg); color: var(--ok); } .var--ruim { background: var(--erro-bg); color: var(--erro); } .var--nd { background: transparent; }
+
+/* DRE: abas, faixa de integridade, comparativo mensal */
+.faixa-integridade { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 0 0 var(--e3); padding: 10px 14px; border-radius: var(--raio-sm); background: var(--alerta-bg); color: var(--alerta); border-left: 4px solid var(--alerta); font-size: 13.5px; }
+.faixa-integridade .botao-link { color: inherit; font-weight: 700; }
+.dre-painel { margin-top: var(--e3); }
+.dre-colunas { display: grid; grid-template-columns: minmax(0, 1fr) 140px 80px 150px; gap: 8px; padding: 6px 12px; font-size: 11px; text-transform: uppercase; letter-spacing: .4px; font-weight: 700; color: var(--suave); border-bottom: 1px solid var(--linha); }
+.dre-colunas span:not(:first-child) { text-align: right; }
+@media (max-width: 760px) { .dre-colunas { display: none; } }
+.tabela--comparativo th, .tabela--comparativo td { white-space: nowrap; vertical-align: top; }
+.tabela--comparativo thead th { text-align: right; }
+.tabela--comparativo thead th:first-child, .tabela--comparativo tbody th { text-align: left; position: sticky; left: 0; background: var(--card); z-index: 1; }
+.tabela--comparativo .cm-mes { display: block; font-size: 12px; color: var(--texto); text-transform: none; letter-spacing: 0; }
+.tabela--comparativo thead .selo { margin-top: 3px; font-size: 10.5px; }
+.cm-cel { text-align: right; }
+.cm-cel .cm-valor, .cm-cel .cm-av { display: block; font-variant-numeric: tabular-nums; }
+.cm-cel .cm-av { font-size: 11px; color: var(--suave); }
+.cm-cel .var { margin-top: 2px; }
+.cm-subtotal th, .cm-subtotal td { background: var(--superficie); font-weight: 700; }
+.cm-resultado th, .cm-resultado td { border-top: 2px solid var(--linha-forte); }
+.cm-margens td { text-align: right; color: var(--suave); font-variant-numeric: tabular-nums; }
+
+/* integridade */
+.integ-topo { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 16px; align-items: flex-start; }
+.integ-topo h2 { margin: 0; }
+.integ-contagem { list-style: none; display: flex; flex-wrap: wrap; gap: 6px; margin: var(--e3) 0; padding: 0; }
+.integ-cont { padding: 4px 11px; border-radius: 20px; font-size: 12.5px; background: var(--neutro-bg); color: var(--suave); }
+.integ-cont strong { color: var(--texto); }
+.integ-cont--alerta { background: var(--alerta-bg); color: var(--alerta); } .integ-cont--alerta strong { color: var(--alerta); }
+.integ-cont--ok { background: var(--ok-bg); color: var(--ok); } .integ-cont--info { background: var(--info-bg); color: var(--info); }
+.integ-grupo { margin-top: var(--e4); }
+.integ-grupo h3 { margin: 0 0 var(--e2); font-size: 12px; text-transform: uppercase; letter-spacing: .4px; color: var(--suave); font-weight: 700; }
+.integ-lista { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.integ-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "selo origem" "corpo corpo"; gap: 4px 12px; align-items: center; padding: 10px 12px; border: 1px solid var(--linha); border-left: 4px solid var(--linha-forte); border-radius: var(--raio-sm); background: var(--card); }
+.integ-item--alerta { border-left-color: var(--alerta); } .integ-item--ok { border-left-color: var(--ok); } .integ-item--info { border-left-color: var(--info); }
+.integ-item > .selo { justify-self: start; grid-area: selo; }
+.integ-corpo { grid-area: corpo; min-width: 0; }
+.integ-item .integ-origem { grid-area: origem; justify-self: end; }
+.integridade .integ-item { grid-template-columns: 140px minmax(0, 1fr) auto; grid-template-areas: "selo corpo origem"; align-items: start; }
+.integ-titulo { margin: 0; font-weight: 700; font-size: 13.5px; }
+.integ-valor { font-weight: 600; color: var(--suave); font-variant-numeric: tabular-nums; }
+.integ-msg { margin: 2px 0 0; font-size: 13px; color: var(--suave); }
+.integ-det summary { cursor: pointer; font-size: 12.5px; color: var(--info); margin-top: 4px; }
+.integ-origem { white-space: nowrap; align-self: center; }
+@media (max-width: 760px) { .integridade .integ-item { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "selo origem" "corpo corpo"; } .lista-var li { grid-template-columns: minmax(0, 1fr) auto; } .lista-var .lv-ant { display: none; } }
+.card--atencao .integ-lista { margin-bottom: var(--e3); }
+/* centrais: abas roláveis no próprio trilho (nunca cortadas) e KPIs da fonte em uma linha no desktop */
+.abas--fonte { overflow-x: auto; scrollbar-width: thin; padding-bottom: 4px; scroll-snap-type: x proximity; }
+.abas--fonte > * { flex: 0 0 auto; scroll-snap-align: start; }
+@media (min-width: 1181px) { .kpis { grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); } }
