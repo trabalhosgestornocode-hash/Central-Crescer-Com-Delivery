@@ -120,6 +120,8 @@ export async function criarDemo({ relogio = () => new Date("2026-11-12T15:00:00Z
   await vendasERecebimentos(nucleo, A, { banco, importar });
   await canaisDeFaturamento(nucleo, A, { caixa, importar });
   await tesouraria(nucleo, A, { caixa, banco, ifoodRecebivel: ifood.recebiveis[0] });
+  // 04/12: iFood com DUAS lojas (Sanduíches e Saladas, sintéticas) em novembro — só quando a data-base já passou de 20/11.
+  if (m.tempo.hojeEm(relogio()) >= "2026-11-21") await ifoodPorLojaDemo(nucleo, A, { importar });
   // 04/12: o extrato sintético de novembro vai até 20/11; com a data-base padrão (12/11) ele estaria "no futuro" e fica de fora.
   if (m.tempo.hojeEm(relogio()) >= "2026-11-21") await conciliacaoBancariaDemo(nucleo, A, { banco, importar });
   // Unidade 2: só uma despesa e competência homologada → faturamento ZERO CONFIRMADO.
@@ -196,7 +198,7 @@ export async function criarDemo({ relogio = () => new Date("2026-11-12T15:00:00Z
     // Fases 04–06 (docs 42–44): as MESMAS consultas da plataforma (área SAIPOS, fechamento manual, operadoras, cards).
     // 04/12: Central de Conciliação Bancária — referências opacas voltam a ser ids antes de chegar à rota real.
     ...Object.fromEntries(["/conciliacao-bancaria", "/conciliacao-bancaria/linha", "/conciliacao-bancaria/previa-comprovadas"].map((k) => [`/api/fv2${k}`, (ctx, p) => CONSULTAS[k](nucleo, ctx, Object.fromEntries(Object.entries(p).map(([c, v]) => [c, typeof v === "string" && v.startsWith("ref-") ? reverso.get(v) ?? NENHUM : v])))])),
-    ...Object.fromEntries(["/saipos", "/fechamento-manual", "/operadoras", "/vendas/liquido-esperado", "/canal-plataforma", "/calendario-faturamento", "/importacoes-canal", "/previa-demonstrativo-ifood", "/fontes-faturamento", "/conferencia-swf", "/sangrias-swf", "/movimentos-caixa", "/comparacao-fonte", "/caixa-fisico", "/cobertura-importacoes", "/tesouraria", "/evolucao"].map((k) => [`/api/fv2${k}`, (ctx, p) => CONSULTAS[k](nucleo, ctx, p)])),
+    ...Object.fromEntries(["/saipos", "/fechamento-manual", "/operadoras", "/vendas/liquido-esperado", "/canal-plataforma", "/calendario-faturamento", "/importacoes-canal", "/previa-demonstrativo-ifood", "/fontes-faturamento", "/conferencia-swf", "/sangrias-swf", "/movimentos-caixa", "/comparacao-fonte", "/caixa-fisico", "/cobertura-importacoes", "/tesouraria", "/evolucao", "/faturamento-diario", "/fechamento-do-mes"].map((k) => [`/api/fv2${k}`, (ctx, p) => CONSULTAS[k](nucleo, ctx, p)])),
     "/api/fv2/previa-relatorio-99food": (ctx, p) => CONSULTAS["/previa-relatorio-99food"](nucleo, ctx, { importacao: id(p.importacao) }),
     "/api/fv2/importacao-resultado": (ctx, p) => CONSULTAS["/importacao-resultado"](nucleo, ctx, { importacao: id(p.importacao) }),
     "/api/fv2/previa-conciliacao-ifood": (ctx, p) => CONSULTAS["/previa-conciliacao-ifood"](nucleo, ctx, { importacao: id(p.importacao) }),
@@ -732,4 +734,26 @@ async function documentosDemo(nucleo, A, cofre) {
   await guardar(pdfSintetico("Comprovante sintetico de pagamento - versao 2 corrigida"), "application/pdf", { tipo: "COMPROVANTE", descricao: "Comprovante de pagamento corrigido (sintético)", substituiId: v1.id });
   await guardar(pdfSintetico("Nota sintetica", "/OpenAction << /S /JavaScript /JS (app.alert(1)) >>"), "application/pdf", { tipo: "NOTA_FISCAL", descricao: "Nota com conteúdo ativo (sintética): só download" });
   await guardar(new TextEncoder().encode("data;descricao;valor\n2026-09-01;Exemplo sintetico;10,00\n"), "text/csv", { tipo: "RELATORIO_VENDAS", descricao: "Planilha sintética (CSV): só download" });
+}
+
+/** 04/12 — Relatório de conciliação do iFood SINTÉTICO com duas lojas (id oficial do estabelecimento) e os nomes de exibição. */
+async function ifoodPorLojaDemo(nucleo, A, { importar }) {
+  const COLUNAS = ["competencia", "fato_gerador", "tipo_lancamento", "descricao_lancamento", "valor", "base_calculo", "percentual_taxa", "pedido_associado_ifood", "pedido_associado_ifood_curto", "motivo_cancelamento", "data_criacao_pedido_associado", "data_repasse_esperada", "valor_transacao", "loja_id", "cnpj", "data_faturamento", "data_apuracao_inicio", "data_apuracao_fim", "valor_cesta_final", "responsavel_transacao", "impacto_no_repasse", "id_saldo", "metodo_pagamento"];
+  const LOJAS = { SAND: "demo-loja-sanduiches-0001", SAL: "demo-loja-saladas-0002" };
+  const linhas = [];
+  let n = 0;
+  const pedido = (dia, loja, cesta) => {
+    n += 1;
+    const id = `d0d0d0d0-0000-4000-8000-${String(n).padStart(12, "0")}`;
+    const base = { competencia: "2026-11", fato_gerador: "Venda", base_calculo: 0, percentual_taxa: 0, pedido_associado_ifood: id, pedido_associado_ifood_curto: id.slice(0, 4), motivo_cancelamento: "", data_criacao_pedido_associado: `${dia}T15:00:00.000Z`, data_repasse_esperada: "2026-12-02", valor_transacao: 0, loja_id: loja, cnpj: "00000000000000", data_faturamento: `${dia}T15:30:00.000Z`, data_apuracao_inicio: "2026-11-16", data_apuracao_fim: "2026-11-22", valor_cesta_final: cesta, responsavel_transacao: "IFOOD", impacto_no_repasse: "SIM", id_saldo: "DEMO-S1", metodo_pagamento: "Pix" };
+    linhas.push({ ...base, tipo_lancamento: "Entrada Financeira", descricao_lancamento: "Entrada Financeira", valor: cesta });
+    linhas.push({ ...base, tipo_lancamento: "Cobrança", descricao_lancamento: "Comissão do iFood (entrega própria da loja)", valor: -Math.round(cesta * 12) / 100 });
+  };
+  const VALORES = { "2026-11-17": [[LOJAS.SAND, [42.9, 38.5, 55, 61.2]], [LOJAS.SAL, [33.9, 29.9]]], "2026-11-18": [[LOJAS.SAND, [47.8, 39.9, 52.4]], [LOJAS.SAL, [31.5, 36.2, 27.8]]], "2026-11-19": [[LOJAS.SAND, [44.4, 58.1, 40, 36.6, 49.9]], [LOJAS.SAL, [32.9]]], "2026-11-20": [[LOJAS.SAND, [51.3, 45.5]]] };
+  for (const [dia, lojas] of Object.entries(VALORES)) for (const [loja, cestas] of lojas) for (const c of cestas) pedido(dia, loja, c);
+  const csv = [COLUNAS.join(";"), ...linhas.map((l) => COLUNAS.map((k) => l[k]).join(";"))].join(String.fromCharCode(10));
+  await importar("IFOOD", "IFOOD_CONCILIACAO", new TextEncoder().encode(csv), { periodoInicio: "2026-11-16", periodoFim: "2026-11-20" });
+  await nucleo.configurarUnidade(A, { nomeExibicao: "Unidade Demonstração (Saci)", justificativa: "Demonstração." }).catch(() => null);
+  await nucleo.nomearLojaIfood(A, { loja: LOJAS.SAND, nome: "Sanduíches", justificativa: "Demonstração." });
+  await nucleo.nomearLojaIfood(A, { loja: LOJAS.SAL, nome: "Saladas", justificativa: "Demonstração." });
 }

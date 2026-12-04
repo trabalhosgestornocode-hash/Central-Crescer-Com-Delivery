@@ -159,6 +159,8 @@ export function consolidarConciliacaoIfood(registros, { conferirSaldos = true, c
   const pedidos = new Map();
   const dias = new Map();
   const classificadosDoDia = new Map();
+  // 04/12: faturamento do dia POR LOJA (id oficial do estabelecimento). Só pedidos com venda: a soma das lojas é o consolidado.
+  const lojasDoDia = new Map();
   const ciclosDoDia = new Map();
   const pendentes = new Map();
   const repasses = new Map();
@@ -219,7 +221,7 @@ export function consolidarConciliacaoIfood(registros, { conferirSaldos = true, c
       }
       continue;
     }
-    const p = pedidos.get(d.pedido) ?? { curto: d.pedidoCurto, data: d.dataPedido, ultimoMovimento: dataDaLinha, cestaCentavos: d.cestaCentavos, fatos: new Set(), ciclos: new Set(), desconhecidos: [], movimentos: 0, entrada: 0, entradaParcial: 0, promoLoja: 0, promoIfood: 0, comissao: 0, transacao: 0, sobDemanda: 0, anuncios: 0, taxasCliente: 0 };
+    const p = pedidos.get(d.pedido) ?? { loja: d.estabelecimento ?? "", curto: d.pedidoCurto, data: d.dataPedido, ultimoMovimento: dataDaLinha, cestaCentavos: d.cestaCentavos, fatos: new Set(), ciclos: new Set(), desconhecidos: [], movimentos: 0, entrada: 0, entradaParcial: 0, promoLoja: 0, promoIfood: 0, comissao: 0, transacao: 0, sobDemanda: 0, anuncios: 0, taxasCliente: 0 };
     if (p.cestaCentavos !== d.cestaCentavos) divergencias.push({ codigo: DIVERGENCIA.TOTAL_NAO_CONFERE, mensagem: "Pedido com valores de cesta diferentes entre as linhas.", linha: r.linha });
     if (dataDaLinha > p.ultimoMovimento) p.ultimoMovimento = dataDaLinha;
     p.movimentos += 1;
@@ -272,7 +274,11 @@ export function consolidarConciliacaoIfood(registros, { conferirSaldos = true, c
       comissaoCentavos: cancelado ? 0 : p.comissao, transacaoCentavos: cancelado ? 0 : p.transacao, sobDemandaCentavos: p.sobDemanda, anunciosCentavos: p.anuncios, taxasDoClienteCentavos: p.taxasCliente,
       liquidoCentavos: (cancelado ? financeiro : itens + entrega + p.promoLoja + p.comissao + p.transacao) + p.sobDemanda + p.anuncios,
     });
-    listaDePedidos.push({ pedido, data: dia, cancelado, semVenda: false, itensCentavos: itens });
+    const porLoja = lojasDoDia.get(dia) ?? new Map();
+    const l = porLoja.get(p.loja) ?? { loja: p.loja, pedidos: 0, pedidosCancelados: 0, itensCentavos: 0, entregaLojaCentavos: 0 };
+    l.pedidos += 1; l.pedidosCancelados += cancelado ? 1 : 0; l.itensCentavos += itens; l.entregaLojaCentavos += entrega;
+    porLoja.set(p.loja, l); lojasDoDia.set(dia, porLoja);
+    listaDePedidos.push({ pedido, data: dia, cancelado, semVenda: false, itensCentavos: itens, loja: p.loja });
   }
   const repassePrevistoCentavos = [...repasses.values()].reduce((s, r) => s + r.previstoCentavos, 0);
   const esperado = repassePrevistoCentavos + recebidoDiretoCentavos + foraDoRepasseCentavos;
@@ -283,7 +289,7 @@ export function consolidarConciliacaoIfood(registros, { conferirSaldos = true, c
     resumo: {
       movimentos: registros.length, situacoes, cestaInformadaCentavos, total, pedidosEmAndamento, lojaPrincipal: principal, recebidoDiretoCentavos, pedidosRecebidosDireto: pedidosRecebidosDireto.size, repassePrevistoCentavos, saldos: saldos.size,
       pendenciasDeClassificacao: [...pendentes.values()].filter((p) => p.valorCentavos !== 0).sort((a, x) => a.chave.localeCompare(x.chave)),
-      dias: [...dias.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([data, v]) => ({ data, ...v, classificados: classificadosDoDia.get(data) ?? {}, ciclos: [...(ciclosDoDia.get(data) ?? [])].sort() })),
+      dias: [...dias.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([data, v]) => ({ data, ...v, classificados: classificadosDoDia.get(data) ?? {}, lojas: [...(lojasDoDia.get(data)?.values() ?? [])].sort((x, y) => x.loja.localeCompare(y.loja)), ciclos: [...(ciclosDoDia.get(data) ?? [])].sort() })),
       repasses: [...repasses.values()].sort((a, b) => a.dataPrevista.localeCompare(b.dataPrevista)).map((r) => ({ ...r, saldos: r.saldos.size })),
     },
   };

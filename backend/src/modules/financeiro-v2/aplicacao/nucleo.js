@@ -17,6 +17,8 @@ import { operacoesDoCanalPlataforma } from "./canalPlataforma.js";
 import { operacoesDaComparacaoDeFontes } from "./comparacaoFontes.js";
 import { operacoesDoResultadoDeImportacao } from "./resultadoImportacao.js";
 import { operacoesDoCalendarioFaturamento } from "./calendarioFaturamento.js";
+import { operacoesDoFaturamentoDiario } from "./faturamentoDiario.js";
+import { operacoesDoPainelDeFechamento } from "./painelFechamento.js";
 import { operacoesDeImportacoesPorCanal } from "./importacoesPorCanal.js";
 import { operacoesDeFontesDeFaturamento } from "./fontesDeFaturamento.js";
 import { operacoesDaConferenciaSwf } from "./conferenciaSwf.js";
@@ -120,6 +122,7 @@ export function criarNucleoFinanceiro({
     ...operacoesDaComparacaoDeFontes(base),
     ...operacoesDoResultadoDeImportacao(base),
     ...operacoesDoCalendarioFaturamento(base),
+    ...operacoesDoFaturamentoDiario(base, operacoesDoCalendarioFaturamento(base)),
     ...operacoesDeImportacoesPorCanal(base, { fontes }),
     ...operacoesDeFontesDeFaturamento(base),
     ...operacoesDaConferenciaSwf(base),
@@ -133,6 +136,8 @@ export function criarNucleoFinanceiro({
     ...operacoesDeConferencias(base, { fontes, cargaCompleta: cargaCompletaDeReferencia, conferirCarga: conferirCargaDirigida }),
     ...operacoesDeCompetencia(base, { repositorio, politica, cargaCompleta: cargaCompletaDeReferencia, conferirCarga: conferirCargaDirigida }),
   };
+  // 04/12: painel de fechamento mensal — só compõe as consultas acima (nenhuma regra própria de cálculo).
+  Object.assign(operacoes, operacoesDoPainelDeFechamento(base, operacoes));
   // Toda operação é assíncrona e falha por rejeição (nunca por exceção síncrona), inclusive erros de validação.
   return Object.freeze(Object.fromEntries(Object.entries(operacoes).map(([nome, op]) => [nome, async (...args) => op(...args)])));
 }

@@ -133,6 +133,8 @@ ${resumoExecutivo(vg.resumo ?? null)}
   <div class="bloco-acoes">${botaoComposicao("FATURAMENTO_LIQUIDO_GERENCIAL")}</div>
 </section>
 </div>
+<section class="card card--fd" aria-labelledby="t-fd" data-faturamento-diario aria-live="polite"><div class="card-topo"><h2 id="t-fd">Faturamento do dia</h2></div><p class="nota">Carregando o faturamento diário…</p></section>
+<section class="card card--fd-cal" aria-labelledby="t-fd-cal" data-faturamento-diario-cal></section>
 <section class="card card--evolucao" aria-labelledby="t-evolucao"><div class="card-topo"><h2 id="t-evolucao">Evolução e comparativos</h2><a class="botao-link" href="#/dre" data-dre-ir="comparativo">Comparativo completo na DRE</a></div><div data-evolucao-alvo="visao-geral" aria-live="polite"><p class="nota carregando-evolucao">Carregando os meses anteriores…</p></div></section>
 </div>
 </section>

@@ -5,7 +5,9 @@ import { criarConsultor, definirTransporte, enviar, invalidarCache, lerJson } fr
 import { ROTAS_PLATAFORMA, aquecerCredenciais, credenciaisDaPlataforma, criarTransportePlataforma, emModoPlataforma, estadoDoErro, renovarCredenciaisDaPlataforma } from "./plataforma.js";
 import * as telas from "./telas.js";
 import * as evo from "./telasEvolucao.js";
+import * as fdia from "./telasFaturamentoDiario.js";
 import * as tes from "./telasTesouraria.js";
+import * as fm from "./telasFechamentoMes.js";
 import * as cb from "./telasConciliacaoBancaria.js";
 import { definirFontesDaUnidade, esc, sistemaDeLoja } from "./formatar.js";
 import { iniciarMenuRecolhivel } from "./menu.js";
@@ -98,7 +100,7 @@ function filtrosIniciais() {
 let focoAntesDoPainel = null;
 let recarregarAoFechar = false;
 let revisarAoCarregar = null;
-const ROTAS = ["mova", "visao-geral", "dre", "saipos", "swf", "ifood", "noventa-e-nove-food", "operadoras-taxas", "lancamentos", "contas-a-pagar", "calendario", "contas-entre-empresas", "contas-a-receber", "caixa-e-bancos", "caixa-fisico", "fluxo-de-caixa", "tesouraria", "conciliacao-bancaria", "vendas-e-recebimentos", "entregadores-proprios", "conferencias", "configuracoes", "documentos"];
+const ROTAS = ["mova", "visao-geral", "dre", "fechamento-do-mes", "saipos", "swf", "ifood", "noventa-e-nove-food", "operadoras-taxas", "lancamentos", "contas-a-pagar", "calendario", "contas-entre-empresas", "contas-a-receber", "caixa-e-bancos", "caixa-fisico", "fluxo-de-caixa", "tesouraria", "conciliacao-bancaria", "vendas-e-recebimentos", "entregadores-proprios", "conferencias", "configuracoes", "documentos"];
 /** Filtros aceitos na URL da Central (ligações de outras telas). `revisar` abre o painel da pendência indicada. */
 const FILTROS_URL_CONFERENCIAS = ["secao", "grupo", "situacao", "estado"];
 const ENDPOINT_DA_SECAO = { resumo: "conferencias", pendencias: "conferencias/pendencias", documentos: "conferencias/documentos", propostas: "conferencias/propostas", conciliacoes: "conferencias/correspondencias", fechamento: "conferencias/fechamento" };
@@ -281,6 +283,7 @@ function consultaDaRota() {
   switch (estado.rota) {
     case "dre": return `/api/fv2/dre?${qs()}`;
     case "tesouraria": return `/api/fv2/tesouraria?${qs()}`;
+    case "fechamento-do-mes": return `/api/fv2/fechamento-do-mes?${qs()}`; // 04/12: painel do fechamento da competência
     case "conciliacao-bancaria": {
       // 04/12: período padrão = o mês da competência escolhida; filtros vêm do formulário da própria tela.
       const ini = f.inicio || inicioDoMes(estado.competencia); const fim = f.fim || fimDoMes(estado.competencia);
@@ -348,6 +351,7 @@ function desenhar(dados) {
   switch (estado.rota) {
     case "dre": return telas.dre(dados, { unidadeNome: nomeUnidade(), aba: estado.filtros.dre?.aba });
     case "tesouraria": return tes.tesouraria(dados, { unidadeNome: nomeUnidade() });
+    case "fechamento-do-mes": return fm.fechamentoDoMes(dados, { unidadeNome: nomeUnidade() });
     case "conciliacao-bancaria": return cb.conciliacaoBancaria(dados, { permissoes: permissoesDaUnidade() });
     case "entregadores-proprios": return ent.entregadoresProprios(dados, f, { permissoes: permissoesDaUnidade(), unidadeNome: nomeUnidade(), cadastro: estado.cadEnt });
     case "saipos": estado.dadosDaFonte = dados; return can.saipos(dados, estado.filtros.saipos ?? {}, { competencia: estado.competencia, movimentos: estado.filtros.saipos?.aba === "sangrias" ? dados : null, permissoes: permissoesDaUnidade(), ...contextoDoCalendario(), ...contextoDasImportacoes(), abrirProvisorio: estado.filtros.saipos?.foco === "provisorio" });
@@ -511,6 +515,7 @@ async function carregar() {
   aplicarPesos(conteudo);
   montarCentroDeImportacao();
   carregarEvolucao(meuCarregamento, conteudo);
+  carregarFaturamentoDiario(meuCarregamento, conteudo);
   if (revisarAoCarregar && estado.rota === "conferencias") {
     // Ligação de outra tela (ex.: Caixa e Bancos → crédito não identificado): abre a pendência; se não existir, o painel diz.
     const chave = revisarAoCarregar;
@@ -531,6 +536,56 @@ async function carregarEvolucao(meuCarregamento, conteudo) {
     const tipo = alvo.dataset.evolucaoAlvo;
     alvo.innerHTML = tipo === "comparativo" ? evo.comparativoMensal(r.dados) : tipo === "grafico" ? evo.graficoEvolucao(r.dados) : `${evo.graficoEvolucao(r.dados)}${evo.comparativoComAnterior(r.dados)}`;
   }
+}
+
+// ------------------------------------------------------------------ faturamento diário (04/12)
+/** Visão Geral: o bruto do dia por canal e o calendário do mês. Trocar de dia não recarrega a tela; outro mês = uma consulta (guardada). */
+const fdMeses = new Map();
+let fdDia = null;
+const consultorFd = criarConsultor();
+async function mesDoFaturamento(mes) {
+  const chave = `${estado.unidade ?? ""}|${mes}`;
+  if (fdMeses.has(chave)) return fdMeses.get(chave);
+  const r = await consultorFd.consultar(`/api/fv2/faturamento-diario?${qs({ competencia: undefined, mes })}`, cabecalhos());
+  if (r?.ok) fdMeses.set(chave, r.dados);
+  return r;
+}
+function desenharFaturamentoDiario(conteudo, fd, dia) {
+  const alvo = conteudo.querySelector("[data-faturamento-diario]");
+  const cal = conteudo.querySelector("[data-faturamento-diario-cal]");
+  if (!alvo) return;
+  alvo.innerHTML = `${fdia.blocoDoDia(fd, dia)}${fdia.fontesDosCanais(fd)}`;
+  if (cal) cal.innerHTML = fdia.calendarioDoMes(fd, dia);
+  aplicarPesos(alvo);
+}
+async function irParaDiaDoFaturamento(conteudo, dia, meuCarregamento = numeroDoCarregamento) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dia ?? "")) return;
+  const r = await mesDoFaturamento(dia.slice(0, 7));
+  if (meuCarregamento !== numeroDoCarregamento) return;
+  const fd = r?.ok ? r.dados : fdMeses.get(`${estado.unidade ?? ""}|${dia.slice(0, 7)}`) ?? r;
+  if (!fd || r?.ok === false) {
+    const alvo = conteudo.querySelector("[data-faturamento-diario]");
+    if (alvo) alvo.innerHTML = `<div class="card-topo"><h2 id="t-fd">Faturamento do dia</h2></div><p class="nota">${esc(r?.mensagem || "Não foi possível carregar o faturamento diário.")} O restante da Visão Geral não é afetado.</p>`;
+    return;
+  }
+  fdDia = dia;
+  desenharFaturamentoDiario(conteudo, fd, dia);
+}
+async function carregarFaturamentoDiario(meuCarregamento, conteudo) {
+  const alvo = conteudo.querySelector("[data-faturamento-diario]");
+  if (!alvo) return;
+  const secoes = [alvo, conteudo.querySelector("[data-faturamento-diario-cal]")].filter(Boolean);
+  for (const s of secoes) {
+    s.addEventListener("click", (e) => { const b = e.target.closest("[data-fd-dia]"); if (b && !b.disabled) irParaDiaDoFaturamento(conteudo, b.dataset.fdDia); });
+    s.addEventListener("change", (e) => { if (e.target.matches("[data-fd-escolher]")) irParaDiaDoFaturamento(conteudo, e.target.value); });
+  }
+  const mes = estado.competencia;
+  const r = await mesDoFaturamento(mes);
+  if (r === null || meuCarregamento !== numeroDoCarregamento) return;
+  if (!r?.ok && !fdMeses.has(`${estado.unidade ?? ""}|${mes}`)) { await irParaDiaDoFaturamento(conteudo, `${mes}-01`, meuCarregamento); return; }
+  const fd = fdMeses.get(`${estado.unidade ?? ""}|${mes}`);
+  const dia = fdDia && fdDia.slice(0, 7) === mes ? fdDia : fdia.diaInicial(fd);
+  if (dia) { fdDia = dia; desenharFaturamentoDiario(conteudo, fd, dia); }
 }
 
 // ------------------------------------------------------------------ MOVA (28/11)
