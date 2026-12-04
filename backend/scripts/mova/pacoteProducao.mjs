@@ -24,6 +24,7 @@ export const TABELAS_ESPERADAS = Object.freeze([
   "pagamento_marco", "notificacao_pagamento", "notificacao_pagamento_item", "atendimento_metrica",
   "limite_envio", "limite_envio_historico", "alerta_envio",
   "identidade_fiscal", "identidade_fiscal_vinculo", "identidade_fiscal_evidencia", "identidade_fiscal_tomador", "nota_leitura_fiscal",
+  "autorizacao_liberacao", // 0030
   "fechamento_leitura", "fechamento_sessao", "fechamento_sessao_versao", // 0032 (03/12): rotina do fechamento SAIPOS persistente
 ]);
 
@@ -90,7 +91,8 @@ export const INSTALADAS_PARA_ATUALIZAR = Object.freeze([...INSTALADAS_EM_PRODUCA
 /** Migrações ADIADAS por decisão (não entram no atualizar.sql até serem autorizadas). 0010 autorizada em 23/11 com a 0012 (PR #188). */
 // 0019 (MOVA CORE: vínculo e memória) e 0021 (conhecimento corporativo F5): só no banco ISOLADO de homologação até autorização
 // específica — nenhuma das duas está em produção (27/11) e a 0025 não depende delas.
-export const ADIADAS_EM_PRODUCAO = Object.freeze(["0019", "0021"]);
+// 0030 (liberação automatizada de entregador): só depois da aprovação do gestor; terá pacote próprio.
+export const ADIADAS_EM_PRODUCAO = Object.freeze(["0019", "0021", "0030"]);
 
 /**
  * atualizar.sql: UMA transação; exige o schema mova com as migrações instaladas registradas com o MESMO sha256, aplica só as

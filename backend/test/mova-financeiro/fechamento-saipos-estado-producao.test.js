@@ -58,13 +58,13 @@ t("MP-1 sobre o estado REAL de produção (sem 0019, 0021, 0030, 0031): o pacote
   const todas = listarMigracoes();
   const prod = todas.filter((m) => PRODUCAO.includes(m.nome.slice(0, 4)));
   assert.equal(prod.length, 27);
-  assert.ok(!todas.some((m) => /^003[01]_/.test(m.nome)), "0030/0031 não existem neste ramo: são de outros PRs");
+  assert.ok(!todas.some((m) => /^0031_/.test(m.nome)), "0031 não existe neste ramo: é de outro PR");
   assert.deepEqual([...INSTALADAS_PARA_ATUALIZAR].sort(), [...PRODUCAO].sort(), "a base do pacote = o registro lido em produção");
-  assert.deepEqual([...ADIADAS_EM_PRODUCAO], ["0019", "0021"]);
+  assert.deepEqual([...ADIADAS_EM_PRODUCAO], ["0019", "0021", "0030"]);
   const sql = readFileSync(join(RAIZ, "producao", "atualizar.sql"), "utf8");
   assert.equal(sql, gerarAtualizar(), "arquivo versionado = gerado");
   for (const m of prod) assert.ok(sql.includes(`nome = '${m.nome}' and sha256 = '${m.sha256}'`), `confere ${m.nome}`);
-  for (const n of ["0019", "0021"]) assert.ok(!new RegExp(`nome = '${n}_`).test(sql), `não exige a ${n} (ausente em produção)`);
+  for (const n of ["0019", "0021", "0030"]) assert.ok(!new RegExp(`nome = '${n}_`).test(sql), `não exige a ${n} (ausente em produção)`);
 
   const pool = await bancoCom(prod);
   await pool.query(`begin;\n${sql}\ncommit;`);
