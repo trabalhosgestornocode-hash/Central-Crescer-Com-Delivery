@@ -119,7 +119,7 @@ export function lerRelatorio(buffer, { arquivoNome = "planilha.xlsx", mesDespesa
       parcelas.push({
         chave: unica(`${empresa.chave}|p${Number(num)}/${Number(tot)}`), empresaChave: empresa.chave,
         numero: Number(num), total: Number(tot), vencimento, vencimento_texto: vencimentoTexto,
-        valor: reais(cent(c)), situacao, categoria: cat, data_pagamento: pg?.data ?? null,
+        valor: reais(cent(c)), situacao, categoria: cat, data_pagamento: pg?.data ?? null, data_pagamento_deduzida: !!pg?.inferida,
         origem: { ...origem(r), ...(pg?.inferida ? { dataPagamentoInferida: true } : {}), ...(vencimentoTexto ? { vencimentoOriginal: vencimentoTexto } : {}) },
       });
       empresa.parcelas.push(parcelas[parcelas.length - 1]);
@@ -192,9 +192,14 @@ export function lerRelatorio(buffer, { arquivoNome = "planilha.xlsx", mesDespesa
 
   // ---------------- Clientes: o nome usado pela equipe no quadro mensal, senão o do cabeçalho ----------------
   const idEmpresa = (cnpj, razao) => cnpj ?? `R:${chaveTexto(razao)}`;
-  const empresaPorId = new Map(empresas.map((e) => [idEmpresa(e.cnpj, e.razao_social), e]));
+  // Mesma empresa em mais de um contrato (renovação): o quadro do mês confere contra a de parcela no mês.
+  const empresaPorId = new Map();
+  for (const e of empresas) { const id = idEmpresa(e.cnpj, e.razao_social); if (!empresaPorId.has(id) || (mesQuadro && e.parcelas.some((p) => p.vencimento?.startsWith(mesQuadro)))) empresaPorId.set(id, e); }
   const nomeQuadro = new Map();
-  for (const q of quadro) { const e = empresaPorId.get(idEmpresa(q.cnpj, q.razaoSocial)); if (e && q.cliente && !nomeQuadro.has(e.chave)) nomeQuadro.set(e.chave, q.cliente.trim()); }
+  // O nome do cliente vem do quadro mensal, por EMPRESA (CNPJ): vale para todos os contratos da mesma empresa (ex.: renovação).
+  const nomePorEmpresa = new Map();
+  for (const q of quadro) { const id = idEmpresa(q.cnpj, q.razaoSocial); if (q.cliente && !nomePorEmpresa.has(id)) nomePorEmpresa.set(id, q.cliente.trim()); }
+  for (const e of empresas) { const n = nomePorEmpresa.get(idEmpresa(e.cnpj, e.razao_social)); if (n) nomeQuadro.set(e.chave, n); }
   const clientes = new Map();
   for (const c of contratos) {
     const nomes = [...new Set(c.empresas.map((e) => nomeQuadro.get(e.chave)).filter(Boolean))];

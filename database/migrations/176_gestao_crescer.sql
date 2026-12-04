@@ -116,6 +116,9 @@ create table if not exists public.gc_parcelas (
   -- Situação INFORMADA pela equipe, texto livre preservado (BOLETO PAGO, PG PIX 22/07/26, ATRASADO...). Não é conciliação.
   situacao text check (situacao is null or length(situacao) <= 200),
   data_pagamento date,
+  -- true = o ANO da data de pagamento foi DEDUZIDO do vencimento (a situação dizia só "dd/mm"). Não é dado comprovado:
+  -- a tela sinaliza até alguém da equipe confirmar ou corrigir (o que fica no histórico).
+  data_pagamento_deduzida boolean not null default false,
   observacao text check (observacao is null or length(observacao) <= 2000),
   origem_chave text unique,
   origem jsonb,
@@ -126,7 +129,8 @@ create table if not exists public.gc_parcelas (
   atualizado_por_nome text,
   excluido_em timestamptz,
   created_at timestamptz not null default now(),
-  updated_at timestamptz not null default now()
+  updated_at timestamptz not null default now(),
+  constraint ck_gc_parcelas_deduzida check (not data_pagamento_deduzida or data_pagamento is not null)
 );
 create index if not exists idx_gc_parcelas_empresa on public.gc_parcelas(empresa_id);
 create index if not exists idx_gc_parcelas_vencimento on public.gc_parcelas(vencimento) where excluido_em is null;
@@ -156,7 +160,8 @@ create index if not exists idx_gc_despesas_mes on public.gc_despesas(mes) where 
 create table if not exists public.gc_conferencias (
   id uuid primary key default gen_random_uuid(),
   importacao_id uuid references public.gc_importacoes(id) on delete set null,
-  tipo text not null check (tipo in ('quadro_sem_cronograma', 'quadro_divergente', 'cronograma_fora_do_quadro', 'subtotal_divergente', 'linha_nao_reconhecida')),
+  tipo text not null check (tipo in ('quadro_sem_cronograma', 'quadro_divergente', 'cronograma_fora_do_quadro', 'subtotal_divergente', 'linha_nao_reconhecida',
+    'reimportacao_divergente', 'reimportacao_ambigua')),
   mes date,
   descricao text not null check (length(descricao) <= 1000),
   -- Dados ORIGINAIS da planilha, preservados como estavam (nunca "corrigidos").
@@ -210,7 +215,7 @@ create or replace function public.gc_colunas_editaveis(p_entidade text) returns 
     when 'cliente' then array['nome', 'observacao']
     when 'contrato' then array['cliente_id', 'descricao', 'data_contrato', 'qtd_lojas', 'valor_contratado', 'observacao']
     when 'empresa' then array['contrato_id', 'razao_social', 'cnpj', 'observacao', 'ordem']
-    when 'parcela' then array['empresa_id', 'numero', 'total', 'vencimento', 'vencimento_texto', 'valor', 'situacao', 'data_pagamento', 'observacao']
+    when 'parcela' then array['empresa_id', 'numero', 'total', 'vencimento', 'vencimento_texto', 'valor', 'situacao', 'data_pagamento', 'data_pagamento_deduzida', 'observacao']
     when 'despesa' then array['mes', 'descricao', 'valor_estimado', 'valor_pago', 'situacao', 'observacao']
     when 'conferencia' then array['status', 'observacao'] end
 $$;
@@ -354,6 +359,23 @@ create or replace function public.gc_dados() returns jsonb language sql stable s
   )
 $$;
 
+/** Estado para PLANEJAR uma reimportação: todos os registros, INCLUSIVE os excluídos (que nunca são recriados). */
+create or replace function public.gc_estado_importacao() returns jsonb language sql stable set search_path = public, pg_temp as $$
+  select jsonb_build_object(
+    'clientes', coalesce((select jsonb_agg(jsonb_build_object('id', x.id, 'nome', x.nome, 'origem_chave', x.origem_chave, 'excluido', x.excluido_em is not null)) from public.gc_clientes x), '[]'::jsonb),
+    'contratos', coalesce((select jsonb_agg(jsonb_build_object('id', x.id, 'cliente_id', x.cliente_id, 'descricao', x.descricao, 'data_contrato', x.data_contrato, 'qtd_lojas', x.qtd_lojas,
+      'valor_contratado', x.valor_contratado, 'origem_chave', x.origem_chave, 'versao', x.versao, 'excluido', x.excluido_em is not null)) from public.gc_contratos x), '[]'::jsonb),
+    'empresas', coalesce((select jsonb_agg(jsonb_build_object('id', x.id, 'contrato_id', x.contrato_id, 'razao_social', x.razao_social, 'cnpj', x.cnpj, 'rotulo_original', x.rotulo_original,
+      'origem_chave', x.origem_chave, 'versao', x.versao, 'excluido', x.excluido_em is not null)) from public.gc_empresas x), '[]'::jsonb),
+    'parcelas', coalesce((select jsonb_agg(jsonb_build_object('id', x.id, 'empresa_id', x.empresa_id, 'numero', x.numero, 'total', x.total, 'vencimento', x.vencimento, 'valor', x.valor,
+      'situacao', x.situacao, 'origem_chave', x.origem_chave, 'versao', x.versao, 'excluido', x.excluido_em is not null)) from public.gc_parcelas x), '[]'::jsonb),
+    'despesas', coalesce((select jsonb_agg(jsonb_build_object('id', x.id, 'mes', x.mes, 'descricao', x.descricao, 'valor_estimado', x.valor_estimado,
+      'origem_chave', x.origem_chave, 'versao', x.versao, 'excluido', x.excluido_em is not null)) from public.gc_despesas x), '[]'::jsonb),
+    'conferencias', coalesce((select jsonb_agg(x.origem_chave) from public.gc_conferencias x where x.origem_chave is not null), '[]'::jsonb),
+    'importacoes', coalesce((select jsonb_agg(jsonb_build_object('arquivo_sha256', x.arquivo_sha256, 'ator_nome', x.ator_nome, 'created_at', x.created_at) order by x.created_at desc) from public.gc_importacoes x), '[]'::jsonb)
+  )
+$$;
+
 /** Aplica uma importação já conferida na prévia. Tudo ou nada; idempotente por origem_chave (ON CONFLICT DO NOTHING). */
 create or replace function public.gc_aplicar_importacao(p jsonb, p_ator uuid, p_ator_nome text)
 returns jsonb language plpgsql set search_path = public, pg_temp as $$
@@ -378,7 +400,8 @@ begin
   end loop;
 
   for v_item in select * from jsonb_array_elements(coalesce(p->'contratos', '[]')) loop
-    select id into v_pai from public.gc_clientes where origem_chave = v_item->>'clienteChave';
+    -- Pai: um registro que JÁ existe (id, reimportação) ou um criado nesta mesma importação (chave).
+    v_pai := coalesce((v_item->>'clienteId')::uuid, (select id from public.gc_clientes where origem_chave = v_item->>'clienteChave'));
     if v_pai is null then raise exception 'GC_IMPORTACAO_INCONSISTENTE: cliente %', v_item->>'clienteChave'; end if;
     insert into public.gc_contratos (cliente_id, descricao, data_contrato, qtd_lojas, valor_contratado, origem_chave, origem, importacao_id, criado_por, atualizado_por, atualizado_por_nome)
       values (v_pai, v_item->>'descricao', (v_item->>'data_contrato')::date, (v_item->>'qtd_lojas')::int, (v_item->>'valor_contratado')::numeric,
@@ -388,7 +411,7 @@ begin
   end loop;
 
   for v_item in select * from jsonb_array_elements(coalesce(p->'empresas', '[]')) loop
-    select id into v_pai from public.gc_contratos where origem_chave = v_item->>'contratoChave';
+    v_pai := coalesce((v_item->>'contratoId')::uuid, (select id from public.gc_contratos where origem_chave = v_item->>'contratoChave'));
     if v_pai is null then raise exception 'GC_IMPORTACAO_INCONSISTENTE: contrato %', v_item->>'contratoChave'; end if;
     insert into public.gc_empresas (contrato_id, razao_social, cnpj, rotulo_original, ordem, origem_chave, origem, importacao_id, criado_por, atualizado_por, atualizado_por_nome)
       values (v_pai, v_item->>'razao_social', v_item->>'cnpj', v_item->>'rotulo_original', coalesce((v_item->>'ordem')::int, 0),
@@ -398,11 +421,11 @@ begin
   end loop;
 
   for v_item in select * from jsonb_array_elements(coalesce(p->'parcelas', '[]')) loop
-    select id into v_pai from public.gc_empresas where origem_chave = v_item->>'empresaChave';
+    v_pai := coalesce((v_item->>'empresaId')::uuid, (select id from public.gc_empresas where origem_chave = v_item->>'empresaChave'));
     if v_pai is null then raise exception 'GC_IMPORTACAO_INCONSISTENTE: empresa %', v_item->>'empresaChave'; end if;
-    insert into public.gc_parcelas (empresa_id, numero, total, vencimento, vencimento_texto, valor, situacao, data_pagamento, origem_chave, origem, importacao_id, criado_por, atualizado_por, atualizado_por_nome)
+    insert into public.gc_parcelas (empresa_id, numero, total, vencimento, vencimento_texto, valor, situacao, data_pagamento, data_pagamento_deduzida, origem_chave, origem, importacao_id, criado_por, atualizado_por, atualizado_por_nome)
       values (v_pai, (v_item->>'numero')::int, (v_item->>'total')::int, (v_item->>'vencimento')::date, v_item->>'vencimento_texto',
-              (v_item->>'valor')::numeric, v_item->>'situacao', (v_item->>'data_pagamento')::date,
+              (v_item->>'valor')::numeric, v_item->>'situacao', (v_item->>'data_pagamento')::date, coalesce((v_item->>'data_pagamento_deduzida')::boolean, false),
               v_item->>'chave', v_item->'origem', v_imp, p_ator, p_ator, p_ator_nome)
       on conflict (origem_chave) do nothing returning id into v_id;
     if v_id is null then e_par := e_par + 1; else c_par := c_par + 1; end if; v_id := null;
@@ -417,7 +440,7 @@ begin
   end loop;
 
   for v_item in select * from jsonb_array_elements(coalesce(p->'conferencias', '[]')) loop
-    select id into v_pai from public.gc_parcelas where origem_chave = v_item->>'parcelaChave';
+    v_pai := coalesce((v_item->>'parcelaId')::uuid, (select id from public.gc_parcelas where origem_chave = v_item->>'parcelaChave'));
     insert into public.gc_conferencias (importacao_id, tipo, mes, descricao, dados, parcela_id, origem_chave, criado_por, atualizado_por, atualizado_por_nome)
       values (v_imp, v_item->>'tipo', (v_item->>'mes')::date, v_item->>'descricao', coalesce(v_item->'dados', '{}'::jsonb), v_pai,
               v_item->>'chave', p_ator, p_ator, p_ator_nome)
@@ -451,7 +474,7 @@ revoke all on public.gc_permissoes, public.gc_importacoes, public.gc_clientes, p
 revoke all on function public.gc_tabela(text), public.gc_colunas_editaveis(text),
   public.gc_salvar(text, uuid, jsonb, int, uuid, text), public.gc_excluir(text, uuid, int, uuid, text),
   public.gc_inserir_parcelas(uuid, jsonb, uuid, text), public.gc_copiar_despesas(date, date, uuid, text),
-  public.gc_dados(), public.gc_aplicar_importacao(jsonb, uuid, text), public.gc_somente_insercao() from public, anon, authenticated;
+  public.gc_dados(), public.gc_estado_importacao(), public.gc_aplicar_importacao(jsonb, uuid, text), public.gc_somente_insercao() from public, anon, authenticated;
 do $$
 begin
   if exists (select 1 from pg_roles where rolname = 'service_role') then
@@ -460,7 +483,7 @@ begin
     grant execute on function public.gc_tabela(text), public.gc_colunas_editaveis(text),
       public.gc_salvar(text, uuid, jsonb, int, uuid, text), public.gc_excluir(text, uuid, int, uuid, text),
       public.gc_inserir_parcelas(uuid, jsonb, uuid, text), public.gc_copiar_despesas(date, date, uuid, text),
-      public.gc_dados(), public.gc_aplicar_importacao(jsonb, uuid, text) to service_role;
+      public.gc_dados(), public.gc_estado_importacao(), public.gc_aplicar_importacao(jsonb, uuid, text) to service_role;
   end if;
 end $$;
 

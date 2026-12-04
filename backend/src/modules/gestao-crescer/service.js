@@ -4,6 +4,7 @@
 
 import { ApiError } from "../../shared/ApiError.js";
 import { lerRelatorio } from "./leitor.js";
+import { planejar } from "./planejador.js";
 import { categoriaSituacao } from "./situacao.js";
 
 const RE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -106,6 +107,7 @@ const CAMPOS = {
     vencimento: (v) => data(v, "Vencimento"), vencimento_texto: (v) => texto(v, "Vencimento (texto)", 200),
     valor: (v) => dinheiro(v, "Valor", { obrigatorio: true, negativo: true }), situacao: (v) => texto(v, "Situação", 200, { preservar: true }),
     data_pagamento: (v) => data(v, "Data de pagamento"), observacao: (v) => texto(v, "Observação", 2000),
+    data_pagamento_deduzida: (v) => { if (typeof v !== "boolean") throw ApiError.badRequest("Indicação de data deduzida inválida."); return v; },
   },
   despesa: {
     mes: (v) => mes(v), descricao: (v) => texto(v, "Descrição", 300, { obrigatorio: true }),
@@ -229,48 +231,95 @@ function decodificar(corpo) {
 }
 const mesOpcional = (v) => (vazio(v) ? null : mes(v).slice(0, 7));
 
-export async function previaImportacao({ corpo }, deps) {
+const lista = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === "string" && x.length <= 200).slice(0, 500) : []);
+
+async function lerEPlanejar(corpo, deps) {
   const { nome, buffer } = decodificar(corpo);
   const lido = lerRelatorio(buffer, { arquivoNome: nome, mesDespesas: mesOpcional(corpo?.mesDespesas) });
-  const atual = await rpc(deps, "gc_dados", {});
-  const existentes = new Set(["clientes", "contratos", "empresas", "parcelas", "despesas", "conferencias"].flatMap((k) => (atual[k] ?? []).map((x) => x.origem_chave).filter(Boolean)));
-  // (Registros importados e depois EXCLUÍDOS também não voltam na aplicação — ON CONFLICT no banco —, mas a prévia só
-  //  enxerga os ativos; por isso "novos" pode superestimar nesse caso raro.)
-  const novos = {};
-  for (const k of ["clientes", "contratos", "empresas", "parcelas", "despesas", "conferencias"]) {
-    novos[k] = lido[k].filter((x) => !existentes.has(x.chave)).length;
-  }
-  const jaImportado = (atual.importacoes ?? []).find((i) => i.arquivo_sha256 === lido.arquivo.sha256) ?? null;
+  const estado = await rpc(deps, "gc_estado_importacao", {});
+  const plano = planejar(lido, estado, { importarComoNovos: lista(corpo?.importarComoNovos) });
+  return { nome, lido, estado, plano };
+}
+
+export async function previaImportacao({ corpo }, deps) {
+  const { lido, estado, plano } = await lerEPlanejar(corpo, deps);
+  const jaImportado = (estado.importacoes ?? []).find((i) => i.arquivo_sha256 === lido.arquivo.sha256) ?? null;
   const contratos = lido.contratos.map((c) => {
     const emps = lido.empresas.filter((e) => e.contratoChave === c.chave);
     return {
       cliente: lido.clientes.find((x) => x.chave === c.clienteChave)?.nome, descricao: c.descricao, celula: c.origem.celula,
       dataContrato: c.data_contrato, lojas: c.qtd_lojas, valorContratado: c.valor_contratado,
-      empresas: emps.map((e) => { const ps = lido.parcelas.filter((p) => p.empresaChave === e.chave); return { razaoSocial: e.razao_social, cnpj: e.cnpj, parcelas: ps.length, soma: Math.round(ps.reduce((s, p) => s + p.valor * 100, 0)) / 100 }; }),
+      empresas: emps.map((e) => { const ps = lido.parcelas.filter((p) => p.empresaChave === e.chave); return { razaoSocial: e.razao_social, cnpj: e.cnpj, parcelas: ps.length, soma: Math.round(ps.reduce((s2, p) => s2 + p.valor * 100, 0)) / 100 }; }),
     };
   });
   return {
     arquivo: lido.arquivo, leitorVersao: lido.leitorVersao, resumo: lido.resumo, avisos: lido.avisos,
     conferencias: lido.conferencias.map(({ chave: _c, ...x }) => x), contratos,
     despesas: lido.despesas.map((d) => ({ descricao: d.descricao, valor: d.valor_estimado, mes: d.mes.slice(0, 7), celula: d.origem.celula })),
-    novos, jaImportado: jaImportado ? { em: jaImportado.created_at, por: jaImportado.ator_nome } : null,
+    plano: { status: plano.status, itens: plano.itens.slice(0, 300), totalItens: plano.itens.length, ambiguos: plano.ambiguos, pendenciasNovas: plano.inserir.conferencias.length },
+    jaImportado: jaImportado ? { em: jaImportado.created_at, por: jaImportado.ator_nome } : null,
   };
 }
 
 export async function aplicarImportacao({ corpo, autor, req }, deps) {
-  const { nome, buffer } = decodificar(corpo);
-  const lido = lerRelatorio(buffer, { arquivoNome: nome, mesDespesas: mesOpcional(corpo?.mesDespesas) });
+  const { nome, lido, plano } = await lerEPlanejar(corpo, deps);
   if (corpo?.arquivoSha256 !== lido.arquivo.sha256) throw ApiError.badRequest("O arquivo mudou desde a prévia. Gere a prévia novamente.", { codigo: "PREVIA_DESATUALIZADA" });
   const semCategoria = ({ categoria: _c, ...x }) => x;
+  const ins = plano.inserir;
   const r = await rpc(deps, "gc_aplicar_importacao", {
     p: {
       arquivo: { nome, sha256: lido.arquivo.sha256, leitorVersao: lido.leitorVersao },
-      resumo: { contagens: lido.resumo.contagens, totais: lido.resumo.totais, conferenciaQuadro: lido.resumo.conferenciaQuadro, avisos: lido.avisos.length },
-      clientes: lido.clientes, contratos: lido.contratos, empresas: lido.empresas, parcelas: lido.parcelas.map(semCategoria), despesas: lido.despesas, conferencias: lido.conferencias,
+      resumo: { contagens: lido.resumo.contagens, totais: lido.resumo.totais, conferenciaQuadro: lido.resumo.conferenciaQuadro, avisos: lido.avisos.length, plano: plano.status, importadosComoNovos: lista(corpo?.importarComoNovos).length },
+      clientes: ins.clientes, contratos: ins.contratos, empresas: ins.empresas, parcelas: ins.parcelas.map(semCategoria), despesas: ins.despesas, conferencias: ins.conferencias,
     },
     p_ator: autor?.id ?? null, p_ator_nome: autor?.nome ?? autor?.email ?? null,
   });
   await deps.auditar?.({ acao: "gestao_crescer.importacao_aplicada", atorId: autor?.id, atorEmail: autor?.email, perfilId: autor?.perfilId,
-    entidade: "gc_importacoes", entidadeId: r.importacaoId, detalhes: { arquivo: nome, sha256: lido.arquivo.sha256, criados: r.criados, jaExistiam: r.jaExistiam }, ip: req?.ip });
-  return r;
+    entidade: "gc_importacoes", entidadeId: r.importacaoId, detalhes: { sha256: lido.arquivo.sha256, criados: r.criados, plano: plano.status }, ip: req?.ip });
+  return { ...r, plano: plano.status };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Exportação Excel do mês (cobranças + despesas) — para os relatórios externos durante a migração da rotina.
+// Mesmas regras das telas: cobranças = parcelas com vencimento no mês (dos cronogramas); situação = texto informado.
+// ---------------------------------------------------------------------------------------------------------------------
+export async function exportarMes({ mes: ym }, deps) {
+  const m = mes(ym).slice(0, 7);
+  const d = await dados(deps);
+  const cli = new Map(d.clientes.map((x) => [x.id, x])); const ctr = new Map(d.contratos.map((x) => [x.id, x])); const emp = new Map(d.empresas.map((x) => [x.id, x]));
+  const br = (iso) => (iso ? `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)}` : "");
+  const cnpjFmt = (c) => (c && /^\d{14}$/.test(c) ? `${c.slice(0, 2)}.${c.slice(2, 5)}.${c.slice(5, 8)}/${c.slice(8, 12)}-${c.slice(12)}` : "");
+  const cobr = d.parcelas.filter((p) => p.vencimento?.slice(0, 7) === m).map((p) => {
+    const e = emp.get(p.empresa_id); const k = e && ctr.get(e.contrato_id); const c = k && cli.get(k.cliente_id);
+    return e && k && c ? { p, e, k, c } : null;
+  }).filter(Boolean).sort((a, b) => a.p.vencimento.localeCompare(b.p.vencimento) || a.c.nome.localeCompare(b.c.nome, "pt-BR"));
+  const desp = d.despesas.filter((x) => String(x.mes).slice(0, 7) === m);
+  const XLSX = (await import("xlsx")).default;
+  const soma = (l, f) => Math.round(l.reduce((s2, x) => s2 + Math.round(Number(f(x) ?? 0) * 100), 0)) / 100;
+  const linhasC = cobr.map(({ p, e, k, c }) => ({
+    Vencimento: br(p.vencimento), Cliente: c.nome, "Razão social": e.razao_social, CNPJ: cnpjFmt(e.cnpj), Valor: Number(p.valor),
+    "Situação informada": p.situacao ?? "", "Data de pagamento": br(p.data_pagamento) + (p.data_pagamento_deduzida ? " (ano deduzido)" : ""),
+    Parcela: `${p.numero ?? ""}/${p.total ?? ""}`, Contrato: k.descricao, Observação: p.observacao ?? "",
+  }));
+  linhasC.push({ Vencimento: "TOTAL", Valor: soma(cobr, (x) => x.p.valor) });
+  const linhasD = desp.map((x) => ({ Descrição: x.descricao, "Valor estimado": Number(x.valor_estimado), "Valor pago (informado)": x.valor_pago == null ? "" : Number(x.valor_pago), Situação: x.situacao ?? "", Observação: x.observacao ?? "" }));
+  linhasD.push({ Descrição: "TOTAL", "Valor estimado": soma(desp, (x) => x.valor_estimado), "Valor pago (informado)": soma(desp, (x) => x.valor_pago) });
+  const previstos = soma(cobr, (x) => x.p.valor); const estimadas = soma(desp, (x) => x.valor_estimado);
+  const resumo = [
+    { Indicador: "Mês de referência", Valor: `${m.slice(5, 7)}/${m.slice(0, 4)}` },
+    { Indicador: "Recebimentos previstos (cronogramas)", Valor: previstos },
+    { Indicador: "Cobranças do mês", Valor: cobr.length },
+    { Indicador: "Pagamentos informados pela equipe", Valor: soma(cobr.filter((x) => categoriaSituacao(x.p.situacao) === "pago"), (x) => x.p.valor) },
+    { Indicador: "Despesas estimadas", Valor: estimadas },
+    { Indicador: "Despesas informadas como pagas", Valor: soma(desp, (x) => x.valor_pago) },
+    { Indicador: "Diferença projetada (não é lucro nem saldo bancário)", Valor: Math.round((previstos - estimadas) * 100) / 100 },
+    { Indicador: "Observação", Valor: "Situações são informadas pela equipe; não há conciliação bancária." },
+  ];
+  const wb = XLSX.utils.book_new();
+  const folha = (linhas, larguras) => { const ws = XLSX.utils.json_to_sheet(linhas); ws["!cols"] = larguras.map((w) => ({ wch: w })); return ws; };
+  XLSX.utils.book_append_sheet(wb, folha(resumo, [52, 22]), "Resumo");
+  XLSX.utils.book_append_sheet(wb, folha(linhasC, [12, 20, 46, 20, 12, 24, 22, 9, 50, 30]), "Cobranças");
+  XLSX.utils.book_append_sheet(wb, folha(linhasD, [40, 16, 20, 20, 30]), "Despesas");
+  const buf = XLSX.write(wb, { type: "buffer", bookType: "xlsx" });
+  return { arquivoNome: `gestao-crescer-${m}.xlsx`, conteudoBase64: Buffer.from(buf).toString("base64"), cobrancas: cobr.length, despesas: desp.length };
 }

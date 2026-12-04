@@ -2,6 +2,7 @@
 -- Gestão Crescer: exporte antes se houver dado real.
 begin;
 drop function if exists public.gc_aplicar_importacao(jsonb, uuid, text);
+drop function if exists public.gc_estado_importacao();
 drop function if exists public.gc_dados();
 drop function if exists public.gc_copiar_despesas(date, date, uuid, text);
 drop function if exists public.gc_inserir_parcelas(uuid, jsonb, uuid, text);

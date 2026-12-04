@@ -40,7 +40,7 @@ describe("Gestão Crescer (Postgres local + migration 176)", { skip: motivoPular
   test("prévia não grava; aplicação grava tudo; reaplicar o mesmo arquivo não duplica", async () => {
     const previa = await s.previaImportacao({ corpo: corpoArquivo() }, deps);
     assert.equal(previa.resumo.contagens.parcelas, 8);
-    assert.equal(previa.novos.parcelas, 8);
+    assert.equal(previa.plano.status.parcelas.novo, 8);
     assert.equal(previa.jaImportado, null);
     assert.equal((await s.dados(deps)).parcelas.length, 0, "a prévia não grava nada");
 
@@ -57,7 +57,7 @@ describe("Gestão Crescer (Postgres local + migration 176)", { skip: motivoPular
 
     const previa2 = await s.previaImportacao({ corpo: corpoArquivo() }, deps);
     assert.ok(previa2.jaImportado, "avisa que o mesmo arquivo já foi importado");
-    assert.equal(previa2.novos.parcelas, 0);
+    assert.equal(previa2.plano.status.parcelas.novo, 0); assert.equal(previa2.plano.status.parcelas.existente, 8);
     const r2 = await s.aplicarImportacao({ corpo: { ...corpoArquivo(), arquivoSha256: previa.arquivo.sha256 }, autor }, deps);
     assert.deepEqual(r2.criados, { clientes: 0, contratos: 0, empresas: 0, parcelas: 0, despesas: 0, conferencias: 0 });
     assert.equal((await s.dados(deps)).parcelas.length, 8, "nenhuma duplicata");
@@ -124,8 +124,26 @@ describe("Gestão Crescer (Postgres local + migration 176)", { skip: motivoPular
     for (const papel of ["anon", "authenticated"]) {
       assert.ok(!psqlSync(banco.url, `set role ${papel}; select count(*) from gc_parcelas;`).ok, `${papel} select`);
       assert.ok(!psqlSync(banco.url, `set role ${papel}; select gc_dados();`).ok, `${papel} rpc`);
+      assert.ok(!psqlSync(banco.url, `set role ${papel}; select gc_estado_importacao();`).ok, `${papel} estado`);
+      assert.ok(!psqlSync(banco.url, `set role ${papel}; select gc_salvar('cliente', null, '{"nome":"x"}', null, null, 'x');`).ok, `${papel} escrita`);
+      assert.ok(!psqlSync(banco.url, `set role ${papel}; insert into gc_clientes (nome) values ('x');`).ok, `${papel} insert direto`);
     }
     assert.equal(sql(banco.url, "select bool_and(relrowsecurity) from pg_class where relname like 'gc\\_%' and relkind = 'r'"), "t");
+  });
+
+  test("exportação Excel do mês: abas Resumo/Cobranças/Despesas com os totais das telas", async () => {
+    const XLSX = (await import("xlsx")).default;
+    const r = await s.exportarMes({ mes: "2026-12" }, deps);
+    const wb = XLSX.read(Buffer.from(r.conteudoBase64, "base64"), { type: "buffer" });
+    assert.deepEqual(wb.SheetNames, ["Resumo", "Cobranças", "Despesas"]);
+    const cob = XLSX.utils.sheet_to_json(wb.Sheets["Cobranças"]);
+    assert.equal(cob.at(-1).Vencimento, "TOTAL");
+    const linhas = cob.slice(0, -1);
+    assert.equal(linhas.length, r.cobrancas);
+    assert.equal(Math.round(linhas.reduce((a, x) => a + x.Valor * 100, 0)) / 100, cob.at(-1).Valor);
+    assert.ok(linhas.every((x) => x["Situação informada"] !== undefined));
+    const desp = XLSX.utils.sheet_to_json(wb.Sheets["Despesas"]);
+    assert.equal(desp.at(-1).Descrição, "TOTAL");
   });
 
   test("rollback remove só o que a 176 criou e a migration reaplica", () => {

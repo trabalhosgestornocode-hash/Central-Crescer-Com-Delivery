@@ -57,6 +57,8 @@ describe("Gestão Crescer — modelo", () => {
     assert.equal(arvore(DADOS, { busca: "norte" })[0].contratos[0].empresas.length, 2, "cliente casa → todas as empresas");
     const atras = arvore(DADOS, { categoria: "atrasado" });
     assert.equal(atras.length, 1); assert.deepEqual(atras[0].contratos[0].empresas.map((e) => e.parcelas.map((p) => p.id)), [["p3"]]);
+    const ded = arvore({ ...DADOS, parcelas: DADOS.parcelas.map((p) => (p.id === "p1" ? { ...p, data_pagamento: "2026-11-12", data_pagamento_deduzida: true } : p)) }, { categoria: "deduzida" });
+    assert.deepEqual(ded.flatMap((c) => c.contratos.flatMap((k) => k.empresas.flatMap((e) => e.parcelas.map((p) => p.id)))), ["p1"], "filtro de datas com ano deduzido");
     const dez = arvore(DADOS, { de: "2026-12", ate: "2026-12" });
     assert.equal(dez.flatMap((c) => c.contratos.flatMap((k) => k.empresas.flatMap((e) => e.parcelas))).length, 3);
   });

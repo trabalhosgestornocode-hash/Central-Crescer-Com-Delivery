@@ -155,7 +155,7 @@ function htmlVisao() {
   const barra = (rot, val, cls) => `<div class="gc-barra-linha" title="${esc(rot)}: ${fmtBRL(val)}"><span class="gc-barra-rot">${rot}</span>
     <span class="gc-barra-trilho"><span class="gc-barra ${cls}" style="width:${Math.max(val > 0 ? 1 : 0, (val / maxBarra) * 100).toFixed(2)}%"></span></span><span class="gc-barra-val">${fmtBRL(val)}</span></div>`;
   const linhaParcela = (x, extra = "") => `<tr><td>${fmtData(x.parcela.vencimento)}</td><td>${esc(x.cliente.nome)}</td><td>${esc(x.empresa.razao_social)}</td><td class="gc-num">${fmtBRL(x.parcela.valor)}</td><td>${chip(x.parcela)}</td>${extra}</tr>`;
-  return `<div class="gc-barra-topo">${seletorMes()}<span class="gc-muted">Indicadores de ${fmtMes(st.ym)}</span></div>
+  return `<div class="gc-barra-topo">${seletorMes()}<span class="gc-muted">Indicadores de ${fmtMes(st.ym)}</span><span class="gc-espaco"></span>${botoesRelatorio()}</div>
   ${vazio ? `<div class="gc-aviso gc-aviso--info">Nenhum registro ainda. ${pode("gestao.importar") ? "Use <b>Importar planilha</b> para trazer o relatório atual, ou cadastre os contratos em <b>Contratos e Parcelas</b>." : ""}</div>` : ""}
   <div class="gc-kpis">
     ${kpi("Recebimentos previstos no mês", fmtBRL(v.recebimentosPrevistos), `${v.cobrancasMes} cobrança(s) dos cronogramas`)}
@@ -197,7 +197,7 @@ function htmlContratos() {
   const f = st.filtros.contratos;
   return `<div class="gc-filtros">
     <input type="search" data-filtro="busca" value="${esc(f.busca)}" placeholder="Buscar cliente, empresa ou CNPJ" aria-label="Buscar cliente, empresa ou CNPJ" class="gc-busca">
-    <select data-filtro="categoria" aria-label="Situação"><option value="">Todas as situações</option>${Object.entries(CATEGORIAS).map(([k, r]) => `<option value="${k}" ${f.categoria === k ? "selected" : ""}>${r}</option>`).join("")}</select>
+    <select data-filtro="categoria" aria-label="Situação"><option value="">Todas as situações</option>${Object.entries(CATEGORIAS).map(([k, r]) => `<option value="${k}" ${f.categoria === k ? "selected" : ""}>${r}</option>`).join("")}<option value="deduzida" ${f.categoria === "deduzida" ? "selected" : ""}>Data de pagamento com ano deduzido</option></select>
     <label class="gc-rot-inline">Vencimento de <input type="month" data-filtro="de" value="${esc(f.de)}"></label>
     <label class="gc-rot-inline">até <input type="month" data-filtro="ate" value="${esc(f.ate)}"></label>
     <span class="gc-espaco"></span>
@@ -283,7 +283,7 @@ function linhaParcelaEdit(p, ed) {
     <td>${campo("parcela", p, "vencimento", p.vencimento, { tipo: "date", ed })}${p.vencimento_texto ? `<span class="gc-orig" title="Texto original do vencimento">${esc(p.vencimento_texto)}</span>` : ""}</td>
     <td class="gc-num">${campo("parcela", p, "valor", fmtNum(p.valor), { cls: "gc-cel--valor", ed, attrs: 'inputmode="decimal"' })}</td>
     <td class="gc-sit">${campo("parcela", p, "situacao", p.situacao, { cls: "gc-cel--sit", ed, attrs: 'list="gc-situacoes" maxlength="200"' })}</td>
-    <td>${campo("parcela", p, "data_pagamento", p.data_pagamento, { tipo: "date", ed })}${p.origem?.dataPagamentoInferida ? `<span class="gc-orig" title="O texto da situação não tinha ano; o ano foi deduzido do vencimento">ano deduzido</span>` : ""}</td>
+    <td>${campo("parcela", p, "data_pagamento", p.data_pagamento, { tipo: "date", ed, cls: p.data_pagamento_deduzida ? "gc-cel--deduzida" : "" })}${p.data_pagamento_deduzida ? `<span class="gc-deduzida" title="A situação dizia só dia/mês; o ANO foi deduzido do vencimento. Não é dado comprovado.">ano deduzido${ed ? ` · <button class="gc-link" data-acao="confirmar-data" data-id="${p.id}">Confirmar</button>` : ""}</span>` : ""}</td>
     <td>${campo("parcela", p, "observacao", p.observacao, { ed, attrs: 'maxlength="2000"' })}</td>
     <td class="gc-acoes-cel"><button class="gc-ic" data-acao="historico" data-ent="parcela" data-id="${p.id}" title="Histórico" aria-label="Histórico da parcela">⟲</button>${ed ? `<button class="gc-ic gc-ic--perigo" data-acao="excluir" data-ent="parcela" data-id="${p.id}" title="Excluir parcela" aria-label="Excluir parcela">✕</button>` : ""}</td>
   </tr>`;
@@ -294,7 +294,7 @@ function linhaParcelaEdit(p, ed) {
 // ---------------------------------------------------------------------------------------------------------------------
 function htmlMes() {
   const f = st.filtros.mes;
-  return `<div class="gc-barra-topo">${seletorMes()}<span class="gc-muted">Gerado automaticamente dos cronogramas dos contratos — editar a situação aqui altera a própria parcela.</span></div>
+  return `<div class="gc-barra-topo">${seletorMes()}<span class="gc-muted">Gerado automaticamente dos cronogramas dos contratos — editar a situação aqui altera a própria parcela.</span><span class="gc-espaco"></span>${botoesRelatorio()}</div>
   <div class="gc-filtros">
     <input type="search" data-filtro="cliente" value="${esc(f.cliente)}" placeholder="Cliente" aria-label="Filtrar por cliente">
     <input type="search" data-filtro="empresa" value="${esc(f.empresa)}" placeholder="Empresa ou CNPJ" aria-label="Filtrar por empresa ou CNPJ">
@@ -326,7 +326,7 @@ function desenharPendencias() {
   const alvo = host.querySelector("#gc-pendencias"); if (!alvo) return;
   const lista = pendencias(st.dados, st.ym);
   if (!lista.length) { alvo.innerHTML = ""; return; }
-  const ROT = { quadro_sem_cronograma: "Quadro sem cronograma", quadro_divergente: "Quadro diverge do cronograma", cronograma_fora_do_quadro: "Fora do quadro da planilha", subtotal_divergente: "Total divergente", linha_nao_reconhecida: "Linha não reconhecida" };
+  const ROT = { quadro_sem_cronograma: "Quadro sem cronograma", quadro_divergente: "Quadro diverge do cronograma", cronograma_fora_do_quadro: "Fora do quadro da planilha", subtotal_divergente: "Total divergente", linha_nao_reconhecida: "Linha não reconhecida", reimportacao_divergente: "Reimportação: divergência", reimportacao_ambigua: "Reimportação: ambíguo" };
   alvo.innerHTML = `<section class="gc-bloco gc-bloco--aviso"><h2>Pendências de conferência (${lista.length})</h2>
     <p class="gc-sub">Encontradas na importação. Os dados originais da planilha estão preservados abaixo; nada foi corrigido nem duplicado.</p>
     <ul class="gc-pend">${lista.map((x) => `<li><span class="gc-chip gc-chip--warn">${ROT[x.tipo] ?? x.tipo}</span> ${esc(x.descricao)}
@@ -341,7 +341,7 @@ function htmlDespesas() {
   const d = despesasDoMes(st.dados, st.ym);
   const ed = podeEditar();
   return `<div class="gc-barra-topo">${seletorMes()}
-    <span class="gc-espaco"></span>
+    <span class="gc-espaco"></span>${botoesRelatorio()}
     ${ed ? `<button class="gc-btn gc-btn--sm" data-acao="copiar-despesas">Copiar de outro mês</button><button class="gc-btn gc-btn--sm gc-btn--primario" data-acao="nova-despesa">+ Despesa</button>` : ""}</div>
   <p class="gc-sub">Despesas estimadas da Crescer em ${fmtMes(st.ym)}. Nenhuma despesa é tratada como recorrente: para repetir, use “Copiar de outro mês” e ajuste os valores.</p>
   <div class="gc-rolagem gc-rolagem--alta"><table class="gc-tab gc-tab--edit"><thead><tr>
@@ -405,12 +405,15 @@ async function aoMudarCampo(e) {
   if (ent === "despesa" && ["valor_estimado", "descricao"].includes(campo) && (novo == null || novo === "")) { marcar(inp, "erro", "Campo obrigatório."); return; }
   marcar(inp, "salvando");
   try {
-    const salvo = await chamar(`/registros/${ent}/${id}`, { method: "PUT", json: { campos: { [campo]: campo === "mes" ? novo : (novo === "" ? null : novo) }, versao: reg.versao } });
+    const campos = { [campo]: campo === "mes" ? novo : (novo === "" ? null : novo) };
+    if (ent === "parcela" && campo === "data_pagamento" && reg.data_pagamento_deduzida) campos.data_pagamento_deduzida = false;   // corrigir = deixa de ser deduzida
+    const salvo = await chamar(`/registros/${ent}/${id}`, { method: "PUT", json: { campos, versao: reg.versao } });
     substituir(ent, salvo);
     marcar(inp, "salvo");
     if (["valor", "valor_estimado", "valor_pago"].includes(campo)) inp.value = fmtNum(salvo[campo]);
     const tr = inp.closest("tr[data-cat]");
     if (tr && ent === "parcela") tr.dataset.cat = categoriaDe(salvo);
+    if (ent === "parcela" && campo === "data_pagamento" && reg.data_pagamento_deduzida) { inp.classList.remove("gc-cel--deduzida"); inp.parentElement.querySelector(".gc-deduzida")?.remove(); }
     atualizarTotais();
     if (ent === "despesa" && campo === "mes") desenharCorpo();
   } catch (err) {
@@ -489,6 +492,17 @@ async function aoClicar(e) {
   if (acao === "cronograma") return formCronograma(id);
   if (acao === "nova-despesa") return formDespesa();
   if (acao === "copiar-despesas") return formCopiarDespesas();
+  if (acao === "confirmar-data") {
+    const reg = achar("parcela", id);
+    try {
+      const salvo = await chamar(`/registros/parcela/${id}`, { method: "PUT", json: { campos: { data_pagamento_deduzida: false }, versao: reg.versao } });
+      substituir("parcela", salvo); b.closest(".gc-deduzida")?.parentElement?.querySelector(".gc-cel--deduzida")?.classList.remove("gc-cel--deduzida"); b.closest(".gc-deduzida")?.remove();
+      avisar(`Data de pagamento ${fmtData(salvo.data_pagamento)} confirmada.`);
+    } catch (err) { if (err.status === 409) await recarregar(err.message); else avisar(err.message, "erro"); }
+    return;
+  }
+  if (acao === "imprimir") return imprimirMes();
+  if (acao === "exportar") return exportarMes(b);
   if (acao === "conferir") {
     const reg = achar("conferencia", id);
     try { substituir("conferencia", await chamar(`/registros/conferencia/${id}`, { method: "PUT", json: { campos: { status: "conferida" }, versao: reg.versao } })); desenharPendencias(); desenharCorpoBolinha(); avisar("Pendência marcada como conferida."); }
@@ -672,8 +686,8 @@ function confirmarExclusao(ent, id) {
     }) });
 }
 
-const ROTULO_CAMPO = { nome: "Nome", observacao: "Observação", descricao: "Descrição", data_contrato: "Data do contrato", qtd_lojas: "Lojas", valor_contratado: "Valor contratado", razao_social: "Razão social", cnpj: "CNPJ", ordem: "Ordem", numero: "Nº", total: "De", vencimento: "Vencimento", vencimento_texto: "Vencimento (texto)", valor: "Valor", situacao: "Situação", data_pagamento: "Data de pagamento", mes: "Mês", valor_estimado: "Valor estimado", valor_pago: "Valor pago", status: "Status", cliente_id: "Cliente", contrato_id: "Contrato", empresa_id: "Empresa" };
-const fmtV = (k, v) => v == null || v === "" ? "—" : ["valor", "valor_contratado", "valor_estimado", "valor_pago"].includes(k) ? fmtBRL(v) : ["vencimento", "data_pagamento", "data_contrato"].includes(k) ? fmtData(String(v)) : k === "mes" ? fmtMes(String(v).slice(0, 7)) : k === "cnpj" ? fmtCnpj(v) : String(v);
+const ROTULO_CAMPO = { nome: "Nome", observacao: "Observação", descricao: "Descrição", data_contrato: "Data do contrato", qtd_lojas: "Lojas", valor_contratado: "Valor contratado", razao_social: "Razão social", cnpj: "CNPJ", ordem: "Ordem", numero: "Nº", total: "De", vencimento: "Vencimento", vencimento_texto: "Vencimento (texto)", valor: "Valor", situacao: "Situação", data_pagamento: "Data de pagamento", data_pagamento_deduzida: "Ano da data de pagamento deduzido", mes: "Mês", valor_estimado: "Valor estimado", valor_pago: "Valor pago", status: "Status", cliente_id: "Cliente", contrato_id: "Contrato", empresa_id: "Empresa" };
+const fmtV = (k, v) => v == null || v === "" ? "—" : k === "data_pagamento_deduzida" ? (v ? "sim" : "não (confirmada)") : ["valor", "valor_contratado", "valor_estimado", "valor_pago"].includes(k) ? fmtBRL(v) : ["vencimento", "data_pagamento", "data_contrato"].includes(k) ? fmtData(String(v)) : k === "mes" ? fmtMes(String(v).slice(0, 7)) : k === "cnpj" ? fmtCnpj(v) : String(v);
 async function abrirHistorico(ent, id) {
   const d = dialogo({ titulo: "Histórico de alterações", largo: true, semRodape: true, html: `<p class="gc-muted">Carregando…</p>` });
   try {
@@ -693,7 +707,7 @@ async function abrirHistorico(ent, id) {
 // ---------------------------------------------------------------------------------------------------------------------
 const lerBase64 = (arquivo) => new Promise((ok, ko) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(",")[1] ?? ""); r.onerror = () => ko(new Error("Não foi possível ler o arquivo.")); r.readAsDataURL(arquivo); });
 function abrirImportacao() {
-  let previa = null; let corpo = null;
+  let previa = null; let corpo = null; const comoNovos = new Set();
   const d = dialogo({ titulo: "Importar planilha do relatório detalhado", largo: true, confirmar: "Aplicar importação", html: `
     <p class="gc-sub">Lê a planilha original (.xlsx) em blocos — contratos, empresas, parcelas, quadro do mês e despesas estimadas — e mostra a prévia. Nada é gravado antes de você confirmar. Reimportar o mesmo arquivo não duplica registros nem desfaz edições.</p>
     <div class="gc-grade-campos"><label class="gc-campo"><span>Arquivo .xlsx</span><input type="file" name="arquivo" accept=".xlsx"></label>
@@ -702,17 +716,26 @@ function abrirImportacao() {
     <div data-previa></div>`,
     aoAbrir: (dlg) => {
       dlg.querySelector("[data-ok]").disabled = true;
-      dlg.querySelector("[data-gerar]").addEventListener("click", async () => {
-        const alvo = dlg.querySelector("[data-previa]");
+      const alvo = dlg.querySelector("[data-previa]");
+      const gerar = async (novoArquivo) => {
         const arq = dlg.querySelector('input[name="arquivo"]').files[0];
         if (!arq) { alvo.innerHTML = `<p class="gc-aviso gc-aviso--erro">Escolha o arquivo.</p>`; return; }
-        alvo.innerHTML = `<p class="gc-muted">Lendo a planilha…</p>`;
+        alvo.innerHTML = `<p class="gc-muted">Lendo a planilha e comparando com o que já está no sistema…</p>`;
+        dlg.querySelector("[data-ok]").disabled = true;
         try {
-          corpo = { arquivoNome: arq.name, conteudoBase64: await lerBase64(arq), mesDespesas: dlg.querySelector('input[name="mesDespesas"]').value || null };
+          if (novoArquivo || !corpo) { comoNovos.clear(); corpo = { arquivoNome: arq.name, conteudoBase64: await lerBase64(arq) }; }
+          corpo = { ...corpo, mesDespesas: dlg.querySelector('input[name="mesDespesas"]').value || null, importarComoNovos: [...comoNovos] };
           previa = await chamar("/importacoes/previa", { method: "POST", json: corpo });
-          alvo.innerHTML = htmlPrevia(previa);
+          alvo.innerHTML = htmlPrevia(previa, comoNovos);
           dlg.querySelector("[data-ok]").disabled = false;
-        } catch (err) { previa = null; alvo.innerHTML = `<p class="gc-aviso gc-aviso--erro">${esc(err.message)}</p>`; dlg.querySelector("[data-ok]").disabled = true; }
+        } catch (err) { previa = null; alvo.innerHTML = `<p class="gc-aviso gc-aviso--erro">${esc(err.message)}</p>`; }
+      };
+      dlg.querySelector("[data-gerar]").addEventListener("click", () => gerar(true));
+      // Contrato ambíguo: a equipe decide, caso a caso, importar como contrato NOVO (a prévia é refeita na hora).
+      alvo.addEventListener("change", (ev) => {
+        const cx = ev.target.closest("[data-como-novo]"); if (!cx) return;
+        if (cx.checked) comoNovos.add(cx.dataset.comoNovo); else comoNovos.delete(cx.dataset.comoNovo);
+        gerar(false);
       });
     },
     aoConfirmar: async () => {
@@ -720,11 +743,25 @@ function abrirImportacao() {
       const r = await chamar("/importacoes", { method: "POST", json: { ...corpo, arquivoSha256: previa.arquivo.sha256 } });
       await carregar(); desenhar();
       const c = r.criados;
-      avisar(`Importação aplicada: ${c.clientes} cliente(s), ${c.contratos} contrato(s), ${c.empresas} empresa(s), ${c.parcelas} parcela(s), ${c.despesas} despesa(s) novas${Object.values(r.jaExistiam).some(Boolean) ? "; registros já existentes foram mantidos como estavam" : ""}.`);
+      avisar(`Importação aplicada: ${c.clientes} cliente(s), ${c.contratos} contrato(s), ${c.empresas} empresa(s), ${c.parcelas} parcela(s), ${c.despesas} despesa(s) novas; ${c.conferencias} pendência(s) de conferência. Registros existentes, editados ou excluídos foram mantidos como estavam.`);
     } });
   return d;
 }
-function htmlPrevia(p) {
+const ESTADOS_PREVIA = [["novo", "Novo (será criado)"], ["existente", "Já existe"], ["excluido", "Excluído anteriormente (não volta)"], ["divergente", "Possível divergência (sistema mantido)"], ["ambiguo", "Ambíguo (não importado)"]];
+function htmlPlano(pl, comoNovos) {
+  const ents = [["clientes", "Clientes"], ["contratos", "Contratos"], ["empresas", "Empresas"], ["parcelas", "Parcelas"], ["despesas", "Despesas"]];
+  const porEstado = (e) => pl.itens.filter((i) => i.estado === e);
+  return `<h3 class="gc-h3">Comparação com o que já está no sistema</h3>
+  <div class="gc-rolagem"><table class="gc-tab gc-tab--leitura gc-tab--plano"><thead><tr><th></th>${ESTADOS_PREVIA.map(([, r]) => `<th class="gc-num">${r}</th>`).join("")}</tr></thead>
+  <tbody>${ents.map(([k, r]) => `<tr><td>${r}</td>${ESTADOS_PREVIA.map(([e]) => `<td class="gc-num ${pl.status[k][e] && e !== "novo" && e !== "existente" ? "gc-destaque-" + e : ""}">${pl.status[k][e]}</td>`).join("")}</tr>`).join("")}</tbody></table></div>
+  ${pl.ambiguos.length ? `<div class="gc-aviso gc-aviso--erro"><b>${pl.ambiguos.length} contrato(s) ambíguo(s)</b> — não serão importados; viram pendência de conferência. Marque “importar como novo” só se tiver certeza de que é outro contrato.<ul>${pl.ambiguos.map((a) => `<li><b>${esc(a.descricao)}</b> <small>(${esc(a.celula)})</small> — ${esc(a.motivo)}${a.candidatos.length ? `; no sistema: ${a.candidatos.map(esc).join(" | ")}` : ""}
+    <label class="gc-check"><input type="checkbox" data-como-novo="${esc(a.chave)}" ${comoNovos.has(a.chave) ? "checked" : ""}> importar como contrato novo</label></li>`).join("")}</ul></div>` : ""}
+  ${comoNovos.size ? `<p class="gc-aviso">${comoNovos.size} contrato(s) marcados para importar como novos.</p>` : ""}
+  ${["divergente", "excluido"].map((e) => porEstado(e).length ? `<details ${e === "divergente" ? "open" : ""}><summary>${ESTADOS_PREVIA.find((x) => x[0] === e)[1]}: ${porEstado(e).length} item(ns)</summary><ul class="gc-lista-plano">${porEstado(e).map((i) => `<li>${esc(i.descricao)}</li>`).join("")}</ul></details>` : "").join("")}
+  ${pl.totalItens > pl.itens.length ? `<p class="gc-sub">Mostrando ${pl.itens.length} de ${pl.totalItens} itens.</p>` : ""}
+  <p class="gc-sub">Pendências de conferência que serão criadas: <b>${pl.pendenciasNovas}</b>. Nada existente é sobrescrito; edições da equipe são preservadas.</p>`;
+}
+function htmlPrevia(p, comoNovos = new Set()) {
   const t = p.resumo.totais; const k = p.resumo.contagens; const q = p.resumo.conferenciaQuadro;
   const linha = (rot, v) => `<tr><td>${rot}</td><td class="gc-num">${v}</td></tr>`;
   return `${p.jaImportado ? `<p class="gc-aviso">Este mesmo arquivo já foi importado em ${new Date(p.jaImportado.em).toLocaleString("pt-BR")}${p.jaImportado.por ? ` por ${esc(p.jaImportado.por)}` : ""}. Aplicar de novo só acrescenta o que ainda não existe.</p>` : ""}
@@ -739,7 +776,7 @@ function htmlPrevia(p) {
       ${linha("Diferença projetada", fmtBRL(t.diferencaProjetada))}</tbody></table>
   </div>
   <p class="gc-sub">Quadro mensal × cronogramas: <b>${q.conferidas}</b> conferidas, <b>${q.divergentes}</b> divergentes, <b>${q.semCronograma}</b> sem cronograma, <b>${q.foraDoQuadro}</b> fora do quadro. Situações distintas preservadas: ${p.resumo.situacoesDistintas}. Datas de pagamento lidas da situação: ${p.resumo.datasPagamento.extraidas} (${p.resumo.datasPagamento.inferidasSemAno} sem ano, deduzido do vencimento).</p>
-  <p class="gc-sub">Novos nesta aplicação: ${Object.entries(p.novos).map(([x, n]) => `${n} ${x}`).join(" · ")}.</p>
+  ${htmlPlano(p.plano, comoNovos)}
   ${p.avisos.length ? `<div class="gc-aviso"><b>Avisos</b><ul>${p.avisos.map((a) => `<li>${esc(a)}</li>`).join("")}</ul></div>` : ""}
   ${p.conferencias.length ? `<div class="gc-aviso"><b>${p.conferencias.length} pendência(s) de conferência</b> (viram itens em Cobranças do Mês):<ul>${p.conferencias.map((c) => `<li>${esc(c.descricao)}</li>`).join("")}</ul></div>` : `<p class="gc-aviso gc-aviso--ok">Nenhuma divergência entre o quadro mensal e os cronogramas.</p>`}
   ${p.resumo.contratosDiferenca.length ? `<div class="gc-aviso gc-aviso--info"><b>Contratos com soma das parcelas diferente do valor contratado</b> (sinalizado, não corrigido):<ul>${p.resumo.contratosDiferenca.map((c) => `<li>${esc(c.descricao)} — ${c.valorContratado == null ? "valor contratado não informado" : `contratado ${fmtBRL(c.valorContratado)}, parcelas ${fmtBRL(c.somaParcelas)} (${c.diferenca > 0 ? "+" : ""}${fmtBRL(c.diferenca)})`}${c.lojas != null && c.lojas !== c.empresas ? ` · ${c.lojas} loja(s) × ${c.empresas} empresa(s)` : ""}</li>`).join("")}</ul></div>` : ""}
@@ -768,6 +805,50 @@ async function abrirPermissoes() {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
+// Relatório mensal: impressão (folha própria, sem o resto do painel) e Excel (gerado no servidor, com permissão e auditoria)
+// ---------------------------------------------------------------------------------------------------------------------
+const botoesRelatorio = () => `<button class="gc-btn gc-btn--sm gc-btn--quieto" data-acao="imprimir" title="Imprimir o relatório de ${fmtMes(st.ym)}">Imprimir relatório do mês</button><button class="gc-btn gc-btn--sm" data-acao="exportar" title="Cobranças e despesas de ${fmtMes(st.ym)} em Excel">Exportar Excel</button>`;
+function imprimirMes() {
+  const v = visaoGeral(st.dados, st.ym, hojeIso(), st.idx);
+  const q = cobrancasDoMes(st.dados, st.ym, {}, st.idx);
+  const d = despesasDoMes(st.dados, st.ym);
+  const folha = document.createElement("section");
+  folha.id = "gc-impressao";
+  folha.innerHTML = `<h1>Gestão Crescer — Relatório de ${fmtMes(st.ym)}</h1>
+    <p class="gc-imp-sub">Emitido em ${new Date().toLocaleString("pt-BR")}. Situações informadas pela equipe; não há conciliação bancária. A diferença projetada não é lucro nem saldo bancário.</p>
+    <table class="gc-imp-kpis"><tbody>
+      <tr><td>Recebimentos previstos</td><td>${fmtBRL(v.recebimentosPrevistos)}</td><td>Cobranças do mês</td><td>${v.cobrancasMes}</td></tr>
+      <tr><td>Pagamentos informados</td><td>${fmtBRL(v.pagamentosInformados)}</td><td>Parcelas com atraso identificado</td><td>${v.atrasoQtd} · ${fmtBRL(v.atrasoValor)}</td></tr>
+      <tr><td>Despesas estimadas</td><td>${fmtBRL(v.despesasEstimadas)}</td><td>Despesas informadas como pagas</td><td>${fmtBRL(v.despesasPagas)}</td></tr>
+      <tr><td><b>Diferença projetada</b></td><td><b>${fmtBRL(v.diferencaProjetada)}</b></td><td></td><td></td></tr></tbody></table>
+    <h2>Cobranças do mês (${q.qtd})</h2>
+    <table><thead><tr><th>Vencimento</th><th>Cliente</th><th>Razão social</th><th>CNPJ</th><th>Valor</th><th>Situação informada</th></tr></thead>
+      <tbody>${q.linhas.map(({ parcela: p, empresa: e, cliente: c }) => `<tr><td>${fmtData(p.vencimento)}</td><td>${esc(c.nome)}</td><td>${esc(e.razao_social)}</td><td>${esc(fmtCnpj(e.cnpj)) || "—"}</td><td class="gc-num">${fmtBRL(p.valor)}</td><td>${esc(p.situacao ?? "—")}</td></tr>`).join("")}</tbody>
+      <tfoot><tr><td colspan="4">Total</td><td class="gc-num">${fmtBRL(q.total)}</td><td></td></tr></tfoot></table>
+    <h2>Despesas estimadas (${d.linhas.length})</h2>
+    <table><thead><tr><th>Descrição</th><th>Valor estimado</th><th>Valor pago (informado)</th><th>Situação</th></tr></thead>
+      <tbody>${d.linhas.map((x) => `<tr><td>${esc(x.descricao)}</td><td class="gc-num">${fmtBRL(x.valor_estimado)}</td><td class="gc-num">${x.valor_pago == null ? "—" : fmtBRL(x.valor_pago)}</td><td>${esc(x.situacao ?? "")}</td></tr>`).join("")}</tbody>
+      <tfoot><tr><td>Total</td><td class="gc-num">${fmtBRL(d.estimado)}</td><td class="gc-num">${fmtBRL(d.pago)}</td><td></td></tr></tfoot></table>`;
+  document.body.appendChild(folha);
+  document.body.classList.add("gc-imprimindo");
+  const fim = () => { document.body.classList.remove("gc-imprimindo"); folha.remove(); window.removeEventListener("afterprint", fim); };
+  window.addEventListener("afterprint", fim);
+  window.print();
+  setTimeout(() => { if (!window.matchMedia?.("print").matches) fim(); }, 1000);
+}
+async function exportarMes(botao) {
+  botao.disabled = true;
+  try {
+    const r = await chamar(`/exportacao?mes=${encodeURIComponent(st.ym)}`);
+    const bytes = Uint8Array.from(atob(r.conteudoBase64), (ch) => ch.charCodeAt(0));
+    const url = URL.createObjectURL(new Blob([bytes], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }));
+    const a = document.createElement("a"); a.href = url; a.download = r.arquivoNome; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    avisar(`Excel de ${fmtMes(st.ym)} gerado: ${r.cobrancas} cobrança(s) e ${r.despesas} despesa(s).`);
+  } catch (err) { avisar(err.message, "erro"); }
+  finally { botao.disabled = false; }
+}
+
 let toastT = null;
 function avisar(texto, tom = "ok") {
   const t = host?.querySelector("#gc-toast"); if (!t) return;

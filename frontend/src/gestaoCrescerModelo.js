@@ -101,7 +101,8 @@ export function arvore(dados, filtros = {}, idx = indexar(dados)) {
   const digitos = String(filtros.busca ?? "").replace(/\D/g, "");
   const filtraParcela = !!(filtros.categoria || filtros.de || filtros.ate);
   const passaParcela = (p) => {
-    if (filtros.categoria && cat(p) !== filtros.categoria) return false;
+    if (filtros.categoria === "deduzida") { if (!p.data_pagamento_deduzida) return false; }
+    else if (filtros.categoria && cat(p) !== filtros.categoria) return false;
     const ym = p.vencimento ? p.vencimento.slice(0, 7) : null;
     if (filtros.de && (!ym || ym < filtros.de)) return false;
     if (filtros.ate && (!ym || ym > filtros.ate)) return false;

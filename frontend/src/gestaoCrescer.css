@@ -183,3 +183,31 @@ input[type="date"].gc-cel { min-width: 128px; }
   .gc-busca { min-width: 0; flex: 1 1 100%; }
 }
 .gc-cel[data-campo="descricao"] { min-width: 280px; }
+
+/* datas de pagamento com ANO deduzido: nunca parecem dado original */
+.gc-cel--deduzida { font-style: italic; color: var(--warn); border-color: var(--warn-bg); background: var(--warn-bg); }
+.gc-deduzida { display: block; font-size: 11px; color: var(--warn); padding: 0 6px; }
+.gc-deduzida .gc-link { font-size: 11px; padding: 0 2px; }
+.gc-tab--plano td.gc-destaque-excluido { color: var(--muted); font-weight: 700; }
+.gc-tab--plano td.gc-destaque-divergente { color: var(--warn); font-weight: 700; }
+.gc-tab--plano td.gc-destaque-ambiguo { color: var(--bad); font-weight: 700; }
+.gc-lista-plano { margin: 6px 0; padding-left: 18px; font-size: 12.5px; display: grid; gap: 3px; }
+.gc-check { display: flex; gap: 6px; align-items: center; font-size: 12.5px; margin-top: 4px; }
+.gc-check input { accent-color: var(--verde); }
+
+/* impressão do relatório mensal: só a folha gerada */
+#gc-impressao { display: none; }
+@media print {
+  body.gc-imprimindo > *:not(#gc-impressao) { display: none !important; }
+  body.gc-imprimindo #gc-impressao { display: block; color: #000; background: #fff; font: 11px/1.35 Inter, system-ui, sans-serif; }
+  #gc-impressao h1 { font-size: 17px; margin: 0 0 4px; }
+  #gc-impressao h2 { font-size: 13px; margin: 14px 0 6px; }
+  #gc-impressao .gc-imp-sub { color: #444; margin: 0 0 10px; }
+  #gc-impressao table { width: 100%; border-collapse: collapse; page-break-inside: auto; }
+  #gc-impressao tr { page-break-inside: avoid; }
+  #gc-impressao th, #gc-impressao td { border-bottom: 1px solid #ccc; padding: 3px 5px; text-align: left; }
+  #gc-impressao thead { display: table-header-group; }
+  #gc-impressao tfoot td { font-weight: 700; border-top: 2px solid #000; }
+  #gc-impressao .gc-num { text-align: right; white-space: nowrap; }
+  @page { size: A4; margin: 12mm; }
+}

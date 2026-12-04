@@ -8,7 +8,7 @@ import express from "express";
 import { administrativoRouter } from "../src/modules/administrativo/administrativo.routes.js";
 import { errorHandler } from "../src/middlewares/errorHandler.js";
 
-const VAZIO = { clientes: [], contratos: [], empresas: [], parcelas: [{ id: "p", situacao: "BOLETO PAGO", valor: 1 }], despesas: [], conferencias: [], importacoes: [] };
+const VAZIO = { clientes: [], contratos: [], empresas: [], parcelas: [{ id: "p", situacao: "BOLETO PAGO", valor: 1, vencimento: "2026-12-10" }], despesas: [], conferencias: [], importacoes: [] };
 
 function bancoFalso(permissoes = {}) {
   const rpcs = [];
@@ -69,7 +69,8 @@ describe("Gestão Crescer — permissões efetivas no backend", () => {
     const chamar = servidor(u(ID), db);
     assert.deepEqual((await chamar("GET", "/adm/gestao-crescer/eu")).json.data.permissoes, []);
     for (const [m, p, c] of [["GET", "/adm/gestao-crescer/dados"], ["GET", `/adm/gestao-crescer/historico/parcela/${ID}`], ...ROTAS_ESCRITA,
-      ["POST", "/adm/gestao-crescer/importacoes/previa", { arquivoNome: "a.xlsx", conteudoBase64: "UEs=" }], ["GET", "/adm/gestao-crescer/permissoes"]]) {
+      ["POST", "/adm/gestao-crescer/importacoes/previa", { arquivoNome: "a.xlsx", conteudoBase64: "UEs=" }], ["GET", "/adm/gestao-crescer/permissoes"],
+      ["GET", "/adm/gestao-crescer/exportacao?mes=2026-12"]]) {
       const r = await chamar(m, p, c);
       assert.equal(r.status, 403, `${m} ${p}`);
     }
@@ -84,6 +85,10 @@ describe("Gestão Crescer — permissões efetivas no backend", () => {
     assert.equal(r.json.data.parcelas[0].categoria, "pago");
     for (const [m, p, c] of ROTAS_ESCRITA) assert.equal((await chamar(m, p, c)).status, 403, `${m} ${p}`);
     assert.equal((await chamar("POST", "/adm/gestao-crescer/importacoes", { arquivoNome: "a.xlsx", conteudoBase64: "UEs=" })).status, 403);
+    const x = await chamar("GET", "/adm/gestao-crescer/exportacao?mes=2026-12");
+    assert.equal(x.status, 200, "quem vê pode exportar o mês (auditado)");
+    assert.equal(x.json.data.arquivoNome, "gestao-crescer-2026-12.xlsx");
+    assert.equal((await chamar("GET", "/adm/gestao-crescer/exportacao?mes=dezembro")).status, 400);
   });
 
   test("gestao.editar escreve (e passa autor e versão ao banco)", async () => {
