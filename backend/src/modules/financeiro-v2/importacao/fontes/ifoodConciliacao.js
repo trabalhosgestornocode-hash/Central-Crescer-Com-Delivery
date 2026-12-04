@@ -175,15 +175,17 @@ export function consolidarConciliacaoIfood(registros, { conferirSaldos = true, c
   const noDia = (dia, parcela) => { acumular(total, parcela); dias.set(dia, acumular(dias.get(dia) ?? novoTotal(), parcela)); };
   const anotarCiclos = (dia, ciclos) => { const s = ciclosDoDia.get(dia) ?? new Set(); for (const c of ciclos) s.add(c); ciclosDoDia.set(dia, s); };
   /** Valor sem regra própria: entra no líquido e vai para a categoria decidida ou para a lista de pendências. */
-  function alocar(dia, { chave, chaveGeral = null, tipo, descricao, valor, movimentos = 0, detalhe = null }) {
+  // `ciclos`: os ciclos de repasse que dependem deste valor. Pendente, ele retém só esses ciclos na aplicação (não a unidade toda).
+  function alocar(dia, { chave, chaveGeral = null, tipo, descricao, valor, movimentos = 0, detalhe = null, ciclos = [] }) {
     const categoria = classificacoes.get(chave) ?? (chaveGeral ? classificacoes.get(chaveGeral) : undefined);
     if (categoria) {
       const doDia = classificadosDoDia.get(dia) ?? {};
       doDia[categoria] = (doDia[categoria] ?? 0) + valor;
       classificadosDoDia.set(dia, doDia);
     } else {
-      const p = pendentes.get(chave) ?? { chave, tipo, descricao, quantidade: 0, valorCentavos: 0, ...(detalhe ? { data: dia, ...detalhe } : {}) };
+      const p = pendentes.get(chave) ?? { chave, tipo, descricao, quantidade: 0, valorCentavos: 0, ...(detalhe ? { data: dia, ...detalhe } : {}), ciclos: [] };
       p.quantidade += 1; p.valorCentavos += valor;
+      for (const c of ciclos) if (!p.ciclos.includes(c)) p.ciclos.push(c);
       pendentes.set(chave, p);
     }
     noDia(dia, { movimentos, liquidoCentavos: valor, [categoria ? "classificadosCentavos" : "semClassificacaoCentavos"]: valor });
@@ -196,6 +198,7 @@ export function consolidarConciliacaoIfood(registros, { conferirSaldos = true, c
     const pendenciaDoRegistro = () => ({
       chave: chaveDoRegistro(r), chaveGeral: chaveDeDescricao(d.descricaoOriginal), tipo: "LANCAMENTO_DESCONHECIDO", descricao: d.descricaoOriginal, valor: r.valorCentavos,
       detalhe: { loja: d.estabelecimento ?? null, idSaldo: d.idSaldo ?? null, pedido: d.pedidoCurto ?? d.pedido ?? null, competenciaInformada: d.competenciaInformada ?? null, cicloInicio: d.apuracaoInicio, cicloFim: d.apuracaoFim, repassePrevisto: d.repasseEsperado, instanteOriginal: d.datas?.faturamentoOriginal ?? null },
+      ciclos: [chaveRepasse],
     });
     if (d.componente === "NAO_RECONHECIDO" && !classificacoes.has(chaveDoRegistro(r)) && !classificacoes.has(chaveDeDescricao(d.descricaoOriginal))) divergencias.push({ codigo: DIVERGENCIA.VALOR_A_CLASSIFICAR, mensagem: `Lançamento "${d.descricaoOriginal}" sem classificação definida.`, linha: r.linha });
     if (d.competenciaInformada !== r.competencia) divergencias.push({ codigo: DIVERGENCIA.PERIODO_DO_DOCUMENTO, mensagem: `Competência ${d.competenciaInformada} diferente da data do faturamento.`, linha: r.linha });
@@ -251,7 +254,7 @@ export function consolidarConciliacaoIfood(registros, { conferirSaldos = true, c
     for (const x of p.desconhecidos) alocar(dia, x);
     if (!temVenda) {
       situacoes.SEM_VENDA_ORIGINAL += 1;
-      if (financeiro) alocar(dia, { chave: chaveDePedidoSemVenda(pedido), tipo: "PEDIDO_SEM_VENDA_ORIGINAL", descricao: `Pedido ${p.curto ?? pedido} sem a venda original nos relatórios importados`, valor: financeiro });
+      if (financeiro) alocar(dia, { chave: chaveDePedidoSemVenda(pedido), tipo: "PEDIDO_SEM_VENDA_ORIGINAL", descricao: `Pedido ${p.curto ?? pedido} sem a venda original nos relatórios importados`, valor: financeiro, ciclos: [...p.ciclos] });
       noDia(dia, { movimentos: p.movimentos, sobDemandaCentavos: p.sobDemanda, anunciosCentavos: p.anuncios, liquidoCentavos: p.sobDemanda + p.anuncios });
       listaDePedidos.push({ pedido, data: dia, cancelado, semVenda: true, itensCentavos: 0 });
       continue;

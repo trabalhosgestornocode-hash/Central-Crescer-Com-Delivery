@@ -72,3 +72,16 @@ test("correção é escolha explícita no envio do relatório", () => {
   assert.match(h, /data-campo="substitui"/);
   assert.match(h, /<option value="">Não: relatório novo ou complementar/);
 });
+
+test("aplicação parcial: avisa o que fica retido, marca o ciclo retido e continua permitindo aplicar o resto", () => {
+  const base = previa();
+  const p = previa({
+    parcial: true, retidoCentavos: -11000, retidos: [{ chave: "k1", valorCentavos: -11000, loja: "04a17bf5-b9e6", mensagem: "Lançamento \"Mensalidade\" sem classificação" }],
+    repasses: { ...base.repasses, retidos: 1, itens: [{ loja: "04a17bf5-b9e6", apuracaoInicio: "2026-11-23", apuracaoFim: "2026-11-29", dataPrevista: "2026-12-23", previstoCentavos: 40000, retido: true }] },
+  });
+  const h = previaDaConciliacaoIfood(p, { podeAplicar: true });
+  assert.match(h, /Aplicação parcial/);
+  assert.match(h, /retido até a classificação/);
+  assert.match(h, /loja 04a17bf5/);
+  assert.match(h, /data-acao="\/api\/fv2\/acoes\/importacao\/ifood-conciliacao\/aplicar"/, "o resto continua aplicável");
+});
