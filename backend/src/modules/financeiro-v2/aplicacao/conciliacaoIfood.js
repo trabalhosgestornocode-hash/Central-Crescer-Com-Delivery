@@ -66,15 +66,20 @@ function situacaoDoRepasse(r, hoje) {
   return r.dataPrevista && r.dataPrevista < hoje ? "ATRASADO" : "PREVISTO";
 }
 
+/** Acrescenta à lista da chave SEM copiar a lista: copiar a cada item tornava o custo quadrático em relatórios grandes. */
+function juntar(mapa, chave, item) { const lista = mapa.get(chave); if (lista) lista.push(item); else mapa.set(chave, [item]); return mapa; }
+
 /** Movimentos ativos da conciliação no escopo. O escopo vem do contexto: outra unidade nunca entra. */
-const movimentosAtivos = (tx, cx) => tx.listar(cx, TIPO.REGISTRO_FONTE, { onde: { fonte: "IFOOD", tipoRelatorio: RELATORIO_CONCILIACAO_IFOOD, situacao: SITUACAO_REGISTRO_FONTE.ATIVO } });
+// A cópia da linha original só serve à conferência de saldos do arquivo (na análise): a consolidação do gravado não a lê.
+const movimentosAtivos = (tx, cx) => tx.listar(cx, TIPO.REGISTRO_FONTE, { onde: { fonte: "IFOOD", tipoRelatorio: RELATORIO_CONCILIACAO_IFOOD, situacao: SITUACAO_REGISTRO_FONTE.ATIVO }, omitir: ["original"] });
+export { movimentosAtivos as movimentosAtivosDaConciliacaoIfood };
 const repassesDaConciliacao = async (tx, cx) => (await tx.listar(cx, TIPO.RECEBIVEL, { onde: { processador: "IFOOD" } })).filter(eRepasseConciliado);
 // Reversão (crédito que devolve despesa) tem chave própria no consolidado: nunca se soma com a classificação comum da categoria.
 const classificacoesDa = (config) => new Map((config?.classificacoesIfood ?? []).map((x) => [x.chave, chaveClassificada(x.categoria, x.reversao)]));
 
 /** Tudo o que vale agora, em todas as importações ativas: versões substituídas ficam de fora. */
-async function estadoConsolidado(tx, cx) {
-  const registros = await movimentosAtivos(tx, cx);
+async function estadoConsolidado(tx, cx, carregados = null) {
+  const registros = carregados ?? await movimentosAtivos(tx, cx);
   const classificacoes = classificacoesDa(await tx.buscarPorChave(cx, TIPO.CONFIGURACAO_UNIDADE, "unidade"));
   return { registros, classificacoes, ...consolidarConciliacaoIfood(registros, { conferirSaldos: false, classificacoes }) };
 }
@@ -97,7 +102,7 @@ async function conferenciaComSaipos(tx, cx, dias, pedidosOficiais) {
   const saipos = (await tx.listar(cx, TIPO.REGISTRO_FONTE, { onde: { fonte: "SAIPOS", tipoRegistro: "PEDIDO" } }))
     .filter((r) => r.situacao === SITUACAO_REGISTRO_FONTE.ATIVO && r.dados?.canal === "IFOOD" && datas.has(r.dataReferencia));
   const oficiaisDoDia = new Map();
-  for (const p of pedidosOficiais.filter((x) => !x.semVenda)) oficiaisDoDia.set(p.data, [...(oficiaisDoDia.get(p.data) ?? []), p.pedido]);
+  for (const p of pedidosOficiais.filter((x) => !x.semVenda)) juntar(oficiaisDoDia, p.data, p.pedido);
   const porDia = new Map();
   for (const d of dias) {
     const lista = saipos.filter((r) => r.dataReferencia === d.data);
@@ -146,8 +151,8 @@ export function nomesDasLojasIfood(config, principal) {
   return (loja) => ({ nome: nomes.get(loja) ?? (loja === principal ? "Loja principal" : `Loja ${String(loja || "sem id").slice(0, 8)}`), nomeDefinido: nomes.has(loja), principal: loja === principal });
 }
 
-export async function leituraDaConciliacaoIfood(tx, cx, { inicio, fim, hoje }) {
-  const { resumo, pedidos } = await estadoConsolidado(tx, cx);
+export async function leituraDaConciliacaoIfood(tx, cx, { inicio, fim, hoje, registros = null }) {
+  const { resumo, pedidos } = await estadoConsolidado(tx, cx, registros);
   const dias = resumo.dias.filter((d) => d.data >= inicio && d.data <= fim);
   if (!dias.length) return null;
   const lancamentos = (await tx.listar(cx, TIPO.LANCAMENTO, { onde: { canal: "IFOOD" } })).filter((l) => l.conciliacaoIfood && l.situacao === SITUACAO_LANCAMENTO.ATIVO);
@@ -188,8 +193,8 @@ export async function leituraDaConciliacaoIfood(tx, cx, { inicio, fim, hoje }) {
  * a soma das lojas é o consolidado (nada é rateado). Repasses ficam com a loja que o iFood paga; os realizados vêm dos recebíveis.
  * Dado ausente nunca vira zero: dia sem registro da loja aparece como sem cobertura.
  */
-export async function lojasDaConciliacaoIfood(tx, cx, { inicio, fim, aplicados = null }) {
-  const registros = await movimentosAtivos(tx, cx);
+export async function lojasDaConciliacaoIfood(tx, cx, { inicio, fim, aplicados = null, registros: carregados = null }) {
+  const registros = carregados ?? await movimentosAtivos(tx, cx);
   if (!registros.length) return [];
   const config = await tx.buscarPorChave(cx, TIPO.CONFIGURACAO_UNIDADE, "unidade");
   const classificacoes = classificacoesDa(config);
@@ -199,7 +204,7 @@ export async function lojasDaConciliacaoIfood(tx, cx, { inicio, fim, aplicados =
   const recebiveis = new Map((await repassesDaConciliacao(tx, cx)).filter((r) => r.situacao !== SITUACAO_TITULO.CANCELADA).map((r) => [repasseDoId(r.fonte.idExterno).chave, r]));
   const importacoes = new Map((await tx.listar(cx, TIPO.IMPORTACAO, { onde: { fonte: "IFOOD", tipoRelatorio: RELATORIO_CONCILIACAO_IFOOD } })).map((i) => [i.id, i]));
   const grupos = new Map();
-  for (const r of registros) { const k = r.dados?.estabelecimento || ""; grupos.set(k, [...(grupos.get(k) ?? []), r]); }
+  for (const r of registros) juntar(grupos, r.dados?.estabelecimento || "", r);
   const datas = [];
   for (let d = inicio; d <= fim; d = somarDias(d, 1)) datas.push(d);
   return [...grupos.entries()].map(([loja, lista]) => {
@@ -236,7 +241,7 @@ export async function lojasDaConciliacaoIfood(tx, cx, { inicio, fim, aplicados =
       serieDiaria: doPeriodo.map((d) => ({ aplicado: dias.includes(d), data: d.data, pedidos: d.pedidos - d.pedidosCancelados, cancelamentos: d.pedidosCancelados, brutoCentavos: d.itensCentavos + d.entregaLojaCentavos, liquidoCentavos: d.liquidoCentavos })),
       repasses, importacoes: daLoja,
       // Uma linha por tipo de pendência (com a quantidade), não uma por registro.
-      pendencias: [...[...divergencias.reduce((m, x) => m.set(x.codigo, [...(m.get(x.codigo) ?? []), x]), new Map())].map(([codigo, l]) => ({ codigo, quantidade: l.length, mensagem: l.length > 1 ? `${l[0].mensagem} (+${l.length - 1} ocorrência(s) do mesmo tipo)` : l[0].mensagem })), ...(resumo.pendenciasDeClassificacao.length ? [{ codigo: "LANCAMENTO_SEM_CLASSIFICACAO", mensagem: `${resumo.pendenciasDeClassificacao.length} lançamento(s) sem classificação (ex.: ajuste): ficam pendentes até decisão por registro.` }] : [])],
+      pendencias: [...[...divergencias.reduce((m, x) => juntar(m, x.codigo, x), new Map())].map(([codigo, l]) => ({ codigo, quantidade: l.length, mensagem: l.length > 1 ? `${l[0].mensagem} (+${l.length - 1} ocorrência(s) do mesmo tipo)` : l[0].mensagem })), ...(resumo.pendenciasDeClassificacao.length ? [{ codigo: "LANCAMENTO_SEM_CLASSIFICACAO", mensagem: `${resumo.pendenciasDeClassificacao.length} lançamento(s) sem classificação (ex.: ajuste): ficam pendentes até decisão por registro.` }] : [])],
     };
   }).sort((a, x) => Number(x.principal) - Number(a.principal) || String(a.nome).localeCompare(String(x.nome)));
 }
@@ -270,10 +275,13 @@ export function operacoesDaConciliacaoIfood(b) {
     // Correção parcial: a versão nova substituiu movimentos de dias que ela não cobre. Ausência aqui não significa cancelamento.
     const importacoes = (await tx.listar(cx, TIPO.IMPORTACAO, { onde: { fonte: "IFOOD", tipoRelatorio: RELATORIO_CONCILIACAO_IFOOD } })).filter((i) => CONCLUIDAS.includes(i.estado));
     const coberto = (data) => importacoes.some((i) => i.periodoInicio <= data && data <= i.periodoFim);
-    const descobertos = (await tx.listar(cx, TIPO.REGISTRO_FONTE, { onde: { fonte: "IFOOD", tipoRelatorio: RELATORIO_CONCILIACAO_IFOOD, situacao: SITUACAO_REGISTRO_FONTE.SUBSTITUIDO } })).filter((r) => !coberto(r.dataReferencia));
+    // Contagem por data no banco: os registros substituídos (o histórico inteiro, que só cresce) nunca são carregados na memória.
+    const porData = await tx.agregar(cx, TIPO.REGISTRO_FONTE, { onde: { fonte: "IFOOD", tipoRelatorio: RELATORIO_CONCILIACAO_IFOOD, situacao: SITUACAO_REGISTRO_FONTE.SUBSTITUIDO }, agruparPor: "dataReferencia" });
+    const descobertos = porData.filter((g) => !coberto(g.grupo));
     if (descobertos.length) {
-      const datas = descobertos.map((r) => r.dataReferencia).sort();
-      bloqueios.push({ codigo: "SUBSTITUICAO_PARCIAL", quantidade: descobertos.length, mensagem: `A versão corrigida não cobre ${descobertos.length} movimento(s) de ${dataBR(datas[0])} a ${dataBR(datas.at(-1))} da versão anterior: envie o relatório completo do período.` });
+      const datas = descobertos.map((g) => g.grupo).sort();
+      const quantidade = descobertos.reduce((s, g) => s + g.quantidade, 0);
+      bloqueios.push({ codigo: "SUBSTITUICAO_PARCIAL", quantidade, mensagem: `A versão corrigida não cobre ${quantidade} movimento(s) de ${dataBR(datas[0])} a ${dataBR(datas.at(-1))} da versão anterior: envie o relatório completo do período.` });
     }
 
     const datas = new Set(resumo.dias.map((d) => d.data));

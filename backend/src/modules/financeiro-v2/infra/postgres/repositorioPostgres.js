@@ -211,8 +211,13 @@ function criarTx(cliente, { somenteLeitura }) {
   async function selecionar(def, escopo, filtro, { comExtras, sufixo = "" }) {
     const f = normalizarFiltro(filtro);
     const cond = condicoes(def, escopo, f.onde, comExtras);
-    const { rows } = await consulta(`select ${selecao(def, comExtras)} from ${def.tabela} where ${cond.sql} order by seq${sufixo}`, cond.valores);
-    return rows.map((linha) => registroDe(def, linha, { comExtras })).filter(f.predicado);
+    // `omitir`: colunas pesadas que quem lê declara não usar (ex.: a cópia da linha original). SÓ em transação de leitura —
+    // numa transação que grava, o registro vem sempre inteiro (um registro incompleto jamais volta ao banco).
+    const lido = somenteLeitura && filtro?.omitir?.length ? { ...def, campos: Object.fromEntries(Object.entries(def.campos).filter(([campo]) => !filtro.omitir.includes(campo))) } : def;
+    const { rows } = await consulta(`select ${selecao(lido, comExtras)} from ${def.tabela} where ${cond.sql} order by seq${sufixo}`, cond.valores);
+    // Conversão no próprio vetor: a linha crua é liberada assim que vira registro (listas grandes não ficam em dobro na memória).
+    for (let i = 0; i < rows.length; i += 1) rows[i] = registroDe(lido, rows[i], { comExtras });
+    return rows.filter(f.predicado);
   }
 
   /** Um INSERT de várias linhas por lote, sem passar do limite de parâmetros do PostgreSQL. Todas as gravações têm as mesmas colunas. */

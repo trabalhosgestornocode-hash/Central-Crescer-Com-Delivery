@@ -23,7 +23,7 @@ import {
   validarConfirmacaoDeImportacao, validarGeracaoDeCandidatas, validarLeituraDeDocumento, validarPeriodo, validarRecebimentoDeArquivo,
   validarReferenciaDeImportacao,
 } from "../contratos/importacao.js";
-import { DIVERGENCIA, analisarArquivo, canonico, sha256 } from "../importacao/motor.js";
+import { DIVERGENCIA, analisarArquivoCedendo, canonico, sha256 } from "../importacao/motor.js";
 import { proporCandidatas } from "../importacao/correspondencias.js";
 import { compararIncremental, datasDoPeriodo as datasEntre, efeitosPorRegistro, itemAlterado, registrosComEfeito, resolucaoDoDiaBloqueado } from "../importacao/incremental.js";
 
@@ -77,7 +77,7 @@ export function operacoesDeImportacao(b, { cofre, fontes, estabelecimentosDaUnid
     // SWF: a loja que o SWF imprime precisa ser uma das lojas cadastradas nas fontes de faturamento da unidade.
     const configUnidade = await tx.buscarPorChave(cx, TIPO.CONFIGURACAO_UNIDADE, "unidade");
     const lojasSwf = ehRelatorioSwf(adaptador.tipoRelatorio) ? fontesDaUnidade(configUnidade).lojasSwf : [];
-    const analise = analisarArquivo({
+    const analise = await analisarArquivoCedendo({
       bytes, adaptador, periodo: { inicio: imp.periodoInicio, fim: imp.periodoFim },
       estabelecimentosDaUnidade: lojasSwf.length ? lojasSwf : estabelecimentosDaUnidade?.(cx, adaptador.fonte) ?? null,
       contexto: { fusoHorario: configUnidade?.fusoHorario || FUSO_PADRAO_DA_UNIDADE },
@@ -101,8 +101,13 @@ export function operacoesDeImportacao(b, { cofre, fontes, estabelecimentosDaUnid
     const novos = [];
     const jaImportados = [];
     const conflitos = [];
-    // Uma consulta por lote de chaves (antes: uma ida ao banco por linha do arquivo).
-    const gravados = await tx.buscarPorChaves(cx, TIPO.REGISTRO_FONTE, analise.registros.map((r) => r.chave));
+    // Os registros ativos do período são lidos UMA vez e servem às duas comparações (por chave e incremental): antes a mesma massa
+    // era carregada duas vezes. Só as chaves que não estão entre eles voltam ao banco, em lotes.
+    const anterioresDoPeriodo = await anterioresNoPeriodo(tx, cx, imp, adaptador, analise.registros);
+    const doPeriodo = new Map(anterioresDoPeriodo.map((r) => [r.chaveIdempotencia, r]));
+    const foraDoPeriodo = analise.registros.filter((r) => !doPeriodo.has(r.chave)).map((r) => r.chave);
+    const gravados = await tx.buscarPorChaves(cx, TIPO.REGISTRO_FONTE, foraDoPeriodo);
+    for (const r of analise.registros) { const g = doPeriodo.get(r.chave); if (g) gravados.set(r.chave, g); }
     for (const r of analise.registros) {
       const existente = gravados.get(r.chave) ?? null;
       if (!existente || (imp.substituiImportacaoId && existente.importacaoId === imp.substituiImportacaoId)) novos.push(r);
@@ -112,7 +117,7 @@ export function operacoesDeImportacao(b, { cofre, fontes, estabelecimentosDaUnid
     // Financeiro 3.0 — análise INCREMENTAL (período inteiro, registro a registro e data a data). Para todas as fontes ela só INFORMA
     // (prévia e calendário de cobertura); a fonte que declara `incremental.aplicarModificados` passa a aplicar, registro a registro,
     // as alterações sem efeito financeiro (as com efeito ficam bloqueadas como pendência de revisão, como antes).
-    const incremental = await analisarIncremental(tx, cx, imp, adaptador, analise.registros, gravados, conflitos.length > 0);
+    const incremental = await analisarIncremental(tx, cx, imp, adaptador, analise.registros, gravados, anterioresDoPeriodo, conflitos.length > 0);
     const aplicaModificados = adaptador.incremental?.aplicarModificados === true && !imp.substituiImportacaoId;
     const modificar = aplicaModificados ? incremental.modificados : [];
     const chavesModificar = new Set(modificar.map((m) => m.registro.chave));
@@ -168,25 +173,29 @@ export function operacoesDeImportacao(b, { cofre, fontes, estabelecimentosDaUnid
     return { ...s, declarado: { inicio: imp.periodoInicio, fim: imp.periodoFim }, declaradoIgualAoSugerido: s.periodo ? s.periodo.inicio === imp.periodoInicio && s.periodo.fim === imp.periodoFim : null };
   }
 
+  /** O que já está gravado e ativo no período do arquivo, só da(s) mesma(s) partição(ões) (nada na versão corrigida explícita). */
+  async function anterioresNoPeriodo(tx, cx, imp, adaptador, registros) {
+    if (!imp.periodoInicio || !imp.periodoFim || imp.substituiImportacaoId) return [];
+    const daParticao = daMesmaParticao(adaptador, registros);
+    return registrosAtivosNoPeriodo(tx, cx, imp.fonte, imp.tipoRelatorio, { inicio: imp.periodoInicio, fim: imp.periodoFim }, (r) => r.importacaoId !== imp.id && daParticao(r));
+  }
+
   /** Registros ATIVOS da fonte/relatório com data no período — o intervalo vai para o banco (nunca o histórico inteiro), em páginas. */
-  async function registrosAtivosNoPeriodo(tx, cx, fonte, tipoRelatorio, periodo) {
+  async function registrosAtivosNoPeriodo(tx, cx, fonte, tipoRelatorio, periodo, manter) {
     const saida = [];
     for (let deslocamento = 0; ; deslocamento += 500) {
       const { itens } = await tx.paginar(cx, TIPO.REGISTRO_FONTE, {
         onde: { fonte, tipoRelatorio, situacao: SITUACAO_REGISTRO_FONTE.ATIVO }, desde: { dataReferencia: periodo.inicio }, ate: { dataReferencia: periodo.fim },
         ordem: [{ campo: "dataReferencia" }, { campo: "id" }], limite: 500, deslocamento, contar: false,
       });
-      saida.push(...itens);
+      for (const r of itens) if (manter(r)) saida.push(r); // o que é de outra loja não fica retido
       if (itens.length < 500) return saida;
     }
   }
 
   /** Lê o necessário para a comparação incremental, em poucas consultas (nunca uma por linha). */
-  async function analisarIncremental(tx, cx, imp, adaptador, registros, gravados, temConflitos) {
+  async function analisarIncremental(tx, cx, imp, adaptador, registros, gravados, anterioresDoPeriodo, temConflitos) {
     const periodo = imp.periodoInicio && imp.periodoFim ? { inicio: imp.periodoInicio, fim: imp.periodoFim } : null;
-    const anterioresDoPeriodo = periodo && !imp.substituiImportacaoId
-      ? (await registrosAtivosNoPeriodo(tx, cx, imp.fonte, imp.tipoRelatorio, periodo)).filter((r) => r.importacaoId !== imp.id).filter(daMesmaParticao(adaptador, registros))
-      : [];
     let comEfeito = new Set();
     let efeitos = new Map();
     const importacoes = new Map();

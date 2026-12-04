@@ -40,6 +40,7 @@ export const ERRO = Object.freeze({
   FORMATO_NAO_SUPORTADO: "FORMATO_NAO_SUPORTADO",
   PDF_DIGITALIZADO: "PDF_DIGITALIZADO",
   PDF_INCOMPLETO: "PDF_INCOMPLETO",
+  ARQUIVO_GRANDE_DEMAIS: "ARQUIVO_GRANDE_DEMAIS",
 });
 
 export const DIVERGENCIA = Object.freeze({
@@ -98,7 +99,21 @@ function utilitario(celulas, mapa, numeroLinha, periodo, cabecalho = [], context
  * Analisa um arquivo com o adaptador da fonte. Nunca lança por conteúdo ruim: tudo vira erro/divergência na prévia.
  * @param {{bytes:Uint8Array, adaptador:object, periodo:{inicio:string, fim:string}, estabelecimentosDaUnidade?:string[]|null}} p
  */
-export function analisarArquivo({ bytes, adaptador, periodo, estabelecimentosDaUnidade = null, contexto = {} }) {
+export function analisarArquivo(entrada) {
+  const passos = analisarEmPassos(entrada);
+  for (;;) { const p = passos.next(); if (p.done) return p.value; }
+}
+
+/** A MESMA análise, devolvendo o laço de eventos entre as fases e a cada bloco de linhas: num relatório grande o processo
+ *  continua respondendo (/health, pedidos, mensagens) enquanto o arquivo é analisado. */
+export async function analisarArquivoCedendo(entrada) {
+  const passos = analisarEmPassos(entrada);
+  for (;;) { const p = passos.next(); if (p.done) return p.value; await new Promise((ok) => setImmediate(ok)); }
+}
+
+const LINHAS_POR_PASSO = 2000;
+
+function* analisarEmPassos({ bytes, adaptador, periodo, estabelecimentosDaUnidade = null, contexto = {} }) {
   const base = { fonte: adaptador.fonte, tipoRelatorio: adaptador.tipoRelatorio, compatibilidade: "SINTETICA" };
   const rejeitar = (erros) => ({ ...base, reconhecido: false, erros, divergencias: [], registros: [], duplicadosNoArquivo: [], controles: {}, estabelecimentos: [] });
 
@@ -114,7 +129,8 @@ export function analisarArquivo({ bytes, adaptador, periodo, estabelecimentosDaU
     convertido = paraTabelas(bytes, formato, adaptador, periodo);
   } catch (e) {
     if (!(e instanceof ErroFinanceiro)) throw e;
-    return rejeitar([erroDeLinha(ERRO.FORMATO_NAO_RECONHECIDO, e.message, null)]);
+    const codigo = e.detalhes?.motivo === ERRO.ARQUIVO_GRANDE_DEMAIS ? ERRO.ARQUIVO_GRANDE_DEMAIS : ERRO.FORMATO_NAO_RECONHECIDO;
+    return rejeitar([erroDeLinha(codigo, e.message, null)]);
   }
   const doc = convertido.documento;
   if (formato === FORMATO.PDF && doc?.digitalizado) {
@@ -140,7 +156,12 @@ export function analisarArquivo({ bytes, adaptador, periodo, estabelecimentosDaU
   const erros = [];
   const brutos = [];
   const declarados = [];
+  // Colunas sensíveis (ex.: número de cartão, mesmo mascarado) não são guardadas na cópia da linha.
+  const omitidas = new Set((adaptador.colunasOmitidas ?? []).map(rotulo));
+  const colunas = cabecalho.map((h, j) => [h || `coluna_${j + 1}`, omitidas.has(rotulo(h))]);
+  yield; // arquivo lido
   for (let i = cab.indice + 1; i < linhas.length; i += 1) {
+    if (i % LINHAS_POR_PASSO === 0) yield;
     const celulas = linhas[i];
     if (!celulas.some((c) => c)) continue;
     const u = utilitario(celulas, cab.mapa, i + 1, periodo, linhas[cab.indice], contexto);
@@ -153,10 +174,9 @@ export function analisarArquivo({ bytes, adaptador, periodo, estabelecimentosDaU
     const convertido = adaptador.converter(u);
     erros.push(...u.erros);
     if (u.erros.length || !convertido) continue;
-    // Colunas sensíveis (ex.: número de cartão, mesmo mascarado) não são guardadas na cópia da linha.
-    const omitidas = new Set((adaptador.colunasOmitidas ?? []).map(rotulo));
-    const original = Object.fromEntries(cabecalho.map((h, j) => [h || `coluna_${j + 1}`, omitidas.has(rotulo(h)) ? "[omitido]" : (celulas[j] ?? "")]));
+    const original = Object.fromEntries(colunas.map(([nome, omitida], j) => [nome, omitida ? "[omitido]" : (celulas[j] ?? "")]));
     for (const r of [].concat(convertido)) brutos.push({ ...r, linha: i + 1, original });
+    linhas[i] = []; // a linha já virou registro: não segura a tabela inteira até o fim (a tabela é local desta análise)
   }
   if (!brutos.length && !erros.length) erros.push(erroDeLinha(ERRO.ARQUIVO_VAZIO, "O arquivo não tem nenhuma linha de dados.", null));
 
@@ -172,7 +192,10 @@ export function analisarArquivo({ bytes, adaptador, periodo, estabelecimentosDaU
   const porChave = new Map();
   const registros = [];
   const duplicadosNoArquivo = [];
+  yield;
+  let identificados = 0;
   for (const r of brutos) {
+    if ((identificados += 1) % LINHAS_POR_PASSO === 0) yield;
     const conteudo = { tipoRegistro: r.tipoRegistro, idExterno: r.idExterno ?? null, data: r.data, valorCentavos: r.valorCentavos, dados: r.dados };
     const impressao = sha256(canonico(conteudo));
     let chave;
@@ -208,6 +231,7 @@ export function analisarArquivo({ bytes, adaptador, periodo, estabelecimentosDaU
     porTipo[r.tipoRegistro].quantidade += 1;
     porTipo[r.tipoRegistro].somaCentavos = somar(porTipo[r.tipoRegistro].somaCentavos, r.valorCentavos);
   }
+  yield;
   const fechamento = adaptador.fechar ? adaptador.fechar(registros, { declarados, periodo }) : { controles: {}, divergencias: [] };
   erros.push(...(fechamento.erros ?? []));
   const divergencias = [...fechamento.divergencias, ...convertido.avisos.map((a) => ({

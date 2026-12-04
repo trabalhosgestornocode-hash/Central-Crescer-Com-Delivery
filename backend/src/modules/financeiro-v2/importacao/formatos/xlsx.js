@@ -123,16 +123,32 @@ export function numeroComoTexto(texto) {
   return s;
 }
 
+/** Quantas linhas (<row>) a aba tem, sem montar nenhuma célula. */
+export function contarLinhas(xml) {
+  let n = 0;
+  for (let i = xml.indexOf("<row"); i !== -1; i = xml.indexOf("<row", i + 4)) {
+    const c = xml.charCodeAt(i + 4); // "<row " / "<row>" / "<row/>" — nunca "<rowBreaks"
+    if (c === 32 || c === 62 || c === 47 || c === 9 || c === 10 || c === 13) n += 1;
+  }
+  return n;
+}
+
 /**
+ * @param {object} [opcoes]
+ * @param {(linha:Array, indice:number, aba:string) => any} [opcoes.converterLinha] converte cada linha assim que é lida (o resultado
+ *        ocupa o lugar das células): num relatório grande, centenas de milhares de objetos de célula nunca ficam todos na memória.
+ * @param {(aba:string, linhas:number) => void} [opcoes.antesDeLer] recebe a contagem de linhas da aba ANTES de montar qualquer célula
+ *        (contagem barata das marcas <row>): um arquivo grande demais é recusado sem custo de memória nem de processamento.
  * @returns {{abas: Array<{nome:string, linhas: Array<Array<{tipo:string, texto:string, formula:boolean}>>}>, data1904:boolean}}
  */
-export function lerXlsx(bytes) {
+export function lerXlsx(bytes, { converterLinha = null, antesDeLer = null } = {}) {
   const zip = abrirZip(bytes);
   const workbook = zip.ler("xl/workbook.xml") ?? invalido("xl/workbook.xml ausente (não é uma pasta de trabalho Excel)");
   const rels = zip.ler("xl/_rels/workbook.xml.rels") ?? "";
   const alvos = new Map([...rels.matchAll(/<Relationship\s[^>]*>/g)].map((m) => [atributo(m[0], "Id"), atributo(m[0], "Target")]));
   const data1904 = /<workbookPr[^>]*date1904="(1|true)"/.test(workbook);
-  const compartilhadas = [...(zip.ler("xl/sharedStrings.xml") ?? "").matchAll(/<si>([\s\S]*?)<\/si>/g)].map((m) => textoDe(m[1]));
+  let compartilhadasCache = null; // montadas só depois da contagem de linhas (arquivo recusado nem chega aqui)
+  const compartilhadasDoArquivo = () => (compartilhadasCache ??= [...(zip.ler("xl/sharedStrings.xml") ?? "").matchAll(/<si>([\s\S]*?)<\/si>/g)].map((m) => textoDe(m[1])));
   const datas = estilosDeData(zip.ler("xl/styles.xml"));
   const abas = [];
   for (const m of workbook.matchAll(/<sheet\s[^>]*?\/?>/g)) {
@@ -142,6 +158,8 @@ export function lerXlsx(bytes) {
     const caminho = alvo.startsWith("/") ? alvo.slice(1) : `xl/${alvo.replace(/^\.\//, "")}`;
     const xml = zip.ler(caminho);
     if (xml === null) invalido(`aba "${nome}" sem conteúdo`);
+    if (antesDeLer) antesDeLer(nome, contarLinhas(xml));
+    const compartilhadas = compartilhadasDoArquivo();
     const linhas = [];
     for (const r of xml.matchAll(/<row\b([^>]*)>([\s\S]*?)<\/row>|<row\b([^>]*)\/>/g)) {
       const indice = Number(atributo(r[1] ?? r[3], "r") ?? linhas.length + 1) - 1;
@@ -170,7 +188,7 @@ export function lerXlsx(bytes) {
         linha[col] = { ...cel, formula };
       }
       for (let i = 0; i < linha.length; i += 1) linha[i] ??= { tipo: "vazio", texto: "", formula: false };
-      linhas[indice] = linha;
+      linhas[indice] = converterLinha ? converterLinha(linha, indice, nome) : linha;
     }
     for (let i = 0; i < linhas.length; i += 1) linhas[i] ??= [];
     abas.push({ nome, linhas });

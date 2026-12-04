@@ -26,6 +26,7 @@ const vazio = (v) => v === null || v === undefined;
 const atendeOnde = (r, onde) => Object.entries(onde).every(([campo, valor]) => (vazio(valor) ? vazio(r[campo]) : igual(r[campo], valor)));
 const chaveDoOnde = (onde) => JSON.stringify(Object.keys(onde).sort().map((k) => [k, onde[k] ?? null]));
 const PASSAGEM = new Set(["CONCESSAO"]);
+const BLOCO_DIRETO = 500;
 const ordemDe = (r) => r[ORDEM_DE_GRAVACAO] ?? Infinity;
 /** Cópia congelada que preserva a ordem de gravação (usada para manter listas em cache na ordem do banco). */
 function copiaComOrdem(registro, ordem) {
@@ -92,6 +93,8 @@ export function criarTxEmLote(base, { limiteDaFila = 4000 } = {}) {
     if ((antigo?.chaveIdempotencia ?? null) !== (novo.chaveIdempotencia ?? null)) chaveSuja.add(tipo);
   }
   const temSujo = (tipo) => (sujos.get(tipo)?.size ?? 0) > 0;
+  /** Só sem marca ativa: o que uma marca pode desfazer precisa continuar passando pela fila. */
+  const diretoAoBanco = (lista) => !marcaAtiva && lista.length >= BLOCO_DIRETO && lista.every((x) => x?.id && x.organizacaoId && x.unidadeId);
   const sujoPorChave = (tipo, chave) => { for (const r of sujos.get(tipo)?.values() ?? []) if (r.chaveIdempotencia === chave) return r; return undefined; };
   const copiaDaLista = (itens) => [...itens];
 
@@ -182,13 +185,26 @@ export function criarTxEmLote(base, { limiteDaFila = 4000 } = {}) {
       refletirNoCache(tipo, antigo ?? null, novo);
       await aoEnfileirar();
     },
-    async inserirVarios(tipo, registros) { for (const r of registros) await this.inserir(tipo, r); },
+    // Bloco grande (importação) vai direto ao banco: a fila guardaria uma CÓPIA de cada registro, e o cache a reteria até o
+    // fim da transação. Fora da fila, a leitura seguinte desse tipo volta ao banco (e enxerga o que a transação gravou).
+    async inserirVarios(tipo, registros) {
+      if (!diretoAoBanco(registros)) { for (const r of registros) await this.inserir(tipo, r); return; }
+      registros.forEach(conferirEscopo);
+      await descarregar();
+      await base.inserirVarios(tipo, registros);
+      cache.id.delete(tipo); cache.chave.delete(tipo); cache.lista.delete(tipo);
+    },
     async anexarHistorico(evento) {
       if (!evento?.id || !evento.organizacaoId || !evento.unidadeId) falhar(CODIGO.REPOSITORIO_INVALIDO, "Registro sem id/organização/unidade.");
       historicos.push(congelar(structuredClone(evento)));
       await aoEnfileirar();
     },
-    async anexarHistoricos(eventos) { for (const e of eventos) await this.anexarHistorico(e); },
+    async anexarHistoricos(eventos) {
+      if (!diretoAoBanco(eventos)) { for (const e of eventos) await this.anexarHistorico(e); return; }
+      eventos.forEach(conferirEscopo);
+      await descarregar();
+      await base.anexarHistoricos(eventos);
+    },
 
     // ---------------------------------------------------------------- leitura
     async obter(escopo, tipo, id) {

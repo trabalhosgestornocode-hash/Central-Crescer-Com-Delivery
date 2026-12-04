@@ -10,7 +10,7 @@ import { SITUACAO_REGISTRO_FONTE, TIPO } from "../dominio/catalogos.js";
 import { exigirCompetencia, exigirData, primeiroDiaDe, ultimoDiaDe } from "../dominio/tempo.js";
 import { enriquecerDiaPlataforma, resumirPlataforma } from "./analiseFontes.js";
 import { semCamposDesconhecidos } from "../dominio/validacao.js";
-import { leituraDaConciliacaoIfood, lojasDaConciliacaoIfood } from "./conciliacaoIfood.js";
+import { leituraDaConciliacaoIfood, lojasDaConciliacaoIfood, movimentosAtivosDaConciliacaoIfood } from "./conciliacaoIfood.js";
 import { leituraDoRelatorio99Food } from "./relatorio99Food.js";
 
 const CATEGORIAS = Object.freeze({
@@ -97,7 +97,9 @@ export function operacoesDoCanalPlataforma(b) {
         const foraDaFonte = (await tx.listar(cx, TIPO.LANCAMENTO, { onde: { canal: "IFOOD", competencia } }))
           .filter((l) => l.situacao === "ATIVO" && l.categoria === "VENDA_IFOOD" && !l.demonstrativoIfood && !l.conciliacaoIfood);
         const outrasOrigens = { lancamentos: foraDaFonte.length, valorCentavos: soma(foraDaFonte, (l) => l.valorCentavos), porSistema: Object.fromEntries([...new Set(foraDaFonte.map((l) => l.fonte?.sistema ?? "SEM_FONTE"))].map((k) => [k, soma(foraDaFonte.filter((l) => (l.fonte?.sistema ?? "SEM_FONTE") === k), (l) => l.valorCentavos)])) };
-        const conciliacao = await leituraDaConciliacaoIfood(tx, cx, { inicio: primeiroDiaDe(competencia), fim: ultimoDiaDe(competencia), hoje });
+        // Os movimentos são lidos UMA vez e servem ao consolidado e à separação por loja.
+        const registros = await movimentosAtivosDaConciliacaoIfood(tx, cx);
+        const conciliacao = await leituraDaConciliacaoIfood(tx, cx, { inicio: primeiroDiaDe(competencia), fim: ultimoDiaDe(competencia), hoje, registros });
         const pendencias = [];
         if (conciliacao) {
           // Só o que foi aplicado entra nos totais; demonstrativo válido de outros dias da competência soma, sem repetir período.
@@ -121,7 +123,7 @@ export function operacoesDoCanalPlataforma(b) {
             } : null,
             serieDiaria: [...conciliacao.porDia].map(([data, x]) => ({ data, pedidos: x.pedidos, cancelamentos: x.pedidosCancelados, brutoCentavos: x.faturamentoCentavos, produtosCentavos: x.produtosCentavos, entregasCentavos: x.entregasCentavos, promocoesLojaCentavos: x.descontosCentavos, promocoesIfoodCentavos: x.promocoesIfoodCentavos, promocoesRedeCentavos: x.promocoesRedeCentavos, comissoesCentavos: x.comissoesCentavos, taxasCentavos: x.taxasCentavos, entregaSobDemandaCentavos: x.entregaSobDemandaCentavos, anunciosCentavos: x.anunciosCentavos, classificadosCentavos: x.classificadosCentavos, liquidoCentavos: x.liquidoCentavos, aplicado: x.aplicado, situacao: x.situacaoConferencia })).sort((p, q) => p.data.localeCompare(q.data)),
             // 04/12: cada loja do iFood da unidade (id oficial), com os mesmos totais; a soma das lojas é o consolidado acima.
-            lojas: await lojasDaConciliacaoIfood(tx, cx, { inicio: primeiroDiaDe(competencia), fim: ultimoDiaDe(competencia), aplicados: new Set([...conciliacao.porDia].filter(([, x]) => x.aplicado).map(([d]) => d)) }),
+            lojas: await lojasDaConciliacaoIfood(tx, cx, { inicio: primeiroDiaDe(competencia), fim: ultimoDiaDe(competencia), registros, aplicados: new Set([...conciliacao.porDia].filter(([, x]) => x.aplicado).map(([d]) => d)) }),
             demonstrativos: daCompetencia, historico: todos, conferenciaSaipos, outrasOrigens, pendencias, conciliacao: { conferenciaSaipos: conciliacao.conferenciaSaipos, repasses: conciliacao.resumo.repasses, diasImportados: dias.length, diasAplicados: aplicados.length },
           };
         }
