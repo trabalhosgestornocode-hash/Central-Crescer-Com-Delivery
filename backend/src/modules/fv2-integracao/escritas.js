@@ -499,8 +499,8 @@ export const ESCRITAS = Object.freeze({
     mensalidadeCentavos: centavos(b.mensalidade || "0,00"), servicosEPromocoesCentavos: centavos(b.servicosEPromocoes || "0,00"), ajustesCentavos: centavos(b.ajustes || "0,00"),
     liquidoInformadoCentavos: centavos(b.liquido), origem: b.origem, justificativa: b.justificativa,
   }) },
-  "/configuracoes/unidade": { campos: ["nomeExibicao", "identificacaoEmpresa", "situacao", "observacao", "justificativa", "fundoFixoCaixa"], fazer: (n, c, b) => n.configurarUnidade(c, {
-    ...semVazios(b, ["nomeExibicao", "identificacaoEmpresa", "situacao", "observacao", "justificativa"]),
+  "/configuracoes/unidade": { campos: ["nomeExibicao", "identificacaoEmpresa", "situacao", "observacao", "justificativa", "fundoFixoCaixa", "fusoHorario"], fazer: (n, c, b) => n.configurarUnidade(c, {
+    ...semVazios(b, ["nomeExibicao", "identificacaoEmpresa", "situacao", "observacao", "justificativa", "fusoHorario"]),
     // fundo fixo da frente de caixa em reais ("106,00"); vazio = mantém o atual
     ...(b.fundoFixoCaixa !== undefined && String(b.fundoFixoCaixa).trim() !== "" ? { fundoFixoCaixaCentavos: centavos(b.fundoFixoCaixa) } : {}),
   }) },
