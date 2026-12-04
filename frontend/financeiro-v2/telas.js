@@ -2,6 +2,7 @@
 // valores, subtotais, percentuais e situações chegam prontos do backend e só são apresentados.
 import { CLASSIFICACOES, LINHAS_DRE, competencia, dataBR, descricaoLegivel, esc, moeda, nomeCanal, percentual, situacao } from "./formatar.js";
 import { cardsFinanceirosDaVisaoGeral, situacaoDoDinheiro } from "./telasTesouraria.js";
+import { centralDeAtencao, coberturaDasImportacoes, painelIntegridade, resumoExecutivo, seloEstadoDre } from "./telasEvolucao.js";
 
 const selo = (codigo) => { const s = situacao(codigo); return `<span class="selo selo--${s.classe}" title="${esc(s.explicacao)}">${esc(s.rotulo)}</span>`; };
 const valorClasse = (c) => (c === null || c === undefined ? "valor valor--desconhecido" : c < 0 ? "valor valor--negativo" : "valor");
@@ -90,9 +91,14 @@ export function visaoGeral(vg, { unidadeNome = "", fontes = null } = {}) {
   // Barra de participação por canal: os pesos são os percentuais que o motor já entregou (só largura visual).
   const comPeso = canais.filter((c) => (c.percentualDoBruto ?? 0) > 0);
   const alertas = [...(fb.pendencias ?? []), ...(res.pendencias ?? [])].filter((p, i, a) => a.findIndex((x) => x.mensagem === p.mensagem) === i);
+  const revisar = vg.integridade?.contagem?.REVISAR ?? 0;
   return `
-<header class="cabecalho"><div><h1>Visão Geral</h1><p class="subtitulo">${esc(competencia(vg.competencia))} · ${esc(unidadeNome)}</p></div>${vg.fechamento ? `<span class="selo selo--${vg.fechamento.estado === "FECHAMENTO_HOMOLOGADO" ? "ok" : vg.fechamento.estado === "ABERTA" ? "info" : "alerta"}" data-estado-competencia="${esc(vg.fechamento.estado)}">${esc(ESTADO_DA_COMPETENCIA[vg.fechamento.estado] ?? vg.fechamento.estado)}</span>` : ""}</header>
-${bannerCompletude(vg.completude)}
+<header class="cabecalho"><div><h1>Visão Geral</h1><p class="subtitulo">${esc(competencia(vg.competencia))} · ${esc(unidadeNome)}</p></div><div class="cabecalho-selos">${seloEstadoDre(vg.integridade)}${vg.fechamento ? `<span class="selo selo--${vg.fechamento.estado === "FECHAMENTO_HOMOLOGADO" ? "ok" : vg.fechamento.estado === "ABERTA" ? "info" : "alerta"}" data-estado-competencia="${esc(vg.fechamento.estado)}">${esc(ESTADO_DA_COMPETENCIA[vg.fechamento.estado] ?? vg.fechamento.estado)}</span>` : ""}</div></header>
+<nav class="ancoras" aria-label="Seções da Visão Geral"><a href="#vg-desempenho" data-ancora>Desempenho econômico</a><a href="#vg-financeiro" data-ancora>Situação financeira</a><a href="#vg-integridade" data-ancora>Integridade dos dados${revisar ? ` <span class="contador">${revisar}</span>` : ""}</a></nav>
+${vg.integridade ? "" : bannerCompletude(vg.completude)}
+<section class="dimensao" id="vg-desempenho" aria-labelledby="t-dim-desempenho"><div class="dimensao-cabeca"><h2 id="t-dim-desempenho">Desempenho econômico</h2><p class="nota">Pela competência, das mesmas linhas da DRE. ${vg.integridade?.estado === "HOMOLOGADA" ? "Competência homologada." : "Enquanto a competência não for homologada, os números são provisórios."}</p></div>
+${resumoExecutivo(vg.resumo ?? null)}
+<div class="dimensao-grade">
 <div class="card card--receitas">
 <section class="bloco bloco--bruto" id="card-faturamento-bruto" aria-labelledby="t-fb" data-ordem="1">
   <div class="card-topo"><h2 id="t-fb">Faturamento Bruto Próprio</h2>${selo(fb.situacao)}${explicar("Faturamento Bruto Próprio", "Soma das vendas pelo valor bruto próprio (produtos, acréscimos e serviços da loja), antes de descontos. Não é saldo bancário, depósito, total Stone nem soma de formas de pagamento.")}</div>
@@ -127,6 +133,10 @@ ${bannerCompletude(vg.completude)}
   <div class="bloco-acoes">${botaoComposicao("FATURAMENTO_LIQUIDO_GERENCIAL")}</div>
 </section>
 </div>
+<section class="card card--evolucao" aria-labelledby="t-evolucao"><div class="card-topo"><h2 id="t-evolucao">Evolução e comparativos</h2><a class="botao-link" href="#/dre" data-dre-ir="comparativo">Comparativo completo na DRE</a></div><div data-evolucao-alvo="visao-geral" aria-live="polite"><p class="nota carregando-evolucao">Carregando os meses anteriores…</p></div></section>
+</div>
+</section>
+<section class="dimensao" id="vg-financeiro" aria-labelledby="t-dim-financeiro"><div class="dimensao-cabeca"><h2 id="t-dim-financeiro">Situação financeira</h2><p class="nota">Onde está o dinheiro: confirmado, previsto, declarado e pendente nunca se misturam.</p></div>
 ${situacaoDoDinheiro(vg.financeiro ?? null, vg.caixaFisico ?? null)}
 <section class="grade-secundaria" aria-label="Indicadores secundários">
   <div class="faixa" aria-labelledby="t-resultado"><h2 class="faixa-titulo" id="t-resultado">Resultado da competência</h2><div class="indicadores">
@@ -138,6 +148,13 @@ ${situacaoDoDinheiro(vg.financeiro ?? null, vg.caixaFisico ?? null)}
   ${vg.financeiro ? cardsFinanceirosDaVisaoGeral(vg.financeiro) : ["Saldo bancário", "Caixa físico", "Contas a pagar", "Contas a receber", "Fluxo de caixa"].map((t) => `<article class="card card--sec card--indisponivel"><h3>${esc(t)}</h3><p class="valor valor--desconhecido">Indisponível</p><p class="nota">A consulta financeira não respondeu; nenhum valor é estimado.</p></article>`).join("")}
   </div></div>
   <article class="card card--alertas${alertas.length ? "" : " card--alertas-vazio"}"><div class="card-topo"><h2>Alertas de conferência</h2>${alertas.length ? `<span class="contador" aria-label="${alertas.length} alerta(s)">${alertas.length}</span>` : ""}</div>${pendenciasCurtas(alertas, 5) || '<p class="nota">Sem alertas nesta competência.</p>'}<a class="botao-link" href="#/conferencias">Abrir a Central de Conferências</a></article>
+</section>
+</section>
+<section class="dimensao" id="vg-integridade" aria-labelledby="t-dim-integridade"><div class="dimensao-cabeca"><h2 id="t-dim-integridade">Integridade e atualização dos dados</h2><p class="nota">${esc(vg.integridade?.motivoDoEstado ?? "O que falta para os números do mês serem definitivos.")}</p></div>
+<div class="dimensao-grade dimensao-grade--metades">
+<section class="card" aria-labelledby="t-cobertura"><div class="card-topo"><h3 id="t-cobertura">Cobertura das importações</h3><a class="botao-link" href="#/conferencias">Importações e Conferências</a></div>${coberturaDasImportacoes(vg.integridade)}</section>
+<section class="card card--atencao" aria-labelledby="t-atencao"><div class="card-topo"><h3 id="t-atencao">Central de atenção</h3>${revisar ? `<span class="contador" aria-label="${revisar} item(ns) a revisar">${revisar}</span>` : ""}</div>${centralDeAtencao(vg.integridade, alertas)}<a class="botao-link" href="#/dre" data-dre-ir="integridade">Painel de integridade completo</a></section>
+</div>
 </section>`;
 }
 const CLASSE_CANAL = { BALCAO: "balcao", IFOOD: "ifood", ANOTA_AI: "anota-ai", NOVENTA_E_NOVE_FOOD: "noventa-e-nove-food", OUTRO: "outro", NAO_IDENTIFICADO: "sem-canal" };
@@ -201,24 +218,31 @@ function pendencia99Food(lista = []) {
 <p class="nota">A diferença não é receita nem despesa e não gerou lançamento.</p></section>`;
 }
 
-export function dre(r, { unidadeNome = "" } = {}) {
+/** Abas internas da DRE (troca no próprio navegador, sem nova consulta). */
+export const ABAS_DRE = Object.freeze([["demonstrativo", "Demonstrativo"], ["comparativo", "Comparativo mensal"], ["evolucao", "Evolução"], ["integridade", "Integridade"]]);
+export function dre(r, { unidadeNome = "", aba = "demonstrativo" } = {}) {
   // 06D: competência homologada cuja apuração atual NÃO reproduz o retrato → valores da versão homologada (sem expansões).
   const usarVersao = r.versaoHomologada && !r.versaoHomologada.reproduz;
   const linhas = usarVersao ? r.versaoHomologada.apuracao.dre.linhas.map((l) => ({ ...l, componentes: [], pendencias: [] })) : r.dre.linhas;
   const L = Object.fromEntries(linhas.map((l) => [l.codigo, l]));
   entregasDaDre = r.entregas ?? null;
   const subtotal = (c) => ["RECEITA_LIQUIDA_COMERCIAL", "RESULTADO_APOS_CUSTOS", "RESULTADO_GERENCIAL"].includes(c);
+  const atual = ABAS_DRE.some(([k]) => k === aba) ? aba : "demonstrativo";
+  const revisar = r.integridade?.contagem?.REVISAR ?? 0;
+  const painel = (k, html) => `<div class="dre-painel" id="dre-painel-${k}" role="tabpanel" aria-labelledby="dre-aba-${k}" data-dre-painel="${k}"${k === atual ? "" : " hidden"}>${html}</div>`;
   return `
-<header class="cabecalho"><div><h1>DRE Gerencial</h1><p class="subtitulo">${esc(competencia(r.competencia))} · ${esc(unidadeNome)}</p></div><span class="selo selo--${r.dre.estadoDaCompetencia === "FECHAMENTO_HOMOLOGADO" ? "ok" : "neutro"}">${esc(r.dre.estadoDaCompetencia === "FECHAMENTO_HOMOLOGADO" ? "Competência homologada" : "Competência não homologada")}</span></header>
+<header class="cabecalho"><div><h1>DRE Gerencial</h1><p class="subtitulo">${esc(competencia(r.competencia))} · ${esc(unidadeNome)}</p></div><div class="cabecalho-selos">${seloEstadoDre(r.integridade)}<span class="selo selo--${r.dre.estadoDaCompetencia === "FECHAMENTO_HOMOLOGADO" ? "ok" : "neutro"}">${esc(r.dre.estadoDaCompetencia === "FECHAMENTO_HOMOLOGADO" ? "Competência homologada" : "Competência não homologada")}</span></div></header>
 ${r.versaoHomologada ? `<p class="${r.versaoHomologada.reproduz ? "nota nota--homologada" : "aviso aviso--alerta"}" data-versao-homologada="${r.versaoHomologada.numero}">Versão homologada nº ${r.versaoHomologada.numero} (${esc(dataBR(r.versaoHomologada.decididoEm))}, metodologia ${esc(r.versaoHomologada.metodologiaVersao)}). ${r.versaoHomologada.reproduz ? "A apuração atual reproduz exatamente esta versão." : "A apuração atual difere da versão homologada: os valores abaixo são os da VERSÃO HOMOLOGADA; a diferença exige revisão formal."}</p>` : ""}
-<section class="resumo" aria-label="Resumo">
+${r.resumo ? resumoExecutivo(usarVersao ? null : r.resumo) : `<section class="resumo" aria-label="Resumo">
   ${["FATURAMENTO_BRUTO_PROPRIO", "RECEITA_LIQUIDA_COMERCIAL", "RESULTADO_GERENCIAL"].map((c) => `<article class="card card--sec"><h3>${esc(L[c].nome.replace(/^\([^)]*\)\s*/, ""))}</h3><p>${valor(L[c].valorCentavos)}</p>${selo(L[c].situacao)}</article>`).join("")}
-</section>
-${bannerCompletude(r.completude)}
-<div class="barra-ferramentas" role="toolbar" aria-label="Ações da DRE"><button type="button" class="botao" data-dre-expandir="1">Expandir tudo</button><button type="button" class="botao" data-dre-expandir="0">Recolher tudo</button><a class="botao" download="dre-${esc(r.competencia)}.csv" href="data:text/csv;charset=utf-8,${encodeURIComponent(csvDaDre({ dre: { linhas } }))}">Exportar CSV</a></div>
+</section>`}
+${r.integridade ? (revisar ? `<p class="faixa-integridade" role="note"><strong>${esc(String(revisar))} item(ns) a revisar</strong> antes de tratar este resultado como definitivo. <button type="button" class="botao-link" data-dre-aba="integridade">Abrir o painel de integridade</button></p>` : "") : bannerCompletude(r.completude)}
+<nav class="abas abas--botoes" role="tablist" aria-label="Seções da DRE">${ABAS_DRE.map(([k, t]) => `<button type="button" role="tab" id="dre-aba-${k}" aria-controls="dre-painel-${k}" aria-selected="${k === atual}" data-dre-aba="${k}"${k === atual ? ' aria-current="page"' : ""}>${esc(t)}${k === "integridade" && revisar ? ` <span class="contador">${revisar}</span>` : ""}</button>`).join("")}</nav>
+${painel("demonstrativo", `<div class="barra-ferramentas" role="toolbar" aria-label="Ações da DRE"><button type="button" class="botao" data-dre-expandir="1">Expandir tudo</button><button type="button" class="botao" data-dre-expandir="0">Recolher tudo</button><a class="botao" download="dre-${esc(r.competencia)}.csv" href="data:text/csv;charset=utf-8,${encodeURIComponent(csvDaDre({ dre: { linhas } }))}">Exportar CSV</a></div>
 ${usarVersao ? "" : pendencia99Food(r.pendencias)}
 ${barraCadaCem(r.cadaCem)}
-<section class="card card--dre" aria-labelledby="t-dre"><div class="card-topo"><h2 id="t-dre">Demonstrativo</h2><p class="nota">Valores e % do faturamento bruto. Abra uma linha para ver a composição.</p></div>
+<section class="card card--dre" aria-labelledby="t-dre"><div class="card-topo"><h2 id="t-dre">Demonstrativo</h2><p class="nota">Valor e análise vertical (% do faturamento bruto). Abra uma linha para ver os grupos, as categorias e cada lançamento.</p></div>
+  <div class="dre-colunas" aria-hidden="true"><span>Linha</span><span>Valor</span><span>% do bruto</span><span>Situação</span></div>
   <ol class="dre">${linhas.map((l) => `<li class="dre-linha${subtotal(l.codigo) ? " dre-linha--subtotal" : ""}${l.codigo === "RESULTADO_GERENCIAL" ? " dre-linha--resultado" : ""}" data-codigo="${esc(l.codigo)}">
     ${l.componentes.length ? `<button type="button" class="no-alternar" aria-expanded="false" aria-controls="dre-${esc(l.codigo)}" data-alternar>` : '<div class="no-folha">'}
       <span class="no-nome">${esc(l.nome)}</span>${valor(l.valorCentavos)}<span class="no-pct">${esc(percentual(l.percentualDoBruto))}</span>${selo(l.situacao)}
@@ -230,7 +254,10 @@ ${barraCadaCem(r.cadaCem)}
   <p class="rodape-dre">${esc(L.RESULTADO_GERENCIAL.observacao ?? "")} Metodologia ${esc(r.dre.metodologia.nome)} (${esc(r.dre.metodologia.versao)}) · apuração ${esc((r.impressao ?? "").slice(0, 12))}</p>
   ${r.dre.foraDoResultado?.patrimoniais?.length ? `<p class="nota">Fora do resultado (patrimonial): ${r.dre.foraDoResultado.patrimoniais.map((p) => esc(moeda(p.valorCentavos))).join(", ")}.</p>` : ""}
   ${r.dre.foraDoResultado?.aClassificar?.length ? `<p class="aviso aviso--alerta">Fora do resultado até classificar (natureza não comprovada): ${r.dre.foraDoResultado.aClassificar.map((p) => `${esc(p.descricao ?? "despesa")} ${esc(moeda(p.valorCentavos))}`).join(", ")}. Não é presumida despesa.</p>` : ""}
-</section>`;
+</section>`)}
+${painel("comparativo", `<section class="card" aria-labelledby="t-comparativo"><div class="card-topo"><h2 id="t-comparativo">Comparativo mensal</h2><p class="nota">Últimos 6 meses pela mesma apuração: análise vertical e horizontal.</p></div><div data-evolucao-alvo="comparativo" aria-live="polite"><p class="nota carregando-evolucao">Carregando os meses anteriores…</p></div></section>`)}
+${painel("evolucao", `<section class="card" aria-labelledby="t-evolucao-dre"><div class="card-topo"><h2 id="t-evolucao-dre">Evolução mensal</h2></div><div data-evolucao-alvo="grafico" aria-live="polite"><p class="nota carregando-evolucao">Carregando os meses anteriores…</p></div></section>`)}
+${painel("integridade", `<div class="card">${painelIntegridade(r.integridade ?? null)}</div>`)}`;
 }
 
 const NOMES_GRUPO = { DEDUCOES_COMERCIAIS: "Deduções", CUSTOS_OPERACIONAIS: "Custos", DESPESAS_OPERACIONAIS: "Despesas", RESULTADO_FINANCEIRO: "Financeiro", DEMAIS_EFEITOS_GERENCIAIS: "Demais efeitos", RESULTADO_GERENCIAL: "Resultado" };
