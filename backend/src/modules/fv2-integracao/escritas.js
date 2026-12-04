@@ -33,6 +33,18 @@ export const JUSTIFICATIVA_RETIRADAS_AUTOMATICAS = "Retiradas do relatório ofic
  * que não grava sangria) deixava a importação CONFIRMADA e as retiradas sem destino algum — nem despesa (metodologia antiga) nem sangria.
  * Antes de confirmar um relatório de sangrias, confere que o Caixa Físico responde neste escopo; se não, recusa e nada é gravado.
  */
+/** Lojas (id oficial do iFood) que a prévia encontrou no CONTEÚDO do arquivo. */
+export const lojasDaPrevia = (r) => r?.previa?.lojasNoArquivo ?? r?.importacao?.previa?.lojasNoArquivo ?? r?.importacao?.resumoPrevia?.lojasNoArquivo ?? [];
+/** 04/12 — a área de uma loja só aceita arquivo daquela loja; arquivo com outra loja indica a área certa (nunca importa na errada). */
+export function conferirLojaDoArquivo(esperada, encontradas = []) {
+  const confere = encontradas.length === 1 && encontradas[0] === esperada;
+  const mensagem = confere ? "O arquivo é desta loja."
+    : !encontradas.length ? "Não foi possível identificar a loja pelo conteúdo do arquivo (coluna loja_id): confira o relatório antes de importar."
+    : encontradas.includes(esperada) ? `O arquivo traz mais de uma loja (${encontradas.join(", ")}): importe pela aba Consolidado ou envie um arquivo por loja.`
+    : `Este arquivo é da loja ${encontradas.join(", ")}, não da loja desta aba. Importe pela aba da loja correta.`;
+  return { esperada, encontradas, confere, mensagem, lojaSugerida: !confere && encontradas.length === 1 ? encontradas[0] : null };
+}
+
 export async function exigirCaixaFisicoParaSangrias(n, c, importacaoId) {
   if (!importacaoId) return;
   let det = null;
@@ -233,13 +245,15 @@ function corpoDoFechamento(b) {
 export const ESCRITAS = Object.freeze({
   // doc 37: importação SEM GUARDA do arquivo (o cofre documental segue desligado): o arquivo é lido, conferido e descartado;
   // ficam a impressão digital (SHA-256) e as linhas extraídas. A fonte vem do tipo de relatório (lista fechada).
-  "/importacao/receber": { campos: ["tipoRelatorio", "periodoInicio", "periodoFim", "arquivoBase64", "nomeArquivo", "tipoMime", "descricao", "substitui"], fazer: (n, c, b) => {
+  "/importacao/receber": { campos: ["tipoRelatorio", "periodoInicio", "periodoFim", "arquivoBase64", "nomeArquivo", "tipoMime", "descricao", "substitui", "lojaIfood"], fazer: async (n, c, b) => {
     const fonte = FONTE_DO_RELATORIO[b.tipoRelatorio];
     if (!fonte) throw erroDeEntrada("Escolha um dos relatórios aceitos.", CODIGO.ENTRADA_INVALIDA, "tipoRelatorio");
     const conteudo = arquivoDoBase64(b.arquivoBase64);
     const tipoMime = MIME_DA_EXTENSAO[String(b.nomeArquivo ?? "").toLowerCase().split(".").pop()] ?? (typeof b.tipoMime === "string" && b.tipoMime ? b.tipoMime : "application/octet-stream");
-    return n.receberArquivoParaImportacao(c, { fonte, tipoRelatorio: b.tipoRelatorio, tipoMime, conteudo, periodoInicio: b.periodoInicio, periodoFim: b.periodoFim, ...(b.substitui ? { substituiImportacaoId: id(b.substitui) } : {}),
+    const r = await n.receberArquivoParaImportacao(c, { fonte, tipoRelatorio: b.tipoRelatorio, tipoMime, conteudo, periodoInicio: b.periodoInicio, periodoFim: b.periodoFim, ...(b.substitui ? { substituiImportacaoId: id(b.substitui) } : {}),
       descricao: `${String(b.nomeArquivo ?? "arquivo").slice(0, 120)} (arquivo não guardado: só a impressão digital e as linhas extraídas)` });
+    // 04/12: arquivo enviado pela área de UMA loja do iFood: a loja vem do CONTEÚDO (loja_id); se for outra, a tela avisa e indica a área certa.
+    return b.lojaIfood ? { ...r, conferenciaDaLoja: conferirLojaDoArquivo(b.lojaIfood, lojasDaPrevia(r)) } : r;
   } },
   // Entregadores Próprios: fechamento, duplicidade, documentos, conferência, liberação e divergências. Nenhuma ação paga nada.
   "/entregadores/pagamento-historico": { campos: ["inicio", "entregador", "movimentacao", "justificativa"], fazer: (n, c, b) => n.reconhecerPagamentoHistorico(c, { inicio: b.inicio, entregador: b.entregador, movimentacaoId: id(b.movimentacao), justificativa: b.justificativa }) },
@@ -265,8 +279,13 @@ export const ESCRITAS = Object.freeze({
   "/entregadores/divergencia": { campos: ["inicio", "divergencia", "decisao", "justificativa"], fazer: (n, c, b) => n.decidirDivergenciaDoEntregador(c, { inicio: b.inicio, divergencia: b.divergencia, decisao: b.decisao, justificativa: b.justificativa }) },
   "/documentos/enviar": { campos: [], fazer: indisponivel("Envio de arquivos indisponível: o cofre documental ainda não tem verificação antimalware.") },
   "/documentos/verificar": { campos: [], fazer: indisponivel("Verificação de arquivos indisponível enquanto o cofre estiver desligado.") },
-  "/importacao/confirmar": { campos: ["importacao", "impressaoPrevia", "aceitarPendencias", "justificativa"], fazer: async (n, c, b) => {
+  "/importacao/confirmar": { campos: ["importacao", "impressaoPrevia", "aceitarPendencias", "justificativa", "lojaIfood"], fazer: async (n, c, b) => {
     await exigirCaixaFisicoParaSangrias(n, c, id(b.importacao));
+    if (b.lojaIfood) {
+      // Nunca confirma silenciosamente na loja errada: a área de uma loja só confirma arquivo daquela loja.
+      const conf = conferirLojaDoArquivo(b.lojaIfood, lojasDaPrevia(await n.consultarImportacao(c, { importacaoId: id(b.importacao) })));
+      if (!conf.confere) throw erroDeEntrada(conf.mensagem, CODIGO.ENTRADA_INVALIDA, "lojaIfood");
+    }
     const r = await n.confirmarImportacao(c, { importacaoId: id(b.importacao), impressaoPrevia: b.impressaoPrevia, ...(b.aceitarPendencias === true ? { aceitarPendencias: true } : {}), ...(b.justificativa ? { justificativa: b.justificativa } : {}) });
     const lancamento = await lancarRetiradasImportadas(n, c, r?.importacao ?? r);
     return lancamento ? { ...r, retiradasLancadasComoPagas: lancamento } : r;

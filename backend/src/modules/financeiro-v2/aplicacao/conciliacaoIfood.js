@@ -182,6 +182,65 @@ export async function leituraDaConciliacaoIfood(tx, cx, { inicio, fim, hoje }) {
   return { porDia, resumo, conferenciaSaipos: saipos.resumo, recebiveis, situacao: situacaoGeral([...porDia.values()]) };
 }
 
+/**
+ * 04/12 — Central iFood POR LOJA (Sanduíches, Saladas...: mesma unidade, mesmo CNPJ, ids oficiais diferentes). Só leitura.
+ * Reaproveita a MESMA consolidação oficial, rodada separadamente com os registros de cada loja (id oficial do estabelecimento):
+ * a soma das lojas é o consolidado (nada é rateado). Repasses ficam com a loja que o iFood paga; os realizados vêm dos recebíveis.
+ * Dado ausente nunca vira zero: dia sem registro da loja aparece como sem cobertura.
+ */
+export async function lojasDaConciliacaoIfood(tx, cx, { inicio, fim, aplicados = null }) {
+  const registros = await movimentosAtivos(tx, cx);
+  if (!registros.length) return [];
+  const config = await tx.buscarPorChave(cx, TIPO.CONFIGURACAO_UNIDADE, "unidade");
+  const classificacoes = classificacoesDa(config);
+  const geral = consolidarConciliacaoIfood(registros, { conferirSaldos: false, classificacoes });
+  const principal = geral.resumo.lojaPrincipal;
+  const nomeDaLoja = nomesDasLojasIfood(config, principal);
+  const recebiveis = new Map((await repassesDaConciliacao(tx, cx)).filter((r) => r.situacao !== SITUACAO_TITULO.CANCELADA).map((r) => [repasseDoId(r.fonte.idExterno).chave, r]));
+  const importacoes = new Map((await tx.listar(cx, TIPO.IMPORTACAO, { onde: { fonte: "IFOOD", tipoRelatorio: RELATORIO_CONCILIACAO_IFOOD } })).map((i) => [i.id, i]));
+  const grupos = new Map();
+  for (const r of registros) { const k = r.dados?.estabelecimento || ""; grupos.set(k, [...(grupos.get(k) ?? []), r]); }
+  const datas = [];
+  for (let d = inicio; d <= fim; d = somarDias(d, 1)) datas.push(d);
+  return [...grupos.entries()].map(([loja, lista]) => {
+    const { resumo, divergencias } = consolidarConciliacaoIfood(lista, { conferirSaldos: false, classificacoes });
+    const doPeriodo = resumo.dias.filter((d) => d.data >= inicio && d.data <= fim);
+    // Como o consolidado do canal: só os dias já APLICADOS ao Financeiro entram nos totais (os demais ficam listados, fora da soma).
+    const dias = aplicados ? doPeriodo.filter((d) => aplicados.has(d.data)) : doPeriodo;
+    const v = (f) => soma(dias, f);
+    const pedidos = v((d) => d.pedidos);
+    const cancelados = v((d) => d.pedidosCancelados);
+    const faturamento = v((d) => d.itensCentavos + d.entregaLojaCentavos);
+    const validos = pedidos - cancelados;
+    // Repasses do iFood para ESTA loja (a principal mantém a chave antiga, sem loja), no período de apuração consultado.
+    const repasses = geral.resumo.repasses.filter((r) => (r.loja ?? principal) === (loja || principal) && r.apuracaoFim >= inicio && r.apuracaoInicio <= fim).map((r) => {
+      const rec = recebiveis.get(chaveDoRepasse(r)) ?? null;
+      return { apuracaoInicio: r.apuracaoInicio, apuracaoFim: r.apuracaoFim, dataPrevista: r.dataPrevista, previstoCentavos: r.previstoCentavos, realizadoCentavos: rec ? rec.liquidadoCentavos : null, situacao: rec ? (rec.saldoCentavos === 0 ? "RECEBIDO" : rec.liquidadoCentavos > 0 ? "PARCIAL" : "PREVISTO") : (r.previstoCentavos <= 0 ? "SEM_SALDO" : "SEM_RECEBIVEL") };
+    });
+    const comDados = new Set(doPeriodo.map((d) => d.data));
+    const daLoja = [...new Set(lista.map((r) => r.importacaoId))].map((id) => importacoes.get(id)).filter(Boolean)
+      .map((i) => ({ id: i.id, periodoInicio: i.periodoInicio, periodoFim: i.periodoFim, estado: i.estado, confirmadoEm: i.confirmadoEm ?? null, registros: lista.filter((r) => r.importacaoId === i.id).length }))
+      .sort((a, x) => String(x.confirmadoEm ?? "").localeCompare(String(a.confirmadoEm ?? "")));
+    return {
+      loja: loja || null, ...nomeDaLoja(loja || null),
+      totais: dias.length ? {
+        brutoCentavos: faturamento, produtosCentavos: v((d) => d.itensCentavos), entregasCentavos: v((d) => d.entregaLojaCentavos),
+        pedidos: validos, cancelamentos: cancelados, ticketMedioCentavos: validos > 0 ? Math.round(faturamento / validos) : null,
+        promocoesLojaCentavos: v((d) => -d.promocaoLojaCentavos), subsidiosIfoodCentavos: v((d) => d.promocaoIfoodCentavos ?? 0), promocoesRedeCentavos: v((d) => d.promocaoRedeCentavos ?? 0),
+        comissoesCentavos: v((d) => -d.comissaoCentavos), taxasCentavos: v((d) => -d.transacaoCentavos), entregaSobDemandaCentavos: v((d) => -(d.sobDemandaCentavos ?? 0)),
+        anunciosCentavos: v((d) => -(d.anunciosCentavos ?? 0)), ajustesClassificadosCentavos: v((d) => -(soma(Object.values(d.classificados ?? {}), (x) => x))), semClassificacaoCentavos: v((d) => -(d.semClassificacaoCentavos ?? 0)),
+        liquidoCentavos: v((d) => d.liquidoCentavos),
+        repassePrevistoCentavos: soma(repasses, (r) => r.previstoCentavos), repasseRealizadoCentavos: repasses.some((r) => r.realizadoCentavos !== null) ? soma(repasses, (r) => r.realizadoCentavos ?? 0) : null,
+      } : null,
+      cobertura: { diasComDados: [...comDados].sort(), diasSemDados: datas.filter((d) => !comDados.has(d)), diasNaoAplicados: doPeriodo.filter((d) => !dias.includes(d)).map((d) => d.data) },
+      serieDiaria: doPeriodo.map((d) => ({ aplicado: dias.includes(d), data: d.data, pedidos: d.pedidos - d.pedidosCancelados, cancelamentos: d.pedidosCancelados, brutoCentavos: d.itensCentavos + d.entregaLojaCentavos, liquidoCentavos: d.liquidoCentavos })),
+      repasses, importacoes: daLoja,
+      // Uma linha por tipo de pendência (com a quantidade), não uma por registro.
+      pendencias: [...[...divergencias.reduce((m, x) => m.set(x.codigo, [...(m.get(x.codigo) ?? []), x]), new Map())].map(([codigo, l]) => ({ codigo, quantidade: l.length, mensagem: l.length > 1 ? `${l[0].mensagem} (+${l.length - 1} ocorrência(s) do mesmo tipo)` : l[0].mensagem })), ...(resumo.pendenciasDeClassificacao.length ? [{ codigo: "LANCAMENTO_SEM_CLASSIFICACAO", mensagem: `${resumo.pendenciasDeClassificacao.length} lançamento(s) sem classificação (ex.: ajuste): ficam pendentes até decisão por registro.` }] : [])],
+    };
+  }).sort((a, x) => Number(x.principal) - Number(a.principal) || String(a.nome).localeCompare(String(x.nome)));
+}
+
 export function operacoesDaConciliacaoIfood(b) {
   async function categoriaDe(tx, cx, x) {
     if (x.categoria) return b.categoriaLancavel(tx, cx, x.categoria);
