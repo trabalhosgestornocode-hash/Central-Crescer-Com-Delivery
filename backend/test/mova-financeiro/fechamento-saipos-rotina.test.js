@@ -3,7 +3,7 @@
 // frente de caixa, valor ou pessoa real. A homologação com imagens REAIS continua pendente (nenhuma recebida).
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ROTINA, centavosDoTexto, leituraDaIa, validarConfiguracao } from "../../src/modules/mova-financeiro/index.js";
+import { ROTINA, centavosDoTexto, criarLeiturasFechamentoMemoria, leituraDaIa, validarConfiguracao } from "../../src/modules/mova-financeiro/index.js";
 import { JANELA_COMPLEMENTO_MS, consolidarSessao, prontaParaConfirmar } from "../../src/modules/financeiro-v2/dominio/fechamentoPorImagem.js";
 import { AGORA, TODAS, ctx } from "../financeiro-v2/helpers/cenario.js";
 import { ALFA, CONFIG, FIN, GRUPO, OPER, ORG, cenario, gw, t } from "./helpers/operacao.js";
@@ -36,6 +36,8 @@ async function montar({ ligada = true, respostas = [], membros = null } = {}) {
       registrarFechamento: (escopo, e) => m.nucleo.registrarFechamentoPorImagem(ctx(escopo.organizacaoId, escopo.unidadeId, TODAS), e),
       enviar: async (grupoId, texto) => { enviadas.push({ grupoId, texto }); },
       regras: REGRAS, relogio: () => agora,
+      // Lógica da rotina com o armazenamento em memória e `enviar` direto; a persistência (0032) é provada em fechamento-saipos-persistencia.
+      armazenamento: criarLeiturasFechamentoMemoria(),
     } } : {}),
   });
   const cx = ctx(ORG, ALFA, TODAS);
