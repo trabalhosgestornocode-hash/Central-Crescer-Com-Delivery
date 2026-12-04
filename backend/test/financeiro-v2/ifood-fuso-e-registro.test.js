@@ -95,22 +95,22 @@ test("ADJ-1 classificação POR REGISTRO: dois ADJUSTMENT com a mesma descriçã
   const n = novo();
   await configurar(n);
   const adj = (fat, valor, idSaldo) => linha({ fat, fato: "Ocorrência Avulsa", tipo: "Ocorrência", desc: "ADJUSTMENT", valor, idSaldo, comp: "2026-11" });
-  const linhas = [...venda("a2a2a2a2-0000-4000-8000-000000000002", "2026-11-21T15:00:00.000000Z"), adj("2026-12-01T04:01:00.000000Z", 110, "S7"), adj("2026-11-12T15:00:00.000000Z", -30, "S3")];
+  const linhas = [...venda("a2a2a2a2-0000-4000-8000-000000000002", "2026-11-21T15:00:00.000000Z"), adj("2026-12-01T04:17:00.000000Z", 137, "S7"), adj("2026-11-12T15:00:00.000000Z", -30, "S3")];
   const imp = await importar(n, linhas);
   const p = await n.previaDaConciliacaoIfood(c, { importacaoId: imp.id });
   assert.equal(p.pendenciasDeClassificacao.length, 2, "uma pendência por registro, não uma por descrição");
   for (const x of p.pendenciasDeClassificacao) assert.match(x.chave, /^registro:LOJA-SINTETICA\|S[37]\|IFOOD\|MOVIMENTO_CONCILIACAO\|imp:/);
-  const credito = p.pendenciasDeClassificacao.find((x) => x.valorCentavos === 11000);
-  assert.deepEqual([credito.data, credito.competenciaInformada, credito.idSaldo, credito.cicloInicio, credito.repassePrevisto, credito.instanteOriginal], ["2026-12-01", "2026-11", "S7", "2026-11-23", "2026-12-09", "2026-12-01T04:01:00.000000Z"],
+  const credito = p.pendenciasDeClassificacao.find((x) => x.valorCentavos === 13700);
+  assert.deepEqual([credito.data, credito.competenciaInformada, credito.idSaldo, credito.cicloInicio, credito.repassePrevisto, credito.instanteOriginal], ["2026-12-01", "2026-11", "S7", "2026-11-23", "2026-12-09", "2026-12-01T04:17:00.000000Z"],
     "01/12 01:01 no fuso da loja: dia 01/12, competência informada 11/2026 — o conflito fica visível para a decisão");
   const debito = p.pendenciasDeClassificacao.find((x) => x.valorCentavos === -3000);
   await n.classificarLancamentoIfood(c, { chave: debito.chave, categoria: "OUTRAS_DESPESAS", justificativa: JUST });
   const p2 = await n.previaDaConciliacaoIfood(c, { importacaoId: imp.id });
-  assert.deepEqual(p2.pendenciasDeClassificacao.map((x) => x.valorCentavos), [11000], "o outro ADJUSTMENT continua pendente");
+  assert.deepEqual(p2.pendenciasDeClassificacao.map((x) => x.valorCentavos), [13700], "o outro ADJUSTMENT continua pendente");
   // Nova versão do relatório (substitui a anterior) com as mesmas linhas: a decisão continua valendo para o mesmo registro.
   const imp2 = await importar(n, linhas, { substitui: imp.id });
   const p3 = await n.previaDaConciliacaoIfood(c, { importacaoId: imp2.id });
-  assert.deepEqual(p3.pendenciasDeClassificacao.map((x) => x.valorCentavos), [11000]);
+  assert.deepEqual(p3.pendenciasDeClassificacao.map((x) => x.valorCentavos), [13700]);
 });
 
 test("ADJ-2 compatibilidade: decisão antiga por DESCRIÇÃO continua valendo (nada muda no que já foi decidido); nenhuma decisão nova nasce por descrição", async () => {
