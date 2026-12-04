@@ -34,17 +34,32 @@ test("SD-2 sem dados do caixa físico (consulta falhou): só as linhas financeir
   assert.equal(situacaoDoDinheiro(null, null), "");
 });
 
-test("SD-3 Tesouraria central: situação do dinheiro + atalhos para as telas que continuam nas rotas antigas", () => {
+test("SD-3 central Caixa e Bancos (rota tesouraria): situação do dinheiro + atalhos para as telas que continuam nas rotas antigas", () => {
   const html = tesouraria({ competencia: "2026-11", financeiro: FIN, caixaFisico: CF }, { unidadeNome: "Loja Sintética" });
-  assert.match(html, /<h1>Tesouraria<\/h1>/);
-  for (const r of ["caixa-e-bancos", "caixa-fisico", "fluxo-de-caixa", "contas-a-pagar", "contas-a-receber"]) assert.match(html, new RegExp(`href="#/${r}"`));
+  assert.match(html, /<h1>Caixa e Bancos<\/h1>/);
+  assert.ok(!/[Tt]esouraria/.test(html), "o nome Tesouraria não aparece mais na tela");
+  for (const r of ["caixa-fisico", "caixa-fisico[?]visao=lista", "caixa-e-bancos", "conciliacao-bancaria", "fluxo-de-caixa", "contas-entre-empresas", "contas-a-pagar", "contas-a-receber"]) assert.match(html, new RegExp(`href="#/${r}"`));
 });
 
-test("SD-4 menu: grupo Tesouraria com a central e o Caixa Físico; nenhuma rota antiga some", () => {
+test("SD-4 menu (04/12): quatro grupos na ordem do dia a dia; Calendário logo abaixo de Contas a Pagar; Caixa e Bancos reúne as telas do dinheiro; nenhuma rota some", () => {
   const html = readFileSync(new URL("../financeiro-v2/index.html", import.meta.url), "utf8");
-  const tes = html.split('id="nav-tesouraria"')[1].split("</ul>")[0];
-  for (const r of ["tesouraria", "caixa-e-bancos", "caixa-fisico", "fluxo-de-caixa"]) assert.match(tes, new RegExp(`data-rota="${r}"`));
-  for (const r of ["lancamentos", "contas-a-pagar", "contas-a-receber", "contas-entre-empresas", "calendario", "visao-geral", "dre"]) assert.match(html, new RegExp(`data-rota="${r}"`));
+  const nav = html.slice(html.indexOf('<div class="nav-grupos">'), html.indexOf("</nav>"));
+  assert.ok(!/[Tt]esouraria</.test(nav), "nenhum rótulo Tesouraria no menu");
+  const titulos = [...nav.matchAll(/class="nav-titulo" id="[^"]+">([^<]+)</g)].map((m) => m[1]);
+  assert.deepEqual(titulos, ["Gestão financeira", "Controle financeiro", "Operação e automação", "Administração"]);
+  // Ordem de primeiro nível (links diretos e seções que abrem) — exatamente a pedida.
+  const ordem = [...nav.matchAll(/<li[^>]*>(?:<a [^>]*>([^<]+)<|<details [^>]*><summary>([^<]+))/g)].map((m) => (m[1] ?? m[2]).trim());
+  const esperado = ["Visão Geral", "DRE Gerencial", "Receitas e Faturamento", "Contas a Pagar", "Calendário Financeiro", "Contas a Receber", "Caixa e Bancos", "Entregadores", "MOVA", "Importações e Conferências", "Fechamento Mensal", "Configurações"];
+  const primeiroNivel = ordem.filter((t) => esperado.includes(t));
+  assert.deepEqual(primeiroNivel, esperado);
+  assert.ok(ordem.indexOf("Calendário Financeiro") === ordem.indexOf("Contas a Pagar") + 1, "Calendário imediatamente abaixo de Contas a Pagar");
+  const caixa = nav.split('data-pai="caixa-e-bancos"')[1].split("</details>")[0];
+  const sub = [...caixa.matchAll(/<a [^>]*>([^<]+)</g)].map((m) => m[1]);
+  assert.deepEqual(sub, ["Visão de Saldos", "Caixa Físico", "Envelopes e Cofre", "Extratos Bancários", "Conciliação Bancária", "Fluxo de Caixa", "Contas entre Empresas"]);
+  for (const r of ["tesouraria", "caixa-fisico", "caixa-e-bancos", "conciliacao-bancaria", "fluxo-de-caixa", "contas-entre-empresas"]) assert.match(caixa, new RegExp(`data-rota="${r}"`));
+  // Todas as rotas da aplicação continuam com um caminho no menu (links antigos seguem valendo).
   const app = readFileSync(new URL("../financeiro-v2/app.js", import.meta.url), "utf8");
-  assert.match(app, /"tesouraria"/);
+  const rotas = JSON.parse(app.match(/const ROTAS = (\[[^\]]+\])/)[1]);
+  for (const r of rotas) assert.match(nav, new RegExp(`data-rota="${r}"`), `rota ${r} no menu`);
+  assert.ok(!/calend/i.test(nav.split('data-pai="caixa-e-bancos"')[1].split("</details>")[0]), "o calendário financeiro não fica escondido dentro de outra central");
 });

@@ -369,7 +369,7 @@ function blocoDeJuros(e, saldoDaConta) {
   const opcao = (valorDoCampo, titulo, texto) => `<label class="escolha-diferenca"><input type="radio" name="juros" value="${esc(valorDoCampo)}" required><span><strong>${esc(titulo)}</strong><span class="nota">${texto}</span></span></label>`;
   return `<fieldset class="diferenca-saida"><legend>A saída é ${esc(sobra)} maior que a conta. O que é essa diferença?</legend><div class="diferenca-saida__opcoes">
 ${opcao(inteiroEmMoeda(j.sobraCentavos), "Juros ou multa deste pagamento", `Entram ${esc(sobra)} em ${esc(j.categoria)} (despesas financeiras), em ${esc(competencia(j.competencia))}. A conta é quitada com ${esc(moeda(saldoDaConta + j.sobraCentavos))} e a despesa original não muda.${j.acimaDoLimite ? ` <strong>Passa de 10% do valor da conta:</strong> explique o motivo na observação (mínimo ${esc(String(j.justificativaMinima))} caracteres).` : ""}`)}
-${opcao("0", "Deixar sem classificar por enquanto", `Os ${esc(sobra)} continuam como saída a classificar em Caixa e Bancos. Nada é lançado como juros.`)}</div></fieldset>`;
+${opcao("0", "Deixar sem classificar por enquanto", `Os ${esc(sobra)} continuam como saída a classificar em Extratos Bancários. Nada é lançado como juros.`)}</div></fieldset>`;
 }
 
 /** Prévia + confirmação do vínculo de UMA saída do extrato com a conta (o comprovante é o próprio extrato). */
@@ -556,7 +556,7 @@ export function lancamentos(r, f = {}, ctx = {}) {
 <label>Operadora (cartão, apps) <select name="processador">${opcao("", "—", "")}${Object.entries(PROCESSADORES).filter(([k]) => k !== "ANOTA_AI" || usaAnotaAi()).map(([k, v]) => opcao(k, v, "")).join("")}</select></label>
 <label>Descrição <input name="descricao" maxlength="200"></label>` }) : nenhum("Você não tem permissão para lançar nesta unidade. Peça ao administrador financeiro.");
   return `${cabecalho("Lançamentos", "Receitas lançadas à mão, sem depender de integrações")}
-<p class="aviso">Despesas e contas a pagar: <a href="#/contas-a-pagar">Contas a Pagar</a>. Saldos, contas e caixa: <a href="#/caixa-e-bancos">Caixa e Bancos</a> e Configurações › Abertura. Nada é lançado sem a sua confirmação.</p>
+<p class="aviso">Despesas e contas a pagar: <a href="#/contas-a-pagar">Contas a Pagar</a>. Saldos, contas e caixa: <a href="#/tesouraria">Caixa e Bancos</a> e Configurações › Abertura. Nada é lançado sem a sua confirmação.</p>
 ${form}`;
 }
 
@@ -569,7 +569,7 @@ export function caixaEBancos(r, f = {}, ctx = {}) {
 <label>Referência <select name="referencia">${opcao("FIM_DO_DIA", "Fim do dia (depois dos movimentos)", "FIM_DO_DIA")}${opcao("INICIO_DO_DIA", "Início do dia", "")}</select></label>
 <label>Saldo (R$) <input name="valor" inputmode="decimal" pattern="-?[0-9.]{1,13}(,[0-9]{1,2})?" required></label>
 <label>Observação <input name="observacao" maxlength="300"></label>` }) : "";
-  return `${cabecalho("Caixa e Bancos", `${esc(dataBR(r.periodo.inicio))} a ${esc(dataBR(r.periodo.fim))} · posição em ${esc(dataBR(r.dataBase))}`)}
+  return `${cabecalho("Extratos Bancários", `${esc(dataBR(r.periodo.inicio))} a ${esc(dataBR(r.periodo.fim))} · posição em ${esc(dataBR(r.dataBase))}`)}
 <p class="aviso">Saldo bancário não é faturamento. Entradas e saídas sem vínculo ficam pendentes: nada vira receita ou despesa pelo sinal do valor.</p>
 ${saldo}
 ${formulariosDeCaixa(r.contas, ctx)}
@@ -788,15 +788,18 @@ ${coluna("pendente", "Pendente", "Precisa de uma ação para ser resolvido.", pe
 </div></section>`;
 }
 
-/** Financeiro 3.0 — central da Tesouraria: um painel com a situação do dinheiro e o acesso às telas (as rotas antigas continuam). */
+/** Financeiro 3.0 — central "Caixa e Bancos" (rota interna "tesouraria", mantida por compatibilidade): um painel com a situação do dinheiro e o acesso às telas (as rotas antigas continuam). */
 export function tesouraria(dados, { unidadeNome = "" } = {}) {
   const atalho = (rota, titulo, texto) => `<a class="card card--sec tes-atalho" href="#/${esc(rota)}"><h3>${esc(titulo)}</h3><p class="nota">${esc(texto)}</p></a>`;
-  return `${cabecalho("Tesouraria", `${esc(competencia(dados.competencia))}${unidadeNome ? ` · ${esc(unidadeNome)}` : ""}`)}
-${situacaoDoDinheiro(dados.financeiro, dados.caixaFisico) || nenhum("Sem dados de tesouraria para esta competência.")}
-<section class="faixa" aria-labelledby="t-tes-telas"><h2 class="faixa-titulo" id="t-tes-telas">Telas da tesouraria</h2><div class="indicadores tes-atalhos">
-${atalho("caixa-e-bancos", "Caixa e Bancos", "Saldos por conta, extratos e vínculos.")}
-${atalho("caixa-fisico", "Caixa Físico", "Fechamento do PDV, envelopes, cofre, depósitos, sangrias e fundo fixo.")}
+  return `${cabecalho("Caixa e Bancos", `${esc(competencia(dados.competencia))}${unidadeNome ? ` · ${esc(unidadeNome)}` : ""}`)}
+${situacaoDoDinheiro(dados.financeiro, dados.caixaFisico) || nenhum("Sem dados de caixa e bancos para esta competência.")}
+<section class="faixa" aria-labelledby="t-tes-telas"><h2 class="faixa-titulo" id="t-tes-telas">O que você quer ver</h2><div class="indicadores tes-atalhos">
+${atalho("caixa-fisico", "Caixa Físico", "Fechamento do PDV por dia, sangrias e fundo fixo.")}
+${atalho("caixa-fisico?visao=lista", "Envelopes e Cofre", "Envelopes declarados e conferidos, cofre, depósitos e pagamentos em espécie.")}
+${atalho("caixa-e-bancos", "Extratos Bancários", "Saldos por conta, movimentações do extrato e vínculos.")}
+${atalho("conciliacao-bancaria", "Conciliação Bancária", "Extrato oficial × o que está registrado no sistema.")}
 ${atalho("fluxo-de-caixa", "Fluxo de Caixa", "Realizado e previsto por dia, semana ou mês.")}
+${atalho("contas-entre-empresas", "Contas entre Empresas", "Pagamentos feitos por uma empresa do grupo pela outra.")}
 ${atalho("contas-a-pagar", "Contas a Pagar", "Vencimentos, baixas e comprovantes.")}
 ${atalho("contas-a-receber", "Contas a Receber", "Repasses e recebíveis por operadora e canal.")}
 </div></section>`;

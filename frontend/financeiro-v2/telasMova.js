@@ -426,7 +426,7 @@ export function montarMova(alvo, { secao, ler, enviar, sessao, aoContador = () =
         ? el("label", { classe: "mova-campo" }, el("span", { texto: "Conta de onde saiu o pagamento" }),
           el("select", { "data-mova-conta": p.id }, el("option", { value: "", texto: "Escolha a conta…" }), contas.map((c) => el("option", { value: c.id, texto: c.nome }))))
         : el("p", { classe: "mova-alerta mova-alerta--alerta" }, cache.get("contas")?.ok
-          ? ["Nenhuma conta ativa nesta unidade. Cadastre a conta em ", el("a", { href: "#/caixa-e-bancos", texto: "Caixa e Bancos" }), " para aprovar."]
+          ? ["Nenhuma conta ativa nesta unidade. Cadastre a conta em ", el("a", { href: "#/caixa-e-bancos", texto: "Caixa e Bancos › Extratos Bancários" }), " para aprovar."]
           : ["Não foi possível carregar as contas da unidade. ", el("button", { type: "button", classe: "botao-link", "data-mova": "recarregar-contas", texto: "Tentar de novo" })])) : null,
       el("div", { classe: "mova-acoes" },
         competenciaAConfirmar(p) && pode.decidir ? botao("Informar competência", { "data-mova": "competencia", "data-proposta": p.id }, "primario") : null,

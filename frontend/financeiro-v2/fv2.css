@@ -1500,3 +1500,19 @@ html[data-modo="plataforma"] .faixa-demo { display: none; }
 .fm-area__itens ul { max-height: 260px; overflow-y: auto; }
 .fm-area__ir { color: var(--marca-texto, var(--marca)); text-underline-offset: 2px; }
 .fm-veredito a { color: var(--marca-texto, var(--marca)); }
+
+/* ------------------------------------------------------------------ menu 04/12: quatro grupos; Receitas, Caixa e Bancos e MOVA abrem e fecham */
+.navegacao .nav-pai > details > summary { position: relative; display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-radius: var(--raio-sm, 6px); color: var(--menu-texto); font-size: 13.5px; font-weight: 500; cursor: pointer; list-style: none; user-select: none; transition: background-color var(--transicao), color var(--transicao); }
+.navegacao .nav-pai > details > summary::-webkit-details-marker { display: none; }
+.navegacao .nav-pai > details > summary::after { content: ""; margin-left: auto; width: 7px; height: 7px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(-45deg); opacity: .6; transition: transform var(--transicao); }
+.navegacao .nav-pai > details[open] > summary::after { transform: rotate(45deg); }
+.navegacao .nav-pai > details > summary:hover { background: rgba(255, 255, 255, .05); color: #fff; }
+.navegacao .nav-pai > details[data-ativo] > summary { color: #fff; font-weight: 600; }
+.navegacao .nav-pai > details > summary:focus-visible { outline-color: #fff; }
+.navegacao .nav-sub { margin: 2px 0 4px 12px; padding-left: 8px; border-left: 1px solid var(--menu-linha); }
+.navegacao .nav-sub a { font-size: 13px; padding-top: 6px; padding-bottom: 6px; }
+.navegacao .nav-sub a[aria-current="page"]::before { left: -9px; }
+@media (pointer: coarse), (max-width: 760px) {
+  .navegacao .nav-pai > details > summary { min-height: 44px; }
+}
+@media (prefers-reduced-motion: reduce) { .navegacao .nav-pai > details > summary, .navegacao .nav-pai > details > summary::after { transition: none; } }
