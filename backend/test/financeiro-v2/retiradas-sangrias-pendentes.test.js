@@ -235,3 +235,51 @@ test("RP-10 retirada já lançada como DESPESA pelo fluxo antigo não vira sangr
   const cal = await u.n.consultarCaixaFisico(c, { periodoInicio: "2026-11-13", periodoFim: "2026-11-13" });
   assert.equal(cal.dias[0].sangrias.totalCentavos, 2300, "aparece no calendário do Caixa Físico");
 });
+
+test("RP-11 (04/12) correção INDIVIDUAL despesa → sangria pendente: a saída física fica (não volta à gaveta), a despesa sai da DRE, nada de cofre, nenhuma segunda saída; atômica e idempotente", async () => {
+  const u = await saipos();
+  const conf = await u.importar([ret("13", 23), ret("13", 170), ret("14", 45)]);
+  const importacaoId = conf.importacao?.id ?? conf.id;
+  for (const s of await sangrias(u.n)) await u.n.cancelarSangria(c, { sangriaId: s.id, justificativa: "reproduz o estado anterior ao Caixa Físico" });
+  await u.n.lancarSangriasComoDespesa(c, { periodoInicio: "2026-11-01", periodoFim: "2026-11-24", confirmar: true });
+  const dre = async () => Object.fromEntries((await u.n.apurarCompetencia(c, { competencia: "2026-11" })).dre.linhas.map((l) => [l.codigo, l.valorCentavos]));
+  const movs = async () => (await u.n.consultarRegistros(c, { tipo: "MOVIMENTACAO" })).map((m) => [m.id, m.situacao, m.sentido, m.valorCentavos]).sort();
+  const conta = (await u.contas()).find((o) => o.valorBaseCentavos === 2300 || o.valorOriginalCentavos === 2300);
+  const liq = (await u.n.consultarRegistros(c, { tipo: "LIQUIDACAO" })).find((l) => l.alvoId === conta.id);
+
+  // Recusas não mudam nada.
+  await assert.rejects(u.n.converterDespesaEmSangria(c, { obrigacaoId: conta.id, justificativa: "Retirada é sangria, não despesa." }), /confirme/i);
+  const forn = await u.n.registrarContraparte(c, { tipo: "FORNECEDOR", nome: "Outro" });
+  const outra = await u.n.registrarObrigacao(c, { contraparteId: forn.id, valorOriginalCentavos: 900, categoria: "OUTRAS_DESPESAS", descricao: "compra comum", competencia: "2026-11", dataEmissao: "2026-11-13", vencimento: "2026-11-13" });
+  await assert.rejects(u.n.converterDespesaEmSangria(c, { obrigacaoId: outra.obrigacoes[0].id, justificativa: "Tentativa indevida em conta comum.", confirmar: true }), (e) => e.detalhes?.motivo === "CONTA_NAO_E_RETIRADA");
+  assert.equal((await sangrias(u.n)).length, 0);
+  const antesDre = await dre();
+  const antesMovs = await movs();
+
+  const r = await u.n.converterDespesaEmSangria(c, { obrigacaoId: conta.id, justificativa: "Retirada é sangria, não despesa (decisão de 04/12).", confirmar: true });
+  assert.equal(r.repetida, false);
+  assert.equal(r.saidaPreservadaId, liq.movimentacaoId);
+  assert.deepEqual(await movs(), antesMovs, "nenhuma movimentação nova e nenhuma anulada: o dinheiro saiu da gaveta e continua fora");
+  const [s] = await sangrias(u.n);
+  assert.deepEqual([s.data, s.valorCentavos, s.destino, s.origem], ["2026-11-13", 2300, "SANGRIA_DESTINO_NAO_IDENTIFICADO", "RELATORIO_PDV"]);
+  assert.ok(s.registroFonteId, "ligada à linha do relatório oficial");
+  assert.deepEqual([s.dados.vinculos.saidaPreservada, s.dados.vinculos.contaCancelada, s.dados.vinculos.baixaEstornada], [liq.movimentacaoId, conta.id, liq.id]);
+  assert.equal((await u.n.consultarRegistros(c, { tipo: "OBRIGACAO" })).find((o) => o.id === conta.id).situacao, "CANCELADA", "conta cancelada, não apagada");
+  assert.equal((await u.n.consultarRegistros(c, { tipo: "LIQUIDACAO" })).find((l) => l.id === liq.id).situacao, "ESTORNADA");
+  assert.equal((await u.n.consultarRegistros(c, { tipo: "MOVIMENTO_COFRE" })).length, 0, "nada reconhecido no cofre");
+  const depoisDre = await dre();
+  assert.equal(depoisDre.RESULTADO_GERENCIAL - antesDre.RESULTADO_GERENCIAL, 2300, "a despesa sai da DRE");
+
+  // Repetir devolve a mesma; a rota do relatório não cria outra; as duas outras despesas seguem intactas.
+  const r2 = await u.n.converterDespesaEmSangria(c, { obrigacaoId: conta.id, justificativa: "Retirada é sangria, não despesa (decisão de 04/12).", confirmar: true });
+  assert.deepEqual([r2.repetida, r2.sangriaId], [true, r.sangriaId]);
+  const rel = await u.n.registrarSangriasDoRelatorio(c, { importacaoId });
+  assert.deepEqual([rel.registradas, rel.repetidas, rel.jaLancadasComoDespesa], [0, 1, 2]);
+  assert.equal((await sangrias(u.n)).length, 1);
+  assert.equal((await u.contas()).filter((o) => o.id !== outra.obrigacoes[0].id).length, 2, "as outras retiradas continuam como estavam até a aprovação individual");
+  const cal = await u.n.consultarCaixaFisico(c, { periodoInicio: "2026-11-13", periodoFim: "2026-11-13" });
+  assert.equal(cal.dias[0].sangrias.totalCentavos, 2300, "aparece no calendário do Caixa Físico");
+
+  // Depois, a classificação continua livre (ex.: destino identificado com justificativa) — nada foi presumido.
+  assert.equal(s.dados.classificacoes.length, 0);
+});
