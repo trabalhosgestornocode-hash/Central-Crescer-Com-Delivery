@@ -531,7 +531,7 @@ if (executadoDireto && process.argv[2] === "--bootstrap") {
  * UMA transação: confere que as migrações já registradas são EXATAMENTE as do Git (nome + hash), aplica só as novas com as
  * mesmas adaptações da instalação (A3, A5) e aborta se qualquer pós-condição falhar. Não cria papéis nem toca no sistema atual.
  */
-export const BASE_INSTALADA = "0036"; // produção conferida em 28/11 (somente leitura): 36 migrações (0036 aplicada em 28/11 com o PR #251, hash dd66132c…); 0037 NÃO aplicada
+export const BASE_INSTALADA = "0037"; // produção conferida em 04/12 (somente leitura): 37 migrações; 0037 aplicada em 28/11 06:07Z com o hash do Git (d35d12cc…); 0038 NÃO aplicada
 export function atualizar(base = BASE_INSTALADA, ate = null) {
   // `ate` (só para ensaios de kits antigos): limita as novas até essa migração (ex.: ensaiar a 0035 sobre a 0034 sem a 0036)
   const ms = listarMigracoes().filter((m) => !ate || m.nome.slice(0, 4) <= ate);
