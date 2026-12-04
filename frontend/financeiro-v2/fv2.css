@@ -1236,3 +1236,8 @@ html[data-modo="plataforma"] .faixa-demo { display: none; }
   .cb-lado-a-lado { grid-template-columns: 1fr; }
   .cb-lado-a-lado .par-vinculo__liga { justify-self: center; transform: rotate(90deg); }
 }
+
+/* 04/12 — botão com aparência de link (atalhos e itens que abrem detalhe) */
+.link-botao { background: none; border: 0; padding: 0; color: var(--marca-texto, var(--marca)); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; font: inherit; text-align: left; }
+.link-botao:hover { color: var(--marca-escura, var(--marca)); }
+.link-botao:focus-visible { outline: 2px solid var(--foco, currentColor); outline-offset: 2px; }
