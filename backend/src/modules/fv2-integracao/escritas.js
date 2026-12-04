@@ -471,6 +471,8 @@ export const ESCRITAS = Object.freeze({
   }) },
   // Recuperação: relatório de sangrias já confirmado cujas retiradas não viraram sangria (NAO_REGISTRADAS). Idempotente pela chave de cada linha.
   "/caixa-fisico/sangrias-do-relatorio": { campos: ["importacao"], fazer: (n, c, b) => n.registrarSangriasDoRelatorio(c, { importacaoId: id(b.importacao) }) },
+  // 04/12: retirada lançada como despesa pelo fluxo antigo → sangria pendente (UMA conta por vez; a saída do caixa fica).
+  "/caixa-fisico/despesa-para-sangria": { campos: ["conta", "justificativa"], fazer: (n, c, b) => n.converterDespesaEmSangria(c, { obrigacaoId: id(b.conta), justificativa: b.justificativa, confirmar: true }) },
   "/caixa-fisico/sangria/cancelar": { campos: ["sangria", "justificativa"], fazer: (n, c, b) => n.cancelarSangria(c, { sangriaId: id(b.sangria), justificativa: b.justificativa }) },
   "/caixa-fisico/estornar": { campos: ["movimento", "justificativa"], fazer: (n, c, b) => n.estornarMovimentoDoCofre(c, { movimentoId: id(b.movimento), justificativa: b.justificativa }) },
   // Fase 08 (doc 44): faturamento manual PROVISÓRIO (ação explícita, separada do fechamento) e a substituição auditada.
@@ -505,8 +507,8 @@ export const ESCRITAS = Object.freeze({
     mensalidadeCentavos: centavos(b.mensalidade || "0,00"), servicosEPromocoesCentavos: centavos(b.servicosEPromocoes || "0,00"), ajustesCentavos: centavos(b.ajustes || "0,00"),
     liquidoInformadoCentavos: centavos(b.liquido), origem: b.origem, justificativa: b.justificativa,
   }) },
-  "/configuracoes/unidade": { campos: ["nomeExibicao", "identificacaoEmpresa", "situacao", "observacao", "justificativa", "fundoFixoCaixa"], fazer: (n, c, b) => n.configurarUnidade(c, {
-    ...semVazios(b, ["nomeExibicao", "identificacaoEmpresa", "situacao", "observacao", "justificativa"]),
+  "/configuracoes/unidade": { campos: ["nomeExibicao", "identificacaoEmpresa", "situacao", "observacao", "justificativa", "fundoFixoCaixa", "fusoHorario"], fazer: (n, c, b) => n.configurarUnidade(c, {
+    ...semVazios(b, ["nomeExibicao", "identificacaoEmpresa", "situacao", "observacao", "justificativa", "fusoHorario"]),
     // fundo fixo da frente de caixa em reais ("106,00"); vazio = mantém o atual
     ...(b.fundoFixoCaixa !== undefined && String(b.fundoFixoCaixa).trim() !== "" ? { fundoFixoCaixaCentavos: centavos(b.fundoFixoCaixa) } : {}),
   }) },

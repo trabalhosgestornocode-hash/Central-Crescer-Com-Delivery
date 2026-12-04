@@ -4,6 +4,7 @@
 import { criarConsultor, definirTransporte, enviar, invalidarCache, lerJson } from "./consulta.js";
 import { ROTAS_PLATAFORMA, aquecerCredenciais, credenciaisDaPlataforma, criarTransportePlataforma, emModoPlataforma, estadoDoErro, renovarCredenciaisDaPlataforma } from "./plataforma.js";
 import * as telas from "./telas.js";
+import * as evo from "./telasEvolucao.js";
 import * as tes from "./telasTesouraria.js";
 import * as cb from "./telasConciliacaoBancaria.js";
 import { definirFontesDaUnidade, esc, sistemaDeLoja } from "./formatar.js";
@@ -64,6 +65,7 @@ const consultorCalendario = criarConsultor();
 const consultorImportacoes = criarConsultor();
 const consultorCobertura = criarConsultor();
 const consultorComparacao = criarConsultor();
+const consultorEvolucao = criarConsultor(); // rodada final: evolução mensal (Visão Geral e DRE), depois que a tela já apareceu
 // 23/11: Entregadores Próprios → Informações dos entregadores. UM consultor POR consulta: o consultor descarta a anterior
 // quando outra começa, e as duas são feitas ao mesmo tempo (contatos do MOVA + entregadores oficiais).
 const consultorCadastro = criarConsultor();
@@ -190,7 +192,7 @@ function aplicarFontes(fontes) {
 /** Sessão vencida: some tudo que era financeiro (dados, unidade, painel, cache) e a tela passa a dizer só o que fazer. */
 function sessaoExpirada(r) {
   numeroDoCarregamento += 1;
-  for (const c of [consultor, consultorPainel, consultorCalendario, consultorImportacoes, consultorComparacao, consultorAdiantado, consultorFontes]) c.cancelar();
+  for (const c of [consultor, consultorPainel, consultorCalendario, consultorImportacoes, consultorComparacao, consultorEvolucao, consultorAdiantado, consultorFontes]) c.cancelar();
   invalidarCache();
   definirFontesDaUnidade(null);
   Object.assign(estado, { unidades: [], unidade: null, fontesDaUnidade: null, calendario: null, calCanal: null, calDia: null, impCanal: null, compFonte: null, pessoas: null, configuracoes: null, pessoasDemo: [], csrf: null, diaSelecionado: null, dataBase: null });
@@ -344,7 +346,7 @@ function consultaDaRota() {
 function desenhar(dados) {
   const f = estado.filtros[estado.rota] ?? {};
   switch (estado.rota) {
-    case "dre": return telas.dre(dados, { unidadeNome: nomeUnidade() });
+    case "dre": return telas.dre(dados, { unidadeNome: nomeUnidade(), aba: estado.filtros.dre?.aba });
     case "tesouraria": return tes.tesouraria(dados, { unidadeNome: nomeUnidade() });
     case "conciliacao-bancaria": return cb.conciliacaoBancaria(dados, { permissoes: permissoesDaUnidade() });
     case "entregadores-proprios": return ent.entregadoresProprios(dados, f, { permissoes: permissoesDaUnidade(), unidadeNome: nomeUnidade(), cadastro: estado.cadEnt });
@@ -508,11 +510,26 @@ async function carregar() {
   definirBoot(BOOT.PRONTO);
   aplicarPesos(conteudo);
   montarCentroDeImportacao();
+  carregarEvolucao(meuCarregamento, conteudo);
   if (revisarAoCarregar && estado.rota === "conferencias") {
     // Ligação de outra tela (ex.: Caixa e Bancos → crédito não identificado): abre a pendência; se não existir, o painel diz.
     const chave = revisarAoCarregar;
     revisarAoCarregar = null;
     abrirDetalhe(`pendencia:${chave}`, conteudo);
+  }
+}
+
+// ------------------------------------------------------------------ evolução mensal (rodada final, 03/12)
+/** Visão Geral e DRE: os meses anteriores chegam DEPOIS da tela (não atrasam o mês atual). Falha = aviso no próprio bloco. */
+async function carregarEvolucao(meuCarregamento, conteudo) {
+  const alvos = [...conteudo.querySelectorAll("[data-evolucao-alvo]")];
+  if (!alvos.length) return;
+  const r = await consultorEvolucao.consultar(`/api/fv2/evolucao?${qs({ meses: 6 })}`, cabecalhos());
+  if (r === null || meuCarregamento !== numeroDoCarregamento) return;
+  for (const alvo of alvos) {
+    if (!r.ok) { alvo.innerHTML = `<p class="nota">${esc(r.mensagem || "Não foi possível carregar os meses anteriores.")} O mês atual acima não é afetado.</p>`; continue; }
+    const tipo = alvo.dataset.evolucaoAlvo;
+    alvo.innerHTML = tipo === "comparativo" ? evo.comparativoMensal(r.dados) : tipo === "grafico" ? evo.graficoEvolucao(r.dados) : `${evo.graficoEvolucao(r.dados)}${evo.comparativoComAnterior(r.dados)}`;
   }
 }
 
@@ -898,6 +915,11 @@ function aplicarFiltrosDaUrl({ comRevisao = false } = {}) {
     estado.filtros[estado.rota] = { aba: "vendas", ...Object.fromEntries(FILTROS_URL_VENDAS.filter((k) => p.get(k)).map((k) => [k, p.get(k)])) };
     estado.pagina[estado.rota] = 1;
   }
+  // Ligação para uma aba de central de fonte (ex.: painel de integridade → Importações do iFood): só abas conhecidas da própria central.
+  if (["saipos", "swf", "ifood", "noventa-e-nove-food"].includes(estado.rota) && consulta) {
+    const aba = new URLSearchParams(consulta).get("aba");
+    if (/^[a-z]{3,20}$/.test(aba ?? "")) estado.filtros[estado.rota] = { ...(estado.filtros[estado.rota] ?? {}), aba };
+  }
   if (estado.rota === "conferencias" && consulta) {
     const p = new URLSearchParams(consulta);
     estado.filtros.conferencias = { secao: "resumo", ...Object.fromEntries(FILTROS_URL_CONFERENCIAS.filter((k) => p.get(k)).map((k) => [k, p.get(k)])) };
@@ -955,6 +977,22 @@ document.addEventListener("click", (e) => {
   // Em central de fonte, "Tentar novamente" refaz só a consulta que falhou (erro nunca entra no cache: o que já carregou é reaproveitado).
   if (e.target.closest("[data-tentar-novamente]") && !e.target.closest("#atualizar-dados") && can?.ehFonteDeFaturamento(estado.rota)) { carregar(); return; }
   if (e.target.closest("[data-tentar-novamente], #atualizar-dados")) { invalidarCache(); carregar(); return; }
+  // Abas internas da DRE: troca no navegador (os quatro painéis já vieram); a escolha fica para a próxima visita à DRE.
+  const abaDre = e.target.closest("button[data-dre-aba]");
+  if (abaDre) {
+    const k = abaDre.dataset.dreAba;
+    estado.filtros.dre = { ...(estado.filtros.dre ?? {}), aba: k };
+    for (const b of document.querySelectorAll("nav [data-dre-aba]")) { const sel = b.dataset.dreAba === k; b.setAttribute("aria-selected", String(sel)); if (sel) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current"); }
+    for (const p of document.querySelectorAll("[data-dre-painel]")) p.hidden = p.dataset.drePainel !== k;
+    document.querySelector(`nav [data-dre-aba="${k}"]`)?.focus();
+    return;
+  }
+  // Ligação da Visão Geral para uma aba da DRE (comparativo, integridade): a navegação segue pelo href.
+  const irDre = e.target.closest("a[data-dre-ir]");
+  if (irDre) estado.filtros.dre = { ...(estado.filtros.dre ?? {}), aba: irDre.dataset.dreIr };
+  // Âncoras internas da Visão Geral: rolam até a seção sem mexer na rota (o # da URL é a rota).
+  const ancora = e.target.closest("a[data-ancora]");
+  if (ancora) { e.preventDefault(); document.querySelector(ancora.getAttribute("href"))?.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" }); return; }
   const expandir = e.target.closest("[data-dre-expandir]");
   if (expandir) {
     const abrir = expandir.dataset.dreExpandir === "1";

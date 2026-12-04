@@ -10,6 +10,7 @@
 //   - a mesma origem não entra duas vezes (chave fonte + tipo + identificador, única por escopo no banco);
 //   - versão corrigida de um relatório entra como SUBSTITUIÇÃO explícita: os registros anteriores ficam marcados como
 //     substituídos (nunca apagados) e a nova importação passa a valer.
+import { FUSO_PADRAO_DA_UNIDADE } from "../dominio/tempo.js";
 import { sugerirPeriodoDo76 } from "../dominio/periodo76.js";
 import { exigirFonteDaUnidade, fontesDaUnidade } from "./fontesDeFaturamento.js";
 import { ehRelatorioSwf } from "../importacao/fontes/swf.js";
@@ -61,10 +62,12 @@ export function operacoesDeImportacao(b, { cofre, fontes, estabelecimentosDaUnid
   /** Analisa o arquivo e o confronta com o que já foi gravado no escopo (sem gravar nada). */
   async function montarPrevia(tx, cx, imp, adaptador, bytes) {
     // SWF: a loja que o SWF imprime precisa ser uma das lojas cadastradas nas fontes de faturamento da unidade.
-    const lojasSwf = ehRelatorioSwf(adaptador.tipoRelatorio) ? fontesDaUnidade(await tx.buscarPorChave(cx, TIPO.CONFIGURACAO_UNIDADE, "unidade")).lojasSwf : [];
+    const configUnidade = await tx.buscarPorChave(cx, TIPO.CONFIGURACAO_UNIDADE, "unidade");
+    const lojasSwf = ehRelatorioSwf(adaptador.tipoRelatorio) ? fontesDaUnidade(configUnidade).lojasSwf : [];
     const analise = analisarArquivo({
       bytes, adaptador, periodo: { inicio: imp.periodoInicio, fim: imp.periodoFim },
       estabelecimentosDaUnidade: lojasSwf.length ? lojasSwf : estabelecimentosDaUnidade?.(cx, adaptador.fonte) ?? null,
+      contexto: { fusoHorario: configUnidade?.fusoHorario || FUSO_PADRAO_DA_UNIDADE },
     });
     // Relatórios que sabem detectar contradição com importações anteriores (ex.: movimentações de caixa): divergência que exige aceite explícito;
     // as linhas anteriores ausentes neste arquivo só são substituídas na CONFIRMAÇÃO aceita, nunca antes (e nunca apagadas: ficam no histórico).

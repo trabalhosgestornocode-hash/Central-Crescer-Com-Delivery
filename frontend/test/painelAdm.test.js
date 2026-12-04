@@ -275,7 +275,8 @@ describe("TELAS_PADM", () => {
     // na lista de telas sem recorte de período, em painelAdm.js).
     // Núcleo Mentorados: empresas cadastradas na mentoria, antes da Rede de Associados (contas).
     // Site Institucional: landing pública + central comercial, logo depois do Núcleo (os estudos de caso nascem dele).
-    assert.deepEqual(TELAS_PADM.map((t) => t.id), ["visao-geral-rede", "visao-geral", "performance", "diario", "pendencias", "empresas", "comunicacao", "nucleo-mentorados", "site-institucional", "mentorados", "relatorios", "desenvolvimento"]);
+    // Gestão Crescer: contratos, parcelas, cobranças e despesas da própria Crescer (permissão gestao.* além do Painel).
+    assert.deepEqual(TELAS_PADM.map((t) => t.id), ["visao-geral-rede", "visao-geral", "performance", "diario", "pendencias", "empresas", "comunicacao", "nucleo-mentorados", "site-institucional", "gestao-crescer", "mentorados", "relatorios", "desenvolvimento"]);
   });
 
   test("irParaPadm abre Relatórios com o período ativo", async () => {
