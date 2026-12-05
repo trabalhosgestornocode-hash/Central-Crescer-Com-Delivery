@@ -266,8 +266,16 @@ export function operacoesDaConciliacaoIfood(b) {
     const { registros, resumo, pedidos, divergencias } = await estadoConsolidado(tx, cx);
     const bloqueios = [];
     if (!registros.length) bloqueios.push({ codigo: "SEM_MOVIMENTOS", mensagem: "Não há movimentos confirmados da conciliação do iFood." });
+    // Pendência de classificação retém SÓ o que depende dela: o próprio valor (que fica sem lançamento) e o(s) ciclo(s) de repasse
+    // da loja em que ele entra. O resto (vendas, taxas e repasses das outras lojas e dos outros ciclos) é aplicado. Pendência sem
+    // ciclo conhecido não tem dependência delimitável: continua bloqueando a aplicação inteira.
+    const retidos = [];
+    const ciclosRetidos = new Set();
     for (const p of resumo.pendenciasDeClassificacao) {
-      bloqueios.push({ codigo: p.tipo, chave: p.chave, valorCentavos: p.valorCentavos, mensagem: p.tipo === "PEDIDO_SEM_VENDA_ORIGINAL" ? `${p.descricao}: importe o relatório da venda original ou classifique o valor.` : `Lançamento "${p.descricao}" sem classificação: classifique antes de aplicar.` });
+      const mensagem = p.tipo === "PEDIDO_SEM_VENDA_ORIGINAL" ? `${p.descricao}: importe o relatório da venda original ou classifique o valor.` : `Lançamento "${p.descricao}" sem classificação: classifique para aplicá-lo.`;
+      if (!p.ciclos?.length) { bloqueios.push({ codigo: p.tipo, chave: p.chave, valorCentavos: p.valorCentavos, mensagem }); continue; }
+      for (const c of p.ciclos) ciclosRetidos.add(c);
+      retidos.push({ codigo: p.tipo, chave: p.chave, valorCentavos: p.valorCentavos, loja: p.loja ?? null, data: p.data ?? null, ciclos: p.ciclos, mensagem });
     }
     const avisosDeLeitura = new Set([DIVERGENCIA.PERIODO_DO_DOCUMENTO, DIVERGENCIA.VALOR_A_CLASSIFICAR]);
     for (const d of divergencias.filter((x) => !avisosDeLeitura.has(x.codigo))) bloqueios.push({ codigo: d.codigo, mensagem: d.mensagem });
@@ -328,13 +336,15 @@ export function operacoesDaConciliacaoIfood(b) {
     const recebivelAtivo = new Map(recebiveis.filter((r) => r.situacao !== SITUACAO_TITULO.CANCELADA).map((r) => [repasseDoId(r.fonte.idExterno).chave, r]));
     const versaoRepasse = new Map();
     for (const r of recebiveis) { const { chave, versao: v } = repasseDoId(r.fonte.idExterno); versaoRepasse.set(chave, Math.max(versaoRepasse.get(chave) ?? 0, v)); }
-    const repasses = { criar: [], manter: [], cancelar: [] };
+    const repasses = { criar: [], manter: [], cancelar: [], retidos: [] };
     const avisos = [];
     for (const p of resumo.pedidosEmAndamento ?? []) avisos.push({ codigo: "PEDIDO_EM_ANDAMENTO", mensagem: `Pedido ${p.pedido} de ${dataBR(p.data)} ainda sem a entrada do pagamento no relatório: fica de fora agora e entra no próximo relatório.` });
     const ciclosAtuais = new Set(resumo.repasses.map(chaveDoRepasse));
     for (const r of resumo.repasses) {
       const k = chaveDoRepasse(r);
       const existente = recebivelAtivo.get(k);
+      // Ciclo com pendência: nada é criado, alterado ou cancelado nele até a classificação (o recebível que já existir fica como está).
+      if (ciclosRetidos.has(k)) { repasses.retidos.push({ ...r, recebivelId: existente?.id ?? null }); continue; }
       if (existente?.valorBaseCentavos === r.previstoCentavos) { repasses.manter.push(existente); continue; }
       if (existente?.liquidadoCentavos > 0) { bloqueios.push({ codigo: "REPASSE_JA_RECEBIDO_MUDOU", mensagem: `O repasse previsto para ${dataBR(r.dataPrevista)} mudou depois de ter recebimento vinculado: revise a conciliação antes de aplicar.` }); continue; }
       if (existente) repasses.cancelar.push(existente);
@@ -357,7 +367,7 @@ export function operacoesDaConciliacaoIfood(b) {
       else if (estado && exigeCorrecaoAuditada(estado)) avisos.push({ codigo: "CORRECAO_EM_FECHAMENTO", competencia, mensagem: `A competência ${competencia} está em fechamento: aplicar exige a permissão de correção e fica registrado no histórico.` });
     }
     const conferencia = await conferenciaComSaipos(tx, cx, resumo.dias, pedidos);
-    return { registros, resumo, bloqueios, avisos, criar, manter, cancelar, repasses, competenciasAlteradas, conferencia: conferencia.resumo };
+    return { registros, resumo, bloqueios, avisos, retidos, criar, manter, cancelar, repasses, competenciasAlteradas, conferencia: conferencia.resumo };
   }
 
   const resumoDoPlano = (p) => ({
@@ -379,7 +389,11 @@ export function operacoesDaConciliacaoIfood(b) {
       return acc;
     }, {})).map((m) => ({ ...m, repassesDeDesconto: [...m.repassesDeDesconto].sort() })).sort((a, b) => a.competencia.localeCompare(b.competencia)),
     lancamentos: { criar: p.criar.length, manter: p.manter.length, cancelar: p.cancelar.length },
-    repasses: { criar: p.repasses.criar.length, manter: p.repasses.manter.length, cancelar: p.repasses.cancelar.length, itens: p.resumo.repasses.map((r) => ({ apuracaoInicio: r.apuracaoInicio, apuracaoFim: r.apuracaoFim, dataPrevista: r.dataPrevista, previstoCentavos: r.previstoCentavos, situacao: r.situacao })) },
+    repasses: { criar: p.repasses.criar.length, manter: p.repasses.manter.length, cancelar: p.repasses.cancelar.length, retidos: p.repasses.retidos.length, itens: p.resumo.repasses.map((r) => ({ loja: r.loja ?? null, apuracaoInicio: r.apuracaoInicio, apuracaoFim: r.apuracaoFim, dataPrevista: r.dataPrevista, previstoCentavos: r.previstoCentavos, situacao: r.situacao, retido: p.repasses.retidos.some((x) => chaveDoRepasse(x) === chaveDoRepasse(r)) })) },
+    // Aplicação parcial explícita: o que fica de fora e por quê. Classificado depois, a próxima aplicação completa só o que faltou.
+    parcial: p.retidos.length > 0,
+    retidos: p.retidos,
+    retidoCentavos: p.retidos.reduce((s, x) => s + x.valorCentavos, 0),
     pendenciasDeClassificacao: p.resumo.pendenciasDeClassificacao,
     conferenciaSaipos: p.conferencia, bloqueios: p.bloqueios, avisos: p.avisos, podeAplicar: p.bloqueios.length === 0,
   });
@@ -479,7 +493,7 @@ export function operacoesDaConciliacaoIfood(b) {
           await b.lancar(tx, cx, categoria, {
             valorCentavos: x.reversao ? valorLancadoDaReversao(x.valorCentavos) : x.valorCentavos, moeda: "BRL", descricao: `${x.c?.descricao ?? (x.reversao ? `Reversão iFood (${categoria.nome})` : `Lançamento iFood classificado (${categoria.nome})`)} de ${x.dia}`, ...(x.reversao ? { reversao: { tipo: x.reversao } } : {}), dataOperacao: x.dia, competencia: x.dia.slice(0, 7), canal: "IFOOD", retidoNoRepasse: categoria.natureza !== N.RECEITA,
             fonte: { sistema: "IFOOD", idExterno: chave }, origem: { tipo: TIPO.IMPORTACAO, id: imp.id, documentoId: imp.documentoId }, chaveIdempotencia: chave, impressao: null,
-            conciliacaoIfood: { dia: x.dia, componente: x.componente, versao: x.versao, movimentosDoDia: x.movimentosDoDia, justificativa },
+            conciliacaoIfood: { dia: x.dia, componente: x.componente, versao: x.versao, movimentosDoDia: x.movimentosDoDia, justificativa, ...(p.retidos.length ? { aplicacaoParcial: { retidos: p.retidos.map((r) => r.chave), ciclosRetidos: p.repasses.retidos.map(chaveDoRepasse) } } : {}) },
           }, { documentado: true });
         }
         for (const r of p.repasses.criar) {

@@ -184,11 +184,52 @@ export function compararIncremental({ registros, gravados, anterioresDoPeriodo =
   };
 }
 
+/**
+ * NATUREZA de uma alteração (mesma chave, conteúdo diferente). Separa o que muda o dinheiro, o dia ou o mês do que é só anotação
+ * técnica (ex.: carimbo de fuso gravado a partir de 04/12), para a prévia não mostrar milhares de "divergências financeiras" que
+ * não mudam nada — sem esconder mudança real de dia, competência, valor, classificação ou repasse.
+ * `camposTecnicos`: campos de `dados` que a FONTE declara como só anotação. Diferença em campo não declarado nunca é técnica.
+ */
+export const NATUREZA_ALTERACAO = Object.freeze({ TECNICA: "TECNICA", DATA_OPERACIONAL: "DATA_OPERACIONAL", COMPETENCIA: "COMPETENCIA", VALOR: "VALOR", CLASSIFICACAO: "CLASSIFICACAO", REPASSE: "REPASSE", OUTROS_CAMPOS: "OUTROS_CAMPOS" });
+const CAMPOS_DE_CLASSIFICACAO = ["componente", "descricaoOriginal", "categoria", "fatoGerador", "tipoLancamento"];
+const CAMPOS_DE_REPASSE = ["repasseEsperado", "apuracaoInicio", "apuracaoFim", "idSaldo", "impactaRepasse", "dataRepasse"];
+const CAMPOS_DE_DATA = ["dataPedido", "dataOperacao", "dataVenda"];
+const mesDe = (d) => (typeof d === "string" ? d.slice(0, 7) : null);
+export function naturezasDaAlteracao(gravado, registro, camposTecnicos = []) {
+  const n = new Set();
+  const antes = gravado?.dados ?? {};
+  const depois = registro?.dados ?? {};
+  const diaAntes = gravado?.dataReferencia ?? gravado?.data ?? null;
+  const diaDepois = registro?.data ?? registro?.dataReferencia ?? null;
+  if ((gravado?.valorCentavos ?? null) !== (registro?.valorCentavos ?? null)) n.add(NATUREZA_ALTERACAO.VALOR);
+  if ((gravado?.tipoRegistro ?? null) !== (registro?.tipoRegistro ?? null)) n.add(NATUREZA_ALTERACAO.CLASSIFICACAO);
+  const datasAntes = [diaAntes, ...CAMPOS_DE_DATA.map((k) => antes[k])];
+  const datasDepois = [diaDepois, ...CAMPOS_DE_DATA.map((k) => depois[k])];
+  datasAntes.forEach((a, i) => {
+    const d = datasDepois[i];
+    if ((a ?? null) === (d ?? null)) return;
+    n.add(NATUREZA_ALTERACAO.DATA_OPERACIONAL);
+    if (mesDe(a) !== mesDe(d)) n.add(NATUREZA_ALTERACAO.COMPETENCIA);
+  });
+  if (gravado?.competencia && registro?.competencia && gravado.competencia !== registro.competencia) n.add(NATUREZA_ALTERACAO.COMPETENCIA);
+  const tecnicos = new Set(camposTecnicos);
+  for (const k of new Set([...Object.keys(antes), ...Object.keys(depois)])) {
+    if (JSON.stringify(antes[k] ?? null) === JSON.stringify(depois[k] ?? null)) continue;
+    if (CAMPOS_DE_CLASSIFICACAO.includes(k)) n.add(NATUREZA_ALTERACAO.CLASSIFICACAO);
+    else if (CAMPOS_DE_REPASSE.includes(k)) n.add(NATUREZA_ALTERACAO.REPASSE);
+    else if (CAMPOS_DE_DATA.includes(k)) continue; // já contado acima
+    else if (!tecnicos.has(k)) n.add(NATUREZA_ALTERACAO.OUTROS_CAMPOS);
+  }
+  const ordem = ["VALOR", "DATA_OPERACIONAL", "COMPETENCIA", "CLASSIFICACAO", "REPASSE", "OUTROS_CAMPOS"];
+  return n.size ? ordem.filter((x) => n.has(x)) : [NATUREZA_ALTERACAO.TECNICA];
+}
+export const soTecnica = (naturezas) => naturezas.length === 1 && naturezas[0] === NATUREZA_ALTERACAO.TECNICA;
+
 /** Item de "registro alterado" para a prévia (expandir mostra antes × depois). Sem o conteúdo bruto completo (lista enxuta). */
-export const itemAlterado = (m) => ({
+export const itemAlterado = (m, camposTecnicos = []) => ({
   chave: m.registro.chave, data: m.registro.data, tipoRegistro: m.registro.tipoRegistro, idExterno: m.registro.idExterno ?? null, linha: m.registro.linha,
   antesCentavos: m.antesCentavos, depoisCentavos: m.depoisCentavos, diferencaCentavos: m.diferencaCentavos, motivo: m.motivo ?? null,
-  camposAlterados: camposDiferentes(m.anterior?.dados, m.registro.dados),
+  camposAlterados: camposDiferentes(m.anterior?.dados, m.registro.dados), naturezas: naturezasDaAlteracao(m.anterior, m.registro, camposTecnicos),
 });
 
 /** Quais campos de `dados` mudaram (só nomes e valores simples — o suficiente para a pessoa entender o que mudou). */

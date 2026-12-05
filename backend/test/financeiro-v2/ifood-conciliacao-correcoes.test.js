@@ -109,11 +109,15 @@ test("cancelamento sem a venda original não vira receita: fica pendente até im
   await configurar(n);
   const so = await importar(n, cancelamento());
   const p = await previa(n, so);
-  assert.equal(p.podeAplicar, false);
+  assert.deepEqual([p.podeAplicar, p.parcial, p.repasses.retidos], [true, true, 1], "o cancelamento órfão retém só o próprio ciclo");
   assert.deepEqual([p.valores.produtosCentavos, p.valores.entregasCentavos], [0, 0]);
   const [pend] = p.pendenciasDeClassificacao;
   assert.deepEqual([pend.tipo, pend.valorCentavos], ["PEDIDO_SEM_VENDA_ORIGINAL", -4150]);
-  await rejeita(aplicar(n, so), CODIGO.OPERACAO_INVALIDA);
+  assert.ok(!p.bloqueios.some((x) => x.codigo === "PEDIDO_SEM_VENDA_ORIGINAL"));
+  const parcial = await aplicar(n, so);
+  assert.equal(parcial.parcial, true);
+  assert.equal((await ativos(n)).length, 0, "nenhuma receita nem despesa nasce do cancelamento sem venda");
+  assert.equal((await n.consultarRegistros(c, { tipo: "RECEBIVEL" })).length, 0, "o ciclo retido não ganha previsão");
   await importar(n, venda());
   const depois = await previa(n, so);
   assert.deepEqual([depois.podeAplicar, depois.pendenciasDeClassificacao.length, depois.valores.produtosCentavos, depois.pedidosCancelados], [true, 0, 0, 1], "com a venda importada o pedido se resolve sozinho");
@@ -130,16 +134,19 @@ test("cancelamento sem a venda original não vira receita: fica pendente até im
 // ------------------------------------------------------------------------------------------- 2. lançamentos desconhecidos
 const comDesconhecido = () => [...venda({ saldo: 31.5 }), linha({ desc: "Mensalidade do plano novo", valor: -10, saldo: 31.5 })];
 
-test("lançamento desconhecido fica visível, bloqueia a aplicação e é preservado", async () => {
+test("lançamento desconhecido fica visível, retém só o valor e o ciclo dependente, e é preservado", async () => {
   const n = novo();
   const imp = await importar(n, comDesconhecido());
   const p = await previa(n, imp);
-  assert.equal(p.podeAplicar, false);
+  assert.deepEqual([p.podeAplicar, p.parcial, p.retidos.length, p.repasses.retidos, p.retidoCentavos], [true, true, 1, 1, -1000]);
   assert.deepEqual([p.pendenciasDeClassificacao[0].descricao, p.pendenciasDeClassificacao[0].valorCentavos, p.valores.semClassificacaoCentavos], ["Mensalidade do plano novo", -1000, -1000]);
-  assert.ok(p.bloqueios.some((x) => x.codigo === "LANCAMENTO_DESCONHECIDO"));
+  assert.ok(!p.bloqueios.some((x) => x.codigo === "LANCAMENTO_DESCONHECIDO"), "a pendência não bloqueia o resto");
   assert.ok(p.categoriasPermitidas.some((x) => x.codigo === "MENSALIDADE_IFOOD"));
-  await rejeita(aplicar(n, imp), CODIGO.OPERACAO_INVALIDA);
-  assert.equal((await ativos(n)).length, 0);
+  await aplicar(n, imp);
+  const l = await ativos(n);
+  assert.ok(l.length > 0 && !l.some((x) => x.categoria === "MENSALIDADE_IFOOD"), "as vendas entram; o valor sem classificação não vira lançamento");
+  assert.ok(l.every((x) => x.conciliacaoIfood.aplicacaoParcial?.retidos?.[0] === p.retidos[0].chave), "cada lançamento registra o que ficou retido");
+  assert.equal((await n.consultarRegistros(c, { tipo: "RECEBIVEL" })).length, 0, "o ciclo da pendência não ganha previsão de repasse");
   assert.equal((await n.listarRegistrosImportados(c, { importacaoId: imp.id })).length, 7);
 });
 
@@ -338,8 +345,10 @@ test("REV-1 crédito numa despesa sem reversão continua bloqueado; reversão se
   await rejeita(decidir({ categoria: "VENDA_IFOOD", reversao: { tipo: "ESTORNO_DE_DESPESA", evidencia: "Mensalidade de −10 do mesmo ciclo" } }), CODIGO.CATEGORIA_INVALIDA);
   await rejeita(decidir({ categoria: "MENSALIDADE_IFOOD", reversao: { tipo: "INVENTADO", evidencia: "Mensalidade de −10 do mesmo ciclo" } }), CODIGO.OPERACAO_INVALIDA);
   await rejeita(decidir({ categoria: "MENSALIDADE_IFOOD", reversao: { tipo: "AJUSTE_FINANCEIRO_COMPROVADO", evidencia: "Mensalidade de −10 do mesmo ciclo" } }), CODIGO.CATEGORIA_INVALIDA); // exige documento
-  await rejeita(aplicar(n, imp), CODIGO.OPERACAO_INVALIDA);
-  assert.equal((await ativos(n)).length, 0, "nada aplicado enquanto houver pendência");
+  const r = await aplicar(n, imp);
+  assert.deepEqual([r.parcial, r.retidos.length], [true, 2], "as pendências ficam retidas; o resto é aplicado");
+  assert.ok(!(await ativos(n)).some((x) => x.categoria === "MENSALIDADE_IFOOD"), "nada da mensalidade nem do ajuste é lançado enquanto houver pendência");
+  assert.equal((await n.consultarRegistros(c, { tipo: "RECEBIVEL" })).length, 0, "o ciclo que depende delas não ganha previsão");
 });
 
 test("REV-2 estorno da mensalidade: despesa líquida zero, faturamento intacto, repasse do relatório, histórico e idempotência", async () => {
