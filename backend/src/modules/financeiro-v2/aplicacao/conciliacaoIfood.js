@@ -187,8 +187,17 @@ export async function leituraDaConciliacaoIfood(tx, cx, { inicio, fim, hoje, reg
   return { porDia, resumo, conferenciaSaipos: saipos.resumo, recebiveis, situacao: situacaoGeral([...porDia.values()]) };
 }
 
+// Saldo devedor de períodos anteriores (dívida da loja com o iFood de antes) pode ir para "títulos anteriores" (fora da DRE).
+// Unidade que usa o SWF (Subway) não vende pelo Anota AI: a categoria não é oferecida (o plano de contas não muda).
+async function categoriasClassificaveisDaUnidade(tx, cx) {
+  const swf = unidadeUsaSwf(await tx.buscarPorChave(cx, TIPO.CONFIGURACAO_UNIDADE, "unidade"));
+  return (await tx.listar(cx, TIPO.CATEGORIA))
+    .filter((c) => c.ativa && c.aceitaLancamento && ([N.RECEITA, N.DEDUCAO, N.DESPESA].includes(c.natureza) || c.codigo === CATEGORIA_TITULOS_ANTERIORES) && !NAO_CLASSIFICAVEIS.includes(c.codigo) && !(swf && c.codigo === "VENDA_ANOTA_AI"));
+}
+
 /**
- * 04/12 — Central iFood POR LOJA (Sanduíches, Saladas...: mesma unidade, mesmo CNPJ, ids oficiais diferentes). Só leitura.
+ * 04/12 — Central iFood POR LOJA (Sanduíches, Saladas...: mesma unidade, mesmo CNPJ, ids oficiais diferentes). Leitura: as ações da
+ * loja (classificar, aplicar) usam as rotas que já existem, com as mesmas permissões e regras.
  * Reaproveita a MESMA consolidação oficial, rodada separadamente com os registros de cada loja (id oficial do estabelecimento):
  * a soma das lojas é o consolidado (nada é rateado). Repasses ficam com a loja que o iFood paga; os realizados vêm dos recebíveis.
  * Dado ausente nunca vira zero: dia sem registro da loja aparece como sem cobertura.
@@ -207,6 +216,7 @@ export async function lojasDaConciliacaoIfood(tx, cx, { inicio, fim, aplicados =
   for (const r of registros) juntar(grupos, r.dados?.estabelecimento || "", r);
   const datas = [];
   for (let d = inicio; d <= fim; d = somarDias(d, 1)) datas.push(d);
+  const categoriasPermitidas = geral.resumo.pendenciasDeClassificacao.length ? (await categoriasClassificaveisDaUnidade(tx, cx)).map((c) => ({ codigo: c.codigo, nome: c.nome, natureza: c.natureza })) : [];
   return [...grupos.entries()].map(([loja, lista]) => {
     const { resumo, divergencias } = consolidarConciliacaoIfood(lista, { conferirSaldos: false, classificacoes });
     const doPeriodo = resumo.dias.filter((d) => d.data >= inicio && d.data <= fim);
@@ -220,7 +230,7 @@ export async function lojasDaConciliacaoIfood(tx, cx, { inicio, fim, aplicados =
     // Repasses do iFood para ESTA loja (a principal mantém a chave antiga, sem loja), no período de apuração consultado.
     const repasses = geral.resumo.repasses.filter((r) => (r.loja ?? principal) === (loja || principal) && r.apuracaoFim >= inicio && r.apuracaoInicio <= fim).map((r) => {
       const rec = recebiveis.get(chaveDoRepasse(r)) ?? null;
-      return { apuracaoInicio: r.apuracaoInicio, apuracaoFim: r.apuracaoFim, dataPrevista: r.dataPrevista, previstoCentavos: r.previstoCentavos, realizadoCentavos: rec ? rec.liquidadoCentavos : null, situacao: rec ? (rec.saldoCentavos === 0 ? "RECEBIDO" : rec.liquidadoCentavos > 0 ? "PARCIAL" : "PREVISTO") : (r.previstoCentavos <= 0 ? "SEM_SALDO" : "SEM_RECEBIVEL") };
+      return { apuracaoInicio: r.apuracaoInicio, apuracaoFim: r.apuracaoFim, dataPrevista: r.dataPrevista, previstoCentavos: r.previstoCentavos, realizadoCentavos: rec ? rec.liquidadoCentavos : null, diferencaCentavos: rec ? rec.liquidadoCentavos - r.previstoCentavos : null, situacao: rec ? (rec.saldoCentavos === 0 ? "RECEBIDO" : rec.liquidadoCentavos > 0 ? "PARCIAL" : "PREVISTO") : (r.previstoCentavos <= 0 ? "SEM_SALDO" : "SEM_RECEBIVEL") };
     });
     const comDados = new Set(doPeriodo.map((d) => d.data));
     const daLoja = [...new Set(lista.map((r) => r.importacaoId))].map((id) => importacoes.get(id)).filter(Boolean)
@@ -240,6 +250,12 @@ export async function lojasDaConciliacaoIfood(tx, cx, { inicio, fim, aplicados =
       cobertura: { diasComDados: [...comDados].sort(), diasSemDados: datas.filter((d) => !comDados.has(d)), diasNaoAplicados: doPeriodo.filter((d) => !dias.includes(d)).map((d) => d.data) },
       serieDiaria: doPeriodo.map((d) => ({ aplicado: dias.includes(d), data: d.data, pedidos: d.pedidos - d.pedidosCancelados, cancelamentos: d.pedidosCancelados, brutoCentavos: d.itensCentavos + d.entregaLojaCentavos, liquidoCentavos: d.liquidoCentavos })),
       repasses, importacoes: daLoja,
+      // Operação da loja (não só leitura): cada pendência de classificação DESTA loja, por registro (loja + id do saldo), com o
+      // ciclo que ela retém; e a importação mais recente da loja, para conferir e aplicar dali mesmo (a aplicação é a da unidade:
+      // o que não depende de pendência entra, de qualquer loja; o ciclo que depende fica retido — PR #306).
+      pendenciasDeClassificacao: resumo.pendenciasDeClassificacao.map((p) => ({ chave: p.chave, tipo: p.tipo, descricao: p.descricao, quantidade: p.quantidade, valorCentavos: p.valorCentavos, data: p.data ?? null, idSaldo: p.idSaldo ?? null, cicloInicio: p.cicloInicio ?? null, cicloFim: p.cicloFim ?? null, repassePrevisto: p.repassePrevisto ?? null })),
+      categoriasPermitidas: resumo.pendenciasDeClassificacao.length ? categoriasPermitidas : [],
+      importacaoParaAplicar: daLoja.find((i) => CONCLUIDAS.includes(i.estado))?.id ?? null,
       // Uma linha por tipo de pendência (com a quantidade), não uma por registro.
       pendencias: [...[...divergencias.reduce((m, x) => juntar(m, x.codigo, x), new Map())].map(([codigo, l]) => ({ codigo, quantidade: l.length, mensagem: l.length > 1 ? `${l[0].mensagem} (+${l.length - 1} ocorrência(s) do mesmo tipo)` : l[0].mensagem })), ...(resumo.pendenciasDeClassificacao.length ? [{ codigo: "LANCAMENTO_SEM_CLASSIFICACAO", mensagem: `${resumo.pendenciasDeClassificacao.length} lançamento(s) sem classificação (ex.: ajuste): ficam pendentes até decisão por registro.` }] : [])],
     };
@@ -253,13 +269,7 @@ export function operacoesDaConciliacaoIfood(b) {
     for (const codigo of x.c.categorias) if (await b.categoriaPorCodigo(tx, cx, codigo)) return b.categoriaLancavel(tx, cx, codigo);
     return falhar(CODIGO.CATEGORIA_INVALIDA, "O plano de contas da unidade não tem categoria para este lançamento do iFood.", { componente: x.componente });
   }
-  // Saldo devedor de períodos anteriores (dívida da loja com o iFood de antes) pode ir para "títulos anteriores" (fora da DRE).
-  // Unidade que usa o SWF (Subway) não vende pelo Anota AI: a categoria não é oferecida (o plano de contas não muda).
-  const categoriasClassificaveis = async (tx, cx) => {
-    const swf = unidadeUsaSwf(await tx.buscarPorChave(cx, TIPO.CONFIGURACAO_UNIDADE, "unidade"));
-    return (await tx.listar(cx, TIPO.CATEGORIA))
-      .filter((c) => c.ativa && c.aceitaLancamento && ([N.RECEITA, N.DEDUCAO, N.DESPESA].includes(c.natureza) || c.codigo === CATEGORIA_TITULOS_ANTERIORES) && !NAO_CLASSIFICAVEIS.includes(c.codigo) && !(swf && c.codigo === "VENDA_ANOTA_AI"));
-  };
+  const categoriasClassificaveis = categoriasClassificaveisDaUnidade;
 
   /** O que a aplicação faria agora. Não grava: a prévia e a aplicação usam exatamente este plano. */
   async function planejar(tx, cx) {

@@ -132,6 +132,33 @@ test("ML-6 Central iFood por loja: soma das lojas = consolidado; ticket consolid
   assert.ok(lb.cobertura.diasSemDados.includes("2026-11-05"), "dia sem relatório: sem dados, não zero");
 });
 
+test("ML-8 aba da loja operacional: a pendência é da loja e do registro; classificar por ela libera só aquela loja", async () => {
+  const n = novo();
+  await ESCRITAS["/configuracoes/unidade"].fazer(n, c, { nomeExibicao: "Unidade sintética", justificativa: JUST });
+  const a = await importar(n, A1);
+  const mensalidade = linha({ loja: LOJA_B, dia: "2026-11-07", fato: "Fechamento", desc: "Mensalidade", valor: -10, saldo: 30, idSaldo: "S-MENS" });
+  const b = await importar(n, [...B1, mensalidade]);
+  const ler = () => n.consultarCanalPlataforma(c, { canal: "IFOOD", competencia: NOV });
+  let d = await ler();
+  const [la, lb] = [d.lojas.find((l) => l.loja === LOJA_A), d.lojas.find((l) => l.loja === LOJA_B)];
+  assert.deepEqual(la.pendenciasDeClassificacao, [], "a outra loja não herda a pendência");
+  assert.deepEqual(la.categoriasPermitidas, []);
+  assert.equal(la.importacaoParaAplicar, a.imp.id);
+  assert.equal(lb.importacaoParaAplicar, b.imp.id, "aplicar pela aba da loja usa a importação dela");
+  assert.equal(lb.pendenciasDeClassificacao.length, 1);
+  const [p] = lb.pendenciasDeClassificacao;
+  assert.deepEqual([p.descricao, p.valorCentavos, p.idSaldo, p.data, p.cicloInicio, p.repassePrevisto], ["Mensalidade", -1000, "S-MENS", "2026-11-07", "2026-11-02", "2026-12-02"]);
+  assert.match(p.chave, new RegExp(`^registro:${LOJA_B}\|S-MENS\|`), "chave por loja e id do saldo (classificação individual)");
+  assert.ok(lb.categoriasPermitidas.some((x) => x.codigo === "MENSALIDADE_IFOOD"));
+  await n.aplicarConciliacaoIfood(c, { importacaoId: b.imp.id, justificativa: JUST });
+  d = await ler();
+  assert.ok(d.lojas.find((l) => l.loja === LOJA_A).totais, "a loja sem pendência foi aplicada");
+  await n.classificarLancamentoIfood(c, { chave: p.chave, categoria: "MENSALIDADE_IFOOD", justificativa: JUST });
+  d = await ler();
+  assert.deepEqual(d.lojas.find((l) => l.loja === LOJA_B).pendenciasDeClassificacao, [], "classificada, sai da lista da loja");
+  assert.ok(d.lojas.every((l) => l.repasses.every((r) => r.diferencaCentavos === null || Number.isInteger(r.diferencaCentavos))));
+});
+
 test("ML-7 outra unidade não vê as lojas desta (escopo da empresa/unidade)", async () => {
   const n = novo();
   await importar(n, A1);

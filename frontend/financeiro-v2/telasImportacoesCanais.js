@@ -160,7 +160,7 @@ ${p.avisos.length ? `<h3>Avisos</h3>${lista(p.avisos.map((a) => `<li><span>${esc
 
 // ------------------------------------------------------------------------------------- painel: efeitos da conciliação iFood
 /** `p` = resposta de /previa-conciliacao-ifood. Só mostra: a conta vem pronta do servidor. */
-function formularioDeClassificacao(x, categorias, pode) {
+export function formularioDeClassificacao(x, categorias, pode) {
   const cabeca = `<p><strong>${esc(x.descricao)}</strong><br><span class="nota">${x.quantidade} lançamento(s) · ${esc(moeda(x.valorCentavos))}</span></p>`;
   if (!pode) return `${cabeca}<p class="nota">Classificar exige a permissão "Configurar".</p>`;
   const opcoes = categorias.filter((c) => (c.natureza === "RECEITA") === (x.valorCentavos > 0));

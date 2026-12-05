@@ -2,7 +2,8 @@
 // (totais e série diária já calculados no servidor). Nada é presumido: o que a fonte não informa aparece como "Não informado".
 import { dataBR, esc, moeda } from "./formatar.js";
 import { calendarioCanal } from "./telasCalendarioCanais.js";
-import { coberturaDaFonte, importacoesDoCanal } from "./telasImportacoesCanais.js";
+import { coberturaDaFonte, formularioDeClassificacao, importacoesDoCanal } from "./telasImportacoesCanais.js";
+import { calendarioSimples } from "./telasCaixaFisico.js";
 import {
   abasFonte, alertas, ausenciaDeCobertura, cabecalhoFonte, cascata, composicao, faixaKpis, filtroDePeriodo, gaveta, comparacaoFonte, graficoEvolucao, kpi, pc, recortar, selo, semDados, tabela, valor,
 } from "./telasFontes.js";
@@ -285,16 +286,60 @@ function porLojaIfood(d) {
     linhas: lojas,
   })}<p class="nota">O Consolidado é a soma das lojas. Ticket médio consolidado = faturamento ÷ pedidos (não a média dos tickets). Repasse não é faturamento.</p></section>`;
 }
-/** Visão de UMA loja: os mesmos indicadores do Consolidado, só com os registros desta loja. */
+// Calendário de cobertura da loja: o mês inteiro, dia a dia. Sem relatório = sem dados (nunca zero).
+const COBERTURA_DA_LOJA = Object.freeze({
+  VERDE: { glifo: "✓", rotulo: "Aplicado ao Financeiro", classe: "ok" },
+  AZUL: { glifo: "✚", rotulo: "Importado, ainda não aplicado", classe: "info" },
+  CINZA: { glifo: "○", rotulo: "Sem relatório desta loja", classe: "neutro" },
+});
+function calendarioDaLoja(l) {
+  const c = l.cobertura ?? {};
+  const naoAplicados = new Set(c.diasNaoAplicados ?? []);
+  const comDados = new Set(c.diasComDados ?? []);
+  const serie = new Map((l.serieDiaria ?? []).map((x) => [x.data, x]));
+  const dias = [...new Set([...(c.diasComDados ?? []), ...(c.diasSemDados ?? [])])].sort()
+    .map((data) => ({ data, cor: !comDados.has(data) ? "CINZA" : naoAplicados.has(data) ? "AZUL" : "VERDE", pedidos: serie.get(data)?.pedidos ?? null }));
+  if (!dias.length) return "";
+  const n = (cor) => dias.filter((d) => d.cor === cor).length;
+  const titulo = `Cobertura — ${rotuloDaLoja(l)}`;
+  return `<section class="card cobertura" aria-label="${esc(titulo)}"><h3>${esc(titulo)}</h3>
+<p class="nota">${n("VERDE")} dia(s) aplicado(s) · ${n("AZUL")} importado(s) e não aplicado(s) · ${n("CINZA")} sem relatório desta loja.</p>
+${calendarioSimples({ dias, mapa: COBERTURA_DA_LOJA, titulo, atributo: "data-cal-loja", rotuloDoDia: (d) => `${dataBR(d.data)}: ${COBERTURA_DA_LOJA[d.cor].rotulo}${d.pedidos === null ? "" : `; ${d.pedidos} pedido(s)`}`, conteudoDoDia: (d) => (d.pedidos === null ? "" : `<span class="cal-valor">${d.pedidos}</span>`) })}</section>`;
+}
+
+/** Pendências de classificação DESTA loja, uma por registro (loja + id do saldo), com o ciclo de repasse que cada uma retém. */
+function pendenciasDaLoja(l, ctx) {
+  const lista = l.pendenciasDeClassificacao ?? [];
+  if (!lista.length) return "";
+  const pode = tem(ctx.permissoes, "financeiro_v2.configurar");
+  const item = (x) => `<li class="pendencia-loja"><p class="nota">${x.data ? esc(dataBR(x.data)) : "Sem data"}${x.idSaldo ? ` · id do saldo ${esc(x.idSaldo)}` : ""}${x.cicloInicio ? ` · ciclo ${esc(dataBR(x.cicloInicio))} a ${esc(dataBR(x.cicloFim ?? x.cicloInicio))}` : ""}${x.repassePrevisto ? ` · retém o repasse de ${esc(dataBR(x.repassePrevisto))}` : ""}</p>${formularioDeClassificacao(x, l.categoriasPermitidas ?? [], pode)}</li>`;
+  return `<section class="card"><div class="card-topo"><h2>Pendências de classificação — ${esc(rotuloDaLoja(l))}</h2></div>
+<p class="nota">Cada lançamento é classificado individualmente (registro desta loja). Enquanto não for, ele e o ciclo de repasse de que depende ficam retidos; o resto da loja e as outras lojas são aplicados normalmente.</p>
+<ul class="lista-simples">${lista.map(item).join("")}</ul></section>`;
+}
+
+/** Aplicar dali mesmo: abre a prévia oficial da conciliação (a mesma da aba Importações), que diz o que entra e o que fica retido. */
+function aplicacaoDaLoja(l, ctx) {
+  const naoAplicados = l.cobertura?.diasNaoAplicados?.length ?? 0;
+  const pendentes = l.pendenciasDeClassificacao?.length ?? 0;
+  const situacao = naoAplicados ? `${naoAplicados} dia(s) importado(s) e ainda não aplicado(s).` : "Todos os dias importados desta loja estão aplicados.";
+  const botao = l.importacaoParaAplicar && tem(ctx.permissoes, "financeiro_v2.aplicar")
+    ? `<button type="button" class="botao" data-detalhe="conciliacao-ifood:${esc(l.importacaoParaAplicar)}">Conferir e aplicar ao Financeiro</button>`
+    : l.importacaoParaAplicar ? '<p class="nota">Aplicar exige a permissão "Aplicar".</p>' : "";
+  return `<section class="card"><div class="card-topo"><h2>Aplicação ao Financeiro</h2></div><p>${esc(situacao)}${pendentes ? ` ${pendentes} lançamento(s) aguardando classificação ficam retidos.` : ""}</p>
+<p class="nota">A prévia mostra, loja por loja, o que entra e o que fica retido. Nada é aplicado sem conferir.</p>${botao}</section>`;
+}
+
+/** Visão de UMA loja: os mesmos indicadores do Consolidado, só com os registros desta loja, e as ações da loja. */
 function painelDaLoja(l, ctx) {
   const t = l.totais;
   const avisos = [
     ...(l.cobertura?.diasSemDados?.length ? [{ nivel: "alerta", texto: `${l.cobertura.diasSemDados.length} dia(s) sem relatório desta loja (${faixas(l.cobertura.diasSemDados).slice(0, 4).join(", ")}): sem dados, não zero.` }] : []),
     ...(l.cobertura?.diasNaoAplicados?.length ? [{ nivel: "alerta", texto: `${l.cobertura.diasNaoAplicados.length} dia(s) importado(s) e ainda não aplicado(s): fora dos totais abaixo.` }] : []),
-    ...(l.pendencias ?? []).map((p) => ({ nivel: "info", texto: p.mensagem })),
+    ...(l.pendencias ?? []).filter((p) => p.codigo !== "LANCAMENTO_SEM_CLASSIFICACAO" || !(l.pendenciasDeClassificacao ?? []).length).map((p) => ({ nivel: "info", texto: p.mensagem })),
   ];
   const kpis = faixaKpis([
-    kpi({ rotulo: "Faturamento bruto", valor: t?.brutoCentavos ?? null, destaque: true, ajuda: "Produtos + entrega paga pela loja, pelo relatório oficial desta loja." }),
+    kpi({ rotulo: "Faturamento bruto do mês", valor: t?.brutoCentavos ?? null, destaque: true, ajuda: "Produtos + entrega paga pela loja, pelo relatório oficial desta loja (dias aplicados da competência)." }),
     kpi({ rotulo: "Líquido informado", valor: t?.liquidoCentavos ?? null }),
     kpi({ rotulo: "Pedidos", valor: t ? String(t.pedidos) : null, nota: t ? `${t.cancelamentos} cancelado(s)` : "" }),
     kpi({ rotulo: "Ticket médio", valor: t?.ticketMedioCentavos ?? null, nota: "Faturamento ÷ pedidos da loja" }),
@@ -302,21 +347,21 @@ function painelDaLoja(l, ctx) {
     kpi({ rotulo: "Repasse previsto", valor: t?.repassePrevistoCentavos ?? null, nota: t?.repasseRealizadoCentavos === null || t?.repasseRealizadoCentavos === undefined ? "Recebido: sem registro" : `Recebido ${moeda(t.repasseRealizadoCentavos)}` }),
   ], `Indicadores de ${rotuloDaLoja(l)}`);
   const serie = tabela({
-    legenda: `Vendas por dia — ${rotuloDaLoja(l)}`, vazio: "Sem relatório desta loja na competência.",
-    colunas: [{ t: "Dia", f: (x) => esc(dataBR(x.data)) }, { t: "Pedidos", num: true, f: (x) => String(x.pedidos) }, { t: "Faturamento", num: true, f: (x) => valor(x.brutoCentavos) }, { t: "Líquido", num: true, f: (x) => valor(x.liquidoCentavos) }, { t: "Situação", f: (x) => (x.aplicado ? "Aplicado" : "Importado, não aplicado") }],
+    legenda: `Vendas e pedidos por dia — ${rotuloDaLoja(l)}`, vazio: "Sem relatório desta loja na competência.",
+    colunas: [{ t: "Dia", f: (x) => esc(dataBR(x.data)) }, { t: "Pedidos", num: true, f: (x) => String(x.pedidos) }, { t: "Cancelados", num: true, f: (x) => String(x.cancelamentos ?? 0) }, { t: "Faturamento", num: true, f: (x) => valor(x.brutoCentavos) }, { t: "Líquido", num: true, f: (x) => valor(x.liquidoCentavos) }, { t: "Situação", f: (x) => (x.aplicado ? "Aplicado" : "Importado, não aplicado") }],
     linhas: l.serieDiaria ?? [],
   });
   const repasses = tabela({
-    legenda: "Repasses do iFood para esta loja", vazio: "Nenhum repasse desta loja no período.",
-    colunas: [{ t: "Apuração", f: (r) => `${esc(dataBR(r.apuracaoInicio))} a ${esc(dataBR(r.apuracaoFim))}` }, { t: "Previsto para", f: (r) => esc(dataBR(r.dataPrevista)) }, { t: "Previsto", num: true, f: (r) => valor(r.previstoCentavos) }, { t: "Recebido", num: true, f: (r) => (r.realizadoCentavos === null ? "Sem registro" : valor(r.realizadoCentavos)) }, { t: "Situação", f: (r) => esc(r.situacao) }],
+    legenda: "Conferência dos repasses do iFood para esta loja", vazio: "Nenhum repasse desta loja no período.",
+    colunas: [{ t: "Apuração", f: (r) => `${esc(dataBR(r.apuracaoInicio))} a ${esc(dataBR(r.apuracaoFim))}` }, { t: "Previsto para", f: (r) => esc(dataBR(r.dataPrevista)) }, { t: "Previsto", num: true, f: (r) => valor(r.previstoCentavos) }, { t: "Recebido", num: true, f: (r) => (r.realizadoCentavos === null ? "Sem registro" : valor(r.realizadoCentavos)) }, { t: "Diferença", num: true, f: (r) => (r.diferencaCentavos === null || r.diferencaCentavos === undefined ? "—" : valor(r.diferencaCentavos)) }, { t: "Situação", f: (r) => esc(r.situacao) }],
     linhas: l.repasses ?? [],
   });
   const historico = tabela({
-    legenda: "Importações desta loja", vazio: "Nenhuma importação desta loja.",
+    legenda: "Histórico de arquivos desta loja", vazio: "Nenhuma importação desta loja.",
     colunas: [{ t: "Período", f: (i) => `${esc(dataBR(i.periodoInicio))} a ${esc(dataBR(i.periodoFim))}` }, { t: "Registros", num: true, f: (i) => String(i.registros) }, { t: "Situação", f: (i) => esc(i.estado) }],
     linhas: l.importacoes ?? [],
   });
-  return `${alertas(avisos)}${kpis}${serie}${repasses}${historico}<p><button type="button" class="botao" data-aba-canal="importacoes">Importar relatório desta loja</button></p>`;
+  return `${alertas(avisos)}${kpis}${aplicacaoDaLoja(l, ctx)}${pendenciasDaLoja(l, ctx)}${calendarioDaLoja(l)}${serie}${repasses}${historico}<p><button type="button" class="botao" data-aba-canal="importacoes">Importar relatório desta loja</button></p>`;
 }
 
 export function plataformaNova(d, ctx = {}) {
