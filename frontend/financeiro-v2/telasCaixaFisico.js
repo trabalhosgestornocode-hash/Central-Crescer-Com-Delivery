@@ -249,6 +249,12 @@ ${d.historico.length ? `<h4>Histórico de importações</h4><ul class="lista-sim
 }
 
 /** Calendário de cobertura de UMA fonte/relatório (componente compartilhado pelas centrais). */
+/** Calendário genérico (mapa de cores próprio): legenda + grade, sem painel de detalhe. */
+export function calendarioSimples({ dias, mapa, titulo, atributo = "data-cal-dia", rotuloDoDia, conteudoDoDia = () => "" }) {
+  if (!dias?.length) return "";
+  return `${legenda(mapa, `Legenda — ${titulo}`)}${grade({ dias, mapa, atributo, selecionado: null, rotuloDoDia, conteudoDoDia, titulo })}`;
+}
+
 export function calendarioDeCobertura(cal, { selecionado = null, titulo = "Cobertura das importações", erro = null } = {}) {
   if (erro) return `<section class="card" aria-label="${esc(titulo)}"><h3>${esc(titulo)}</h3><p class="aviso aviso--alerta" role="alert">${esc(erro)}</p></section>`;
   if (!cal) return "";
