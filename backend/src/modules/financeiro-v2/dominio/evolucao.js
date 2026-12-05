@@ -24,6 +24,8 @@ export function variacaoPercentual(atual, anterior) {
  * @param {Array<{competencia:string, linhas:Array<{codigo:string, valorCentavos:number|null}>}>} meses em ordem cronológica
  * @returns os mesmos meses, cada linha com `variacao: { centavos, centesimosDePonto }` contra o mês anterior (null no primeiro)
  */
+/** Linhas cuja apresentação depende da estrutura de deduções (05/12): as demais e o resultado são iguais nas duas. */
+const LINHAS_DA_ESTRUTURA = new Set(["DEDUCOES_COMERCIAIS", "RECEITA_LIQUIDA_COMERCIAL", "RESULTADO_APOS_CUSTOS", "DESPESAS_OPERACIONAIS"]);
 export function comAnaliseHorizontal(meses) {
   return meses.map((mes, i) => {
     const anterior = i > 0 ? new Map((meses[i - 1].linhas ?? []).map((l) => [l.codigo, l.valorCentavos])) : null;
@@ -31,6 +33,10 @@ export function comAnaliseHorizontal(meses) {
       ...mes,
       linhas: (mes.linhas ?? []).map((l) => {
         const ant = anterior ? anterior.get(l.codigo) : undefined;
+        // 05/12: mês homologado na estrutura ANTERIOR (retrato congelado, custos dos canais nas despesas) não se compara linha a
+        // linha com a estrutura atual onde a apresentação mudou; o resultado (igual nas duas) continua comparável.
+        const estruturasDiferentes = i > 0 && (meses[i - 1].estrutura ?? null) !== (mes.estrutura ?? null) && LINHAS_DA_ESTRUTURA.has(l.codigo);
+        if (estruturasDiferentes) return { ...l, variacao: null, semComparacao: "ESTRUTURA_DIFERENTE" };
         const conhecido = anterior && Number.isSafeInteger(l.valorCentavos) && Number.isSafeInteger(ant);
         return { ...l, variacao: conhecido ? { centavos: l.valorCentavos - ant, centesimosDePonto: variacaoPercentual(l.valorCentavos, ant) } : null };
       }),

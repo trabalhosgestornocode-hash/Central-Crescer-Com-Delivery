@@ -5,6 +5,7 @@ import { criarConsultor, definirTransporte, enviar, invalidarCache, lerJson } fr
 import { ROTAS_PLATAFORMA, aquecerCredenciais, credenciaisDaPlataforma, criarTransportePlataforma, emModoPlataforma, estadoDoErro, renovarCredenciaisDaPlataforma } from "./plataforma.js";
 import * as telas from "./telas.js";
 import * as evo from "./telasEvolucao.js";
+import * as ded from "./telasDeducoes.js";
 import * as fdia from "./telasFaturamentoDiario.js";
 import * as tes from "./telasTesouraria.js";
 import * as fm from "./telasFechamentoMes.js";
@@ -67,6 +68,7 @@ const consultorCalendario = criarConsultor();
 const consultorImportacoes = criarConsultor();
 const consultorCobertura = criarConsultor();
 const consultorComparacao = criarConsultor();
+const consultorDeducoes = criarConsultor(); // 05/12: deduções do iFood por loja, só quando o operador abre
 const consultorEvolucao = criarConsultor(); // rodada final: evolução mensal (Visão Geral e DRE), depois que a tela já apareceu
 // 23/11: Entregadores Próprios → Informações dos entregadores. UM consultor POR consulta: o consultor descarta a anterior
 // quando outra começa, e as duas são feitas ao mesmo tempo (contatos do MOVA + entregadores oficiais).
@@ -515,6 +517,7 @@ async function carregar() {
   aplicarPesos(conteudo);
   montarCentroDeImportacao();
   carregarEvolucao(meuCarregamento, conteudo);
+  ligarDeducoesPorLoja(meuCarregamento, conteudo);
   carregarFaturamentoDiario(meuCarregamento, conteudo);
   if (revisarAoCarregar && estado.rota === "conferencias") {
     // Ligação de outra tela (ex.: Caixa e Bancos → crédito não identificado): abre a pendência; se não existir, o painel diz.
@@ -535,6 +538,23 @@ async function carregarEvolucao(meuCarregamento, conteudo) {
     if (!r.ok) { alvo.innerHTML = `<p class="nota">${esc(r.mensagem || "Não foi possível carregar os meses anteriores.")} O mês atual acima não é afetado.</p>`; continue; }
     const tipo = alvo.dataset.evolucaoAlvo;
     alvo.innerHTML = tipo === "comparativo" ? evo.comparativoMensal(r.dados) : tipo === "grafico" ? evo.graficoEvolucao(r.dados) : `${evo.graficoEvolucao(r.dados)}${evo.comparativoComAnterior(r.dados)}`;
+  }
+}
+
+// ------------------------------------------------------------------ deduções do iFood por loja (05/12)
+/** DRE: o iFood das deduções abre por loja; a consulta (pesada) só acontece quando o operador abre, uma vez por tela. */
+function ligarDeducoesPorLoja(meuCarregamento, conteudo) {
+  for (const det of conteudo.querySelectorAll("[data-deducoes-ifood]")) {
+    det.addEventListener("toggle", async () => {
+      if (!det.open || det.dataset.carregado) return;
+      det.dataset.carregado = "1";
+      const alvo = det.querySelector("[data-deducoes-ifood-lojas]");
+      alvo.innerHTML = '<p class="nota">Carregando as lojas do iFood…</p>';
+      const r = await consultorDeducoes.consultar(`/api/fv2/deducoes-ifood-por-loja?${qs()}`, cabecalhos());
+      if (r === null || meuCarregamento !== numeroDoCarregamento) return;
+      if (!r.ok) { delete det.dataset.carregado; alvo.innerHTML = `<p class="nota">${esc(r.mensagem || "Não foi possível carregar as lojas agora.")} Feche e abra de novo para tentar outra vez; a DRE acima não é afetada.</p>`; return; }
+      alvo.innerHTML = ded.deducoesIfoodPorLoja(r.dados);
+    });
   }
 }
 

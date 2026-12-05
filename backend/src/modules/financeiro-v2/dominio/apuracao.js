@@ -17,6 +17,26 @@ import { integridadeDaDre } from "./integridadeDre.js";
 
 export const METODOLOGIA = Object.freeze({ nome: "DRE_GERENCIAL_SEM_AJUSTE_DE_ESTOQUE", versao: "v1" });
 
+/**
+ * Financeiro 3.0 (05/12/2026) — ESTRUTURA DE APRESENTAÇÃO da DRE gerencial: os custos diretamente ligados aos canais de venda
+ * (comissões, taxas de transação e de processamento, mensalidades e anúncios das plataformas, promoções custeadas pela loja)
+ * ficam nas DEDUÇÕES DA RECEITA, por canal, e a Receita Líquida Gerencial é o faturamento disponível depois deles.
+ * É SÓ APRESENTAÇÃO: categoria, classificação, natureza e valor de cada lançamento não mudam; cada lançamento continua
+ * entrando UMA vez; o resultado é o mesmo; a impressão da apuração (entradas + metodologia) não muda, então competência
+ * homologada continua reproduzindo (e continua mostrando o retrato congelado dela).
+ * Fica onde estava: Entrega Sob Demanda (até autorização específica), entregadores próprios, antecipação (financeira),
+ * ressarcimentos e repasses/transferências/saldos (que nunca foram resultado).
+ */
+export const ESTRUTURA_DE_APRESENTACAO = Object.freeze({ nome: "DEDUCOES_DOS_CANAIS_DE_VENDA", versao: 1 });
+/** Classificações de despesa que, LIGADAS A UM CANAL, são custo do canal (deduções gerenciais). */
+export const CLASSIFICACOES_DE_CUSTO_DE_CANAL = Object.freeze([K.DESPESAS_COMERCIAIS, K.DESPESAS_RECEBIMENTO_PROCESSAMENTO, K.DESPESAS_PLATAFORMAS, K.MARKETING]);
+/** Taxas de processamento de pagamento sem canal comprovado (maquininha): também deduzem a receita, num grupo próprio. */
+export const MEIOS_DE_PAGAMENTO = "MEIOS_DE_PAGAMENTO";
+export const NOME_DO_GRUPO_DE_DEDUCAO = Object.freeze({ BALCAO: "Balcão", ANOTA_AI: "Anota AI", IFOOD: "iFood", NOVENTA_E_NOVE_FOOD: "99Food", OUTRO: "Outros canais", NAO_IDENTIFICADO: "Sem canal identificado", MEIOS_DE_PAGAMENTO: "Maquininhas e meios de pagamento" });
+/** Categorias que NUNCA viram dedução de canal (decisão do dono: Entrega Sob Demanda fica onde está; entregadores próprios são operação). */
+const FICAM_NAS_DESPESAS = new Set(["ENTREGA_SOB_DEMANDA_IFOOD", "ENTREGADORES_PROPRIOS", "ENTREGAS_TERCEIRIZADAS"]);
+const ficaNasDespesas = (l) => FICAM_NAS_DESPESAS.has(l.categoria) || /^ifood-conciliacao:[^:]+:ENTREGA_SOB_DEMANDA:/.test(String(l.fonte?.idExterno ?? ""));
+
 export const SITUACAO_INDICADOR = Object.freeze({
   CONFIRMADO: "CONFIRMADO",
   CALCULADO_AGUARDANDO_CONFERENCIA: "CALCULADO_AGUARDANDO_CONFERENCIA",
@@ -41,10 +61,10 @@ const naDre = (l) => l.categoria !== CATEGORIA_FORA_ATE_CLASSIFICAR;
 /** Linhas da DRE: classificações (e natureza) que cada linha soma, e o sinal com que entram no resultado. */
 const LINHAS_BASE = [
   { codigo: "FATURAMENTO_BRUTO_PROPRIO", nome: "(+) Faturamento Bruto Próprio", sinal: 1, filtro: (l) => l.natureza === N.RECEITA && l.classificacao === K.RECEITA_OPERACIONAL },
-  { codigo: "DEDUCOES_COMERCIAIS", nome: "(−) Deduções Comerciais", sinal: -1, filtro: (l) => l.natureza === N.DEDUCAO },
+  { codigo: "DEDUCOES_COMERCIAIS", nome: "(−) Deduções da Receita — Canais de Venda", sinal: -1, filtro: (l) => l.natureza === N.DEDUCAO },
   { codigo: "CUSTOS_OPERACIONAIS", nome: "(−) Custos Operacionais Gerenciais", sinal: -1, filtro: (l) => l.natureza === N.DESPESA && l.classificacao === K.CUSTOS_OPERACIONAIS },
   {
-    codigo: "DESPESAS_OPERACIONAIS", nome: "(−) Despesas Operacionais e Comerciais", sinal: -1,
+    codigo: "DESPESAS_OPERACIONAIS", nome: "(−) Despesas Operacionais", sinal: -1,
     filtro: (l) => l.natureza === N.DESPESA && [K.DESPESAS_COMERCIAIS, K.DESPESAS_RECEBIMENTO_PROCESSAMENTO, K.DESPESAS_ADMINISTRATIVAS, K.PESSOAL, K.MARKETING, K.DESPESAS_PLATAFORMAS, K.TRIBUTOS].includes(l.classificacao),
   },
   { codigo: "RESULTADO_FINANCEIRO", nome: "(+/−) Resultado Financeiro", sinal: 1, filtro: (l) => l.classificacao === K.DESPESAS_FINANCEIRAS && [N.RECEITA, N.DESPESA].includes(l.natureza), assinado: true },
@@ -76,6 +96,12 @@ export function participacoes(partes, total) {
   const saida = [...pisos];
   for (const [, i] of ordem) { if (falta <= 0n) break; saida[i] += 1n; falta -= 1n; }
   return saida.map(Number);
+}
+/** Parte/total em centésimos de ponto, inteiro, arredondamento comum (meio para cima, pelo valor absoluto). Sem ponto flutuante. */
+export function centesimosArredondados(parte, total) {
+  const p = BigInt(parte) * 10000n, t = BigInt(total), neg = p < 0n, a = neg ? -p : p;
+  const q = (a * 2n + t) / (2n * t);
+  return Number(neg ? -q : q);
 }
 export function comoPercentual(pontos) {
   if (pontos === null || pontos === undefined) return null;
@@ -253,20 +279,90 @@ export function apurar(d, p) {
     percentualDoBruto: temRegistros && bruto > 0 ? participacoes([valor], bruto)[0] : null, ...extra,
   });
 
+  // Atribuição a canal (vínculo documental, nunca rateio) — usada nas deduções gerenciais e no líquido por canal.
+  const doAgregadoOuVenda = (l) => l.origem?.tipo === TIPO.PROPOSTA || l.origem?.tipo === TIPO.VENDA;
+  // doc 39: retenções/ajustes de um RECEBÍVEL cuja receita tem canal (ex.: demonstrativo oficial do iFood) pertencem a esse
+  // canal — vínculo documental (o mesmo recebível), nunca rateio.
+  const canalDoRecebivel = new Map(ativos.filter((l) => l.origem?.tipo === TIPO.RECEBIVEL && l.natureza === N.RECEITA && l.canal).map((l) => [l.origem.id, l.canal]));
+  const canalDe = (l) => (l.canal ? l.canal : l.origem?.tipo === TIPO.RECEBIVEL && canalDoRecebivel.has(l.origem.id) ? canalDoRecebivel.get(l.origem.id)
+    : (l.natureza === N.RECEITA && l.classificacao === K.RECEITA_OPERACIONAL) || (l.natureza === N.DEDUCAO && doAgregadoOuVenda(l)) ? SEM_CANAL : null);
+  // Custo do canal (estrutura de apresentação): despesa comercial/de plataforma/de processamento/de marketing LIGADA a um canal
+  // de venda, ou taxa de processamento de pagamento (maquininha, mesmo sem canal). Despesa geral (ex.: publicidade da loja sem
+  // canal) continua em Despesas Operacionais. Entrega Sob Demanda e entregadores ficam onde estão.
+  const ehCustoDeCanal = (l) => naDre(l) && l.natureza === N.DESPESA && CLASSIFICACOES_DE_CUSTO_DE_CANAL.includes(l.classificacao) && !ficaNasDespesas(l)
+    && ((canalDe(l) !== null && canalDe(l) !== SEM_CANAL) || l.classificacao === K.DESPESAS_RECEBIMENTO_PROCESSAMENTO);
+  const grupoDeDeducao = (l) => { const c = canalDe(l); return c && c !== SEM_CANAL ? c : l.natureza === N.DESPESA ? MEIOS_DE_PAGAMENTO : SEM_CANAL; };
+  const linhasDaApuracao = LINHAS.map((def) => (def.codigo === "DEDUCOES_COMERCIAIS" ? { ...def, filtro: (l) => def.filtro(l) || ehCustoDeCanal(l) }
+    : def.codigo === "DESPESAS_OPERACIONAIS" ? { ...def, filtro: (l) => def.filtro(l) && !ehCustoDeCanal(l) } : def));
+  /** Loja do lançamento do iFood (multi-loja): a chave oficial traz a loja quando não é a principal. */
+  const lojaDe = (l) => l.loja ?? l.conciliacaoIfood?.loja ?? null;
+
+  /** Deduções por canal → (loja, quando houver mais de uma) → categoria → lançamento. Cada lançamento aparece uma vez. */
+  function arvoreDeDeducoes(lancs, total) {
+    const pct = (v) => (total > 0 ? participacoes([v], total)?.[0] ?? null : null);
+    const ordenar = (a, b) => Math.abs(b.valorCentavos) - Math.abs(a.valorCentavos) || (a.id < b.id ? -1 : 1);
+    const porCategoria = (ls, prefixo) => {
+      const cats = new Map();
+      for (const l of ls) {
+        const cat = categorias.get(l.categoriaId) ?? porCodigo.get(l.categoria);
+        const k = cat?.codigo ?? l.categoria;
+        if (!cats.has(k)) cats.set(k, { cat, ls: [] });
+        cats.get(k).ls.push(l);
+      }
+      return [...cats.entries()].map(([k, { cat, ls: doGrupo }]) => {
+        const folhas = doGrupo.map((l) => folha(l, -1, total)).sort(ordenar);
+        const valor = folhas.reduce((s, f) => somar(s, f.valorCentavos), 0);
+        return { id: `${prefixo}:CATEGORIA:${k}`, nome: cat?.nome ?? k, natureza: cat?.natureza ?? null, valorCentavos: valor, sinal: Math.sign(valor), origem: null,
+          situacao: k === "DESCONTOS_A_CLASSIFICAR" ? "PENDENTE_DE_CLASSIFICACAO" : "REGISTRADO",
+          referencias: { categoria: k, classificacaoOriginal: doGrupo[0]?.classificacao ?? null, naturezaOriginal: doGrupo[0]?.natureza ?? null }, filhos: folhas, percentualDoBruto: pct(valor) };
+      }).sort(ordenar);
+    };
+    const grupos = new Map();
+    for (const l of lancs) { const g = grupoDeDeducao(l); if (!grupos.has(g)) grupos.set(g, []); grupos.get(g).push(l); }
+    return [...grupos.entries()].map(([g, ls]) => {
+      const lojas = [...new Set(ls.map(lojaDe))];
+      const filhos = lojas.length > 1
+        ? lojas.map((loja) => {
+          const daLoja = porCategoria(ls.filter((l) => lojaDe(l) === loja), `CANAL:${g}:LOJA:${loja ?? "PRINCIPAL"}`);
+          const valor = daLoja.reduce((s, f) => somar(s, f.valorCentavos), 0);
+          return { id: `CANAL:${g}:LOJA:${loja ?? "PRINCIPAL"}`, nome: loja ?? "Loja principal", natureza: null, valorCentavos: valor, sinal: Math.sign(valor), origem: null, situacao: "REGISTRADO", referencias: { canal: g, loja }, filhos: daLoja, percentualDoBruto: pct(valor) };
+        }).sort(ordenar)
+        : porCategoria(ls, `CANAL:${g}`);
+      const valor = filhos.reduce((s, f) => somar(s, f.valorCentavos), 0);
+      return { id: `CANAL:${g}`, nome: NOME_DO_GRUPO_DE_DEDUCAO[g] ?? g, natureza: null, valorCentavos: valor, sinal: Math.sign(valor), origem: null, situacao: "REGISTRADO", referencias: { canal: g }, filhos, percentualDoBruto: pct(valor) };
+    }).sort(ordenar);
+  }
+
   const linhas = {};
-  for (const def of LINHAS) {
+  for (const def of linhasDaApuracao) {
     const lancs = ativos.filter(def.filtro);
     const sinalDe = def.assinado ? (l) => (l.natureza === N.RECEITA ? 1 : -1) : () => def.sinal;
     const valor = lancs.reduce((s, l) => somar(s, def.assinado ? assinado(l) : def.sinal * l.valorCentavos), 0);
-    linhas[def.codigo] = indicador(def.codigo, def.nome, `Soma dos lançamentos ativos da competência em ${def.nome.replace(/^\([^)]*\)\s*/, "")}.`, def.assinado ? "Σ receitas − Σ despesas da classificação" : `${def.sinal > 0 ? "+" : "−"} Σ lançamentos da classificação`, valor, arvore(lancs, sinalDe, bruto));
+    const deducoes = def.codigo === "DEDUCOES_COMERCIAIS";
+    linhas[def.codigo] = indicador(def.codigo, def.nome, deducoes
+      ? "Deduções comerciais (descontos, promoções custeadas pela loja, devoluções, tributos sobre vendas) e custos diretamente ligados aos canais de venda (comissões, taxas de transação e de processamento, mensalidades e anúncios das plataformas), por canal. Apresentação gerencial: a classificação original de cada lançamento é preservada."
+      : `Soma dos lançamentos ativos da competência em ${def.nome.replace(/^\([^)]*\)\s*/, "")}.`,
+    deducoes ? "− Σ deduções comerciais − Σ custos dos canais de venda" : def.assinado ? "Σ receitas − Σ despesas da classificação" : `${def.sinal > 0 ? "+" : "−"} Σ lançamentos da classificação`,
+    valor, deducoes ? arvoreDeDeducoes(lancs, bruto) : arvore(lancs, sinalDe, bruto));
+    if (deducoes) {
+      const comerciais = lancs.filter((l) => l.natureza === N.DEDUCAO).reduce((s, l) => somar(s, l.valorCentavos), 0);
+      const custos = lancs.filter(ehCustoDeCanal).reduce((s, l) => somar(s, l.valorCentavos), 0);
+      linhas[def.codigo].composicaoGerencial = {
+        // Percentuais em centésimos de ponto, arredondamento comum (cada grupo isolado; a soma pode diferir 0,01 do total).
+        estrutura: ESTRUTURA_DE_APRESENTACAO, deducoesComerciaisCentavos: comerciais, custosDosCanaisCentavos: custos,
+        porGrupo: linhas[def.codigo].componentes.map((g) => ({ grupo: g.referencias.canal, nome: g.nome, valorCentavos: -g.valorCentavos, percentualDoBruto: bruto > 0 ? centesimosArredondados(-g.valorCentavos, bruto) : null })),
+        observacao: "Receita líquida GERENCIAL (depois dos custos dos canais): não é a receita líquida da DRE contábil tradicional. Os custos dos canais continuam classificados como despesa no plano de contas; só a apresentação muda.",
+      };
+    }
   }
   const v = (c) => linhas[c].valorCentavos ?? 0;
   const receitaLiquida = somar(v("FATURAMENTO_BRUTO_PROPRIO"), v("DEDUCOES_COMERCIAIS"));
   const aposCustos = somar(receitaLiquida, v("CUSTOS_OPERACIONAIS"));
   const resultado = somar(aposCustos, v("DESPESAS_OPERACIONAIS"), v("RESULTADO_FINANCEIRO"), v("DEMAIS_EFEITOS_GERENCIAIS"));
   const subtotal = (codigo, nome, formula, valor, partes) => indicador(codigo, nome, formula, formula, valor, partes.map((c) => ({ id: `LINHA:${c}`, nome: linhas[c]?.nome ?? c, valorCentavos: linhas[c]?.valorCentavos ?? 0, sinal: Math.sign(linhas[c]?.valorCentavos ?? 0), referencias: { indicador: c }, filhos: [] })));
-  linhas.RECEITA_LIQUIDA_COMERCIAL = subtotal("RECEITA_LIQUIDA_COMERCIAL", "(=) Receita Líquida Comercial", "Faturamento Bruto Próprio − Deduções Comerciais", receitaLiquida, ["FATURAMENTO_BRUTO_PROPRIO", "DEDUCOES_COMERCIAIS"]);
-  linhas.RESULTADO_APOS_CUSTOS = subtotal("RESULTADO_APOS_CUSTOS", "(=) Resultado Após Custos", "Receita Líquida Comercial − Custos Operacionais Gerenciais", aposCustos, ["FATURAMENTO_BRUTO_PROPRIO", "DEDUCOES_COMERCIAIS", "CUSTOS_OPERACIONAIS"]);
+  linhas.RECEITA_LIQUIDA_COMERCIAL = subtotal("RECEITA_LIQUIDA_COMERCIAL", "(=) Receita Líquida Gerencial", "Faturamento Bruto Próprio − Deduções da Receita (comerciais e custos dos canais de venda)", receitaLiquida, ["FATURAMENTO_BRUTO_PROPRIO", "DEDUCOES_COMERCIAIS"]);
+  linhas.RECEITA_LIQUIDA_COMERCIAL.observacao = "Faturamento efetivamente disponível depois dos custos das plataformas de venda, antes do CMV e das despesas da operação. Não é a receita líquida da DRE contábil tradicional.";
+  linhas.RESULTADO_APOS_CUSTOS = subtotal("RESULTADO_APOS_CUSTOS", "(=) Lucro Bruto Gerencial", "Receita Líquida Gerencial − Custos Operacionais Gerenciais (CMV)", aposCustos, ["FATURAMENTO_BRUTO_PROPRIO", "DEDUCOES_COMERCIAIS", "CUSTOS_OPERACIONAIS"]);
   linhas.RESULTADO_GERENCIAL = subtotal("RESULTADO_GERENCIAL", "(=) Resultado Gerencial — Sem Ajuste de Estoque", "Resultado Após Custos − Despesas Operacionais ± Resultado Financeiro ± Demais Efeitos", resultado, ["FATURAMENTO_BRUTO_PROPRIO", "DEDUCOES_COMERCIAIS", "CUSTOS_OPERACIONAIS", "DESPESAS_OPERACIONAIS", "RESULTADO_FINANCEIRO", "DEMAIS_EFEITOS_GERENCIAIS"]);
   linhas.RESULTADO_GERENCIAL.observacao = "Resultado gerencial sem ajuste de estoque (compras de insumos pela competência da compra). Não é lucro contábil auditado.";
 
@@ -298,12 +394,6 @@ export function apurar(d, p) {
   // Atribuição a canal: lançamento com canal → aquele canal. Sem canal: só a RECEITA agregada e as deduções ligadas a
   // ela (ou a venda sem canal) vão para NAO_IDENTIFICADO; o resto (custos, despesas gerais, financeiro, demais efeitos,
   // deduções avulsas) é NÃO ATRIBUÍDO — nunca é empurrado para um canal.
-  const doAgregadoOuVenda = (l) => l.origem?.tipo === TIPO.PROPOSTA || l.origem?.tipo === TIPO.VENDA;
-  // doc 39: retenções/ajustes de um RECEBÍVEL cuja receita tem canal (ex.: demonstrativo oficial do iFood) pertencem a esse
-  // canal — vínculo documental (o mesmo recebível), nunca rateio.
-  const canalDoRecebivel = new Map(ativos.filter((l) => l.origem?.tipo === TIPO.RECEBIVEL && l.natureza === N.RECEITA && l.canal).map((l) => [l.origem.id, l.canal]));
-  const canalDe = (l) => (l.canal ? l.canal : l.origem?.tipo === TIPO.RECEBIVEL && canalDoRecebivel.has(l.origem.id) ? canalDoRecebivel.get(l.origem.id)
-    : (l.natureza === N.RECEITA && l.classificacao === K.RECEITA_OPERACIONAL) || (l.natureza === N.DEDUCAO && doAgregadoOuVenda(l)) ? SEM_CANAL : null);
   const liquidoPorCanal = canais.map((canal) => {
     const doCanal = ativos.filter((l) => canalDe(l) === canal && l.natureza !== N.PATRIMONIAL && naDre(l));
     const brutoC = doCanal.filter(LINHAS[0].filtro).reduce((s, l) => somar(s, l.valorCentavos), 0);
@@ -316,8 +406,12 @@ export function apurar(d, p) {
     // vínculo documental; sem esta parcela a decomposição por canal ficava abaixo da DRE (ex.: ressarcimentos do iFood). As despesas desse tipo já
     // entram em `despesasC` (natureza DESPESA).
     const outrasReceitasC = doCanal.filter((l) => l.natureza === N.RECEITA && [K.OUTROS_EFEITOS_GERENCIAIS, K.DESPESAS_FINANCEIRAS].includes(l.classificacao)).reduce((s, l) => somar(s, l.valorCentavos), 0);
+    // Estrutura gerencial: deduções do canal = comerciais + custos do canal; o resto das despesas atribuídas (ex.: entrega sob demanda) segue como despesa.
+    const custosDoCanalC = despesasC.filter(ehCustoDeCanal).reduce((s, l) => somar(s, l.valorCentavos), 0);
+    const deducoesGerenciaisC = somar(deducoesC, custosDoCanalC);
     return {
-      canal, brutoCentavos: brutoC, deducoesCentavos: deducoesC, despesasAtribuidasCentavos: totalDespesas, despesasPorClassificacao: porNatureza, outrasReceitasDoCanalCentavos: outrasReceitasC,
+      canal, brutoCentavos: brutoC, deducoesCentavos: deducoesC, custosDoCanalCentavos: custosDoCanalC, deducoesGerenciaisCentavos: deducoesGerenciaisC,
+      receitaLiquidaGerencialCentavos: temRegistros ? subtrair(brutoC, deducoesGerenciaisC) : null, outrasDespesasDoCanalCentavos: subtrair(totalDespesas, custosDoCanalC), despesasAtribuidasCentavos: totalDespesas, despesasPorClassificacao: porNatureza, outrasReceitasDoCanalCentavos: outrasReceitasC,
       liquidoGerencialCentavos: temRegistros ? somar(subtrair(subtrair(brutoC, deducoesC), totalDespesas), outrasReceitasC) : null,
       registros: doCanal.map((l) => l.id).sort(),
     };
@@ -331,7 +425,7 @@ export function apurar(d, p) {
   }
   // Reconciliação com a DRE: Σ líquidos por canal + componentes NÃO ATRIBUÍDOS (por linha da DRE) = resultado gerencial.
   const naoAtribuidos = {};
-  for (const def of LINHAS) {
+  for (const def of linhasDaApuracao) {
     const lancs = ativos.filter((l) => def.filtro(l) && canalDe(l) === null);
     const valor = lancs.reduce((s2, l) => somar(s2, def.assinado ? assinado(l) : def.sinal * l.valorCentavos), 0);
     if (lancs.length) naoAtribuidos[def.codigo] = { valorCentavos: valor, registros: lancs.map((l) => l.id).sort() };
@@ -373,7 +467,7 @@ export function apurar(d, p) {
 
   const fora = ativos.filter((l) => l.natureza === N.PATRIMONIAL);
   const dre = {
-    titulo: "DRE Gerencial — Resultado Gerencial Sem Ajuste de Estoque", competencia: comp, metodologia: METODOLOGIA, estadoDaCompetencia: estadoComp,
+    titulo: "DRE Gerencial — Resultado Gerencial Sem Ajuste de Estoque", competencia: comp, metodologia: METODOLOGIA, estrutura: ESTRUTURA_DE_APRESENTACAO, estadoDaCompetencia: estadoComp,
     linhas: ["FATURAMENTO_BRUTO_PROPRIO", "DEDUCOES_COMERCIAIS", "RECEITA_LIQUIDA_COMERCIAL", "CUSTOS_OPERACIONAIS", "RESULTADO_APOS_CUSTOS", "DESPESAS_OPERACIONAIS", "RESULTADO_FINANCEIRO", "DEMAIS_EFEITOS_GERENCIAIS", "RESULTADO_GERENCIAL"].map((c) => linhas[c]),
     foraDoResultado: {
       patrimoniais: fora.map((l) => ({ lancamentoId: l.id, categoria: l.categoria, valorCentavos: l.valorCentavos })),

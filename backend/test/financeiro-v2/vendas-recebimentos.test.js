@@ -184,7 +184,10 @@ test("12, 18, 6 — iFood com vários componentes: descontos ≠ despesas; subs�
   // Taxas e descontos: comerciais (deduções) separados dos custos do recebimento; conferência com a DRE.
   const tx = await n.consultarTaxasEDescontos(c, { ...SET, tamanho: 100 });
   const ap = await n.apurarCompetencia(c, SET);
-  assert.equal(tx.totais.descontosComerciaisCentavos, -ap.dre.linhas.find((l) => l.codigo === "DEDUCOES_COMERCIAIS").valorCentavos, "deduções listadas = deduções da DRE");
+  const ded = ap.dre.linhas.find((l) => l.codigo === "DEDUCOES_COMERCIAIS");
+  assert.equal(tx.totais.descontosComerciaisCentavos, ded.composicaoGerencial.deducoesComerciaisCentavos, "deduções comerciais listadas = parte comercial das deduções da DRE");
+  // Estrutura gerencial: deduções da DRE = descontos comerciais + custos do recebimento ligados aos canais (mesmos lançamentos, uma vez).
+  assert.equal(-ded.valorCentavos, tx.totais.descontosComerciaisCentavos + tx.totais.custosDoRecebimentoCentavos);
   assert.equal(tx.porTipo.SUBSIDIO_DE_TERCEIRO, 500);
   assert.equal(tx.totais.custosDoRecebimentoCentavos, 600 + 150 + 100 + 200 + 31 + 2880);
 });

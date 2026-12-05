@@ -3,6 +3,7 @@
 import { CLASSIFICACOES, LINHAS_DRE, competencia, dataBR, descricaoLegivel, esc, moeda, nomeCanal, percentual, situacao } from "./formatar.js";
 import { cardsFinanceirosDaVisaoGeral, situacaoDoDinheiro } from "./telasTesouraria.js";
 import { centralDeAtencao, coberturaDasImportacoes, painelIntegridade, resumoExecutivo, seloEstadoDre } from "./telasEvolucao.js";
+import { deducoesDosCanais } from "./telasDeducoes.js";
 
 const selo = (codigo) => { const s = situacao(codigo); return `<span class="selo selo--${s.classe}" title="${esc(s.explicacao)}">${esc(s.rotulo)}</span>`; };
 const valorClasse = (c) => (c === null || c === undefined ? "valor valor--desconhecido" : c < 0 ? "valor valor--negativo" : "valor");
@@ -109,24 +110,25 @@ ${resumoExecutivo(vg.resumo ?? null)}
   <div class="bloco-acoes">${botaoComposicao("FATURAMENTO_BRUTO_PROPRIO")}</div>
 </section>
 <section class="bloco bloco--liquido" id="card-faturamento-liquido" aria-labelledby="t-fl" data-ordem="2">
-  <div class="card-topo"><h2 id="t-fl">Faturamento Líquido</h2>${selo(rl?.situacao)}${explicar("Faturamento Líquido", "Faturamento bruto − deduções comerciais (descontos, promoções, devoluções e tributos sobre vendas), atribuídas ou não a canal. Não é lucro nem depósito bancário.")}</div>
-  <p class="numero-principal numero-principal--medio">${valor(rl ? rl.valorCentavos : null)}</p>
-  <p class="nota">Deduções comerciais: ${esc(moeda(deducoes))}.</p>
-  <p class="aviso aviso--discreto">Faturamento líquido não é o valor depositado no banco nem o lucro.</p>
+  <div class="card-topo"><h2 id="t-fl">Receita Líquida Gerencial</h2>${selo(rl?.situacao)}${explicar("Receita Líquida Gerencial", "Receita bruta − deduções dos canais (descontos e promoções custeados pela loja, cancelamentos, comissões, taxas, mensalidades e anúncios das plataformas). É o faturamento disponível antes do CMV e das despesas da operação. Não é a receita líquida contábil, nem lucro, nem depósito bancário.")}</div>
+  <p class="numero-principal numero-principal--medio">${valor(rl ? rl.valorCentavos : null)}<span class="no-pct">${esc(percentual(rl?.percentualDoBruto))}</span></p>
+  <p class="nota">Deduções dos canais: ${esc(moeda(deducoes))}.</p>
+  ${vg.deducoesDosCanais ? `<ul class="mini">${vg.deducoesDosCanais.porGrupo.map((g) => `<li>${esc(g.nome)}: ${esc(moeda(g.valorCentavos))} (${esc(percentual(g.percentualDoBruto))})</li>`).join("")}</ul>` : ""}
+  <p class="aviso aviso--discreto">Receita líquida gerencial não é o valor depositado no banco nem o lucro.</p>
 </section>
 <section class="bloco" id="card-custos-despesas" aria-labelledby="t-cd" data-ordem="3">
-  <div class="card-topo"><h2 id="t-cd">Custos e despesas</h2>${explicar("Custos e despesas", "Custos operacionais (insumos, embalagens), despesas operacionais (pessoal, administrativas, comissões e taxas de plataformas e adquirentes, entregadores), resultado financeiro e demais efeitos, pela competência.")}</div>
+  <div class="card-topo"><h2 id="t-cd">Custos e despesas</h2>${explicar("Custos e despesas", "Custos operacionais (insumos, embalagens), despesas operacionais (pessoal, aluguel, administrativas, manutenção, royalties, entregadores, entrega sob demanda), resultado financeiro e demais efeitos, pela competência. Os custos das plataformas de venda já estão nas deduções.")}</div>
   <p class="numero-principal numero-principal--medio">${valor(custosEDespesas)}</p>
 </section>
 <section class="bloco" id="card-resultado" aria-labelledby="t-rg" data-ordem="4">
-  <div class="card-topo"><h2 id="t-rg">Resultado Gerencial</h2>${selo(res.situacao)}${explicar("Resultado Gerencial", "Faturamento líquido − custos e despesas. Sem ajuste de estoque; não é lucro contábil auditado. Enquanto a competência não estiver homologada, é preliminar.")}</div>
+  <div class="card-topo"><h2 id="t-rg">Resultado Gerencial</h2>${selo(res.situacao)}${explicar("Resultado Gerencial", "Receita líquida gerencial − custos e despesas. Sem ajuste de estoque; não é lucro contábil auditado. Enquanto a competência não estiver homologada, é preliminar.")}</div>
   <p class="numero-principal numero-principal--medio">${valor(res.valorCentavos)}</p>
   ${vg.fechamento?.estado !== "FECHAMENTO_HOMOLOGADO" ? '<p class="aviso aviso--discreto">Preliminar: a competência não está homologada.</p>' : ""}
 </section>
 <section class="bloco bloco--canais-contribuicao" aria-labelledby="t-cc" data-ordem="5">
-  <div class="card-topo"><h2 id="t-cc">Contribuição por canal</h2>${explicar("Contribuição por canal", "Por canal: bruto − deduções do canal − despesas comprovadamente do canal (ex.: comissões do iFood). O que não tem canal comprovado fica em \"Não atribuído\" — nada é rateado.")}</div>
+  <div class="card-topo"><h2 id="t-cc">Contribuição por canal</h2>${explicar("Contribuição por canal", "Por canal: bruto − deduções do canal (descontos, comissões, taxas, mensalidades e anúncios da plataforma) − demais despesas comprovadamente do canal (ex.: entrega sob demanda). O que não tem canal comprovado fica em \"Não atribuído\" — nada é rateado.")}</div>
   <div class="tabela-rolavel"><table class="tabela tabela--canais tabela--cartoes"><caption class="sr">Contribuição por canal</caption><thead><tr><th scope="col">Canal</th><th scope="col">Bruto</th><th scope="col">Deduções</th><th scope="col">Despesas do canal</th><th scope="col">Contribuição</th></tr></thead><tbody>
-  ${liq.porCanal.filter((c) => c.registros.length).map((c) => `<tr><th scope="row"><span class="ponto segmento--canal-${esc(classeCanal(c.canal))}" aria-hidden="true"></span>${esc(nomeCanal(c.canal))}</th><td data-rotulo="Bruto"><span class="cel">${valor(c.brutoCentavos)}</span></td><td data-rotulo="Deduções"><span class="cel">${valor(c.deducoesCentavos)}</span></td><td data-rotulo="Despesas do canal"><span class="cel">${valor(c.despesasAtribuidasCentavos)}${Object.keys(c.despesasPorClassificacao).length ? `<ul class="mini">${Object.entries(c.despesasPorClassificacao).map(([k, v]) => `<li>${esc(CLASSIFICACOES[k] ?? k)}: ${esc(moeda(v))}</li>`).join("")}</ul>` : ""}</span></td><td class="coluna-destaque" data-rotulo="Contribuição"><span class="cel">${valor(c.liquidoGerencialCentavos)}${c.outrasReceitasDoCanalCentavos ? `<span class="nota">inclui ${esc(moeda(c.outrasReceitasDoCanalCentavos))} de outros efeitos do canal (ressarcimentos)</span>` : ""}</span></td></tr>`).join("")}
+  ${liq.porCanal.filter((c) => c.registros.length).map((c) => `<tr><th scope="row"><span class="ponto segmento--canal-${esc(classeCanal(c.canal))}" aria-hidden="true"></span>${esc(nomeCanal(c.canal))}</th><td data-rotulo="Bruto"><span class="cel">${valor(c.brutoCentavos)}</span></td><td data-rotulo="Deduções"><span class="cel">${valor(c.deducoesGerenciaisCentavos ?? c.deducoesCentavos)}</span></td><td data-rotulo="Despesas do canal"><span class="cel">${valor(c.outrasDespesasDoCanalCentavos ?? c.despesasAtribuidasCentavos)}${c.deducoesGerenciaisCentavos === undefined && Object.keys(c.despesasPorClassificacao).length ? `<ul class="mini">${Object.entries(c.despesasPorClassificacao).map(([k, v]) => `<li>${esc(CLASSIFICACOES[k] ?? k)}: ${esc(moeda(v))}</li>`).join("")}</ul>` : ""}</span></td><td class="coluna-destaque" data-rotulo="Contribuição"><span class="cel">${valor(c.liquidoGerencialCentavos)}${c.outrasReceitasDoCanalCentavos ? `<span class="nota">inclui ${esc(moeda(c.outrasReceitasDoCanalCentavos))} de outros efeitos do canal (ressarcimentos)</span>` : ""}</span></td></tr>`).join("")}
   ${rec && rec.somaNaoAtribuidosCentavos ? `<tr class="linha--nao-atribuido"><th scope="row">Não atribuído a canal</th><td data-rotulo="Bruto"><span class="cel">—</span></td><td colspan="2" data-rotulo="Composição"><span class="cel"><ul class="mini">${Object.entries(rec.naoAtribuidos).map(([k, x]) => `<li>${esc(CLASSIFICACOES[k] ?? LINHAS_DRE[k] ?? k)}: ${esc(moeda(x.valorCentavos))}</li>`).join("")}</ul></span></td><td class="coluna-destaque" data-rotulo="Contribuição"><span class="cel">${valor(rec.somaNaoAtribuidosCentavos)}</span></td></tr>` : ""}
   </tbody></table></div>
   ${rec ? `<p class="reconciliacao ${rec.reconcilia ? "" : "reconciliacao--limite"}">Canais ${esc(moeda(rec.somaDosCanaisCentavos))} + não atribuído ${esc(moeda(rec.somaNaoAtribuidosCentavos))} = ${esc(moeda(rec.totalReconciliadoCentavos))} · Resultado Gerencial ${esc(moeda(rec.resultadoDaDreCentavos))} ${rec.reconcilia ? "✓ reconciliado" : "— a DRE prevalece"}</p>` : ""}
@@ -242,6 +244,7 @@ ${r.integridade ? (revisar ? `<p class="faixa-integridade" role="note"><strong>$
 <nav class="abas abas--botoes" role="tablist" aria-label="Seções da DRE">${ABAS_DRE.map(([k, t]) => `<button type="button" role="tab" id="dre-aba-${k}" aria-controls="dre-painel-${k}" aria-selected="${k === atual}" data-dre-aba="${k}"${k === atual ? ' aria-current="page"' : ""}>${esc(t)}${k === "integridade" && revisar ? ` <span class="contador">${revisar}</span>` : ""}</button>`).join("")}</nav>
 ${painel("demonstrativo", `<div class="barra-ferramentas" role="toolbar" aria-label="Ações da DRE"><button type="button" class="botao" data-dre-expandir="1">Expandir tudo</button><button type="button" class="botao" data-dre-expandir="0">Recolher tudo</button><a class="botao" download="dre-${esc(r.competencia)}.csv" href="data:text/csv;charset=utf-8,${encodeURIComponent(csvDaDre({ dre: { linhas } }))}">Exportar CSV</a></div>
 ${usarVersao ? "" : pendencia99Food(r.pendencias)}
+${usarVersao ? "" : deducoesDosCanais(L.DEDUCOES_COMERCIAIS?.composicaoGerencial ?? null)}
 ${barraCadaCem(r.cadaCem)}
 <section class="card card--dre" aria-labelledby="t-dre"><div class="card-topo"><h2 id="t-dre">Demonstrativo</h2><p class="nota">Valor e análise vertical (% do faturamento bruto). Abra uma linha para ver os grupos, as categorias e cada lançamento.</p></div>
   <div class="dre-colunas" aria-hidden="true"><span>Linha</span><span>Valor</span><span>% do bruto</span><span>Situação</span></div>
@@ -262,7 +265,7 @@ ${painel("evolucao", `<section class="card" aria-labelledby="t-evolucao-dre"><di
 ${painel("integridade", `<div class="card">${painelIntegridade(r.integridade ?? null)}</div>`)}`;
 }
 
-const NOMES_GRUPO = { DEDUCOES_COMERCIAIS: "Deduções", CUSTOS_OPERACIONAIS: "Custos", DESPESAS_OPERACIONAIS: "Despesas", RESULTADO_FINANCEIRO: "Financeiro", DEMAIS_EFEITOS_GERENCIAIS: "Demais efeitos", RESULTADO_GERENCIAL: "Resultado" };
+const NOMES_GRUPO = { DEDUCOES_COMERCIAIS: "Deduções dos canais", CUSTOS_OPERACIONAIS: "Custos", DESPESAS_OPERACIONAIS: "Despesas", RESULTADO_FINANCEIRO: "Financeiro", DEMAIS_EFEITOS_GERENCIAIS: "Demais efeitos", RESULTADO_GERENCIAL: "Resultado" };
 export function barraCadaCem(cc) {
   if (!cc || cc.limitacao) return `<section class="card barra-cem" aria-label="Para onde vai cada R$ 100"><h2>Para onde vai cada R$ 100 faturados?</h2><p class="nota">${esc(cc?.limitacao ?? "Sem faturamento calculável.")}</p></section>`;
   const positivos = cc.grupos.filter((g) => g.centesimosDePonto > 0);

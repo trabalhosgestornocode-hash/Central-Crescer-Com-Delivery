@@ -73,7 +73,11 @@ test("6, 7, 8, 26 — taxas uma única vez: DRE, líquido por canal e Visão Ger
   const forn = await n.registrarContraparte(c, { tipo: "FORNECEDOR", nome: "Fornecedor" });
   await n.registrarObrigacao(c, { contraparteId: forn.id, valorOriginalCentavos: 2000, categoria: "INSUMOS", descricao: "Insumos", competencia: "2026-09", dataEmissao: "2026-09-02", vencimento: "2026-09-20" });
   const ap = await n.apurarCompetencia(c, SET);
-  assert.equal(linha(ap, "DESPESAS_OPERACIONAIS").valorCentavos, -(120 + 700 + 150 + 200 + 100));
+  // Estrutura gerencial (05/12): taxas, comissões, anúncios e mensalidade LIGADOS AO CANAL são deduções da receita; despesas
+  // operacionais ficam sem eles. O resultado é o mesmo de antes (cada lançamento entra uma vez, só muda a linha).
+  assert.equal(linha(ap, "DEDUCOES_COMERCIAIS").valorCentavos, -(300 + 120 + 700 + 150 + 200 + 100));
+  assert.equal(linha(ap, "DESPESAS_OPERACIONAIS").valorCentavos, 0);
+  assert.equal(linha(ap, "RECEITA_LIQUIDA_COMERCIAL").valorCentavos, 10000 - 1570);
   assert.equal(ap.indicadores.RESULTADO_GERENCIAL.valorCentavos, 10000 - 300 - 2000 - 1270);
   const liq = Object.fromEntries(ap.indicadores.FATURAMENTO_LIQUIDO_GERENCIAL.porCanal.map((x) => [x.canal, x]));
   assert.equal(liq.IFOOD.liquidoGerencialCentavos, 6000 - 300 - 1150);

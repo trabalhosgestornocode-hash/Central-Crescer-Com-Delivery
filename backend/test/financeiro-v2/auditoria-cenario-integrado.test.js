@@ -22,7 +22,9 @@ import { montarComCadastros, sha } from "./helpers/cenario.js";
 // Resultado financeiro: juros −800 (principal do empréstimo é patrimonial: fora do resultado)
 // Resultado gerencial: 59100 − 7000 − 5250 − 800 = 46050
 const ESPERADO = Object.freeze({
-  bruto: 61000, balcao: 32000, ifood: 24000, anotaAi: 5000, deducoes: 1900, receitaLiquida: 59100, custos: 7000, despesas: 5250,
+  // Estrutura gerencial (05/12): os custos dos canais (iFood 2400 + 1000 + 500; Stone 150 = 4050) saem das despesas e entram nas
+  // deduções; o resultado não muda. Comerciais 1900 + canais 4050 = 5950; despesas 5250 − 4050 = 1200 (entregador próprio).
+  bruto: 61000, balcao: 32000, ifood: 24000, anotaAi: 5000, deducoesComerciais: 1900, custosDosCanais: 4050, deducoes: 5950, receitaLiquida: 55050, custos: 7000, despesas: 1200,
   financeiro: -800, resultado: 46050, patrimonial: 50000,
   // Recebíveis em aberto: iFood 20000−2400−1000−500 = 16100; iFood (venda com subsídio) 3000; subsídio comprovado do terceiro
   // 1000; Anota AI 5000; Stone do pagamento misto 5000−150 = 4850 → 29950 (o da venda cancelada não conta)
@@ -95,6 +97,7 @@ test("B — DRE do cenário integrado bate com a conta feita à mão e com a som
   assert.equal(L.DESPESAS_OPERACIONAIS.valorCentavos, -ESPERADO.despesas);
   assert.equal(L.RESULTADO_FINANCEIRO.valorCentavos, ESPERADO.financeiro);
   assert.equal(L.RESULTADO_GERENCIAL.valorCentavos, ESPERADO.resultado);
+  assert.deepEqual([L.DEDUCOES_COMERCIAIS.composicaoGerencial.deducoesComerciaisCentavos, L.DEDUCOES_COMERCIAIS.composicaoGerencial.custosDosCanaisCentavos], [ESPERADO.deducoesComerciais, ESPERADO.custosDosCanais]);
   // Independente da fórmula: cada linha de componentes = soma das suas folhas (sinal da linha aplicado).
   assert.equal(somaDasFolhas(L.FATURAMENTO_BRUTO_PROPRIO), ESPERADO.bruto);
   assert.equal(Math.abs(somaDasFolhas(L.DEDUCOES_COMERCIAIS)), ESPERADO.deducoes);
