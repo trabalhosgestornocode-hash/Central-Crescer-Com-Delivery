@@ -38,9 +38,16 @@ test("validação: erros bloqueiam; avisos não", () => {
   assert.match(validarItem(base({ tamanho: LIMITE_ARQUIVO + 1 }), ctxV).erros.join(), /5 MiB/);
   assert.match(validarItem(base({ tamanho: 0 }), ctxV).erros.join(), /vazio/);
   assert.match(validarItem(base({ periodoFim: "2026-10-30", periodoInicio: "2026-11-01" }), ctxV).erros.join(), /anterior ao início/);
-  assert.match(validarItem(base({ periodoInicio: "2026-10-01", periodoFim: "2026-10-15" }), ctxV).erros.join(), /fora da competência/);
+  assert.match(validarItem(base({ periodoInicio: "2026-10-01", periodoFim: "2026-10-15" }), ctxV).erros.join(), /não inclui nenhum dia da competência 2026-11/);
+  assert.match(validarItem(base({ periodoInicio: "2026-12-01", periodoFim: "2026-12-01" }), ctxV).erros.join(), /não inclui/);
   const atravessa = validarItem(base({ periodoInicio: "2026-10-25", periodoFim: "2026-11-05" }), ctxV);
-  assert.equal(atravessa.pronto, true); assert.match(atravessa.avisos[0], /atravessa/);
+  assert.equal(atravessa.pronto, true); assert.match(atravessa.avisos[0], /também cobre dias de 2026-10/);
+  // Relatório oficial de novembro do iFood (31/10 a 01/12) com a tela em novembro: aceito, com aviso dos dois meses vizinhos.
+  const ifoodNov = validarItem(base({ periodoInicio: "2026-10-31", periodoFim: "2026-12-01" }), ctxV);
+  assert.equal(ifoodNov.pronto, true, ifoodNov.erros.join());
+  assert.match(ifoodNov.avisos[0], /2026-10 e 2026-12/);
+  // Período que contém o mês inteiro por dentro (ex.: trimestre) também toca a competência.
+  assert.equal(validarItem(base({ periodoInicio: "2026-10-01", periodoFim: "2026-12-31" }), ctxV).pronto, true);
 });
 
 test("validação: arquivo repetido na fila é erro; sobreposição é aviso; histórico avisa sem bloquear", () => {
@@ -111,4 +118,11 @@ test("as QUATRO fontes usam o mesmo Centro de Importação (uma só arquitetura)
     assert.match(html, new RegExp(`data-centro-importacao="${canal}"`), canal);
     assert.match(html, /data-zona/); assert.match(html, /data-fila/); assert.doesNotMatch(html, /name="arquivo"/, `${canal}: sem formulário paralelo`);
   }
+});
+
+test("prévia: conflitos só de anotação técnica não aparecem como diferença financeira; mudança de dia aparece à parte", async () => {
+  const { conflitosPorNatureza } = await import("../financeiro-v2/telasCentroImportacao.js");
+  assert.match(conflitosPorNatureza({ conflitos: 23213, conflitosTecnicos: 23213, conflitosPorNatureza: { TECNICA: 23213 } }), /só com anotação técnica \(fuso\), sem efeito financeiro/);
+  const h = conflitosPorNatureza({ conflitos: 10, conflitosTecnicos: 7, conflitosPorNatureza: { TECNICA: 7, DATA_OPERACIONAL: 3, COMPETENCIA: 1 } });
+  assert.match(h, /7 só técnica/); assert.match(h, /3 mudam o dia/); assert.match(h, /1 mudam o mês/);
 });
