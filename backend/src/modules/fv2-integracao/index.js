@@ -21,6 +21,7 @@ import { criarAdministracaoDaPlataforma, criarConcessoesDaSessao, criarVinculosD
 import { criarRotasFinanceiroV2 } from "./rotas.js";
 import { criarFonteEntregadores } from "./fonteEntregadores.js";
 import { criarCofreNotasSupabase } from "./cofreNotasSupabase.js";
+import { criarArmazenamentoDuravelDeImportacoes } from "./cofreImportacoes.js";
 import { criarAgendadorEntregadores, executarCiclo, lerConfiguracaoDoAgendador } from "./agendadorEntregadores.js";
 import { lerConfiguracaoMova, movaDaPlataforma, registrarDependenciasFv2 } from "./mova.js";
 export { iniciarMovaEmbutido, pararMovaEmbutido } from "./mova.js";
@@ -91,7 +92,13 @@ export function criarFinanceiroV2DaPlataforma({ supabase, env = process.env, reg
     const liberacoes = criarLiberacoesPostgres({ poolApp: pool });
     const adaptador = criarAdaptadorDaPlataforma({ liberacoes, vinculos, concessoes: criarConcessoesDaSessao({ repositorio }), mfa });
     const entregadores = configuracaoDeEntregadores({ supabase, env });
-    return { repositorio, adaptador, vinculos, liberacoes, mfa, poolAutoridade, comAutomacaoMova: (fn) => automacao.run({ referencia: "automacao:mova" }, fn),
+    // Centro de Importações 3.0: o arquivo recebido também fica no bucket PRIVADO que a plataforma já usa para os relatórios
+    // originais de vendas (vendas-relatorios, migração 013; o das notas só aceita PDF/imagem), prefixo fv2-importacoes/, por
+    // empresa e unidade, retenção de 7 dias — o operador pode sair da tela depois do recebimento. Sem migração e sem custo novo.
+    // O bucket é conferido como privado antes do 1º uso; se não for, nada é guardado (fica o cofre de 30 min). Desliga com FV2_IMPORTACOES_DURAVEL=0.
+    const armazenamentoDeImportacoes = supabase?.storage && env.FV2_IMPORTACOES_DURAVEL !== "0"
+      ? criarArmazenamentoDuravelDeImportacoes({ supabase, bucket: env.FV2_IMPORTACOES_BUCKET || "vendas-relatorios", prefixo: "fv2-importacoes", registrar: (e) => registrar(e) }) : null;
+    return { repositorio, adaptador, vinculos, liberacoes, mfa, poolAutoridade, armazenamentoDeImportacoes, comAutomacaoMova: (fn) => automacao.run({ referencia: "automacao:mova" }, fn),
       // Execução 17: identidade OPERACIONAL do MOVA (só usada com MOVA_OPERACAO_ESCRITA=1; sessão própria, concessão no banco).
       operacionalMova: criarOperacionalMova({ repositorio, rodar: (fn) => automacao.run({ referencia: "automacao:mova-operacional" }, fn), criarNucleoFinanceiro, criarConcessoesDoRepositorio, cofreDeNotas: entregadores.cofreDeNotas }), administracao: criarAdministracaoDaPlataforma(supabase), corporativo: poolAutoridade ? criarAdministracaoCorporativaPostgres(poolAutoridade) : null, entregadores };
   };

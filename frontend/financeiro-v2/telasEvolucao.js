@@ -18,8 +18,8 @@ export function variacao(v, { inverter = false } = {}) {
 }
 // Linhas cujo aumento é RUIM (custos e deduções são negativos: "subir" = ficar menos negativo = bom; a cor segue o efeito no resultado).
 const LINHAS_CURTAS = Object.freeze({
-  FATURAMENTO_BRUTO_PROPRIO: "Faturamento bruto", DEDUCOES_COMERCIAIS: "Deduções comerciais", RECEITA_LIQUIDA_COMERCIAL: "Receita líquida",
-  CUSTOS_OPERACIONAIS: "CMV / custos operacionais", RESULTADO_APOS_CUSTOS: "Lucro bruto", DESPESAS_OPERACIONAIS: "Despesas operacionais",
+  FATURAMENTO_BRUTO_PROPRIO: "Faturamento bruto", DEDUCOES_COMERCIAIS: "Deduções dos canais e meios de pagamento", RECEITA_LIQUIDA_COMERCIAL: "Receita líquida gerencial",
+  CUSTOS_OPERACIONAIS: "CMV / custos operacionais", RESULTADO_APOS_CUSTOS: "Lucro bruto gerencial", DESPESAS_OPERACIONAIS: "Despesas operacionais",
   RESULTADO_FINANCEIRO: "Resultado financeiro", DEMAIS_EFEITOS_GERENCIAIS: "Demais efeitos", RESULTADO_GERENCIAL: "Resultado líquido",
 });
 const SUBTOTAIS = new Set(["RECEITA_LIQUIDA_COMERCIAL", "RESULTADO_APOS_CUSTOS", "RESULTADO_GERENCIAL"]);
@@ -39,7 +39,7 @@ export function resumoExecutivo(resumo, { compacto = false } = {}) {
     return `<article class="kpi kpi--${tom}${destaque ? " kpi--destaque" : ""}" data-resumo="${esc(codigo)}"><p class="kpi-rotulo">${esc(i.nome)}</p><p class="kpi-valor">${valor(i.valorCentavos)}</p><p class="kpi-sub">${i.centesimosDoBruto === null ? "" : `${esc(percentual(i.centesimosDoBruto))} do bruto`}${extra}</p></article>`;
   };
   const itens = compacto
-    ? ["RECEITA_BRUTA", "RECEITA_LIQUIDA", "LUCRO_BRUTO", "RESULTADO_OPERACIONAL", "RESULTADO_LIQUIDO"]
+    ? ["RECEITA_BRUTA", "DEDUCOES", "RECEITA_LIQUIDA", "LUCRO_BRUTO", "RESULTADO_LIQUIDO"]
     : ["RECEITA_BRUTA", "DEDUCOES", "RECEITA_LIQUIDA", "CMV", "LUCRO_BRUTO", "DESPESAS_OPERACIONAIS", "RESULTADO_OPERACIONAL", "RESULTADO_LIQUIDO"];
   return `<section class="resumo-executivo" aria-labelledby="t-resumo-exec"><h2 class="sr" id="t-resumo-exec">Resumo executivo</h2>
 <div class="kpis kpis--${compacto ? "5" : "8"}">${itens.map((c) => card(c, "", c === "RESULTADO_LIQUIDO")).join("")}</div>
@@ -103,7 +103,7 @@ export function comparativoMensal(ev) {
   const celula = (m, c) => {
     const l = (m.linhas ?? []).find((x) => x.codigo === c);
     if (!l) return '<td class="cm-cel"><span class="valor valor--desconhecido">—</span></td>';
-    return `<td class="cm-cel"><span class="cm-valor">${valor(l.valorCentavos)}</span><span class="cm-av" title="Análise vertical: % do faturamento bruto">${l.percentualDoBruto === null ? "" : esc(percentual(l.percentualDoBruto))}</span>${variacao(l.variacao, {})}</td>`;
+    return `<td class="cm-cel"><span class="cm-valor">${valor(l.valorCentavos)}</span><span class="cm-av" title="Análise vertical: % do faturamento bruto">${l.percentualDoBruto === null ? "" : esc(percentual(l.percentualDoBruto))}</span>${l.semComparacao === "ESTRUTURA_DIFERENTE" ? '<span class="var var--nd" title="Mês homologado na estrutura anterior (custos das plataformas nas despesas): esta linha não é comparável; o resultado é.">estrutura anterior</span>' : variacao(l.variacao, {})}</td>`;
   };
   const margem = (m, k) => (m.resumo?.margens?.[k] === null || m.resumo?.margens?.[k] === undefined ? "—" : percentual(m.resumo.margens[k]));
   return `<div class="tabela-rolavel"><table class="tabela tabela--comparativo"><caption class="sr">DRE por mês: valor, % do bruto e variação contra o mês anterior</caption>

@@ -52,9 +52,10 @@ export function criarLimiteDePesados({ filaMaxima = LIMITES_DE_PESADOS.filaMaxim
 }
 
 /** Rotas (consultas e ações) que passam pela fila, e como. */
-export const CONSULTAS_PESADAS = Object.freeze(["/canal-plataforma", "/calendario-faturamento", "/faturamento-diario", "/previa-conciliacao-ifood", "/movimentos-conciliacao-ifood"]);
+export const CONSULTAS_PESADAS = Object.freeze(["/canal-plataforma", "/deducoes-ifood-por-loja", "/calendario-faturamento", "/faturamento-diario", "/previa-conciliacao-ifood", "/movimentos-conciliacao-ifood", "/centro-importacoes"]);
 export const ACOES_PESADAS = Object.freeze({
   "/importacao/receber": "importacao",
+  "/importacao/identificar": "importacao", // lê o arquivo inteiro: a mesma vez única da importação (nunca dois pesados juntos)
   "/importacao/confirmar": "importacao",
   "/importacao/ifood-conciliacao/aplicar": "importacao",
   "/importacao/99food/aplicar": "importacao",

@@ -60,7 +60,7 @@ export const diferenca = (codigo, mensagem, esperadoCentavos, encontradoCentavos
 });
 
 /** Utilitário de conversão de UMA linha: erros são anotados com o número da linha e a linha é descartada. */
-function utilitario(celulas, mapa, numeroLinha, periodo, cabecalho = [], contexto = {}) {
+function utilitario(celulas, mapa, numeroLinha, periodo, cabecalho = [], contexto = {}, periodosDoDocumento = null) {
   const erros = [];
   const bruto = (campo) => (campo in mapa ? (celulas[mapa[campo]] ?? "") : "");
   const pegar = (campo, opcional, conv) => {
@@ -90,6 +90,8 @@ function utilitario(celulas, mapa, numeroLinha, periodo, cabecalho = [], context
     data: (campo, { opcional = false } = {}) => pegar(campo, opcional, (t) => dataHora(t, campo).data),
     dataHora: (campo, { opcional = false } = {}) => pegar(campo, opcional, (t) => dataHora(t, campo)),
     erro: (codigo, mensagem, campo) => erros.push(erroDeLinha(codigo, mensagem, numeroLinha, campo)),
+    /** O adaptador informa o período IMPRESSO no documento (cabeçalho). Usado para identificar o arquivo sem o operador digitar o período. */
+    periodoDoDocumento: (inicio, fim) => { if (periodosDoDocumento && /^\d{4}-\d{2}-\d{2}$/.test(inicio ?? "") && /^\d{4}-\d{2}-\d{2}$/.test(fim ?? "")) periodosDoDocumento.add(`${inicio}|${fim}`); },
     /** Colunas cujo rótulo casa com o padrão (ex.: "Dia - 01/09/2026"): [{ rotulo, texto }]. */
     colunasPorPadrao: (padrao) => cabecalho.map((h, j) => ({ rotulo: h, texto: celulas[j] ?? "" })).filter((c) => padrao.test(c.rotulo)),
   };
@@ -159,12 +161,14 @@ function* analisarEmPassos({ bytes, adaptador, periodo, estabelecimentosDaUnidad
   // Colunas sensíveis (ex.: número de cartão, mesmo mascarado) não são guardadas na cópia da linha.
   const omitidas = new Set((adaptador.colunasOmitidas ?? []).map(rotulo));
   const colunas = cabecalho.map((h, j) => [h || `coluna_${j + 1}`, omitidas.has(rotulo(h))]);
+  // Período impresso no documento (cabeçalho do SWF, período do extrato em PDF): um só, senão nenhum.
+  const periodosDoDocumento = new Set(convertido.periodoDoDocumento ? [`${convertido.periodoDoDocumento.inicio}|${convertido.periodoDoDocumento.fim}`] : []);
   yield; // arquivo lido
   for (let i = cab.indice + 1; i < linhas.length; i += 1) {
     if (i % LINHAS_POR_PASSO === 0) yield;
     const celulas = linhas[i];
     if (!celulas.some((c) => c)) continue;
-    const u = utilitario(celulas, cab.mapa, i + 1, periodo, linhas[cab.indice], contexto);
+    const u = utilitario(celulas, cab.mapa, i + 1, periodo, linhas[cab.indice], contexto, periodosDoDocumento);
     if (adaptador.ehTotal?.(u)) {
       const total = adaptador.lerTotal?.(u) ?? null;
       if (total) declarados.push({ ...total, linha: i + 1 });
@@ -253,6 +257,7 @@ function* analisarEmPassos({ bytes, adaptador, periodo, estabelecimentosDaUnidad
     ...base, reconhecido: true, formato, aba, erros, divergencias, registros, duplicadosNoArquivo, estabelecimentos,
     controles: {
       linhasLidas: brutos.length, registros: registros.length, porTipo, declarados, ...fechamento.controles,
+      ...(periodosDoDocumento.size === 1 ? { periodoDoDocumento: (([inicio, fim]) => ({ inicio, fim }))([...periodosDoDocumento][0].split("|")) } : {}),
       ...(doc?.paginas ? { paginas: doc.paginas.length, paginasDeclaradas: doc.paginasDeclaradas } : {}),
     },
   };

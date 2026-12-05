@@ -116,6 +116,7 @@ export const SWF_SANGRIAS_ADAPTADOR = definirFonte({
   converter(u) {
     if (u.bruto("tipo") === "DESCONHECIDA") { u.erro("FORMATO_NAO_RECONHECIDO", `Linha não reconhecida no relatório de sangrias: "${u.bruto("motivo")}".`, "linha"); return null; }
     const ini = u.bruto("periodoInicioDoc"); const fim = u.bruto("periodoFimDoc");
+    u.periodoDoDocumento?.(ini, fim);
     if (!ini || !fim) u.erro("PERIODO_INCORRETO", "O relatório não informa o período no cabeçalho.", "periodo");
     else if (ini !== u.periodo.inicio || fim !== u.periodo.fim) u.erro("PERIODO_INCORRETO", `O relatório é de ${ini} a ${fim}, diferente do período declarado (${u.periodo.inicio} a ${u.periodo.fim}).`, "periodo");
     const dataOperacional = u.bruto("dataOperacional");

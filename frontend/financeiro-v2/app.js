@@ -5,10 +5,12 @@ import { criarConsultor, definirTransporte, enviar, invalidarCache, lerJson } fr
 import { ROTAS_PLATAFORMA, aquecerCredenciais, credenciaisDaPlataforma, criarTransportePlataforma, emModoPlataforma, estadoDoErro, renovarCredenciaisDaPlataforma } from "./plataforma.js";
 import * as telas from "./telas.js";
 import * as evo from "./telasEvolucao.js";
+import * as ded from "./telasDeducoes.js";
 import * as fdia from "./telasFaturamentoDiario.js";
 import * as tes from "./telasTesouraria.js";
 import * as fm from "./telasFechamentoMes.js";
 import * as cb from "./telasConciliacaoBancaria.js";
+import * as cimp from "./telasCentroUnificado.js";
 import { definirFontesDaUnidade, esc, sistemaDeLoja } from "./formatar.js";
 import { iniciarMenuRecolhivel } from "./menu.js";
 
@@ -67,6 +69,7 @@ const consultorCalendario = criarConsultor();
 const consultorImportacoes = criarConsultor();
 const consultorCobertura = criarConsultor();
 const consultorComparacao = criarConsultor();
+const consultorDeducoes = criarConsultor(); // 05/12: deduções do iFood por loja, só quando o operador abre
 const consultorEvolucao = criarConsultor(); // rodada final: evolução mensal (Visão Geral e DRE), depois que a tela já apareceu
 // 23/11: Entregadores Próprios → Informações dos entregadores. UM consultor POR consulta: o consultor descarta a anterior
 // quando outra começa, e as duas são feitas ao mesmo tempo (contatos do MOVA + entregadores oficiais).
@@ -100,7 +103,7 @@ function filtrosIniciais() {
 let focoAntesDoPainel = null;
 let recarregarAoFechar = false;
 let revisarAoCarregar = null;
-const ROTAS = ["mova", "visao-geral", "dre", "fechamento-do-mes", "saipos", "swf", "ifood", "noventa-e-nove-food", "operadoras-taxas", "lancamentos", "contas-a-pagar", "calendario", "contas-entre-empresas", "contas-a-receber", "caixa-e-bancos", "caixa-fisico", "fluxo-de-caixa", "tesouraria", "conciliacao-bancaria", "vendas-e-recebimentos", "entregadores-proprios", "conferencias", "configuracoes", "documentos"];
+const ROTAS = ["mova", "centro-de-importacoes", "visao-geral", "dre", "fechamento-do-mes", "saipos", "swf", "ifood", "noventa-e-nove-food", "operadoras-taxas", "lancamentos", "contas-a-pagar", "calendario", "contas-entre-empresas", "contas-a-receber", "caixa-e-bancos", "caixa-fisico", "fluxo-de-caixa", "tesouraria", "conciliacao-bancaria", "vendas-e-recebimentos", "entregadores-proprios", "conferencias", "configuracoes", "documentos"];
 /** Filtros aceitos na URL da Central (ligações de outras telas). `revisar` abre o painel da pendência indicada. */
 const FILTROS_URL_CONFERENCIAS = ["secao", "grupo", "situacao", "estado"];
 const ENDPOINT_DA_SECAO = { resumo: "conferencias", pendencias: "conferencias/pendencias", documentos: "conferencias/documentos", propostas: "conferencias/propostas", conciliacoes: "conferencias/correspondencias", fechamento: "conferencias/fechamento" };
@@ -315,6 +318,7 @@ function consultaDaRota() {
       return `/api/fv2/canal-plataforma?${qs({ canal: estado.rota === "ifood" ? "IFOOD" : "NOVENTA_E_NOVE_FOOD", periodoInicio: dentro(f.inicio), periodoFim: dentro(f.fim) })}`;
     }
     case "configuracoes": return f.secao === "fontes" ? `/api/fv2/fontes-faturamento?${qs({ competencia: undefined })}` : f.secao === "plano" ? `/api/fv2/configuracoes/plano?${qs({ competencia: undefined })}` : f.secao === "permissoes" ? `/api/fv2/permissoes?${qs({ competencia: undefined })}` : f.secao === "abertura" ? `/api/fv2/abertura?${qs({ competencia: undefined })}` : f.secao === "taxas" ? `/api/fv2/taxas-contratadas?${qs({})}` : `/api/fv2/configuracoes?${qs({ competencia: undefined })}`;
+    case "centro-de-importacoes": return `/api/fv2/centro-importacoes?${qs({ competencia: undefined })}`; // 3.0: todas as fontes, sem competência
     case "documentos": return `/api/fv2/documentos?${qs({ competencia: f.soCompetencia ? estado.competencia : "", situacao: f.situacao, pagina, tamanho: 25 })}`;
     case "contas-a-pagar": return `/api/fv2/contas-a-pagar?${qs({ competencia: f.soCompetencia ? estado.competencia : "", situacao: f.situacao, contraparteId: f.contraparteId, categoria: f.categoria, vencimentoDe: f.vencimentoDe, vencimentoAte: f.vencimentoAte, pagina, tamanho: 25 })}`;
     case "contas-a-receber": return `/api/fv2/contas-a-receber?${qs({ competencia: f.soCompetencia ? estado.competencia : "", situacao: f.situacao, tipo: f.tipo, processador: f.processador, pagina, tamanho: 25 })}`;
@@ -366,6 +370,7 @@ function desenhar(dados) {
       if (f.secao === "abertura" && dados?.configuracoes) estado.configuracoes = dados.configuracoes;
       return adm.configuracoes(corpo, f, ctx);
     }
+    case "centro-de-importacoes": return cimp.casca(dados);
     case "documentos": return adm.documentos(dados, f);
     case "contas-a-pagar": return tes.contasAPagar(dados, f, { permissoes: permissoesDaUnidade() });
     case "contas-a-receber": return tes.contasAReceber(dados, f, { permissoes: permissoesDaUnidade(), competencia: estado.competencia });
@@ -514,7 +519,9 @@ async function carregar() {
   definirBoot(BOOT.PRONTO);
   aplicarPesos(conteudo);
   montarCentroDeImportacao();
+  montarCentroUnificado(r.dados);
   carregarEvolucao(meuCarregamento, conteudo);
+  ligarDeducoesPorLoja(meuCarregamento, conteudo);
   carregarFaturamentoDiario(meuCarregamento, conteudo);
   if (revisarAoCarregar && estado.rota === "conferencias") {
     // Ligação de outra tela (ex.: Caixa e Bancos → crédito não identificado): abre a pendência; se não existir, o painel diz.
@@ -535,6 +542,23 @@ async function carregarEvolucao(meuCarregamento, conteudo) {
     if (!r.ok) { alvo.innerHTML = `<p class="nota">${esc(r.mensagem || "Não foi possível carregar os meses anteriores.")} O mês atual acima não é afetado.</p>`; continue; }
     const tipo = alvo.dataset.evolucaoAlvo;
     alvo.innerHTML = tipo === "comparativo" ? evo.comparativoMensal(r.dados) : tipo === "grafico" ? evo.graficoEvolucao(r.dados) : `${evo.graficoEvolucao(r.dados)}${evo.comparativoComAnterior(r.dados)}`;
+  }
+}
+
+// ------------------------------------------------------------------ deduções do iFood por loja (05/12)
+/** DRE: o iFood das deduções abre por loja; a consulta (pesada) só acontece quando o operador abre, uma vez por tela. */
+function ligarDeducoesPorLoja(meuCarregamento, conteudo) {
+  for (const det of conteudo.querySelectorAll("[data-deducoes-ifood]")) {
+    det.addEventListener("toggle", async () => {
+      if (!det.open || det.dataset.carregado) return;
+      det.dataset.carregado = "1";
+      const alvo = det.querySelector("[data-deducoes-ifood-lojas]");
+      alvo.innerHTML = '<p class="nota">Carregando as lojas do iFood…</p>';
+      const r = await consultorDeducoes.consultar(`/api/fv2/deducoes-ifood-por-loja?${qs()}`, cabecalhos());
+      if (r === null || meuCarregamento !== numeroDoCarregamento) return;
+      if (!r.ok) { delete det.dataset.carregado; alvo.innerHTML = `<p class="nota">${esc(r.mensagem || "Não foi possível carregar as lojas agora.")} Feche e abra de novo para tentar outra vez; a DRE acima não é afetada.</p>`; return; }
+      alvo.innerHTML = ded.deducoesIfoodPorLoja(r.dados);
+    });
   }
 }
 
@@ -818,6 +842,18 @@ async function montarCentroDeImportacao() {
       recarregar: () => { invalidarCache(); carregar(); }, armazenamento: window.sessionStorage,
     });
   } catch { const a = conteudo.querySelector("[data-centro-importacao] [data-resultado]"); if (a) a.textContent = "Não foi possível carregar o Centro de Importação agora. Confira a conexão e recarregue a tela; nada foi enviado."; }
+}
+/** Centro de Importações 3.0 — uma área para todas as fontes (controlador baixado só nesta tela). */
+async function montarCentroUnificado(dados) {
+  if (estado.rota !== "centro-de-importacoes" || !conteudo.querySelector("[data-centro-unificado]")) return;
+  try {
+    const m = await import("./centroUnificado.js");
+    m.montarCentroUnificado(conteudo, {
+      dados, unidade: () => estado.unidade, cabecalhos, csrf: () => estado.csrf, enviar, lerJson,
+      urlConsulta: (caminho, params = {}) => `${caminho}?${qs({ ...params })}`, arquivoEmBase64, ehSessaoExpirada, sessaoExpirada,
+      armazenamento: window.localStorage, nomesLojas: dados?.nomesDasLojas ?? {}, janela: window,
+    });
+  } catch { const a = conteudo.querySelector("[data-centro-unificado] [data-resultado]"); if (a) a.textContent = "Não foi possível carregar o Centro de Importações agora. Confira a conexão e recarregue; nada foi enviado."; }
 }
 /** 08D: arquivo → base64 (o servidor decodifica; o núcleo confere formato, tamanho e conteúdo). */
 const LIMITE_DE_EVIDENCIA = 10 * 1024 * 1024;

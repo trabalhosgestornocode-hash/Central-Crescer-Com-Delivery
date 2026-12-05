@@ -13,12 +13,14 @@ const TIPOS = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; ch
  * @param {{pasta:string, porta?:number, relogio?:()=>Date, atrasoApiMs?:number}} p `pasta` = a pasta `frontend` a servir.
  * @returns {Promise<{url:string, porta:number, fechar:()=>Promise<void>, requisicoesDeApi:string[], falharProximas:(n:number)=>void}>}
  */
-export async function iniciarPlataformaSimulada({ pasta, porta = 0, relogio = () => new Date("2026-11-25T15:00:00Z"), atrasoApiMs = 0, preparar = null, unidadeIndice = 0, atrasoPorRota = {} }) {
-  const demo = await criarDemo({ relogio, ...(preparar ? { preparar } : {}) });
+export async function iniciarPlataformaSimulada({ pasta, porta = 0, relogio = () => new Date("2026-11-25T15:00:00Z"), atrasoApiMs = 0, preparar = null, unidadeIndice = 0, atrasoPorRota = {}, atrasoPorAcao = {}, opcoesDaDemo = {} }) {
+  // opcoesDaDemo (05/12): repositório/cofre externos para simular REINÍCIO do servidor com o mesmo banco e o mesmo armazenamento.
+  const demo = await criarDemo({ relogio, ...(preparar ? { preparar } : {}), ...opcoesDaDemo });
   const raiz = normalize(pasta);
   const requisicoesDeApi = [];
   let sessaoExpirada = false;
   let respostas401 = 0; // simulação de login vencido: toda rota financeira responde 401 SESSAO_EXPIRADA
+  const falhasDeAcao = new Map(); // 05/12: simulação de queda numa AÇÃO (ex.: confirmar) — nada é executado no núcleo
   let falhasRestantes = 0; // simulação de indisponibilidade: as próximas N consultas de dados (não a sessão) respondem 503
   const json = (res, status, corpo, extra = {}) => res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", ...extra }).end(JSON.stringify(corpo));
   const espera = (ms) => (ms > 0 ? new Promise((ok) => setTimeout(ok, ms)) : Promise.resolve());
@@ -50,6 +52,9 @@ export async function iniciarPlataformaSimulada({ pasta, porta = 0, relogio = ()
         requisicoesDeApi.push(`POST ${caminho}`);
         const pedacos = []; for await (const p of req) pedacos.push(p);
         let corpo; try { corpo = JSON.parse(Buffer.concat(pedacos).toString("utf8") || "{}"); } catch { return json(res, 400, { erro: "ENTRADA_INVALIDA", mensagem: "Corpo inválido." }); }
+        const nomeDaAcao = caminho.slice("/api/fv2/acoes/".length);
+        await espera(atrasoPorAcao[nomeDaAcao] ?? 0);
+        if ((falhasDeAcao.get(nomeDaAcao) ?? 0) > 0) { falhasDeAcao.set(nomeDaAcao, falhasDeAcao.get(nomeDaAcao) - 1); return json(res, 503, { erro: "INDISPONIVEL", mensagem: "A conexão caiu antes de o servidor receber (simulação)." }); }
         const { csrf } = (await demo.responder("/api/fv2/sessao", {}, "administrador")).corpo;
         const r = await demo.agir(caminho, { ...corpo, unidade: UNIDADES[unidadeIndice].id, confirmar: true }, "administrador", { csrf });
         return json(res, r.status, r.corpo);
@@ -72,5 +77,5 @@ export async function iniciarPlataformaSimulada({ pasta, porta = 0, relogio = ()
   });
   await new Promise((ok) => servidor.listen(porta, "127.0.0.1", ok));
   const { port } = servidor.address();
-  return { url: `http://127.0.0.1:${port}`, porta: port, requisicoesDeApi, falharProximas: (n) => { falhasRestantes = n; }, expirarSessao: (v = true) => { sessaoExpirada = v; }, respostas401: () => respostas401, fechar: () => new Promise((ok) => servidor.close(ok)) };
+  return { url: `http://127.0.0.1:${port}`, porta: port, requisicoesDeApi, falharProximas: (n) => { falhasRestantes = n; }, falharAcao: (acao, n = 1) => { falhasDeAcao.set(acao, n); }, expirarSessao: (v = true) => { sessaoExpirada = v; }, respostas401: () => respostas401, fechar: () => new Promise((ok) => servidor.close(ok)) };
 }

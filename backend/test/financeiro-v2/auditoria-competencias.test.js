@@ -59,7 +59,8 @@ test("A3 — taxa descoberta depois: reconhecida no mês informado (aberto), aud
   assert.deepEqual(await marcasPosteriores(n, c), ["ajuste de título"]);
   const depois = await n.apurarCompetencia(c, { competencia: SET });
   assert.equal(depois.indicadores.RESULTADO_GERENCIAL.valorCentavos, antes.indicadores.RESULTADO_GERENCIAL.valorCentavos);
-  assert.equal((await n.apurarCompetencia(c, { competencia: "2026-10" })).indicadores.DESPESAS_OPERACIONAIS.valorCentavos, -300);
+  // Taxa de processamento (Stone) é dedução da receita na estrutura gerencial: reconhecida em outubro, não em setembro.
+  assert.equal((await n.apurarCompetencia(c, { competencia: "2026-10" })).indicadores.DEDUCOES_COMERCIAIS.valorCentavos, -300);
 });
 
 test("A4 — composição da versão homologada não muda com pagamento posterior (retrato congelado, posição atual à parte)", async () => {

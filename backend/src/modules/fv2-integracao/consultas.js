@@ -8,6 +8,7 @@ import { centavos } from "./escritas.js"; // mesma leitura de "1.234,56" da aç�
 import { complementarSaipos, resumirFormasSaipos } from "../financeiro-v2/aplicacao/analiseFontes.js";
 import { comAnaliseHorizontal, comEscalaDoGrafico, mesesAte } from "../financeiro-v2/dominio/evolucao.js";
 import { resumoExecutivo } from "../financeiro-v2/dominio/resumoExecutivo.js";
+import { deducoesIfoodPorLoja } from "../financeiro-v2/dominio/deducoesCanais.js";
 
 const INDICADORES = new Set(["FATURAMENTO_BRUTO_PROPRIO", "FATURAMENTO_LIQUIDO_GERENCIAL", "DEDUCOES_COMERCIAIS", "RECEITA_LIQUIDA_COMERCIAL", "CUSTOS_OPERACIONAIS", "RESULTADO_APOS_CUSTOS", "DESPESAS_OPERACIONAIS", "RESULTADO_FINANCEIRO", "DEMAIS_EFEITOS_GERENCIAIS", "RESULTADO_GERENCIAL"]);
 const NUMERO = /^\d{1,9}$/;
@@ -124,7 +125,7 @@ export const CONSULTAS = Object.freeze({
       if (!ap) { meses.push({ competencia: comp, indisponivel: true, linhas: [] }); continue; }
       const fb = ap.indicadores.FATURAMENTO_BRUTO_PROPRIO;
       meses.push({
-        competencia: comp, estadoDaCompetencia: ap.dre.estadoDaCompetencia, semRegistros: ap.cadaCem?.baseCentavos === null,
+        competencia: comp, estadoDaCompetencia: ap.dre.estadoDaCompetencia, semRegistros: ap.cadaCem?.baseCentavos === null, estrutura: ap.dre.estrutura?.nome ?? "ANTERIOR",
         linhas: ap.dre.linhas.map((l) => ({ codigo: l.codigo, nome: l.nome, valorCentavos: l.valorCentavos ?? null, percentualDoBruto: l.percentualDoBruto ?? null, situacao: l.situacao })),
         canais: (fb?.porCanal ?? []).filter((x) => (x.registros ?? []).length).map((x) => ({ canal: x.canal, valorCentavos: x.valorCentavos, percentualDoBruto: x.percentualDoBruto ?? null })),
         integridade: ap.integridade ? { estado: ap.integridade.estado, revisar: ap.integridade.contagem?.REVISAR ?? 0 } : null,
@@ -132,7 +133,15 @@ export const CONSULTAS = Object.freeze({
         resumo: resumoExecutivo(ap.dre.linhas, ap.completude ?? null),
       });
     }
-    return { ate, quantidade, meses: comEscalaDoGrafico(comAnaliseHorizontal(meses)), observacao: "Valores de cada mês pela mesma apuração da DRE. Variação = mês contra o anterior; base zero ou desconhecida não tem variação." };
+    return { ate, quantidade, meses: comEscalaDoGrafico(comAnaliseHorizontal(meses)), observacao: "Valores de cada mês pela mesma apuração da DRE. Variação = mês contra o anterior; base zero ou desconhecida não tem variação. Mês homologado na estrutura anterior (custos dos canais nas despesas) não é comparado linha a linha com a estrutura atual nas deduções, receita líquida, lucro bruto e despesas; o resultado continua comparável." };
+  },
+  // 05/12: deduções do iFood da DRE separadas por loja (mesmo relatório oficial, só os dias aplicados). Leitura sob demanda.
+  "/deducoes-ifood-por-loja": async (n, c, p) => {
+    const comp = competencia(p);
+    const ap = await n.apurarCompetencia(c, comp);
+    const grupo = (ap.dre.linhas.find((l) => l.codigo === "DEDUCOES_COMERCIAIS")?.componentes ?? []).find((g) => g.referencias?.canal === "IFOOD");
+    const canal = await n.consultarCanalPlataforma(c, { canal: "IFOOD", competencia: comp.competencia });
+    return { competencia: comp.competencia, ...deducoesIfoodPorLoja(canal?.lojas ?? [], grupo ? -grupo.valorCentavos : 0) };
   },
   "/composicao": async (n, c, p) => {
     if (!INDICADORES.has(p.codigo)) throw Object.assign(new Error("Indicador desconhecido."), { codigoHttp: 400, codigo: "INDICADOR_DESCONHECIDO" });
@@ -222,6 +231,8 @@ export const CONSULTAS = Object.freeze({
   "/sangrias-despesa": (n, c, p) => n.previaSangriasComoDespesa(c, { periodoInicio: p.periodoInicio, periodoFim: p.periodoFim }),
   // Fase 11 (doc 48): importações por canal (formatos, estado de cada um e histórico) e a PRÉVIA do demonstrativo oficial do iFood.
   "/importacoes-canal": (n, c, p) => n.consultarImportacoesDoCanal(c, { canal: p.canal }),
+  // Centro de Importações 3.0: uma área para todas as fontes (permissões, relatórios aceitos, histórico de todas as fontes).
+  "/centro-importacoes": (n, c) => n.consultarCentroDeImportacoes(c, {}),
   // 30/11: resultado aplicado de uma importação (contagens por estado e valor aplicado, somados no servidor) — Centro de Importação.
   "/importacao-resultado": (n, c, p) => n.consultarResultadoDaImportacao(c, { importacaoId: p.importacao }),
   "/versoes-relatorio-99food": (n, c, p) => n.listarVersoesDoDia99Food(c, { data: p.data }),

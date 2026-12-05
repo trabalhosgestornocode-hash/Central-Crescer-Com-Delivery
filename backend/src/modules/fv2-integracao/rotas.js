@@ -16,6 +16,7 @@ import { comIdentidadeDaRequisicao, identidadeDaRequisicao, resumoDaSessao } fro
 import { CONSULTAS, pessoasDaUnidade } from "./consultas.js";
 import { ESCRITAS } from "./escritas.js";
 import { criarCofreTemporario } from "./cofreTemporario.js";
+import { criarCofreDeImportacoes } from "./cofreImportacoes.js";
 import { ACOES_PESADAS, CONSULTAS_PESADAS, criarLimiteDePesados } from "./limiteDePesados.js";
 import { lerPayloadSemConfiar } from "./mfaPeloProvedor.js";
 import { ACOES_MOVA, CONSULTAS_MOVA, executarAcaoMova } from "./movaRotas.js";
@@ -60,6 +61,9 @@ export function criarRotasFinanceiroV2({ habilitado, escritaHabilitada = false, 
   const r = Router();
   // doc 37: importar SEM GUARDAR o arquivo — ele vive só na memória do processo (30 min) entre a prévia e a confirmação.
   const cofreTemporario = criarCofreTemporario();
+  // 05/12: com o armazenamento privado da plataforma disponível, o recebido também fica guardado (sobrevive a reinício; 7 dias).
+  let cofreComDuravel = null;
+  const cofre = () => (cofreComDuravel ??= criarCofreDeImportacoes({ temporario: cofreTemporario, duravel: obter().armazenamentoDeImportacoes ?? null, registrar }));
   // Uma operação pesada por vez no processo (memória e laço de eventos compartilhados com o resto do backend).
   const pesados = criarLimiteDePesados();
   const comLimite = (tipo, res, fn) => (tipo ? pesados.executar(tipo, fn, () => !res.destroyed) : fn());
@@ -100,7 +104,7 @@ export function criarRotasFinanceiroV2({ habilitado, escritaHabilitada = false, 
     const { adaptador, repositorio, relogio, entregadores } = obter();
     const c = await adaptador.contexto(sessao, opcoes);
     const nucleo = criarNucleoFinanceiro({
-      repositorio, ...(relogio ? { relogio } : {}), exigirConcessaoPersistida: true, cofre: cofreTemporario, entregadores,
+      repositorio, ...(relogio ? { relogio } : {}), exigirConcessaoPersistida: true, cofre: cofre(), entregadores,
       escoposAutorizados: [{ organizacaoId: c.contexto.organizacaoId, unidadeId: c.contexto.unidadeId }],
     });
     return { c, nucleo };
@@ -118,7 +122,7 @@ export function criarRotasFinanceiroV2({ habilitado, escritaHabilitada = false, 
       if (typeof adaptador.contextoDaContraparte !== "function") throw Object.assign(new Error("Sem autorização vinculada neste ambiente."), { codigo: CODIGO.PERMISSAO_INSUFICIENTE, detalhes: { motivo: "SEM_AUTORIZACAO_VINCULADA" } });
       const cC = await adaptador.contextoDaContraparte(sessao, { organizacaoId, unidadeId, tokenDeAcesso: token });
       const nucleo = criarNucleoFinanceiro({
-        repositorio, ...(relogio ? { relogio } : {}), exigirConcessaoPersistida: true, cofre: cofreTemporario, entregadores,
+        repositorio, ...(relogio ? { relogio } : {}), exigirConcessaoPersistida: true, cofre: cofre(), entregadores,
         escoposAutorizados: [{ organizacaoId: c.contexto.organizacaoId, unidadeId: c.contexto.unidadeId }, { organizacaoId: cC.contexto.organizacaoId, unidadeId: cC.contexto.unidadeId }],
       });
       const identidade = identidadeDaRequisicao();
@@ -188,7 +192,7 @@ export function criarRotasFinanceiroV2({ habilitado, escritaHabilitada = false, 
   // doc 37: só o recebimento de arquivo para importação aceita corpo maior (arquivo em base64, até 5 MiB decodificado).
   const corpoDeArquivo = json({ limit: "8mb", strict: true });
   for (const [caminho, escrita] of Object.entries(ESCRITAS)) {
-    r.post(`/acoes${caminho}`, ["/importacao/receber", "/entregadores/documento"].includes(caminho) ? corpoDeArquivo : corpoJson, async (req, res) => {
+    r.post(`/acoes${caminho}`, ["/importacao/receber", "/importacao/identificar", "/entregadores/documento"].includes(caminho) ? corpoDeArquivo : corpoJson, async (req, res) => {
       try {
         // Ações só por JSON (formulário/navegador sem script não dispara) e sem campos fora da lista.
         if (!req.is("application/json")) throw recusa(415, "TIPO_DE_CONTEUDO", "Envie a ação como JSON.");
