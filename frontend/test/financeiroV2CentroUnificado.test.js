@@ -1,7 +1,7 @@
 // Centro de Importações 3.0 — lógica, telas e controlador (servidor FALSO, DOM mínimo). Dados 100% SINTÉTICOS.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ESTADO, aplicarIdentificacao, classificarPrevia, completarPeriodos, novoItem, ordemDeProcessamento, pendenciasDoLote, precisaDePeriodo, restaurar, resumoDoLote, serializar } from "../financeiro-v2/centroUnificadoLogica.js";
+import { ESTADO, destinoDe, nomeDaLoja, rotuloDe, soNoNavegador, aplicarIdentificacao, classificarPrevia, completarPeriodos, novoItem, ordemDeProcessamento, pendenciasDoLote, precisaDePeriodo, restaurar, resumoDoLote, serializar } from "../financeiro-v2/centroUnificadoLogica.js";
 import { acoes, casca, centralDePendencias, listaDeArquivos, previaUnificada } from "../financeiro-v2/telasCentroUnificado.js";
 import { _limparSessoes, montarCentroUnificado } from "../financeiro-v2/centroUnificado.js";
 
@@ -129,4 +129,128 @@ test("fluxo de três ações: selecionar → reconhece e analisa sozinho (um por
   assert.deepEqual(pend, ["NAO_RECONHECIDO", "RETIDO"], "o retido do iFood e o arquivo não reconhecido ficam na Central de Pendências");
   const confirmar = srv.chamadas.find(([u]) => u.endsWith("/confirmar"))[1];
   assert.equal(confirmar.aceitarPendencias, undefined, "sem divergência, nenhuma pendência é aceita em nome do operador");
+});
+
+test("05/12 estados do operador: aguardando envio, enviando, na fila, analisando, pronto, aplicando, aplicado (parcialmente), requer atenção, falha recuperável, cancelado", () => {
+  const it = novoItem(arq("a.xlsx"), 1);
+  const r = (o) => rotuloDe({ ...it, ...o });
+  assert.equal(r({ estado: ESTADO.NA_FILA }), "Aguardando envio");
+  assert.equal(r({ estado: ESTADO.IDENTIFICANDO }), "Enviando…");
+  assert.equal(r({ estado: ESTADO.IDENTIFICADO }), "Na fila");
+  assert.equal(r({ estado: ESTADO.ANALISANDO }), "Analisando…");
+  assert.equal(r({ estado: ESTADO.ANALISADO, decisao: { decisao: "SEGURO" } }), "Pronto para aplicar");
+  assert.equal(r({ estado: ESTADO.ANALISADO, retomado: true }), "Recebido");
+  assert.equal(r({ estado: ESTADO.ANALISADO, decisao: { decisao: "ERRO" } }), "Requer atenção");
+  assert.equal(r({ estado: ESTADO.APLICANDO }), "Aplicando…");
+  assert.equal(r({ estado: ESTADO.APLICADO }), "Aplicado");
+  assert.equal(r({ estado: ESTADO.APLICADO, aplicacao: { parcial: true } }), "Aplicado parcialmente");
+  assert.equal(r({ estado: ESTADO.PENDENTE }), "Requer atenção");
+  assert.equal(r({ estado: ESTADO.ERRO }), "Falha recuperável");
+  assert.equal(r({ estado: ESTADO.CANCELADO }), "Cancelado");
+});
+
+test("05/12 nomes comerciais das lojas (configuração da unidade) na lista, na prévia e nas pendências; sem nome, início do id", () => {
+  const nomes = { 65123: "Subway Sanduíches", 3827349: "Subway Saladas" };
+  assert.equal(nomeDaLoja("65123", nomes), "Subway Sanduíches");
+  assert.equal(nomeDaLoja("a1b2c3d4-0000-4000-8000-000000000001", {}), "Loja a1b2c3d4", "id técnico longo: só o início");
+  assert.equal(nomeDaLoja("9999 - SUBWAY LOJA SINTETICA", {}), "SUBWAY LOJA SINTETICA", "nome legível do relatório aparece inteiro");
+  const it = novoItem(arq("ifood.xlsx"), 1); aplicarIdentificacao(it, ident("IFOOD_CONCILIACAO", { lojas: ["3827349"] }));
+  assert.match(listaDeArquivos([it], { relatorios: [], nomesLojas: nomes }), /Subway Saladas/);
+  assert.match(previaUnificada([it], nomes), /Subway Saladas/);
+  assert.equal(resumoDoLote([it], nomes).lojas[0], "Subway Saladas");
+});
+
+test("05/12 retomada honesta: recebido pelo servidor volta (com onde está guardado); o que não foi enviado volta como cancelado pedindo o arquivo de novo — nunca prometido", () => {
+  const a = novoItem(arq("a.xlsx"), 1); Object.assign(a, { importacaoId: "imp-1", tipoRelatorio: "SWF_CANAIS", estado: ESTADO.ANALISADO, guarda: { duravel: true, retencaoDias: 7 }, decisao: { decisao: "SEGURO", motivos: [] } });
+  const b = novoItem(arq("b.xlsx"), 2); // ainda só no navegador
+  assert.equal(soNoNavegador(b), true);
+  assert.equal(soNoNavegador(a), false);
+  const r = restaurar(serializar([a, b]));
+  assert.deepEqual(r.map((x) => [x.nome, x.estado]), [["a.xlsx", "ANALISADO"], ["b.xlsx", "CANCELADO"]]);
+  assert.equal(r[0].guarda.duravel, true);
+  assert.match(r[1].mensagem, /escolha este arquivo de novo/);
+  const h = listaDeArquivos(r, { relatorios: [] });
+  assert.match(h, /guardado por 7 dias: pode sair da tela/);
+  assert.match(listaDeArquivos([b], { relatorios: [] }), /Só neste navegador/);
+});
+
+test("05/12 recuperação após falha: tentar de novo refaz só o passo que falhou; cancelar não aplica nada; aviso antes de sair com arquivo não enviado", async () => {
+  _limparSessoes();
+  const srv = servidorFalso();
+  let falhar = true;
+  const enviar = async (url, corpo) => (url.endsWith("/confirmar") && falhar ? (srv.chamadas.push([url, corpo]), { ok: false, mensagem: "Conexão caiu" }) : srv.enviar(url, corpo));
+  const ouvintes = {};
+  const { raiz } = domMinimo();
+  const c = montarCentroUnificado(raiz, deps(srv, { enviar, janela: { addEventListener: (n, f) => { ouvintes[n] = f; } } }));
+  assert.equal(typeof ouvintes.beforeunload, "function");
+  c.adicionar([arq("analise faturamento.xlsx"), arq("swf canais.xlsx")]);
+  const ev = { preventDefault() { this.bloqueou = true; } };
+  ouvintes.beforeunload(ev);
+  assert.equal(ev.bloqueou, true, "arquivo ainda só no navegador: o navegador pergunta antes de sair");
+  for (let i = 0; i < 50 && c.estado().executando; i += 1) await new Promise((ok) => setImmediate(ok));
+  Object.assign(c.estado(), { justificativa: "Relatórios conferidos", confirmo: true });
+  await c.aplicar();
+  for (let i = 0; i < 50 && c.estado().executando; i += 1) await new Promise((ok) => setImmediate(ok));
+  const [x, y] = c.itens();
+  assert.deepEqual([x.estado, y.estado], [ESTADO.ERRO, ESTADO.ERRO]);
+  assert.equal(rotuloDe(x), "Falha recuperável");
+  c.cancelar(y.id);
+  assert.equal(y.estado, ESTADO.CANCELADO);
+  falhar = false;
+  await c.tentarDeNovo(x.id);
+  assert.equal(x.estado, ESTADO.ANALISADO);
+  c.estado().confirmo = true; // cada aplicação pede a confirmação de novo
+  await c.aplicar();
+  for (let i = 0; i < 50 && c.estado().executando; i += 1) await new Promise((ok) => setImmediate(ok));
+  assert.equal(x.estado, ESTADO.APLICADO);
+  assert.equal(y.estado, ESTADO.CANCELADO, "o cancelado não foi aplicado");
+  const ev2 = { preventDefault() { this.bloqueou = true; } };
+  ouvintes.beforeunload(ev2);
+  assert.equal(ev2.bloqueou, undefined, "tudo recebido: pode sair sem aviso");
+});
+
+test("05/12 regressão: retomado com decisão local e avisos contados no servidor — a confirmação envia o aceite dos avisos (antes era recusada)", async () => {
+  _limparSessoes();
+  const srv = servidorFalso();
+  const it = novoItem(arq("relatorio (45).xlsx"), 1);
+  Object.assign(it, { importacaoId: "imp-45", tipoRelatorio: "SWF_ANALISE_FATURAMENTO", estado: ESTADO.ANALISADO, impressaoPrevia: "h45", decisao: { decisao: "SEGURO", motivos: ["Estabelecimento não verificado"] } });
+  const guardado = new Map([["fv2.centroImportacoes3:u-sintetica", serializar([it])]]);
+  const armazenamento = { getItem: (k) => guardado.get(k) ?? null, setItem: (k, v) => guardado.set(k, v), removeItem: (k) => guardado.delete(k) };
+  const historico = [{ id: "imp-45", estado: "PRONTO_PARA_IMPORTAR", tipoRelatorio: "SWF_ANALISE_FATURAMENTO", impressaoPrevia: "h45", criadoEm: "2026-12-05T10:00:00Z", erros: 0, divergencias: 2, periodoInicio: "2026-11-01", periodoFim: "2026-11-30" }];
+  const { raiz } = domMinimo();
+  const c = montarCentroUnificado(raiz, deps(srv, { armazenamento, agora: () => Date.parse("2026-12-05T15:00:00Z"), dados: { acoes: { importar: true }, relatorios: [], historico } }));
+  assert.equal(c.itens().length, 1);
+  Object.assign(c.estado(), { justificativa: "Relatórios conferidos", confirmo: true });
+  await c.aplicar();
+  for (let i = 0; i < 50 && c.estado().executando; i += 1) await new Promise((ok) => setImmediate(ok));
+  const conf = srv.chamadas.find(([u]) => u.endsWith("/confirmar"));
+  assert.ok(conf, "confirmou");
+  assert.equal(conf[1].aceitarPendencias, true, "os avisos contados no servidor são aceitos com o motivo informado");
+});
+
+test("05/12 não bloquear o relatório inteiro: sangria a classificar e repasse da 99Food que não fecha são avisos; subtotal da sangria e linha de venda da 99Food continuam bloqueando", () => {
+  const p = (codigo) => previa({ divergencias: [{ codigo, mensagem: codigo }], totalDivergencias: 1, divergenciasPorCodigo: { [codigo]: 1 } });
+  assert.equal(classificarPrevia(p("VALOR_A_CLASSIFICAR"), "SWF_SANGRIAS").decisao, "SEGURO");
+  assert.equal(classificarPrevia(p("TOTAL_NAO_CONFERE"), "SWF_SANGRIAS").decisao, "DECISAO");
+  assert.equal(classificarPrevia(p("TOTAL_NAO_CONFERE"), "NOVENTA_E_NOVE_FOOD_RELATORIO").decisao, "SEGURO");
+  assert.equal(classificarPrevia(p("LINHA_NAO_FECHA"), "NOVENTA_E_NOVE_FOOD_RELATORIO").decisao, "DECISAO");
+  assert.equal(classificarPrevia(p("TOTAL_NAO_CONFERE"), "SWF_PAGAMENTOS").decisao, "DECISAO", "a regra é só para esses relatórios");
+});
+
+test("05/12 sem 'Aplicado' falso: sangrias vão para a tela das Sangrias (decisão humana); relatório que só confere não diz 'Aplicado'", async () => {
+  assert.equal(destinoDe("SWF_SANGRIAS"), "DECISAO");
+  const it = novoItem(arq("a.xlsx"), 1);
+  assert.equal(rotuloDe({ ...it, estado: ESTADO.APLICADO, aplicacao: { soConferencia: true } }), "Recebido para conferência");
+  _limparSessoes();
+  const srv = servidorFalso();
+  const enviar = async (url, corpo) => (url.endsWith("/aprovar-e-aplicar-prontas") ? (srv.chamadas.push([url, corpo]), { ok: true, dados: { aplicadas: 0, restantes: 0 } }) : srv.enviar(url, corpo));
+  const { raiz } = domMinimo();
+  const c = montarCentroUnificado(raiz, deps(srv, { enviar }));
+  c.adicionar([arq("analise faturamento.xlsx")]);
+  for (let i = 0; i < 50 && c.estado().executando; i += 1) await new Promise((ok) => setImmediate(ok));
+  Object.assign(c.estado(), { justificativa: "Relatórios conferidos", confirmo: true });
+  await c.aplicar();
+  for (let i = 0; i < 50 && c.estado().executando; i += 1) await new Promise((ok) => setImmediate(ok));
+  assert.equal(rotuloDe(c.itens()[0]), "Recebido para conferência");
+  assert.match(c.itens()[0].mensagem, /não gera lançamento/);
 });

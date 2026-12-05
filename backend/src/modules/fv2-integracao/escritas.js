@@ -251,7 +251,7 @@ export const ESCRITAS = Object.freeze({
     const conteudo = arquivoDoBase64(b.arquivoBase64);
     const tipoMime = MIME_DA_EXTENSAO[String(b.nomeArquivo ?? "").toLowerCase().split(".").pop()] ?? (typeof b.tipoMime === "string" && b.tipoMime ? b.tipoMime : "application/octet-stream");
     const r = await n.receberArquivoParaImportacao(c, { fonte, tipoRelatorio: b.tipoRelatorio, tipoMime, conteudo, periodoInicio: b.periodoInicio, periodoFim: b.periodoFim, ...(b.substitui ? { substituiImportacaoId: id(b.substitui) } : {}),
-      descricao: `${String(b.nomeArquivo ?? "arquivo").slice(0, 120)} (arquivo não guardado: só a impressão digital e as linhas extraídas)` });
+      descricao: `${String(b.nomeArquivo ?? "arquivo").slice(0, 120)} (original só para a importação: cofre privado por tempo limitado; ficam a impressão digital e as linhas extraídas)` });
     // 04/12: arquivo enviado pela área de UMA loja do iFood: a loja vem do CONTEÚDO (loja_id); se for outra, a tela avisa e indica a área certa.
     return b.lojaIfood ? { ...r, conferenciaDaLoja: conferirLojaDoArquivo(b.lojaIfood, lojasDaPrevia(r)) } : r;
   } },

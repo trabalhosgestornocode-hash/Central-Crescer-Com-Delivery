@@ -69,6 +69,8 @@ function daMesmaParticao(adaptador, registros) {
 
 const resumoDeImportacao = (x) => ({ id: x.id, estado: x.estado, periodoInicio: x.periodoInicio, periodoFim: x.periodoFim, criadoEm: x.criadoEm ?? null, descricao: x.descricao ?? null });
 
+/** Onde o arquivo recebido ficou: durável (sobrevive a reinício, por `retencaoDias`) ou só na memória do processo (30 min). */
+const guardaDe = (g) => (g?.duravel === true ? { duravel: true, retencaoDias: g.retencaoDias ?? null } : { duravel: false, validadeMinutos: g?.semGuarda ? 30 : null });
 export function operacoesDeImportacao(b, { cofre, fontes, estabelecimentosDaUnidade, acessosNegados }) {
   const exigirOCofre = () => {
     if (!cofre) falhar(CODIGO.COFRE_INDISPONIVEL, "Importações exigem um cofre de documentos privado configurado.");
@@ -343,7 +345,7 @@ export function operacoesDeImportacao(b, { cofre, fontes, estabelecimentosDaUnid
           for (let n = 1; ; n += 1) {
             const existente = await tx.buscarPorChave(cx, TIPO.IMPORTACAO, chaveDaImportacao(documento.id, c.tipoRelatorio, n));
             if (!existente) { tentativa = n; break; }
-            if (existente.estado !== E.REJEITADO) return { importacao: existente, previa: existente.previa, repetido: true };
+            if (existente.estado !== E.REJEITADO) return { importacao: existente, previa: existente.previa, repetido: true, guarda: guardaDe(guardado) };
           }
         } else {
           documento = await b.criar(tx, cx, TIPO.DOCUMENTO, {
@@ -366,7 +368,7 @@ export function operacoesDeImportacao(b, { cofre, fontes, estabelecimentosDaUnid
           estado: previa.erros.length ? E.REJEITADO : E.PRONTO_PARA_IMPORTAR, previa: previa.resumo, impressaoPrevia: previa.impressao,
           compatibilidade: previa.analise.compatibilidade,
         }, EVENTO_HISTORICO.IMPORTACAO);
-        return { importacao: imp, previa: previa.resumo, repetido: false };
+        return { importacao: imp, previa: previa.resumo, repetido: false, guarda: guardaDe(guardado) };
       });
     },
 

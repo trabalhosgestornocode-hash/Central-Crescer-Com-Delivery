@@ -3,13 +3,14 @@
 // Selecionar → o sistema reconhece e analisa sozinho → o operador aplica as atualizações seguras com um clique.
 import {
   CHAVE_DE_RETOMADA, ESTADO, aplicarIdentificacao, classificarPrevia, completarPeriodos, destinoDe, novoItem, ordemDeProcessamento, precisaDePeriodo,
-  recusaLocal, restaurar, serializar,
+  recusaLocal, restaurar, serializar, soNoNavegador,
 } from "./centroUnificadoLogica.js";
 import { acoes, centralDePendencias, historico, listaDeArquivos, passos, previaUnificada, progresso } from "./telasCentroUnificado.js";
 
 const sessoes = new Map();
 const MAX_LOTES = 400; // teto do laço de aplicação (cada chamada aplica até 400 propostas)
-const TENTATIVAS_SE_OCUPADO = 6;
+const TENTATIVAS_SE_OCUPADO = 10; // outra empresa importando ao mesmo tempo: espera a vez (3 s, 6 s, … até ~2 min e meio)
+const RETOMADA_DO_SERVIDOR_DIAS = 7; // igual à retenção do armazenamento privado das importações
 
 /**
  * deps = { dados (de /centro-importacoes), unidade(), cabecalhos(), csrf(), enviar(url, corpo, cab), lerJson(url, cab), urlConsulta(caminho, params),
@@ -36,7 +37,7 @@ export function montarCentroUnificado(raiz, deps) {
     $("[data-passos]").innerHTML = passos(s.itens);
     $("[data-progresso]").innerHTML = progresso(s);
     $("[data-arquivos-lista]").innerHTML = listaDeArquivos(s.itens, ctx());
-    $("[data-previa]").innerHTML = previaUnificada(s.itens);
+    $("[data-previa]").innerHTML = previaUnificada(s.itens, deps.nomesLojas ?? {});
     $("[data-acoes]").innerHTML = acoes(s, ctx());
     $("[data-pendencias]").innerHTML = centralDePendencias(s.itens, ctx());
     $("[data-historico]").innerHTML = historico(deps.dados?.historico ?? []);
@@ -53,7 +54,7 @@ export function montarCentroUnificado(raiz, deps) {
       const r = await deps.enviar(`/api/fv2/acoes${acao}`, { ...corpo, confirmar: true, unidade: deps.unidade() }, cab());
       if (r.ok || (r.erro ?? r.codigo) !== "SERVIDOR_OCUPADO" || n >= TENTATIVAS_SE_OCUPADO) return r;
       saida("O servidor está terminando outra operação pesada. Aguardando a vez…");
-      await esperar(3000 * n);
+      await esperar(Math.min(3000 * n, 20000));
     }
   }
   const expirou = (r) => { if (deps.ehSessaoExpirada(r)) { encerrar("Sessão expirada: entre de novo; o que já foi feito continua no servidor."); deps.sessaoExpirada(r); return true; } return false; };
@@ -112,6 +113,7 @@ export function montarCentroUnificado(raiz, deps) {
       if (!r.ok) { it.estado = ESTADO.ERRO; it.mensagem = `${r.mensagem || "O servidor recusou o arquivo."} Nada foi gravado.`; return true; }
       const imp = r.dados.importacao ?? {};
       it.importacaoId = imp.id ?? null; it.impressaoPrevia = imp.impressaoPrevia ?? null; it.previa = r.dados.previa ?? imp.previa ?? null;
+      it.guarda = r.dados.guarda ?? null; // onde o servidor guardou o arquivo (durável ou só 30 min)
       if (it.previa?.lojasNoArquivo?.length) it.lojas = it.previa.lojasNoArquivo;
       if (["IMPORTADO", "IMPORTADO_COM_PENDENCIAS"].includes(imp.estado)) { it.estado = ESTADO.JA_ESTAVA; it.mensagem = "Este arquivo já tinha sido gravado: nada foi duplicado."; return true; }
       it.decisao = classificarPrevia(it.previa, it.tipoRelatorio);
@@ -128,7 +130,7 @@ export function montarCentroUnificado(raiz, deps) {
     const comDivergencia = (it.previa?.totalDivergencias ?? 0) > 0 || aceitarDivergencias;
     const r = await post("/importacao/confirmar", { importacao: it.importacaoId, impressaoPrevia: it.impressaoPrevia, ...(comDivergencia ? { aceitarPendencias: true, justificativa: s.justificativa.trim() } : {}) });
     if (expirou(r)) return null;
-    if (!r.ok) { it.estado = ESTADO.ERRO; it.mensagem = `${r.mensagem || "A gravação foi recusada."} Nada deste arquivo entrou.`; return false; }
+    if (!r.ok) { it.estado = ESTADO.ERRO; it.falhouAo = "CONFIRMAR"; it.mensagem = `${r.mensagem || "A gravação foi recusada."} Nada deste arquivo entrou.`; return false; }
     return true;
   }
   async function aplicarPropostas(it) {
@@ -146,6 +148,8 @@ export function montarCentroUnificado(raiz, deps) {
     const res = await deps.lerJson(deps.urlConsulta("/api/fv2/importacao-resultado", { importacao: it.importacaoId }), cab());
     const pendentes = res.ok ? res.dados?.pendentes ?? 0 : it.restantes;
     it.estado = res.ok && !(pendentes > 0) ? ESTADO.APLICADO : ESTADO.PENDENTE;
+    // Nada gerado nem pendente: relatório de CONFERÊNCIA (ex.: SWF 45 e 03 comprovam o 76) — não diz "aplicado" sem ter lançado nada.
+    if (it.estado === ESTADO.APLICADO && !(it.aplicadas > 0)) { it.aplicacao = { soConferencia: true }; it.mensagem = "Gravado: este relatório serve de conferência e não gera lançamento próprio."; return true; }
     it.mensagem = it.estado === ESTADO.APLICADO ? `${it.aplicadas} atualização(ões) aplicada(s).` : `${pendentes ?? "Algumas"} proposta(s) aguardam revisão na Central de Conferências; o restante foi aplicado.`;
     return true;
   }
@@ -167,6 +171,8 @@ export function montarCentroUnificado(raiz, deps) {
     if (destino === "PROPOSTAS") return aplicarPropostas(it);
     if (destino === "IFOOD") return aplicarIfood(it);
     it.estado = ESTADO.PENDENTE;
+    const aClassificar = (it.previa?.divergencias ?? []).filter((d) => d.codigo === "VALOR_A_CLASSIFICAR").length || (it.previa?.divergenciasPorCodigo?.VALOR_A_CLASSIFICAR ?? 0);
+    if (it.tipoRelatorio === "SWF_SANGRIAS") { it.mensagem = `Sangrias gravadas. O lançamento é feito na tela Sangrias do SWF (você escolhe quais e em qual competência)${aClassificar ? `; ${aClassificar} retirada(s) sem regra aguardam a sua classificação lá` : ""}.`; return true; }
     it.mensagem = it.tipoRelatorio === "UNICRED_EXTRATO" ? "Extrato gravado. A conciliação com os lançamentos é feita na Conciliação bancária (sugestões, sem efeito automático)." : "Relatório gravado. Vincule a loja e aplique na tela da 99Food (decisão humana).";
     return true;
   }
@@ -205,6 +211,31 @@ export function montarCentroUnificado(raiz, deps) {
     }, "Registros novos gravados; os divergentes ficaram como estavam.");
   }
 
+  /** Falha recuperável: refaz só o passo que falhou (o servidor é idempotente: o mesmo arquivo cai na mesma importação). */
+  async function tentarDeNovo(id) {
+    const it = s.itens.find((x) => x.id === id);
+    if (!it || s.executando || it.estado !== ESTADO.ERRO) return;
+    // Sem importação (ou o servidor não tem mais o arquivo): envia de novo, se o arquivo ainda estiver neste navegador.
+    const reenviar = !it.importacaoId || /envie o mesmo arquivo|não está mais guardado|não fica guardado/i.test(it.mensagem ?? "");
+    if (reenviar) {
+      if (!it.arquivo) { it.mensagem = "O servidor não tem mais este arquivo e ele não está neste navegador: escolha o arquivo de novo."; desenhar(); return; }
+      it.estado = it.tipoRelatorio ? ESTADO.IDENTIFICADO : ESTADO.NA_FILA; it.mensagem = ""; it.importacaoId = null; it.decisao = null;
+      desenhar();
+      if (it.estado === ESTADO.NA_FILA) await identificar(); else await analisar();
+      return;
+    }
+    it.estado = ESTADO.ANALISADO; it.mensagem = "Pronto para tentar a aplicação de novo.";
+    if (!it.decisao) it.decisao = { decisao: "SEGURO", motivos: [] };
+    desenhar();
+  }
+  /** Cancelar: o arquivo recebido não é aplicado (a importação fica como estava no servidor, sem efeito no Financeiro). */
+  function cancelar(id) {
+    const it = s.itens.find((x) => x.id === id);
+    if (!it || s.executando) return;
+    it.estado = ESTADO.CANCELADO; it.mensagem = "Cancelado: nada deste arquivo foi aplicado ao Financeiro.";
+    desenhar();
+  }
+
   function adicionar(arquivos) {
     for (const a of arquivos) { s.contador += 1; s.itens.push(novoItem(a, `${agora().toString(36)}${s.contador}`)); }
     saida(`${arquivos.length} arquivo(s) recebido(s). Reconhecendo pelo conteúdo…`);
@@ -240,6 +271,10 @@ export function montarCentroUnificado(raiz, deps) {
     if (e.target.closest("[data-parar]")) { s.parar = true; desenhar(); return; }
     if (e.target.closest("[data-analisar]") && !s.executando) { analisar(); return; }
     if (e.target.closest("[data-aplicar]") && !s.executando) { aplicar(); return; }
+    const tn = e.target.closest("[data-tentar]");
+    if (tn && !s.executando) { tentarDeNovo(tn.dataset.tentar); return; }
+    const cn = e.target.closest("[data-cancelar]");
+    if (cn && !s.executando) { cancelar(cn.dataset.cancelar); return; }
     const sn = e.target.closest("[data-so-novos]");
     if (sn && !s.executando) { soNovos(sn.dataset.soNovos); return; }
     if (e.target.closest("[data-limpar]") && !s.executando) { s.itens = []; s.ultimaEtapa = ""; s.confirmo = false; saida(""); desenhar(); }
@@ -247,11 +282,12 @@ export function montarCentroUnificado(raiz, deps) {
 
   // Retomada pelo SERVIDOR: importações deste centro analisadas e ainda não gravadas (outra aba, outro navegador, página fechada).
   function recuperarDoServidor() {
-    const limite = new Date(agora() - 3 * 86400000).toISOString();
+    const limite = new Date(agora() - RETOMADA_DO_SERVIDOR_DIAS * 86400000).toISOString();
     for (const h of deps.dados?.historico ?? []) {
       if (h.estado !== "PRONTO_PARA_IMPORTAR" || !h.impressaoPrevia || String(h.criadoEm) < limite) continue;
       const ja = s.itens.find((i) => i.importacaoId === h.id);
-      if (ja && ja.decisao) continue;
+      // A contagem do SERVIDOR manda (a confirmação precisa saber se há aviso a aceitar), mesmo quando a decisão veio da retomada local.
+      if (ja && ja.decisao) { ja.previa = { ...(ja.previa ?? { divergencias: [], contagens: {} }), totalErros: h.erros, totalDivergencias: h.divergencias }; continue; }
       const it = ja ?? restaurar(JSON.stringify([{ importacaoId: h.id, nome: h.relatorio ?? h.tipoRelatorio, tipoRelatorio: h.tipoRelatorio, fonte: h.fonte, periodoInicio: h.periodoInicio, periodoFim: h.periodoFim, estado: "ANALISADO", impressaoPrevia: h.impressaoPrevia }]))[0];
       if (!ja) it.id = `h${h.id}`;
       it.previa = { totalErros: h.erros, totalDivergencias: h.divergencias, divergencias: [], contagens: {} };
@@ -262,8 +298,13 @@ export function montarCentroUnificado(raiz, deps) {
     }
   }
   recuperarDoServidor();
+  // Sair da tela com arquivo ainda só no navegador (ou no meio do processamento): o navegador pergunta antes.
+  if (!s.avisoDeSaida && deps.janela?.addEventListener) {
+    s.avisoDeSaida = (e) => { if (s.executando || s.itens.some(soNoNavegador)) { e.preventDefault(); e.returnValue = ""; } };
+    deps.janela.addEventListener("beforeunload", s.avisoDeSaida);
+  }
   desenhar();
-  return { itens: () => s.itens, adicionar, identificar, analisar, aplicar, soNovos, estado: () => s };
+  return { itens: () => s.itens, adicionar, identificar, analisar, aplicar, soNovos, tentarDeNovo, cancelar, estado: () => s };
 }
 
 /** Só para testes. */

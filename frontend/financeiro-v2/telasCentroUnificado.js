@@ -1,10 +1,10 @@
 // Centro de Importações 3.0 — APRESENTAÇÃO. Desenha o estado que a lógica (centroUnificadoLogica.js) e o controlador
 // (centroUnificado.js) mantêm. Nenhum valor financeiro é calculado aqui; contagens vêm do servidor.
 import { dataBR, esc } from "./formatar.js";
-import { ESTADO, ROTULO, emAndamento, fonteVisivel, nomeDoRelatorio, pendenciasDoLote, precisaDePeriodo, resumoDoLote } from "./centroUnificadoLogica.js";
+import { ESTADO, emAndamento, fonteVisivel, nomeDaLoja, nomeDoRelatorio, pendenciasDoLote, precisaDePeriodo, resumoDoLote, rotuloDe, soNoNavegador, tomDe } from "./centroUnificadoLogica.js";
 
 const ACEITA = ".xlsx,.csv,.pdf,.ofx,.zip";
-const CLASSE = Object.freeze({ NA_FILA: "neutro", IDENTIFICANDO: "info", IDENTIFICADO: "info", NAO_RECONHECIDO: "erro", ANALISANDO: "info", ANALISADO: "info", CONFIRMANDO: "info", APLICANDO: "info", APLICADO: "ok", JA_ESTAVA: "ok", PENDENTE: "alerta", ERRO: "erro" });
+const CLASSE_DO_TOM = Object.freeze({ alerta: "alerta", erro: "erro", ok: "ok", neutro: "neutro", andamento: "info", info: "info" });
 const selo = (rotulo, classe) => `<span class="selo selo--${classe}">${esc(rotulo)}</span>`;
 const kb = (n) => (n > 1 ? (n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1).replace(".", ",")} MB` : `${Math.max(1, Math.round(n / 1024))} KB`) : "—");
 const num = (n) => (Number.isSafeInteger(n) ? n.toLocaleString("pt-BR") : "—");
@@ -73,16 +73,29 @@ function linhaDoArquivo(it, ctx) {
     ? `<span class="cimp-periodo-manual"><input type="date" aria-label="Início do período" data-periodo="${esc(it.id)}" data-campo="periodoInicio" value="${esc(it.periodoInicio ?? "")}"> a <input type="date" aria-label="Fim do período" data-periodo="${esc(it.id)}" data-campo="periodoFim" value="${esc(it.periodoFim ?? "")}"></span>`
     : `${periodo(it)}${it.origemDoPeriodo && ORIGEM[it.origemDoPeriodo] ? `<small class="nota">${esc(ORIGEM[it.origemDoPeriodo])}</small>` : ""}`;
   const ct = it.previa?.contagens;
-  const nums = ct ? `${num(ct.novos)} novo(s)<small class="nota">${num(ct.jaImportados)} já no sistema${ct.conflitosTecnicos ? ` · ${num(ct.conflitosTecnicos)} só anotação técnica` : ""}</small>` : it.jaRecebido?.length ? '<small class="nota">mesmo arquivo já recebido</small>' : "";
-  const rot = it.estado === ESTADO.ANALISADO && it.decisao ? { SEGURO: ["Pronto para aplicar", "ok"], DECISAO: ["Precisa de conferência", "alerta"], ERRO: ["Com erro", "erro"] }[it.decisao.decisao] ?? [ROTULO[it.estado], CLASSE[it.estado]] : [ROTULO[it.estado], CLASSE[it.estado]];
+  const nums = ct && Number.isSafeInteger(ct.novos) ? `${num(ct.novos)} novo(s)<small class="nota">${num(ct.jaImportados)} já no sistema${ct.conflitosTecnicos ? ` · ${num(ct.conflitosTecnicos)} só anotação técnica` : ""}</small>` : it.jaRecebido?.length ? '<small class="nota">mesmo arquivo já recebido</small>' : "";
+  const rot = [rotuloDe(it), CLASSE_DO_TOM[tomDe(it)] ?? "info"];
+  // Onde o arquivo está: só no navegador (some se sair) ou recebido pelo servidor (durável ou por 30 min).
+  const guarda = soNoNavegador(it) ? '<small class="cimp-guarda cimp-guarda--local">Só neste navegador: não saia da tela até ser recebido</small>'
+    : it.importacaoId && it.guarda?.duravel ? `<small class="cimp-guarda cimp-guarda--ok">Recebido pelo servidor · guardado por ${esc(String(it.guarda.retencaoDias ?? 7))} dias: pode sair da tela</small>`
+      : it.importacaoId && it.guarda && !it.guarda.duravel ? '<small class="cimp-guarda">Recebido pelo servidor por 30 min: aplique em seguida</small>' : "";
   return `<tr data-item="${esc(it.id)}">
-<td><strong class="cimp-nome">${esc(it.nome)}</strong><small class="nota">${kb(it.tamanho)}</small></td>
-<td>${ident}${it.lojas?.length ? `<small class="nota">Loja: ${esc(it.lojas.map((l) => ctx.nomesLojas?.[l] ?? l).join(", "))}</small>` : ""}</td>
-<td>${per}</td>
-<td>${selo(rot[0], rot[1])}${it.mensagem ? `<small class="nota">${esc(it.mensagem)}</small>` : ""}</td>
-<td class="num">${nums}</td>
-<td>${emAndamento(it) || ctx.executando ? "" : `<button type="button" class="botao-link" data-remover="${esc(it.id)}" aria-label="Tirar ${esc(it.nome)} da lista">Tirar</button>`}</td>
+<td data-rotulo="Arquivo"><strong class="cimp-nome">${esc(it.nome)}</strong><small class="nota">${kb(it.tamanho)}</small></td>
+<td data-rotulo="Identificado como">${ident}${it.lojas?.length ? `<small class="nota">Loja: ${esc(it.lojas.map((l) => nomeDaLoja(l, ctx.nomesLojas)).join(", "))}</small>` : ""}</td>
+<td data-rotulo="Período">${per}</td>
+<td data-rotulo="Situação">${selo(rot[0], rot[1])}${it.mensagem ? `<small class="nota">${esc(it.mensagem)}</small>` : ""}${guarda}</td>
+<td class="num" data-rotulo="Registros">${nums}</td>
+<td class="cimp-acoes-item">${emAndamento(it) || ctx.executando ? "" : botoesDoItem(it)}</td>
 </tr>`;
+}
+
+/** Ações por arquivo: tentar de novo (falha recuperável), cancelar (recebido e ainda não aplicado) ou tirar da lista. */
+function botoesDoItem(it) {
+  const b = [];
+  if (it.estado === ESTADO.ERRO && (it.arquivo || it.importacaoId)) b.push(`<button type="button" class="botao-link" data-tentar="${esc(it.id)}">Tentar de novo</button>`);
+  if (it.importacaoId && [ESTADO.ANALISADO, ESTADO.PENDENTE, ESTADO.ERRO].includes(it.estado)) b.push(`<button type="button" class="botao-link" data-cancelar="${esc(it.id)}" aria-label="Cancelar ${esc(it.nome)}">Cancelar</button>`);
+  else if (!it.importacaoId || [ESTADO.APLICADO, ESTADO.JA_ESTAVA, ESTADO.CANCELADO].includes(it.estado)) b.push(`<button type="button" class="botao-link" data-remover="${esc(it.id)}" aria-label="Tirar ${esc(it.nome)} da lista">Tirar</button>`);
+  return b.join(" ");
 }
 
 export function listaDeArquivos(itens, ctx) {
@@ -92,19 +105,20 @@ export function listaDeArquivos(itens, ctx) {
 <tbody>${itens.map((i) => linhaDoArquivo(i, ctx)).join("")}</tbody></table></div>`;
 }
 
-export function previaUnificada(itens) {
-  const r = resumoDoLote(itens);
+export function previaUnificada(itens, nomes = {}) {
+  const r = resumoDoLote(itens, nomes);
   if (!r.recebidos) return "";
   const k = (rotulo, valor, sub = "", classe = "") => `<div class="cimp-kpi${classe ? ` cimp-kpi--${classe}` : ""}"><span>${esc(rotulo)}</span><strong>${valor}</strong>${sub ? `<small>${sub}</small>` : ""}</div>`;
   return `<section class="cimp-previa" aria-labelledby="cimp-previa-t"><h3 id="cimp-previa-t">Prévia do lote</h3>
 <div class="cimp-kpis">
 ${k("Arquivos", `${r.reconhecidos} de ${r.recebidos}`, r.naoReconhecidos ? `${r.naoReconhecidos} não reconhecido(s)` : "reconhecidos")}
-${k("Fontes", esc(r.fontes.join(", ") || "—"), r.lojas.length ? `${r.lojas.length} loja(s) identificada(s)` : "")}
+${k("Fontes", esc(r.fontes.join(", ") || "—"), r.lojas.length ? esc(r.lojas.join(" · ")) : "", "texto")}
 ${k("Registros novos", num(r.novos), r.analisados ? `${num(r.jaExistentes)} já estavam no sistema` : "após a análise", r.novos ? "ok" : "")}
 ${k("Atualizações reais", num(r.atualizacoes), r.soAnotacaoTecnica ? `${num(r.soAnotacaoTecnica)} só anotação técnica (sem efeito)` : "dia, valor, classificação ou repasse", r.atualizacoes ? "alerta" : "")}
 ${k("Duplicidades no arquivo", num(r.duplicadosNoArquivo), "contadas uma vez só")}
 ${k("Pendências", num(r.pendencias), r.pendencias ? "não impedem o resto" : "nenhuma", r.pendencias ? "alerta" : "ok")}
 </div>
+${r.soNoNavegador ? `<p class="aviso" role="note">${r.soNoNavegador} arquivo(s) ainda só neste navegador: se sair da tela agora, será preciso escolhê-los de novo. Os já recebidos pelo servidor continuam.</p>` : ""}
 ${r.cobertura.length ? `<details class="cimp-cobertura" open><summary>Cobertura do lote</summary><ul>${r.cobertura.map((c) => `<li><strong>${esc(c.relatorio)}</strong> · ${esc(c.periodo.replace(/(\d{4})-(\d{2})-(\d{2})/g, "$3/$2/$1"))}</li>`).join("")}</ul></details>` : ""}
 </section>`;
 }
@@ -133,10 +147,10 @@ export function acoes(s, ctx) {
 }
 
 export function centralDePendencias(itens, ctx = {}) {
-  const grupos = pendenciasDoLote(itens);
+  const grupos = pendenciasDoLote(itens, ctx.nomesLojas ?? {});
   if (!grupos.length) return "";
   const item = (p) => `<article class="cimp-pend">
-<header><span class="selo selo--alerta">${esc({ NAO_RECONHECIDO: "Não reconhecido", PERIODO: "Falta o período", FALHA: "Falhou", ERRO_NO_ARQUIVO: "Erro no arquivo", DIVERGENCIA: "Conferir divergência", RETIDO: "Retido até classificar", DECISAO_PROPRIA: "Decisão necessária" }[p.tipo] ?? "Atenção")}</span><strong>${esc(p.relatorio)}</strong><span class="nota">${esc(p.arquivo)}</span></header>
+<header><span class="selo selo--alerta">${esc({ NAO_RECONHECIDO: "Não reconhecido", PERIODO: "Falta o período", FALHA: "Falha recuperável", ERRO_NO_ARQUIVO: "Erro no arquivo", DIVERGENCIA: "Conferir divergência", RETIDO: "Retido até classificar", DECISAO_PROPRIA: "Decisão necessária" }[p.tipo] ?? "Atenção")}</span><strong>${esc(p.relatorio)}</strong><span class="nota">${esc(p.arquivo)}</span></header>
 <dl>
 <div><dt>O que aconteceu</dt><dd>${esc(p.oQueAconteceu)}</dd></div>
 <div><dt>Período</dt><dd>${esc(String(p.periodo).replace(/(\d{4})-(\d{2})-(\d{2})/g, "$3/$2/$1"))}</dd></div>
@@ -144,7 +158,7 @@ ${p.registro ? `<div><dt>Registro</dt><dd>${esc(p.registro)}</dd></div>` : ""}
 <div><dt>O que fazer</dt><dd>${esc(p.oQueFazer)}</dd></div>
 <div><dt>Os demais registros</dt><dd>${p.demaisSeguem ? "Seguem normalmente: esta pendência não impede aplicar os outros arquivos." : "Aguardam esta decisão."}</dd></div>
 </dl>
-<footer>${p.tipo === "DIVERGENCIA" && p.novos > 0 && ctx.acoes?.importar ? `<button type="button" class="botao botao--secundario" data-so-novos="${esc(p.item)}" ${ctx.executando || String(ctx.justificativa ?? "").trim().length < 5 ? "disabled" : ""}>Importar só os ${num(p.novos)} novo(s)</button><span class="nota">usa o motivo informado acima</span>` : ""}
+<footer>${p.tentarDeNovo ? `<button type="button" class="botao botao--secundario" data-tentar="${esc(p.item)}" ${ctx.executando ? "disabled" : ""}>Tentar de novo</button>` : ""}${p.tipo === "DIVERGENCIA" && p.novos > 0 && ctx.acoes?.importar ? `<button type="button" class="botao botao--secundario" data-so-novos="${esc(p.item)}" ${ctx.executando || String(ctx.justificativa ?? "").trim().length < 5 ? "disabled" : ""}>Importar só os ${num(p.novos)} novo(s)</button><span class="nota">usa o motivo informado acima</span>` : ""}
 ${p.rota ? `<a class="botao botao--secundario" href="#/${esc(p.rota)}">${esc(p.oQueFazer)}</a>` : ""}
 ${p.tipo === "RETIDO" ? '<a class="botao botao--secundario" href="#/ifood">Abrir a Central iFood</a>' : ""}</footer>
 </article>`;

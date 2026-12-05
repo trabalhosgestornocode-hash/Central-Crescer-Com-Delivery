@@ -8,13 +8,37 @@
 export const ESTADO = Object.freeze({
   NA_FILA: "NA_FILA", IDENTIFICANDO: "IDENTIFICANDO", IDENTIFICADO: "IDENTIFICADO", NAO_RECONHECIDO: "NAO_RECONHECIDO",
   ANALISANDO: "ANALISANDO", ANALISADO: "ANALISADO", CONFIRMANDO: "CONFIRMANDO", APLICANDO: "APLICANDO",
-  APLICADO: "APLICADO", JA_ESTAVA: "JA_ESTAVA", PENDENTE: "PENDENTE", ERRO: "ERRO",
+  APLICADO: "APLICADO", JA_ESTAVA: "JA_ESTAVA", PENDENTE: "PENDENTE", ERRO: "ERRO", CANCELADO: "CANCELADO",
 });
+// Estados que o operador vê (05/12): Aguardando envio → Enviando → Na fila → Analisando → Recebido/Pronto para aplicar →
+// Aplicando → Aplicado / Aplicado parcialmente; ou Requer atenção, Falha recuperável, Cancelado.
 export const ROTULO = Object.freeze({
-  NA_FILA: "Na fila", IDENTIFICANDO: "Identificando…", IDENTIFICADO: "Identificado", NAO_RECONHECIDO: "Não reconhecido",
-  ANALISANDO: "Analisando…", ANALISADO: "Analisado", CONFIRMANDO: "Gravando…", APLICANDO: "Aplicando…",
-  APLICADO: "Aplicado", JA_ESTAVA: "Já estava no Financeiro", PENDENTE: "Precisa de atenção", ERRO: "Falhou",
+  NA_FILA: "Aguardando envio", IDENTIFICANDO: "Enviando…", IDENTIFICADO: "Na fila", NAO_RECONHECIDO: "Requer atenção",
+  ANALISANDO: "Analisando…", ANALISADO: "Pronto para aplicar", CONFIRMANDO: "Aplicando…", APLICANDO: "Aplicando…",
+  APLICADO: "Aplicado", JA_ESTAVA: "Aplicado (já estava no Financeiro)", PENDENTE: "Requer atenção", ERRO: "Falha recuperável", CANCELADO: "Cancelado",
 });
+/** Rótulo do item, considerando o resultado (arquivo com erro = requer atenção; iFood com retidos = aplicado parcialmente). */
+export function rotuloDe(it) {
+  if (it.estado === ESTADO.ANALISADO && it.decisao?.decisao === "ERRO") return "Requer atenção";
+  if (it.estado === ESTADO.ANALISADO && it.retomado && !it.decisao) return "Recebido";
+  if (it.estado === ESTADO.APLICADO && (it.aplicacao?.parcial || it.aplicacao?.retidos?.length)) return "Aplicado parcialmente";
+  if (it.estado === ESTADO.APLICADO && it.aplicacao?.soConferencia) return "Recebido para conferência";
+  return ROTULO[it.estado] ?? it.estado;
+}
+/** Tom visual do estado (cor do selo). */
+export function tomDe(it) {
+  const r = rotuloDe(it);
+  return r === "Requer atenção" ? "alerta" : r === "Falha recuperável" ? "erro" : r.startsWith("Aplicado") ? "ok" : r === "Cancelado" ? "neutro" : EM_ANDAMENTO.has(it.estado) ? "andamento" : "info";
+}
+/** Nome comercial da loja (configuração da unidade); sem nome, o início do id oficial. */
+export const nomeDaLoja = (id, nomes = {}) => {
+  if (nomes?.[id]) return nomes[id];
+  const t = String(id ?? "").trim();
+  if (!t) return "Loja sem identificação";
+  return /^[0-9a-f-]{20,}$/i.test(t) ? `Loja ${t.slice(0, 8)}` : /^\d+$/.test(t) ? `Loja ${t}` : t.replace(/^\d+\s+-\s+/, "");
+};
+/** O arquivo ainda está SÓ no navegador (se sair da tela, precisa ser escolhido de novo). */
+export const soNoNavegador = (it) => !it.importacaoId && [ESTADO.NA_FILA, ESTADO.IDENTIFICANDO, ESTADO.IDENTIFICADO, ESTADO.ANALISANDO].includes(it.estado);
 const EM_ANDAMENTO = new Set([ESTADO.IDENTIFICANDO, ESTADO.ANALISANDO, ESTADO.CONFIRMANDO, ESTADO.APLICANDO]);
 export const emAndamento = (it) => EM_ANDAMENTO.has(it.estado);
 
@@ -36,9 +60,10 @@ export { fonteVisivel };
  *  - IFOOD: conferência da conciliação do iFood (o servidor retém o que depende de classificação);
  *  - DECISAO: pede decisão humana específica (loja da 99Food; conciliação do extrato) — vira pendência com o caminho.
  */
-export const DESTINO = Object.freeze({ IFOOD_CONCILIACAO: "IFOOD", NOVENTA_E_NOVE_FOOD_RELATORIO: "DECISAO", UNICRED_EXTRATO: "DECISAO" });
+// SWF_SANGRIAS: o lançamento das sangrias é escolha humana (quais retiradas, em qual competência) na tela Sangrias do SWF.
+export const DESTINO = Object.freeze({ IFOOD_CONCILIACAO: "IFOOD", NOVENTA_E_NOVE_FOOD_RELATORIO: "DECISAO", UNICRED_EXTRATO: "DECISAO", SWF_SANGRIAS: "DECISAO" });
 export const destinoDe = (t) => DESTINO[t] ?? "PROPOSTAS";
-const TELA_DA_DECISAO = Object.freeze({ NOVENTA_E_NOVE_FOOD_RELATORIO: { rota: "noventa-e-nove-food", rotulo: "Abrir a 99Food" }, UNICRED_EXTRATO: { rota: "conciliacao-bancaria", rotulo: "Abrir a Conciliação bancária" }, IFOOD_CONCILIACAO: { rota: "ifood", rotulo: "Abrir a Central iFood" } });
+const TELA_DA_DECISAO = Object.freeze({ SWF_SANGRIAS: { rota: "sangrias", rotulo: "Abrir as Sangrias do SWF" }, NOVENTA_E_NOVE_FOOD_RELATORIO: { rota: "noventa-e-nove-food", rotulo: "Abrir a 99Food" }, UNICRED_EXTRATO: { rota: "conciliacao-bancaria", rotulo: "Abrir a Conciliação bancária" }, IFOOD_CONCILIACAO: { rota: "ifood", rotulo: "Abrir a Central iFood" } });
 export const telaDaDecisao = (t) => TELA_DA_DECISAO[t] ?? { rota: "conferencias", rotulo: "Abrir a Central de Conferências" };
 
 export const LIMITE_ARQUIVO = 5 * 1024 * 1024;
@@ -98,7 +123,17 @@ export const ordemDeProcessamento = (itens) => [...itens].sort((a, b) => (ORDEM.
 const SO_AVISO = new Set(["ESTABELECIMENTO_NAO_VERIFICADO", "PERIODO_DO_DOCUMENTO"]);
 // iFood: lançamento sem classificação NÃO impede gravar — a aplicação da conciliação retém só ele e o ciclo de repasse dele
 // (PR #306); a classificação é feita depois, na Central iFood da loja.
-const SO_AVISO_POR_RELATORIO = Object.freeze({ IFOOD_CONCILIACAO: new Set(["VALOR_A_CLASSIFICAR"]) });
+// 05/12 (pedido do dono: não bloquear o relatório inteiro quando há registros independentes e seguros):
+//  - Sangrias do SWF: retirada sem regra (adiantamento, transferência, a classificar) vira proposta que AGUARDA classificação na
+//    Central de Conferências; as retiradas reconhecidas seguem. Divergência de subtotal/total continua bloqueando.
+//  - 99Food: o repasse que não fecha com vendas − taxas − comissões − marketing é pendência DO REPASSE. Gravar não lança nada; na
+//    aplicação (tela da 99Food) a diferença continua exigindo aceite explícito e fica como pendência, sem lançamento compensatório.
+//    Linha de venda que não fecha (médio × quantidade) continua bloqueando.
+const SO_AVISO_POR_RELATORIO = Object.freeze({
+  IFOOD_CONCILIACAO: new Set(["VALOR_A_CLASSIFICAR"]),
+  SWF_SANGRIAS: new Set(["VALOR_A_CLASSIFICAR"]),
+  NOVENTA_E_NOVE_FOOD_RELATORIO: new Set(["TOTAL_NAO_CONFERE"]),
+});
 const ehAviso = (codigo, tipo) => SO_AVISO.has(codigo) || !!SO_AVISO_POR_RELATORIO[tipo]?.has(codigo);
 
 /**
@@ -127,11 +162,12 @@ export function classificarPrevia(previa, tipoRelatorio = null) {
 }
 
 /** Explicação simples de uma pendência (o que aconteceu, relatório, período, registro, o que fazer, se o resto pode seguir). */
-export function pendenciaDoItem(it) {
-  const base = { item: it.id, arquivo: it.nome, fonte: fonteVisivel(it.tipoRelatorio), relatorio: nomeDoRelatorio(it.tipoRelatorio), lojas: it.lojas ?? [], periodo: it.periodoInicio ? `${it.periodoInicio} a ${it.periodoFim}` : "período não informado", demaisSeguem: true };
+export function pendenciaDoItem(it, nomes = {}) {
+  const base = { item: it.id, arquivo: it.nome, fonte: fonteVisivel(it.tipoRelatorio), relatorio: nomeDoRelatorio(it.tipoRelatorio), lojas: (it.lojas ?? []).map((l) => nomeDaLoja(l, nomes)), periodo: it.periodoInicio ? `${it.periodoInicio} a ${it.periodoFim}` : "período não informado", demaisSeguem: true };
   if (it.estado === ESTADO.NAO_RECONHECIDO) return { ...base, tipo: "NAO_RECONHECIDO", fonte: "—", relatorio: "não identificado", oQueAconteceu: it.mensagem || "O arquivo não confere com nenhum relatório aceito.", registro: (it.motivos ?? [])[0] ?? null, oQueFazer: "Confira se é o relatório certo (exportado do sistema, sem editar) ou escolha o tipo manualmente. Os demais arquivos seguem normalmente." };
   if (precisaDePeriodo(it)) return { ...base, tipo: "PERIODO", oQueAconteceu: "Este relatório não informa o período e não há outro relatório do mesmo sistema no lote para comparar.", registro: null, oQueFazer: "Informe o início e o fim do período exportado." };
-  if (it.estado === ESTADO.ERRO) return { ...base, tipo: "FALHA", oQueAconteceu: it.mensagem || "O servidor recusou este arquivo.", registro: null, oQueFazer: "Tente de novo. Nada deste arquivo foi gravado." };
+  if (it.estado === ESTADO.ERRO) return { ...base, tipo: "FALHA", oQueAconteceu: it.mensagem || "O servidor recusou este arquivo.", registro: null, oQueFazer: it.importacaoId ? "Tente aplicar de novo: o que já foi aplicado não se repete." : "Tente de novo. Nada deste arquivo foi gravado.", tentarDeNovo: true };
+  if (it.estado === ESTADO.CANCELADO) return null;
   const d = it.decisao;
   if (d?.decisao === "ERRO") return { ...base, tipo: "ERRO_NO_ARQUIVO", oQueAconteceu: "O arquivo tem linhas com erro: nada dele entra no Financeiro.", registro: d.motivos[0] ?? null, oQueFazer: "Exporte o relatório de novo, sem editar, e envie outra vez." };
   if (d?.decisao === "DECISAO") {
@@ -145,8 +181,8 @@ export function pendenciaDoItem(it) {
 }
 
 /** Pendências do lote, agrupadas por fonte e loja (a ordem é a do processamento). */
-export function pendenciasDoLote(itens) {
-  const lista = itens.map(pendenciaDoItem).filter(Boolean);
+export function pendenciasDoLote(itens, nomes = {}) {
+  const lista = itens.map((i) => pendenciaDoItem(i, nomes)).filter(Boolean);
   const grupos = new Map();
   for (const p of lista) {
     const chave = `${p.fonte}${p.lojas.length ? ` · ${p.lojas.join(", ")}` : ""}`;
@@ -157,18 +193,18 @@ export function pendenciasDoLote(itens) {
 }
 
 /** Prévia unificada: só contagens vindas do servidor (nunca dinheiro somado aqui). */
-export function resumoDoLote(itens) {
+export function resumoDoLote(itens, nomes = {}) {
   const soma = (f) => itens.reduce((s, i) => s + (Number.isSafeInteger(f(i)) ? f(i) : 0), 0);
   const reconhecidos = itens.filter((i) => i.tipoRelatorio);
   const cobertura = new Map();
   for (const i of reconhecidos) if (i.periodoInicio) {
-    const k = nomeDoRelatorio(i.tipoRelatorio) + (i.lojas?.length ? ` · ${i.lojas.join(", ")}` : "");
+    const k = nomeDoRelatorio(i.tipoRelatorio) + (i.lojas?.length ? ` · ${i.lojas.map((l) => nomeDaLoja(l, nomes)).join(", ")}` : "");
     cobertura.set(k, `${i.periodoInicio} a ${i.periodoFim}`);
   }
   const ct = (i) => i.previa?.contagens ?? {};
   return {
     recebidos: itens.length, reconhecidos: reconhecidos.length, naoReconhecidos: itens.filter((i) => i.estado === ESTADO.NAO_RECONHECIDO).length,
-    fontes: [...new Set(reconhecidos.map((i) => fonteVisivel(i.tipoRelatorio)))], lojas: [...new Set(reconhecidos.flatMap((i) => i.lojas ?? []))],
+    fontes: [...new Set(reconhecidos.map((i) => fonteVisivel(i.tipoRelatorio)))], lojas: [...new Set(reconhecidos.flatMap((i) => i.lojas ?? []))].map((l) => nomeDaLoja(l, nomes)),
     cobertura: [...cobertura.entries()].map(([relatorio, periodo]) => ({ relatorio, periodo })),
     analisados: itens.filter((i) => i.previa).length,
     novos: soma((i) => ct(i).novos), jaExistentes: soma((i) => ct(i).jaImportados), duplicadosNoArquivo: soma((i) => ct(i).duplicadosNoArquivo),
@@ -177,7 +213,9 @@ export function resumoDoLote(itens) {
     seguros: itens.filter((i) => i.decisao?.decisao === "SEGURO" && i.estado === ESTADO.ANALISADO).length,
     jaEstavam: itens.filter((i) => i.estado === ESTADO.JA_ESTAVA).length,
     aplicados: itens.filter((i) => i.estado === ESTADO.APLICADO).length,
-    pendencias: itens.map(pendenciaDoItem).filter(Boolean).length,
+    pendencias: itens.map((i) => pendenciaDoItem(i, nomes)).filter(Boolean).length,
+    soNoNavegador: itens.filter(soNoNavegador).length,
+    cancelados: itens.filter((i) => i.estado === ESTADO.CANCELADO).length,
   };
 }
 
@@ -192,15 +230,25 @@ export function progressoDoLote(itens, etapa) {
 // ---- continuidade: o que já está no servidor sobrevive a recarregar/sair da página (o arquivo em si não é guardado no navegador)
 export const CHAVE_DE_RETOMADA = (unidade) => `fv2.centroImportacoes3:${unidade ?? "-"}`;
 export function serializar(itens) {
-  return JSON.stringify(itens.filter((i) => i.importacaoId && ![ESTADO.APLICADO, ESTADO.JA_ESTAVA].includes(i.estado)).map((i) => ({
-    importacaoId: i.importacaoId, nome: i.nome, tipoRelatorio: i.tipoRelatorio, fonte: i.fonte, periodoInicio: i.periodoInicio, periodoFim: i.periodoFim, lojas: i.lojas, estado: EM_ANDAMENTO.has(i.estado) ? ESTADO.ANALISADO : i.estado, impressaoPrevia: i.impressaoPrevia,
-  })));
+  const finais = [ESTADO.APLICADO, ESTADO.JA_ESTAVA, ESTADO.CANCELADO];
+  return JSON.stringify([
+    ...itens.filter((i) => i.importacaoId && !finais.includes(i.estado)).map((i) => ({
+      importacaoId: i.importacaoId, nome: i.nome, tipoRelatorio: i.tipoRelatorio, fonte: i.fonte, periodoInicio: i.periodoInicio, periodoFim: i.periodoFim, lojas: i.lojas, estado: EM_ANDAMENTO.has(i.estado) ? ESTADO.ANALISADO : i.estado, impressaoPrevia: i.impressaoPrevia, guarda: i.guarda ?? null, totalDivergencias: i.previa?.totalDivergencias ?? null, decisao: i.decisao ? { decisao: i.decisao.decisao, motivos: (i.decisao.motivos ?? []).slice(0, 3), novos: i.decisao.novos ?? 0, conflitosReais: i.decisao.conflitosReais ?? 0 } : null,
+    })),
+    // Não enviados: o arquivo NÃO fica guardado no navegador. Só o nome, para avisar que precisa ser escolhido de novo.
+    ...itens.filter(soNoNavegador).map((i) => ({ naoEnviado: true, nome: i.nome })),
+  ]);
 }
 export function restaurar(texto) {
   try {
     const l = JSON.parse(texto ?? "[]");
     if (!Array.isArray(l)) return [];
-    return l.filter((x) => x && typeof x.importacaoId === "string").map((x, n) => ({ ...novoItem({ name: String(x.nome ?? "arquivo"), size: 1 }, `r${n}`), arquivo: null, tipoRelatorio: x.tipoRelatorio ?? null, fonte: x.fonte ?? null, periodoInicio: x.periodoInicio ?? null, periodoFim: x.periodoFim ?? null, lojas: Array.isArray(x.lojas) ? x.lojas : [],
-      importacaoId: x.importacaoId, impressaoPrevia: x.impressaoPrevia ?? null, estado: ESTADO[x.estado] ? x.estado : ESTADO.ANALISADO, retomado: true, mensagem: "Retomado: o servidor continua de onde parou." }));
+    const naoEnviados = l.filter((x) => x?.naoEnviado).map((x, n) => ({ ...novoItem({ name: String(x.nome ?? "arquivo"), size: 1 }, `c${n}`), arquivo: null, estado: ESTADO.CANCELADO, mensagem: "Não chegou a ser enviado antes de sair da tela: escolha este arquivo de novo." }));
+    const recebidos = l.filter((x) => x && typeof x.importacaoId === "string").map((x, n) => ({ ...novoItem({ name: String(x.nome ?? "arquivo"), size: 1 }, `r${n}`), arquivo: null, tipoRelatorio: x.tipoRelatorio ?? null, fonte: x.fonte ?? null, periodoInicio: x.periodoInicio ?? null, periodoFim: x.periodoFim ?? null, lojas: Array.isArray(x.lojas) ? x.lojas : [],
+      importacaoId: x.importacaoId, impressaoPrevia: x.impressaoPrevia ?? null, estado: ESTADO[x.estado] && x.estado !== ESTADO.CANCELADO ? x.estado : ESTADO.ANALISADO, retomado: true, guarda: x.guarda ?? null,
+      previa: Number.isSafeInteger(x.totalDivergencias) ? { totalErros: 0, totalDivergencias: x.totalDivergencias, divergencias: [], contagens: {} } : null,
+      decisao: x.decisao && typeof x.decisao.decisao === "string" ? { decisao: x.decisao.decisao, motivos: Array.isArray(x.decisao.motivos) ? x.decisao.motivos : [], novos: x.decisao.novos ?? 0, conflitosReais: x.decisao.conflitosReais ?? 0 } : null,
+      mensagem: "Retomado: o arquivo já estava no servidor; siga de onde parou." }));
+    return [...recebidos, ...naoEnviados];
   } catch { return []; }
 }

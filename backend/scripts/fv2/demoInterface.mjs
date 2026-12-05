@@ -51,9 +51,9 @@ const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
  * @param {boolean} [o.carregar] 08B: false = NÃO carrega o cenário (os dados já estão no banco da homologação)
  * @param {(chave:string) => object|null} [o.sessaoDoPedido] 08B: sessão AUTENTICADA (gateway) no lugar do perfil de demonstração
  */
-export async function criarDemo({ relogio = () => new Date("2026-11-12T15:00:00Z"), repositorio: repositorioExterno = null, cofre: cofreExterno = null, carregar = true, sessaoDoPedido = null, preparar = null } = {}) {
+export async function criarDemo({ relogio = () => new Date("2026-11-12T15:00:00Z"), repositorio: repositorioExterno = null, cofre: cofreExterno = null, carregar = true, sessaoDoPedido = null, preparar = null, sal: salExterno = null } = {}) {
   const escopos = UNIDADES.map((u) => ({ organizacaoId: ORG, unidadeId: u.id }));
-  const sal = randomUUID();
+  const sal = salExterno ?? randomUUID(); // 05/12: o mesmo sal num "reinício" simulado mantém as referências já emitidas
   const repositorio = repositorioExterno ?? m.criarRepositorioMemoria();
   const cofre = cofreExterno ?? m.criarCofreMemoria();
   // Núcleo de CARGA do cenário sintético (sem exigir concessão gravada); depois, o núcleo que ATENDE a demonstração exige.
@@ -201,6 +201,8 @@ export async function criarDemo({ relogio = () => new Date("2026-11-12T15:00:00Z
     ...Object.fromEntries(["/saipos", "/fechamento-manual", "/operadoras", "/vendas/liquido-esperado", "/canal-plataforma", "/calendario-faturamento", "/importacoes-canal", "/previa-demonstrativo-ifood", "/fontes-faturamento", "/conferencia-swf", "/sangrias-swf", "/movimentos-caixa", "/comparacao-fonte", "/caixa-fisico", "/cobertura-importacoes", "/tesouraria", "/evolucao", "/faturamento-diario", "/fechamento-do-mes"].map((k) => [`/api/fv2${k}`, (ctx, p) => CONSULTAS[k](nucleo, ctx, p)])),
     "/api/fv2/previa-relatorio-99food": (ctx, p) => CONSULTAS["/previa-relatorio-99food"](nucleo, ctx, { importacao: id(p.importacao) }),
     "/api/fv2/importacao-resultado": (ctx, p) => CONSULTAS["/importacao-resultado"](nucleo, ctx, { importacao: id(p.importacao) }),
+    // Centro de Importações 3.0: a MESMA consulta da plataforma (todas as fontes).
+    "/api/fv2/centro-importacoes": (ctx) => CONSULTAS["/centro-importacoes"](nucleo, ctx, {}),
     "/api/fv2/previa-conciliacao-ifood": (ctx, p) => CONSULTAS["/previa-conciliacao-ifood"](nucleo, ctx, { importacao: id(p.importacao) }),
     "/api/fv2/contas-a-pagar": async (ctx, p) => {
       const r = await nucleo.consultarContasAPagar(ctx, filtro(p, ["competencia", "vencimentoDe", "vencimentoAte", "contraparteId", "categoria", "situacao", "pagina", "tamanho"], ["pagina", "tamanho"]));
@@ -319,6 +321,8 @@ export async function criarDemo({ relogio = () => new Date("2026-11-12T15:00:00Z
       if (!arq) throw Object.assign(new Error("Arquivo fora do catálogo sintético da demonstração."), { codigo: m.CODIGO.ENTRADA_INVALIDA });
       return nucleo.receberArquivoParaImportacao(ctx, { fonte: arq.fonte, tipoRelatorio: arq.tipoRelatorio, tipoMime: "application/octet-stream", conteudo: arq.conteudo(), periodoInicio: arq.periodoInicio, periodoFim: arq.periodoFim, descricao: arq.nome });
     } },
+    // Centro de Importações 3.0: identificação pelo conteúdo (nada é gravado) — a MESMA ação da plataforma.
+    "/api/fv2/acoes/importacao/identificar": { campos: ESCRITAS["/importacao/identificar"].campos, fazer: (ctx, b) => ESCRITAS["/importacao/identificar"].fazer(nucleo, ctx, b) },
     "/api/fv2/acoes/importacao/confirmar": { campos: ["importacao", "impressaoPrevia", "aceitarPendencias", "justificativa"], fazer: (ctx, b) => nucleo.confirmarImportacao(ctx, { importacaoId: id(b.importacao), impressaoPrevia: b.impressaoPrevia, ...(b.aceitarPendencias === true ? { aceitarPendencias: true } : {}), ...(b.justificativa ? { justificativa: b.justificativa } : {}) }) },
     "/api/fv2/acoes/importacao/rejeitar": { campos: ["importacao", "justificativa"], fazer: (ctx, b) => nucleo.rejeitarImportacao(ctx, { importacaoId: id(b.importacao), justificativa: b.justificativa }) },
     "/api/fv2/acoes/propostas/gerar": { campos: ["importacao"], fazer: (ctx, b) => nucleo.gerarPropostas(ctx, { importacaoId: id(b.importacao) }) },

@@ -831,7 +831,7 @@ async function montarCentroUnificado(dados) {
     m.montarCentroUnificado(conteudo, {
       dados, unidade: () => estado.unidade, cabecalhos, csrf: () => estado.csrf, enviar, lerJson,
       urlConsulta: (caminho, params = {}) => `${caminho}?${qs({ ...params })}`, arquivoEmBase64, ehSessaoExpirada, sessaoExpirada,
-      armazenamento: window.localStorage,
+      armazenamento: window.localStorage, nomesLojas: dados?.nomesDasLojas ?? {}, janela: window,
     });
   } catch { const a = conteudo.querySelector("[data-centro-unificado] [data-resultado]"); if (a) a.textContent = "Não foi possível carregar o Centro de Importações agora. Confira a conexão e recarregue; nada foi enviado."; }
 }

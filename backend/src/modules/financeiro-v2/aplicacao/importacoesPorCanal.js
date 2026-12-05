@@ -88,6 +88,8 @@ export function operacoesDeImportacoesPorCanal(b, { fontes }) {
         const tem = (a) => (ctx.permissoes ?? []).includes(a);
         return {
           hoje: b.hoje(), unidade: { nome: config?.nomeExibicao ?? null }, fontesDaUnidade: daUnidade.fontes, relatorios, historico,
+          // Nomes comerciais das lojas (configuração existente da Central iFood: id oficial → nome); sem nome, a tela mostra o início do id.
+          nomesDasLojas: Object.fromEntries((Array.isArray(config?.lojasIfood) ? config.lojasIfood : []).filter((x) => x?.id && x?.nome).map((x) => [x.id, x.nome])),
           acoes: { importar: tem(ACAO.IMPORTAR), confirmar: tem(ACAO.CONFIRMAR_IMPORTACAO) || tem(ACAO.IMPORTAR), aplicar: tem(ACAO.APLICAR), aprovar: tem(ACAO.APROVAR) },
         };
       });
