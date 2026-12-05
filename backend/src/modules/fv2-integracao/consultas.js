@@ -222,6 +222,8 @@ export const CONSULTAS = Object.freeze({
   "/sangrias-despesa": (n, c, p) => n.previaSangriasComoDespesa(c, { periodoInicio: p.periodoInicio, periodoFim: p.periodoFim }),
   // Fase 11 (doc 48): importações por canal (formatos, estado de cada um e histórico) e a PRÉVIA do demonstrativo oficial do iFood.
   "/importacoes-canal": (n, c, p) => n.consultarImportacoesDoCanal(c, { canal: p.canal }),
+  // Centro de Importações 3.0: uma área para todas as fontes (permissões, relatórios aceitos, histórico de todas as fontes).
+  "/centro-importacoes": (n, c) => n.consultarCentroDeImportacoes(c, {}),
   // 30/11: resultado aplicado de uma importação (contagens por estado e valor aplicado, somados no servidor) — Centro de Importação.
   "/importacao-resultado": (n, c, p) => n.consultarResultadoDaImportacao(c, { importacaoId: p.importacao }),
   "/versoes-relatorio-99food": (n, c, p) => n.listarVersoesDoDia99Food(c, { data: p.data }),

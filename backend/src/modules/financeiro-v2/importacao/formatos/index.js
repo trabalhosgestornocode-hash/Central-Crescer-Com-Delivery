@@ -67,7 +67,7 @@ export function paraTabelas(bytes, formato, adaptador, periodo) {
   if (formato === FORMATO.PDF) {
     const documento = lerPdf(bytes);
     const montado = documento.digitalizado || !adaptador.tabelaDoPdf ? { linhas: [], avisos: [] } : adaptador.tabelaDoPdf(documento, periodo);
-    return { formato, tabelas: [{ nome: "pdf", linhas: montado.linhas }], avisos: montado.avisos, documento };
+    return { formato, tabelas: [{ nome: "pdf", linhas: montado.linhas }], avisos: montado.avisos, documento, periodoDoDocumento: montado.periodoDoDocumento ?? null };
   }
   if (formato === FORMATO.OFX) {
     const ofx = lerOfx(decodificar(bytes));

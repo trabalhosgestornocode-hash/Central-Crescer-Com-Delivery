@@ -1516,3 +1516,62 @@ html[data-modo="plataforma"] .faixa-demo { display: none; }
   .navegacao .nav-pai > details > summary { min-height: 44px; }
 }
 @media (prefers-reduced-motion: reduce) { .navegacao .nav-pai > details > summary, .navegacao .nav-pai > details > summary::after { transition: none; } }
+
+/* ===== Centro de Importações 3.0 (identidade Crescer: vermelho da marca só na ação principal e no passo atual) ===== */
+.cimp { display: grid; gap: var(--e5); max-width: var(--largura); }
+.cimp-topo h2 { font-size: var(--t-pagina); margin: 2px 0 6px; letter-spacing: -.01em; }
+.cimp-sobre { margin: 0; color: var(--marca-texto); font-size: var(--t-micro); font-weight: 600; text-transform: uppercase; letter-spacing: .06em; }
+.cimp-lead { margin: 0; color: var(--suave); max-width: 64ch; font-size: var(--t-medio); }
+.cimp-passos { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--e3); }
+.cimp-passo { display: flex; gap: var(--e3); align-items: center; padding: var(--e3) var(--e4); border: 1px solid var(--linha); border-radius: var(--raio); background: var(--card); color: var(--suave); }
+.cimp-passo strong { display: block; color: var(--texto); font-size: var(--t-base); }
+.cimp-passo small { display: block; font-size: var(--t-micro); }
+.cimp-passo__n { flex: none; width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; background: var(--neutro-bg); color: var(--suave); }
+.cimp-passo--atual { border-color: var(--marca); box-shadow: inset 3px 0 0 var(--marca); }
+.cimp-passo--atual .cimp-passo__n { background: var(--marca); color: #fff; }
+.cimp-passo--feito .cimp-passo__n { background: var(--ok-bg); color: var(--ok); }
+.cimp-zona { display: grid; justify-items: center; gap: var(--e2); padding: var(--e6) var(--e5); text-align: center; border: 2px dashed var(--linha-forte); border-radius: var(--raio); background: var(--superficie); transition: border-color var(--transicao), background var(--transicao); cursor: pointer; }
+.cimp-zona:hover, .cimp-zona:focus-visible, .cimp-zona--sobre { border-color: var(--marca); background: var(--card); outline: none; }
+.cimp-zona strong { font-size: var(--t-titulo); }
+.cimp-zona__icone { font-size: 28px; line-height: 1; color: var(--marca); }
+.cimp-progresso { display: grid; gap: var(--e2); padding: var(--e4); border: 1px solid var(--linha); border-radius: var(--raio); background: var(--card); box-shadow: var(--sombra); }
+.cimp-progresso--fim { color: var(--ok); background: var(--ok-bg); border-color: transparent; box-shadow: none; }
+.cimp-progresso__topo, .cimp-progresso__base { display: flex; justify-content: space-between; gap: var(--e3); align-items: center; flex-wrap: wrap; }
+.cimp-barra { height: 8px; border-radius: 99px; background: var(--neutro-bg); overflow: hidden; }
+.cimp-barra span { display: block; height: 100%; background: var(--marca); border-radius: 99px; transition: width 300ms ease; }
+.cimp-lista td small, .cimp-lista td .nota { display: block; }
+.cimp-nome { word-break: break-word; }
+.cimp-fonte { display: inline-block; padding: 1px 7px; margin-right: 4px; border-radius: 99px; font-size: var(--t-micro); font-weight: 600; background: var(--neutro-bg); color: var(--texto); }
+.cimp-fonte--ifood { background: color-mix(in srgb, var(--c-ifood) 16%, transparent); color: var(--c-ifood); }
+.cimp-fonte--swf { background: color-mix(in srgb, var(--c-balcao) 16%, transparent); color: var(--c-balcao); }
+.cimp-fonte--99food { background: color-mix(in srgb, var(--c-anota-ai) 18%, transparent); color: var(--c-anota-ai); }
+.cimp-fonte--banco { background: color-mix(in srgb, var(--c-outro) 16%, transparent); color: var(--c-outro); }
+.cimp-periodo-manual input, .cimp-manual select { min-height: 34px; }
+.cimp-previa h3, .cimp-pendencias h3 { font-size: var(--t-titulo); margin: 0 0 var(--e3); }
+.cimp-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: var(--e3); }
+.cimp-kpi { display: grid; gap: 2px; padding: var(--e4); border: 1px solid var(--linha); border-radius: var(--raio); background: var(--card); }
+.cimp-kpi span { color: var(--suave); font-size: var(--t-pequeno); }
+.cimp-kpi strong { font-size: 22px; font-variant-numeric: tabular-nums; }
+.cimp-kpi small { color: var(--suave); font-size: var(--t-micro); }
+.cimp-kpi--ok { box-shadow: inset 3px 0 0 var(--ok); } .cimp-kpi--alerta { box-shadow: inset 3px 0 0 var(--alerta); }
+.cimp-cobertura { margin-top: var(--e3); } .cimp-cobertura ul { margin: var(--e2) 0 0; padding-left: 18px; columns: 2 280px; }
+.cimp-acao { display: flex; justify-content: space-between; align-items: center; gap: var(--e5); flex-wrap: wrap; padding: var(--e5); border-radius: var(--raio); background: var(--card); border: 1px solid var(--linha); box-shadow: var(--sombra); }
+.cimp-acao > div { display: grid; gap: var(--e2); flex: 1 1 340px; }
+.cimp-acao--aplicar { border-color: var(--marca); }
+.cimp-just { display: grid; gap: 4px; font-size: var(--t-pequeno); color: var(--suave); } .cimp-just input { min-height: 40px; }
+.cimp-conf { display: flex; gap: var(--e2); align-items: center; }
+.cimp-botao-grande { min-height: 48px; padding-inline: var(--e5); font-size: var(--t-medio); }
+.cimp-grupo { display: grid; gap: var(--e3); margin-top: var(--e4); } .cimp-grupo h4 { margin: 0; font-size: var(--t-medio); }
+.cimp-pend { border: 1px solid var(--linha); border-left: 3px solid var(--alerta); border-radius: var(--raio); background: var(--card); padding: var(--e4); display: grid; gap: var(--e3); }
+.cimp-pend header { display: flex; gap: var(--e2); align-items: baseline; flex-wrap: wrap; }
+.cimp-pend dl { margin: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: var(--e3); }
+.cimp-pend dt { font-size: var(--t-micro); color: var(--suave); text-transform: uppercase; letter-spacing: .04em; } .cimp-pend dd { margin: 2px 0 0; }
+.cimp-pend footer { display: flex; gap: var(--e3); align-items: center; flex-wrap: wrap; }
+.cimp-pend footer:empty { display: none; }
+.cimp-historico summary { cursor: pointer; font-weight: 600; }
+@media (max-width: 760px) {
+  .cimp-passos { grid-template-columns: 1fr; }
+  .cimp-zona { padding: var(--e5) var(--e3); }
+  .cimp-acao { padding: var(--e4); } .cimp-botao-grande { width: 100%; }
+}
+@media (prefers-reduced-motion: reduce) { .cimp-barra span, .cimp-zona { transition: none; } }

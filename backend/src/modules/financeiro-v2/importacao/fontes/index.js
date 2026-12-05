@@ -19,6 +19,8 @@ export function criarRegistroDeFontes(fontes = FONTES_PADRAO) {
       if (!f || f.fonte !== fonte) falhar(CODIGO.IMPORTACAO_INVALIDA, "Fonte ou tipo de relatório não suportado.", { fonte, tipoRelatorio });
       return f;
     },
+    /** Todos os contratos (Centro de Importações 3.0: identificação pelo conteúdo). */
+    listar: () => fontes,
     /** Quadro de compatibilidade (o que foi conferido com amostra real e o que é só contrato sintético). */
     compatibilidade: () => fontes.map((f) => ({ fonte: f.fonte, tipoRelatorio: f.tipoRelatorio, compatibilidade: f.compatibilidade, formatos: [...f.formatos], formatosHomologados: [...f.formatosHomologados], descricao: f.descricao })),
   });

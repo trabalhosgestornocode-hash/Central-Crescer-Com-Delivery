@@ -60,6 +60,7 @@ function conferirPeriodoDoDocumento(u) {
   const ini = u.bruto("periodoInicioDoc");
   const fim = u.bruto("periodoFimDoc");
   if (!ini || !fim) return false; // o 76 não imprime o período: o declarado vale e fica divergência para conferência
+  u.periodoDoDocumento?.(ini, fim);
   if (ini !== u.periodo.inicio || fim !== u.periodo.fim) u.erro("PERIODO_INCORRETO", `O relatório é de ${ini} a ${fim}, diferente do período declarado (${u.periodo.inicio} a ${u.periodo.fim}).`, "periodo");
   return true;
 }

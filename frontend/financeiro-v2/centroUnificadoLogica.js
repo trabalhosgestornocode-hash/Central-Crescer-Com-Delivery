@@ -1,0 +1,206 @@
+// Centro de Importações 3.0 — LÓGICA PURA (sem DOM, sem rede). Uma área para todas as fontes da empresa:
+//   1) selecionar todos os relatórios → o SERVIDOR identifica cada um pelo conteúdo (fonte, relatório, período, lojas);
+//   2) analisar → prévia de cada arquivo, uma de cada vez (nunca dois processamentos pesados juntos no servidor de 512 MB);
+//   3) aplicar as atualizações SEGURAS → confirma e aplica só o que não depende de decisão; o resto vira pendência explicada.
+// Regras: nada é decidido por suposição; nenhum valor financeiro é calculado aqui (só contagens que o servidor devolveu);
+// divergência técnica (anotação de fuso) nunca aparece como problema financeiro.
+
+export const ESTADO = Object.freeze({
+  NA_FILA: "NA_FILA", IDENTIFICANDO: "IDENTIFICANDO", IDENTIFICADO: "IDENTIFICADO", NAO_RECONHECIDO: "NAO_RECONHECIDO",
+  ANALISANDO: "ANALISANDO", ANALISADO: "ANALISADO", CONFIRMANDO: "CONFIRMANDO", APLICANDO: "APLICANDO",
+  APLICADO: "APLICADO", JA_ESTAVA: "JA_ESTAVA", PENDENTE: "PENDENTE", ERRO: "ERRO",
+});
+export const ROTULO = Object.freeze({
+  NA_FILA: "Na fila", IDENTIFICANDO: "Identificando…", IDENTIFICADO: "Identificado", NAO_RECONHECIDO: "Não reconhecido",
+  ANALISANDO: "Analisando…", ANALISADO: "Analisado", CONFIRMANDO: "Gravando…", APLICANDO: "Aplicando…",
+  APLICADO: "Aplicado", JA_ESTAVA: "Já estava no Financeiro", PENDENTE: "Precisa de atenção", ERRO: "Falhou",
+});
+const EM_ANDAMENTO = new Set([ESTADO.IDENTIFICANDO, ESTADO.ANALISANDO, ESTADO.CONFIRMANDO, ESTADO.APLICANDO]);
+export const emAndamento = (it) => EM_ANDAMENTO.has(it.estado);
+
+/** Nome simples da fonte (o operador não precisa conhecer SWF 03, 45 e 76). */
+export const NOME_DA_FONTE = Object.freeze({ IFOOD: "iFood", SAIPOS: "SAIPOS", OUTRO: "Sistema da loja", UNICRED: "Banco (Unicred)", STONE: "Stone", FOODY: "Foody" });
+export const NOME_DO_RELATORIO = Object.freeze({
+  SWF_PAGAMENTOS: "SWF — vendas por forma de pagamento", SWF_ANALISE_FATURAMENTO: "SWF — faturamento por dia", SWF_CANAIS: "SWF — vendas por canal",
+  SWF_SANGRIAS: "SWF — sangrias", IFOOD_CONCILIACAO: "iFood — conciliação financeira", NOVENTA_E_NOVE_FOOD_RELATORIO: "99Food — relatório da loja",
+  UNICRED_EXTRATO: "Extrato bancário Unicred", SAIPOS_VENDAS: "SAIPOS — vendas por pedido", SAIPOS_MOVIMENTOS_CAIXA: "SAIPOS — movimentos de caixa",
+  SAIPOS_FORMAS_PAGAMENTO: "SAIPOS — formas de pagamento", STONE_VENDAS: "Stone — vendas",
+});
+export const nomeDoRelatorio = (t) => NOME_DO_RELATORIO[t] ?? t ?? "Relatório";
+const fonteVisivel = (t) => (t?.startsWith("SWF_") ? "SWF" : t === "NOVENTA_E_NOVE_FOOD_RELATORIO" ? "99Food" : t?.startsWith("IFOOD") ? "iFood" : t?.startsWith("UNICRED") ? "Banco" : t?.startsWith("SAIPOS") ? "SAIPOS" : t?.startsWith("STONE") ? "Stone" : "Outro");
+export { fonteVisivel };
+
+/**
+ * Para onde vai a aplicação depois de gravar a importação:
+ *  - PROPOSTAS: o fluxo geral (gerar → aprovar e aplicar as prontas);
+ *  - IFOOD: conferência da conciliação do iFood (o servidor retém o que depende de classificação);
+ *  - DECISAO: pede decisão humana específica (loja da 99Food; conciliação do extrato) — vira pendência com o caminho.
+ */
+export const DESTINO = Object.freeze({ IFOOD_CONCILIACAO: "IFOOD", NOVENTA_E_NOVE_FOOD_RELATORIO: "DECISAO", UNICRED_EXTRATO: "DECISAO" });
+export const destinoDe = (t) => DESTINO[t] ?? "PROPOSTAS";
+const TELA_DA_DECISAO = Object.freeze({ NOVENTA_E_NOVE_FOOD_RELATORIO: { rota: "noventa-e-nove-food", rotulo: "Abrir a 99Food" }, UNICRED_EXTRATO: { rota: "conciliacao-bancaria", rotulo: "Abrir a Conciliação bancária" }, IFOOD_CONCILIACAO: { rota: "ifood", rotulo: "Abrir a Central iFood" } });
+export const telaDaDecisao = (t) => TELA_DA_DECISAO[t] ?? { rota: "conferencias", rotulo: "Abrir a Central de Conferências" };
+
+export const LIMITE_ARQUIVO = 5 * 1024 * 1024;
+
+/** Item novo: nada foi enviado. */
+export function novoItem(arquivo, indice) {
+  return {
+    id: `u${indice}`, arquivo, nome: arquivo.name, tamanho: arquivo.size, estado: ESTADO.NA_FILA,
+    identificacao: null, tipoRelatorio: null, fonte: null, periodoInicio: null, periodoFim: null, origemDoPeriodo: null, lojas: [], competencias: [],
+    jaRecebido: null, importacoesNoPeriodo: [], importacaoId: null, impressaoPrevia: null, previa: null, decisao: null,
+    aplicadas: 0, restantes: null, mensagem: "", motivos: [], aplicacao: null,
+  };
+}
+
+/** Validação local antes de mandar ao servidor (o servidor confere de novo). */
+export function recusaLocal(it) {
+  if (!it.tamanho) return "Arquivo vazio.";
+  if (it.tamanho > LIMITE_ARQUIVO) return "Arquivo maior que 5 MiB: o servidor não aceita. Gere o relatório por loja ou em períodos menores (por exemplo, por quinzena).";
+  return null;
+}
+
+/** Resposta de /importacao/identificar → item. */
+export function aplicarIdentificacao(it, r) {
+  it.identificacao = r;
+  it.motivos = r.motivos ?? [];
+  if (r.situacao !== "IDENTIFICADO" || !r.identificado) { it.estado = ESTADO.NAO_RECONHECIDO; it.mensagem = r.situacao === "AMBIGUO" ? "Mais de um relatório confere com este arquivo: escolha qual é." : "Não é um relatório que o Financeiro importa (ou o layout mudou)."; return it; }
+  const i = r.identificado;
+  Object.assign(it, { estado: ESTADO.IDENTIFICADO, tipoRelatorio: i.tipoRelatorio, fonte: i.fonte, periodoInicio: i.periodoInicio, periodoFim: i.periodoFim, origemDoPeriodo: i.origemDoPeriodo, lojas: i.lojas ?? [], competencias: i.competencias ?? [], jaRecebido: r.jaRecebido ?? null, importacoesNoPeriodo: r.importacoesNoPeriodo ?? [] });
+  it.mensagem = r.jaRecebido?.length ? "Este mesmo arquivo já foi recebido antes: nada será duplicado." : "";
+  return it;
+}
+
+/**
+ * Período que falta (o SWF 76 não imprime período): usa o período dos outros relatórios SWF do MESMO lote quando todos
+ * concordam. Sem consenso, fica para o operador informar (nunca adivinhado).
+ */
+export function completarPeriodos(itens) {
+  const swf = itens.filter((i) => i.tipoRelatorio?.startsWith("SWF_") && i.periodoInicio && i.origemDoPeriodo === "DOCUMENTO");
+  const periodos = [...new Set(swf.map((i) => `${i.periodoInicio}|${i.periodoFim}`))];
+  for (const it of itens) {
+    if (it.estado !== ESTADO.IDENTIFICADO || it.periodoInicio) continue;
+    if (it.tipoRelatorio?.startsWith("SWF_") && periodos.length === 1) {
+      [it.periodoInicio, it.periodoFim] = periodos[0].split("|");
+      it.origemDoPeriodo = "DO_LOTE";
+      it.competencias = [it.periodoInicio.slice(0, 7)];
+    }
+  }
+  return itens;
+}
+export const precisaDePeriodo = (it) => it.estado === ESTADO.IDENTIFICADO && !(it.periodoInicio && it.periodoFim);
+
+/** Ordem de processamento: relatórios que servem de referência para outros primeiro (o 45 antes do 76), o arquivo grande do iFood por último. */
+const ORDEM = ["SWF_ANALISE_FATURAMENTO", "SWF_PAGAMENTOS", "SWF_SANGRIAS", "SWF_CANAIS", "SAIPOS_VENDAS", "SAIPOS_FORMAS_PAGAMENTO", "SAIPOS_MOVIMENTOS_CAIXA", "NOVENTA_E_NOVE_FOOD_RELATORIO", "UNICRED_EXTRATO", "IFOOD_CONCILIACAO"];
+export const ordemDeProcessamento = (itens) => [...itens].sort((a, b) => (ORDEM.indexOf(a.tipoRelatorio) + 1 || 99) - (ORDEM.indexOf(b.tipoRelatorio) + 1 || 99) || (a.tamanho ?? 0) - (b.tamanho ?? 0));
+
+// Divergências que NÃO mudam nada no Financeiro: aviso para conferência, não bloqueiam a aplicação segura.
+const SO_AVISO = new Set(["ESTABELECIMENTO_NAO_VERIFICADO", "PERIODO_DO_DOCUMENTO"]);
+// iFood: lançamento sem classificação NÃO impede gravar — a aplicação da conciliação retém só ele e o ciclo de repasse dele
+// (PR #306); a classificação é feita depois, na Central iFood da loja.
+const SO_AVISO_POR_RELATORIO = Object.freeze({ IFOOD_CONCILIACAO: new Set(["VALOR_A_CLASSIFICAR"]) });
+const ehAviso = (codigo, tipo) => SO_AVISO.has(codigo) || !!SO_AVISO_POR_RELATORIO[tipo]?.has(codigo);
+
+/**
+ * Decide o que é seguro a partir da prévia do SERVIDOR:
+ *  ERRO      → o arquivo tem erro: nada entra;
+ *  JA_ESTAVA → nenhum registro novo nem alteração real (reimportação): nada a fazer;
+ *  SEGURO    → só registros novos (e avisos sem efeito): pode gravar e aplicar;
+ *  DECISAO   → há alteração real, ausência ou divergência: os novos PODEM entrar, mas só com o aceite do operador (o que já está
+ *              gravado não é regravado); fica na Central de Pendências com a explicação.
+ */
+export function classificarPrevia(previa, tipoRelatorio = null) {
+  if (!previa) return { decisao: "DESCONHECIDA", motivos: [] };
+  const ct = previa.contagens ?? {};
+  if (previa.reconhecido === false || (previa.totalErros ?? 0) > 0) return { decisao: "ERRO", motivos: (previa.erros ?? []).slice(0, 3).map((e) => e.mensagem) };
+  const reais = (previa.divergencias ?? []).filter((d) => !ehAviso(d.codigo, tipoRelatorio));
+  const avisos = (previa.divergencias ?? []).filter((d) => ehAviso(d.codigo, tipoRelatorio)).map((d) => d.mensagem);
+  const conflitosReais = Math.max(0, (ct.conflitos ?? 0) - (ct.conflitosTecnicos ?? 0));
+  // A lista de divergências é limitada: com a contagem por código do servidor, decide pelo total; sem ela, só é "sem divergência
+  // real" se a lista veio completa (nunca supõe que o que não veio é aviso).
+  const porCodigo = previa.divergenciasPorCodigo;
+  const realNaContagem = porCodigo ? Object.entries(porCodigo).some(([k, v]) => v > 0 && !ehAviso(k, tipoRelatorio)) : null;
+  const listaCompleta = porCodigo ? !realNaContagem : (previa.divergencias ?? []).length >= (previa.totalDivergencias ?? 0);
+  if (!reais.length && listaCompleta && !conflitosReais && !(ct.substituiriam > 0) && !(ct.novos > 0) && !(ct.modificados > 0)) return { decisao: "JA_ESTAVA", motivos: avisos };
+  if (!reais.length && listaCompleta && !conflitosReais && !(ct.substituiriam > 0)) return { decisao: "SEGURO", motivos: avisos, comAviso: avisos.length > 0 };
+  return { decisao: "DECISAO", motivos: reais.slice(0, 5).map((d) => d.mensagem), avisos, conflitosReais, novos: ct.novos ?? 0 };
+}
+
+/** Explicação simples de uma pendência (o que aconteceu, relatório, período, registro, o que fazer, se o resto pode seguir). */
+export function pendenciaDoItem(it) {
+  const base = { item: it.id, arquivo: it.nome, fonte: fonteVisivel(it.tipoRelatorio), relatorio: nomeDoRelatorio(it.tipoRelatorio), lojas: it.lojas ?? [], periodo: it.periodoInicio ? `${it.periodoInicio} a ${it.periodoFim}` : "período não informado", demaisSeguem: true };
+  if (it.estado === ESTADO.NAO_RECONHECIDO) return { ...base, tipo: "NAO_RECONHECIDO", fonte: "—", relatorio: "não identificado", oQueAconteceu: it.mensagem || "O arquivo não confere com nenhum relatório aceito.", registro: (it.motivos ?? [])[0] ?? null, oQueFazer: "Confira se é o relatório certo (exportado do sistema, sem editar) ou escolha o tipo manualmente. Os demais arquivos seguem normalmente." };
+  if (precisaDePeriodo(it)) return { ...base, tipo: "PERIODO", oQueAconteceu: "Este relatório não informa o período e não há outro relatório do mesmo sistema no lote para comparar.", registro: null, oQueFazer: "Informe o início e o fim do período exportado." };
+  if (it.estado === ESTADO.ERRO) return { ...base, tipo: "FALHA", oQueAconteceu: it.mensagem || "O servidor recusou este arquivo.", registro: null, oQueFazer: "Tente de novo. Nada deste arquivo foi gravado." };
+  const d = it.decisao;
+  if (d?.decisao === "ERRO") return { ...base, tipo: "ERRO_NO_ARQUIVO", oQueAconteceu: "O arquivo tem linhas com erro: nada dele entra no Financeiro.", registro: d.motivos[0] ?? null, oQueFazer: "Exporte o relatório de novo, sem editar, e envie outra vez." };
+  if (d?.decisao === "DECISAO") {
+    const partes = [d.conflitosReais ? `${d.conflitosReais} registro(s) já gravado(s) vieram diferentes (dia, valor, classificação ou repasse)` : "", d.motivos.length ? d.motivos[0] : ""].filter(Boolean);
+    return { ...base, tipo: "DIVERGENCIA", oQueAconteceu: partes.join(". ") || "O relatório tem divergências que pedem conferência.", registro: d.motivos[1] ?? null, novos: d.novos,
+      oQueFazer: d.novos > 0 ? `Confira e, se estiver de acordo, importe só os ${d.novos} registro(s) novo(s): o que já está gravado não é regravado.` : "Confira a divergência. Nada novo a importar deste arquivo." };
+  }
+  if (it.aplicacao?.retidos?.length) return { ...base, tipo: "RETIDO", oQueAconteceu: `${it.aplicacao.retidos.length} lançamento(s) sem classificação ficaram retidos (e só o ciclo de repasse de que dependem).`, registro: it.aplicacao.retidos[0]?.descricao ?? null, oQueFazer: "Classifique na Central iFood da loja; o restante já foi aplicado." };
+  if (it.estado === ESTADO.PENDENTE) return { ...base, tipo: "DECISAO_PROPRIA", oQueAconteceu: it.mensagem || "A aplicação deste relatório pede uma decisão específica.", registro: null, oQueFazer: telaDaDecisao(it.tipoRelatorio).rotulo, rota: telaDaDecisao(it.tipoRelatorio).rota };
+  return null;
+}
+
+/** Pendências do lote, agrupadas por fonte e loja (a ordem é a do processamento). */
+export function pendenciasDoLote(itens) {
+  const lista = itens.map(pendenciaDoItem).filter(Boolean);
+  const grupos = new Map();
+  for (const p of lista) {
+    const chave = `${p.fonte}${p.lojas.length ? ` · ${p.lojas.join(", ")}` : ""}`;
+    if (!grupos.has(chave)) grupos.set(chave, []);
+    grupos.get(chave).push(p);
+  }
+  return [...grupos.entries()].map(([grupo, pendencias]) => ({ grupo, pendencias }));
+}
+
+/** Prévia unificada: só contagens vindas do servidor (nunca dinheiro somado aqui). */
+export function resumoDoLote(itens) {
+  const soma = (f) => itens.reduce((s, i) => s + (Number.isSafeInteger(f(i)) ? f(i) : 0), 0);
+  const reconhecidos = itens.filter((i) => i.tipoRelatorio);
+  const cobertura = new Map();
+  for (const i of reconhecidos) if (i.periodoInicio) {
+    const k = nomeDoRelatorio(i.tipoRelatorio) + (i.lojas?.length ? ` · ${i.lojas.join(", ")}` : "");
+    cobertura.set(k, `${i.periodoInicio} a ${i.periodoFim}`);
+  }
+  const ct = (i) => i.previa?.contagens ?? {};
+  return {
+    recebidos: itens.length, reconhecidos: reconhecidos.length, naoReconhecidos: itens.filter((i) => i.estado === ESTADO.NAO_RECONHECIDO).length,
+    fontes: [...new Set(reconhecidos.map((i) => fonteVisivel(i.tipoRelatorio)))], lojas: [...new Set(reconhecidos.flatMap((i) => i.lojas ?? []))],
+    cobertura: [...cobertura.entries()].map(([relatorio, periodo]) => ({ relatorio, periodo })),
+    analisados: itens.filter((i) => i.previa).length,
+    novos: soma((i) => ct(i).novos), jaExistentes: soma((i) => ct(i).jaImportados), duplicadosNoArquivo: soma((i) => ct(i).duplicadosNoArquivo),
+    atualizacoes: soma((i) => Math.max(0, (ct(i).conflitos ?? 0) - (ct(i).conflitosTecnicos ?? 0))), soAnotacaoTecnica: soma((i) => ct(i).conflitosTecnicos),
+    divergencias: soma((i) => (i.decisao?.decisao === "DECISAO" ? (i.previa?.totalDivergencias ?? 0) : 0)),
+    seguros: itens.filter((i) => i.decisao?.decisao === "SEGURO" && i.estado === ESTADO.ANALISADO).length,
+    jaEstavam: itens.filter((i) => i.estado === ESTADO.JA_ESTAVA).length,
+    aplicados: itens.filter((i) => i.estado === ESTADO.APLICADO).length,
+    pendencias: itens.map(pendenciaDoItem).filter(Boolean).length,
+  };
+}
+
+/** Progresso real do lote: arquivos que já passaram da etapa corrente ÷ total da etapa. */
+export function progressoDoLote(itens, etapa) {
+  const alvo = itens.filter((i) => i.etapaDoLote === etapa);
+  if (!alvo.length) return null;
+  const feitos = alvo.filter((i) => i.concluidoNaEtapa).length;
+  return { feitos, total: alvo.length, pct: Math.floor((100 * feitos) / alvo.length) };
+}
+
+// ---- continuidade: o que já está no servidor sobrevive a recarregar/sair da página (o arquivo em si não é guardado no navegador)
+export const CHAVE_DE_RETOMADA = (unidade) => `fv2.centroImportacoes3:${unidade ?? "-"}`;
+export function serializar(itens) {
+  return JSON.stringify(itens.filter((i) => i.importacaoId && ![ESTADO.APLICADO, ESTADO.JA_ESTAVA].includes(i.estado)).map((i) => ({
+    importacaoId: i.importacaoId, nome: i.nome, tipoRelatorio: i.tipoRelatorio, fonte: i.fonte, periodoInicio: i.periodoInicio, periodoFim: i.periodoFim, lojas: i.lojas, estado: EM_ANDAMENTO.has(i.estado) ? ESTADO.ANALISADO : i.estado, impressaoPrevia: i.impressaoPrevia,
+  })));
+}
+export function restaurar(texto) {
+  try {
+    const l = JSON.parse(texto ?? "[]");
+    if (!Array.isArray(l)) return [];
+    return l.filter((x) => x && typeof x.importacaoId === "string").map((x, n) => ({ ...novoItem({ name: String(x.nome ?? "arquivo"), size: 1 }, `r${n}`), arquivo: null, tipoRelatorio: x.tipoRelatorio ?? null, fonte: x.fonte ?? null, periodoInicio: x.periodoInicio ?? null, periodoFim: x.periodoFim ?? null, lojas: Array.isArray(x.lojas) ? x.lojas : [],
+      importacaoId: x.importacaoId, impressaoPrevia: x.impressaoPrevia ?? null, estado: ESTADO[x.estado] ? x.estado : ESTADO.ANALISADO, retomado: true, mensagem: "Retomado: o servidor continua de onde parou." }));
+  } catch { return []; }
+}

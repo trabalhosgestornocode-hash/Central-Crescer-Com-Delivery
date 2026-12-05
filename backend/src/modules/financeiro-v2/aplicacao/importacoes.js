@@ -16,7 +16,7 @@ import { exigirFonteDaUnidade, fontesDaUnidade } from "./fontesDeFaturamento.js"
 import { ehRelatorioSwf } from "../importacao/fontes/swf.js";
 import { CODIGO, ErroFinanceiro, falhar } from "../dominio/erros.js";
 import { CONFERENCIA_REGISTRO, ESTADO_IMPORTACAO as E, EVENTO_HISTORICO, SITUACAO_CORRESPONDENCIA, SITUACAO_REGISTRO_FONTE, TIPO } from "../dominio/catalogos.js";
-import { ACAO } from "../dominio/contexto.js";
+import { ACAO, autorizar } from "../dominio/contexto.js";
 import { somar, subtrair } from "../dominio/dinheiro.js";
 import { exigirCofre } from "../contratos/cofre.js";
 import {
@@ -24,6 +24,7 @@ import {
   validarReferenciaDeImportacao,
 } from "../contratos/importacao.js";
 import { DIVERGENCIA, analisarArquivoCedendo, canonico, sha256 } from "../importacao/motor.js";
+import { PERIODO_AMPLO, identificarArquivo } from "../importacao/identificacao.js";
 import { proporCandidatas } from "../importacao/correspondencias.js";
 import { compararIncremental, datasDoPeriodo as datasEntre, efeitosPorRegistro, itemAlterado, naturezasDaAlteracao, registrosComEfeito, resolucaoDoDiaBloqueado, soTecnica } from "../importacao/incremental.js";
 
@@ -65,6 +66,8 @@ function daMesmaParticao(adaptador, registros) {
   if (!doArquivo.size) return () => true;
   return (r) => { const p = adaptador.particao(r); return !p || doArquivo.has(p); };
 }
+
+const resumoDeImportacao = (x) => ({ id: x.id, estado: x.estado, periodoInicio: x.periodoInicio, periodoFim: x.periodoFim, criadoEm: x.criadoEm ?? null, descricao: x.descricao ?? null });
 
 export function operacoesDeImportacao(b, { cofre, fontes, estabelecimentosDaUnidade, acessosNegados }) {
   const exigirOCofre = () => {
@@ -157,6 +160,8 @@ export function operacoesDeImportacao(b, { cofre, fontes, estabelecimentosDaUnid
       reconhecido: analise.reconhecido, compatibilidade: analise.compatibilidade, ...(adaptador.particao ? { lojasNoArquivo: particoesDoArquivo } : {}),
       erros: analise.erros.slice(0, LIMITE_LISTA), totalErros: analise.erros.length,
       divergencias: divergencias.slice(0, LIMITE_LISTA), totalDivergencias: divergencias.length,
+      // Centro 3.0: contagem por código (a lista acima é limitada) — a tela separa aviso sem efeito de divergência que pede decisão.
+      divergenciasPorCodigo: divergencias.reduce((m, d) => ({ ...m, [d.codigo]: (m[d.codigo] ?? 0) + 1 }), {}),
       controles: analise.controles,
       contagens: {
         linhasLidas: analise.controles.linhasLidas ?? 0, registros: analise.registros.length, novos: novos.length, jaImportados: jaImportados.length,
@@ -256,6 +261,58 @@ export function operacoesDeImportacao(b, { cofre, fontes, estabelecimentosDaUnid
   }
 
   return {
+    /**
+     * Centro de Importações 3.0 — identifica UM arquivo pelo CONTEÚDO, SEM GRAVAR NADA (nem documento, nem importação, nem cofre):
+     * fonte, relatório, período (impresso no documento ou deduzido das linhas), competências, lojas, se o MESMO arquivo já entrou
+     * e quais importações anteriores do mesmo relatório cobrem o mesmo período. O operador não precisa conhecer SWF 03/45/76.
+     * Exige a permissão de importar (é o primeiro passo de uma importação), embora só leia.
+     */
+    identificarArquivoParaImportacao(ctx, entrada) {
+      const conteudo = entrada?.conteudo;
+      if (!(conteudo instanceof Uint8Array) || !conteudo.byteLength) falhar(CODIGO.ENTRADA_INVALIDA, "Arquivo ausente ou vazio.", { campo: "conteudo" });
+      const nome = String(entrada?.nome ?? "").slice(0, 200);
+      // Só relatórios que o RECEBIMENTO aceita (a camada HTTP informa a lista fechada): nunca identifica algo que não daria para importar.
+      const aceitos = Array.isArray(entrada?.relatoriosAceitos) ? new Set(entrada.relatoriosAceitos.map(String)) : null;
+      return b.consultar(ctx, async (cx, tx) => {
+        autorizar(cx, ACAO.IMPORTAR);
+        await b.exigirConcessaoVigente(tx, cx, ACAO.IMPORTAR);
+        const configUnidade = await tx.buscarPorChave(cx, TIPO.CONFIGURACAO_UNIDADE, "unidade");
+        const permitido = (a) => { if (aceitos && !aceitos.has(a.tipoRelatorio)) return false; try { exigirFonteDaUnidade(configUnidade, a.fonte, a.tipoRelatorio); return true; } catch { return false; } };
+        const lojasSwf = fontesDaUnidade(configUnidade).lojasSwf ?? [];
+        const r = await identificarArquivo({
+          bytes: conteudo, nome, fontes: fontes.listar(), permitido, contexto: { fusoHorario: configUnidade?.fusoHorario || FUSO_PADRAO_DA_UNIDADE },
+          estabelecimentosDaUnidade: (a) => (ehRelatorioSwf(a.tipoRelatorio) && lojasSwf.length ? lojasSwf : estabelecimentosDaUnidade?.(cx, a.fonte) ?? null),
+        });
+        const i = r.identificado;
+        if (!i) return { ...r, nome };
+        // Datas do período largo (o 76 não imprime período e usa o declarado) não são período: ficam para o operador ou a sugestão.
+        const real = (d) => (d && d !== PERIODO_AMPLO.inicio && d !== PERIODO_AMPLO.fim ? d : null);
+        let periodoInicio = real(i.periodoInicio);
+        let periodoFim = real(i.periodoFim);
+        let origemDoPeriodo = i.periodoDeclaradoNoDocumento ? "DOCUMENTO" : periodoInicio ? "LINHAS" : "DESCONHECIDO";
+        let sugestao76 = null;
+        if (i.tipoRelatorio === "SWF_CANAIS" && !periodoInicio) {
+          const analise = await analisarArquivoCedendo({ bytes: conteudo, adaptador: fontes.buscar(i.fonte, i.tipoRelatorio), periodo: PERIODO_AMPLO, contexto: {} });
+          if (analise.controles?.swf) {
+            sugestao76 = await sugestaoDePeriodo76(tx, cx, { periodoInicio: null, periodoFim: null }, analise.controles.swf);
+            if (sugestao76?.periodo) { periodoInicio = sugestao76.periodo.inicio; periodoFim = sugestao76.periodo.fim; origemDoPeriodo = "SUGERIDO_PELO_45"; }
+          }
+        }
+        const competencias = periodoInicio && periodoFim ? [...new Set(datasEntre(periodoInicio, periodoFim).map((d) => d.slice(0, 7)))] : i.competencias.filter((m) => real(`${m}-01`) && m !== PERIODO_AMPLO.fim.slice(0, 7));
+        // O MESMO arquivo já recebido? (mesma impressão digital). E o que já cobre esse período no mesmo relatório.
+        const documento = await tx.buscarPorChave(cx, TIPO.DOCUMENTO, `sha256:${sha256(conteudo)}`);
+        const importacoes = (await tx.listar(cx, TIPO.IMPORTACAO, { onde: { tipoRelatorio: i.tipoRelatorio } })).filter((x) => x.estado !== E.REJEITADO);
+        const mesmoArquivo = documento ? importacoes.filter((x) => x.documentoId === documento.id).map(resumoDeImportacao) : [];
+        const sobrepostas = periodoInicio ? importacoes.filter((x) => x.periodoInicio <= periodoFim && periodoInicio <= x.periodoFim && x.documentoId !== documento?.id).map(resumoDeImportacao) : [];
+        return {
+          ...r, nome,
+          identificado: { ...i, periodoInicio, periodoFim, origemDoPeriodo, competencias, ...(sugestao76 ? { sugestao76 } : {}), registros: i.periodoDeclaradoNoDocumento && !i.registros ? null : i.registros },
+          jaRecebido: mesmoArquivo.length ? mesmoArquivo : null,
+          importacoesNoPeriodo: sobrepostas,
+        };
+      });
+    },
+
     /**
      * Passos 1–10: recebe o arquivo, guarda o original no cofre, registra documento + importação e devolve a PRÉVIA.
      * O mesmo arquivo (mesmo SHA-256) para o mesmo relatório devolve a importação já existente.

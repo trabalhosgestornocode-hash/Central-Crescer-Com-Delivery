@@ -176,7 +176,7 @@ export function tabelaDoPdfUnicred(documento, periodo) {
   else if (periodoDoc.inicio !== periodo.inicio || periodoDoc.fim !== periodo.fim) {
     avisos.push({ codigo: "PERIODO_DIVERGENTE", mensagem: `O extrato declara ${periodoDoc.inicio} a ${periodoDoc.fim}; a importação declarou ${periodo.inicio} a ${periodo.fim}.`, linha: null });
   }
-  return { linhas, avisos };
+  return { linhas, avisos, periodoDoDocumento: periodoDoc };
 }
 
 /** OFX → tabela do extrato. O saldo do OFX só vira saldo FINAL se for da data de fim do período. */

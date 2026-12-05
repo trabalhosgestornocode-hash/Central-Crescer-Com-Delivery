@@ -10,7 +10,7 @@ import { ACAO } from "../dominio/contexto.js";
 import { semCamposDesconhecidos } from "../dominio/validacao.js";
 import { demonstrativosDoIfood } from "./canalPlataforma.js";
 import { nomeDoRelatorio } from "./conferencias.js";
-import { fontesDaUnidade } from "./fontesDeFaturamento.js";
+import { exigirFonteDaUnidade, fontesDaUnidade } from "./fontesDeFaturamento.js";
 import { ehRelatorioSwf } from "../importacao/fontes/swf.js";
 
 export const CANAIS_DE_IMPORTACAO = Object.freeze(["SAIPOS", "SWF", "IFOOD", "NOVENTA_E_NOVE_FOOD"]);
@@ -68,6 +68,31 @@ const FONTE_DO_CANAL = Object.freeze({ SAIPOS: "SAIPOS", SWF: "OUTRO", IFOOD: "I
 
 export function operacoesDeImportacoesPorCanal(b, { fontes }) {
   return {
+    /**
+     * Centro de Importações 3.0 — UMA área para todas as fontes: permissões, relatórios que a unidade aceita (nomes simples, sem
+     * código SWF) e o histórico recente de todas as fontes. Só leitura.
+     */
+    consultarCentroDeImportacoes(ctx, entrada = {}) {
+      semCamposDesconhecidos(entrada, [], "consulta");
+      return b.consultar(ctx, async (cx, tx) => {
+        const config = await tx.buscarPorChave(cx, TIPO.CONFIGURACAO_UNIDADE, "unidade");
+        const daUnidade = fontesDaUnidade(config);
+        // Relatórios que a unidade pode importar: o mesmo filtro do recebimento (sistema de faturamento que a unidade não usa fica de fora).
+        const permitido = (f) => { try { exigirFonteDaUnidade(config, f.fonte, f.tipoRelatorio); return true; } catch { return false; } };
+        const canalDoRelatorio = (t) => Object.entries(FORMATOS_POR_CANAL).find(([, l]) => l.some((f) => f.tipoRelatorio === t))?.[0] ?? (t.startsWith("UNICRED") ? "BANCO" : null);
+        const relatorios = fontes.compatibilidade().filter((f) => permitido(f) && canalDoRelatorio(f.tipoRelatorio))
+          .map((f) => ({ tipoRelatorio: f.tipoRelatorio, fonte: f.fonte, canal: canalDoRelatorio(f.tipoRelatorio), nome: nomeDoRelatorio(f.tipoRelatorio), extensoes: [...f.formatos] }));
+        const historico = (await tx.listar(cx, TIPO.IMPORTACAO, {}))
+          .sort((a, x) => String(x.criadoEm).localeCompare(String(a.criadoEm))).slice(0, 60)
+          .map((i) => ({ id: i.id, fonte: i.fonte, tipoRelatorio: i.tipoRelatorio, relatorio: nomeDoRelatorio(i.tipoRelatorio), periodoInicio: i.periodoInicio, periodoFim: i.periodoFim, estado: i.estado, criadoEm: i.criadoEm, erros: i.previa?.totalErros ?? 0, divergencias: i.previa?.totalDivergencias ?? 0, ...(i.estado === ESTADO_IMPORTACAO.PRONTO_PARA_IMPORTAR ? { impressaoPrevia: i.impressaoPrevia ?? null } : {}) }));
+        const tem = (a) => (ctx.permissoes ?? []).includes(a);
+        return {
+          hoje: b.hoje(), unidade: { nome: config?.nomeExibicao ?? null }, fontesDaUnidade: daUnidade.fontes, relatorios, historico,
+          acoes: { importar: tem(ACAO.IMPORTAR), confirmar: tem(ACAO.CONFIRMAR_IMPORTACAO) || tem(ACAO.IMPORTAR), aplicar: tem(ACAO.APLICAR), aprovar: tem(ACAO.APROVAR) },
+        };
+      });
+    },
+
     consultarImportacoesDoCanal(ctx, entrada = {}) {
       semCamposDesconhecidos(entrada, ["canal"], "consulta");
       const canal = String(entrada.canal ?? "").toUpperCase();
