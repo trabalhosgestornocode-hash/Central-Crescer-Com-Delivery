@@ -20,10 +20,10 @@ export function resumoExecutivo(linhas, completude = null) {
   return {
     itens: [
       item("RECEITA_BRUTA", "Receita bruta", bruto),
-      item("DEDUCOES", "Deduções", L.DEDUCOES_COMERCIAIS),
-      item("RECEITA_LIQUIDA", "Receita líquida", L.RECEITA_LIQUIDA_COMERCIAL),
+      item("DEDUCOES", "Deduções dos canais e meios de pagamento", L.DEDUCOES_COMERCIAIS),
+      item("RECEITA_LIQUIDA", "Receita líquida gerencial", L.RECEITA_LIQUIDA_COMERCIAL),
       item("CMV", "CMV", L.CUSTOS_OPERACIONAIS),
-      item("LUCRO_BRUTO", "Lucro bruto", L.RESULTADO_APOS_CUSTOS),
+      item("LUCRO_BRUTO", "Lucro bruto gerencial", L.RESULTADO_APOS_CUSTOS),
       item("DESPESAS_OPERACIONAIS", "Despesas operacionais", L.DESPESAS_OPERACIONAIS),
       item("RESULTADO_OPERACIONAL", "Resultado operacional", operacional),
       item("RESULTADO_LIQUIDO", "Resultado líquido", L.RESULTADO_GERENCIAL),
@@ -32,6 +32,6 @@ export function resumoExecutivo(linhas, completude = null) {
       bruta: pct(L.RESULTADO_APOS_CUSTOS, bruto), operacional: pct(operacional, bruto), liquida: pct(L.RESULTADO_GERENCIAL, bruto), cmv: pct(custos, bruto),
     },
     confiavel: { margem: completude ? Boolean(completude.margemConfiavel) : null, cmv: completude ? Boolean(completude.cmvConfiavel) : null },
-    observacao: "Margens sobre o faturamento bruto. Resultado operacional = lucro bruto − despesas operacionais (antes do financeiro e dos demais efeitos). Resultado líquido = Resultado Gerencial sem ajuste de estoque.",
+    observacao: "Margens sobre o faturamento bruto. Receita líquida gerencial = receita bruta − deduções (comerciais e custos dos canais de venda); não é a receita líquida contábil. Resultado operacional = lucro bruto − despesas operacionais (antes do financeiro e dos demais efeitos). Resultado líquido = Resultado Gerencial sem ajuste de estoque.",
   };
 }

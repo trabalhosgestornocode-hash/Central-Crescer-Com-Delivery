@@ -1597,3 +1597,13 @@ html[data-modo="plataforma"] .faixa-demo { display: none; }
   .cimp-lista td.cimp-acoes-item { display: flex; gap: var(--e3); justify-content: flex-end; }
   .cimp-lista td.cimp-acoes-item:empty { display: none; }
 }
+/* 05/12 — Deduções dos canais de venda (DRE gerencial) */
+.card--deducoes { margin-top: 16px; }
+.deducoes-grupos { list-style: none; margin: 8px 0 0; padding: 0; }
+.deducao-grupo { display: grid; grid-template-columns: 1fr auto 64px; align-items: baseline; gap: 4px 12px; padding: 8px 0; border-bottom: 1px solid var(--linha); }
+.deducao-grupo:last-child { border-bottom: 0; }
+.deducao-nome { font-weight: 600; }
+.deducao-grupo .no-pct { text-align: right; color: var(--suave); font-size: 12.5px; }
+.deducao-lojas { grid-column: 1 / -1; margin-top: 4px; }
+.deducao-lojas > summary { cursor: pointer; color: var(--marca-texto); font-size: 13px; width: max-content; }
+.deducao-lojas > summary:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }

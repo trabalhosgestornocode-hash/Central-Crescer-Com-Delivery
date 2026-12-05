@@ -78,6 +78,8 @@ export function operacoesDeApuracao(b) {
           receitaLiquidaComercial: r.indicadores.RECEITA_LIQUIDA_COMERCIAL,
           // doc 39: os quatro números da Visão Geral saem do MESMO cálculo da DRE (a tela não faz conta).
           deducoesComerciaisCentavos: r.indicadores.DEDUCOES_COMERCIAIS?.valorCentavos ?? null,
+          // 05/12: deduções por canal (estrutura gerencial); retrato homologado anterior não tem (null = estrutura anterior).
+          deducoesDosCanais: r.indicadores.DEDUCOES_COMERCIAIS?.composicaoGerencial ?? null,
           custosEDespesasCentavos: r.indicadores.RECEITA_LIQUIDA_COMERCIAL?.valorCentavos != null && r.indicadores.RESULTADO_GERENCIAL?.valorCentavos != null
             ? r.indicadores.RECEITA_LIQUIDA_COMERCIAL.valorCentavos - r.indicadores.RESULTADO_GERENCIAL.valorCentavos : null,
           fonteDaApresentacao: r.fonteDaApresentacao, versaoHomologada: r.versaoHomologada ? { numero: r.versaoHomologada.numero, decididoEm: r.versaoHomologada.decididoEm, reproduz: r.versaoHomologada.reproduz } : null,

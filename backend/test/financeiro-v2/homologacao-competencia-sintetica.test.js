@@ -28,8 +28,10 @@ import { saiposVendas } from "./helpers/arquivos.js";
 // Recebíveis em aberto em 30/09: iFood S4 68−30 = 38 + iFood S8 40 + subsídio iFood 10 + Anota AI 60 = 148,00; em 15/10: 88,00
 // Obrigações em aberto em 15/10: insumos parcelas 2 e 3 = 100 + energia 20 + água 8 + principal parcelas 2–10 = 270 → 398,00
 const ESPERADO = Object.freeze({
-  bruto: 82000, balcao: 63000, ifood: 13000, anotaAi: 6000, deducoes: 2000, receitaLiquida: 80000,
-  custos: 15000, despesas: 31300, financeiro: -600, resultado: 33100, patrimonial: 30000,
+  // Estrutura gerencial (05/12): taxas Stone (400 + 100) e comissão iFood (1200) = 1700 são deduções da receita (não despesas);
+  // a publicidade da loja (panfletos, sem canal) continua despesa. O resultado não muda.
+  bruto: 82000, balcao: 63000, ifood: 13000, anotaAi: 6000, deducoes: 3700, receitaLiquida: 78300,
+  custos: 15000, despesas: 29600, financeiro: -600, resultado: 33100, patrimonial: 30000,
   caixa30set: 26000, contadoCaixa: 25800, diferencaCaixa: -200,
   banco30set: 131400, banco15out: 133100, recebiveis30set: 14800, recebiveis15out: 8800, obrigacoes15out: 39800,
 });
