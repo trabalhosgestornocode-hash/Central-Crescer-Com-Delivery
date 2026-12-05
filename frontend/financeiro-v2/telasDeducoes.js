@@ -10,12 +10,12 @@ const valor = (c) => `<span class="${c === null || c === undefined ? "valor valo
  */
 export function deducoesDosCanais(dg, { compacto = false } = {}) {
   if (!dg) {
-    return `<section class="card card--deducoes" aria-labelledby="t-deducoes" data-deducoes-canais="anterior"><div class="card-topo"><h2 id="t-deducoes">Deduções dos canais</h2></div>
+    return `<section class="card card--deducoes" aria-labelledby="t-deducoes" data-deducoes-canais="anterior"><div class="card-topo"><h2 id="t-deducoes">Deduções dos canais e meios de pagamento</h2></div>
 <p class="nota">Esta competência foi homologada na estrutura anterior (custos das plataformas dentro das despesas operacionais). O resultado é o mesmo; a separação por canal aparece nas competências apuradas na estrutura atual.</p></section>`;
   }
   const grupos = dg.porGrupo ?? [];
   return `<section class="card card--deducoes" aria-labelledby="t-deducoes" data-deducoes-canais="${esc(dg.estrutura?.nome ?? "")}">
-<div class="card-topo"><h2 id="t-deducoes">Deduções dos canais</h2><details class="explica"><summary aria-label="Como este valor é calculado: Deduções dos canais"><span aria-hidden="true">i</span></summary><p>Descontos e promoções custeados pela loja, cancelamentos, comissões, taxas de transação e de processamento, mensalidades e anúncios das plataformas. Repasses, transferências, antecipações e saldos não entram. A Entrega Sob Demanda continua nas despesas operacionais. Cada lançamento mantém a sua classificação original: só a apresentação muda.</p></details></div>
+<div class="card-topo"><h2 id="t-deducoes">Deduções dos canais e meios de pagamento</h2><details class="explica"><summary aria-label="Como este valor é calculado: Deduções dos canais"><span aria-hidden="true">i</span></summary><p>Descontos e promoções custeados pela loja, cancelamentos, comissões, taxas de transação e de processamento, mensalidades e anúncios das plataformas. Repasses, transferências, antecipações e saldos não entram. A Entrega Sob Demanda continua nas despesas operacionais. Cada lançamento mantém a sua classificação original: só a apresentação muda.</p></details></div>
 ${grupos.length ? `<ul class="deducoes-grupos">${grupos.map((g) => `<li class="deducao-grupo" data-grupo="${esc(g.grupo)}">
   <span class="deducao-nome">${esc(g.nome)}</span>${valor(-g.valorCentavos)}<span class="no-pct">${esc(percentual(g.percentualDoBruto))}</span>
   ${g.grupo === "IFOOD" && !compacto ? `<details class="deducao-lojas" data-deducoes-ifood><summary>Ver por loja</summary><div data-deducoes-ifood-lojas aria-live="polite"><p class="nota">Abra para carregar as lojas do iFood.</p></div></details>` : ""}

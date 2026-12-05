@@ -18,7 +18,7 @@ export function variacao(v, { inverter = false } = {}) {
 }
 // Linhas cujo aumento é RUIM (custos e deduções são negativos: "subir" = ficar menos negativo = bom; a cor segue o efeito no resultado).
 const LINHAS_CURTAS = Object.freeze({
-  FATURAMENTO_BRUTO_PROPRIO: "Faturamento bruto", DEDUCOES_COMERCIAIS: "Deduções dos canais", RECEITA_LIQUIDA_COMERCIAL: "Receita líquida gerencial",
+  FATURAMENTO_BRUTO_PROPRIO: "Faturamento bruto", DEDUCOES_COMERCIAIS: "Deduções dos canais e meios de pagamento", RECEITA_LIQUIDA_COMERCIAL: "Receita líquida gerencial",
   CUSTOS_OPERACIONAIS: "CMV / custos operacionais", RESULTADO_APOS_CUSTOS: "Lucro bruto gerencial", DESPESAS_OPERACIONAIS: "Despesas operacionais",
   RESULTADO_FINANCEIRO: "Resultado financeiro", DEMAIS_EFEITOS_GERENCIAIS: "Demais efeitos", RESULTADO_GERENCIAL: "Resultado líquido",
 });

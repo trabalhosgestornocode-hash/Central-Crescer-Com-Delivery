@@ -20,7 +20,7 @@ export function resumoExecutivo(linhas, completude = null) {
   return {
     itens: [
       item("RECEITA_BRUTA", "Receita bruta", bruto),
-      item("DEDUCOES", "Deduções dos canais", L.DEDUCOES_COMERCIAIS),
+      item("DEDUCOES", "Deduções dos canais e meios de pagamento", L.DEDUCOES_COMERCIAIS),
       item("RECEITA_LIQUIDA", "Receita líquida gerencial", L.RECEITA_LIQUIDA_COMERCIAL),
       item("CMV", "CMV", L.CUSTOS_OPERACIONAIS),
       item("LUCRO_BRUTO", "Lucro bruto gerencial", L.RESULTADO_APOS_CUSTOS),

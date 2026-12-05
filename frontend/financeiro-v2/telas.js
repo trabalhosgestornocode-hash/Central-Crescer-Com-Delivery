@@ -265,7 +265,7 @@ ${painel("evolucao", `<section class="card" aria-labelledby="t-evolucao-dre"><di
 ${painel("integridade", `<div class="card">${painelIntegridade(r.integridade ?? null)}</div>`)}`;
 }
 
-const NOMES_GRUPO = { DEDUCOES_COMERCIAIS: "Deduções dos canais", CUSTOS_OPERACIONAIS: "Custos", DESPESAS_OPERACIONAIS: "Despesas", RESULTADO_FINANCEIRO: "Financeiro", DEMAIS_EFEITOS_GERENCIAIS: "Demais efeitos", RESULTADO_GERENCIAL: "Resultado" };
+const NOMES_GRUPO = { DEDUCOES_COMERCIAIS: "Deduções dos canais e meios de pagamento", CUSTOS_OPERACIONAIS: "Custos", DESPESAS_OPERACIONAIS: "Despesas", RESULTADO_FINANCEIRO: "Financeiro", DEMAIS_EFEITOS_GERENCIAIS: "Demais efeitos", RESULTADO_GERENCIAL: "Resultado" };
 export function barraCadaCem(cc) {
   if (!cc || cc.limitacao) return `<section class="card barra-cem" aria-label="Para onde vai cada R$ 100"><h2>Para onde vai cada R$ 100 faturados?</h2><p class="nota">${esc(cc?.limitacao ?? "Sem faturamento calculável.")}</p></section>`;
   const positivos = cc.grupos.filter((g) => g.centesimosDePonto > 0);

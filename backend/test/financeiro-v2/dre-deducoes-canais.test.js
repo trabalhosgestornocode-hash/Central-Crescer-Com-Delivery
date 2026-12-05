@@ -15,8 +15,8 @@ const CATS = [
   ["MENSALIDADE_IFOOD", "DESPESAS_PLATAFORMAS", "DESPESA"], ["ANUNCIOS_IFOOD", "MARKETING", "DESPESA"], ["ANUNCIOS_99FOOD", "MARKETING", "DESPESA"], ["ANUNCIOS_E_DIVULGACAO", "MARKETING", "DESPESA"],
   ["INSUMOS", "CUSTOS_OPERACIONAIS", "DESPESA"], ["SALARIOS_E_ENCARGOS", "PESSOAL", "DESPESA"], ["ALUGUEL", "DESPESAS_ADMINISTRATIVAS", "DESPESA"],
   ["JUROS_E_TARIFAS_BANCARIAS", "DESPESAS_FINANCEIRAS", "DESPESA"], ["TAXAS_ANTECIPACAO", "DESPESAS_FINANCEIRAS", "DESPESA"],
-  ["OUTRAS_DESPESAS", "OUTROS_EFEITOS_GERENCIAIS", "DESPESA"], ["RESSARCIMENTOS", "OUTROS_EFEITOS_GERENCIAIS", "RECEITA"], ["EMPRESTIMOS_E_FINANCIAMENTOS", "MOVIMENTACOES_PATRIMONIAIS", "PATRIMONIAL"],
-].map(([codigo, classificacao, natureza]) => ({ id: `cat-${codigo}`, codigo, nome: codigo, classificacao, natureza, paiId: null }));
+  ["OUTRAS_DESPESAS", "OUTROS_EFEITOS_GERENCIAIS", "DESPESA"], ["DESPESAS_DE_FRANQUIA", "DESPESAS_COMERCIAIS", "DESPESA"], ["ROYALTIES", "DESPESAS_COMERCIAIS", "DESPESA", "DESPESAS_DE_FRANQUIA"], ["FUNDO_DE_PUBLICIDADE_AFSB", "DESPESAS_COMERCIAIS", "DESPESA", "DESPESAS_DE_FRANQUIA"], ["TAXA_TECNOLOGIA_FRANQUIA", "DESPESAS_COMERCIAIS", "DESPESA", "DESPESAS_DE_FRANQUIA"], ["RESSARCIMENTOS", "OUTROS_EFEITOS_GERENCIAIS", "RECEITA"], ["EMPRESTIMOS_E_FINANCIAMENTOS", "MOVIMENTACOES_PATRIMONIAIS", "PATRIMONIAL"],
+].map(([codigo, classificacao, natureza, pai]) => ({ id: `cat-${codigo}`, codigo, nome: codigo, classificacao, natureza, paiId: pai ? `cat-${pai}` : null }));
 const CAT = new Map(CATS.map((c) => [c.codigo, c]));
 
 let seq = 0;
@@ -175,4 +175,30 @@ test("DC-9 evolução: mês homologado na estrutura anterior não é comparado l
   assert.equal(de(b).DESPESAS_OPERACIONAIS.semComparacao, "ESTRUTURA_DIFERENTE");
   assert.deepEqual(de(b).RESULTADO_GERENCIAL.variacao, { centavos: 500, centesimosDePonto: 1000 });
   assert.deepEqual(de(c).DEDUCOES_COMERCIAIS.variacao, { centavos: -600, centesimosDePonto: -1000 });
+});
+
+test("DC-10 ficam fora das deduções MESMO marcados com canal (classificação real DESPESAS_COMERCIAIS): royalties, fundo de publicidade AFSB, categoria criada sob Despesas de franquia, antecipação, juros, publicidade da loja sem canal, entregadores próprios, entrega sob demanda; maquininha sem canal entra", () => {
+  seq = 0;
+  const ifood = { canal: "IFOOD" };
+  const base = [l("VENDA_IFOOD", 100000, ifood), l("VENDA_BALCAO", 50000, { canal: "BALCAO" })];
+  const fora = [
+    l("ROYALTIES", 9000, ifood), l("FUNDO_DE_PUBLICIDADE_AFSB", 3000, ifood), l("TAXA_TECNOLOGIA_FRANQUIA", 400, ifood), l("TAXAS_ANTECIPACAO", 700, ifood), l("JUROS_E_TARIFAS_BANCARIAS", 300, ifood),
+    l("ANUNCIOS_E_DIVULGACAO", 1000), l("ENTREGADORES_PROPRIOS", 6000, ifood),
+    l("ENTREGA_SOB_DEMANDA_IFOOD", 5000, { ...ifood, fonte: { sistema: "IFOOD", idExterno: `ifood-conciliacao:${COMP}-10:ENTREGA_SOB_DEMANDA:v1` } }),
+  ];
+  const dentro = [l("TAXAS_STONE", 2500), l("COMISSOES_IFOOD", 12000, ifood)];
+  const ap = apurarCom([...base, ...fora, ...dentro]);
+  const v = L(ap);
+  assert.equal(v.DEDUCOES_COMERCIAIS, -(2500 + 12000), "só a maquininha e a comissão do iFood");
+  const ids = new Set(folhas(ap.dre.linhas.find((x) => x.codigo === "DEDUCOES_COMERCIAIS").filhos ?? []).map((x) => x.id.replace("LANCAMENTO:", "")));
+  for (const f of fora) assert.ok(!ids.has(f.id), `${f.categoria} não pode estar nas deduções`);
+  assert.equal(v.RESULTADO_GERENCIAL, 150000 - [...fora, ...dentro].reduce((s, x) => s + x.valorCentavos, 0), "resultado = soma direta");
+  const grupos = Object.fromEntries(ap.dre.linhas.find((x) => x.codigo === "DEDUCOES_COMERCIAIS").composicaoGerencial.porGrupo.map((g) => [g.grupo, g.valorCentavos]));
+  assert.deepEqual(grupos, { IFOOD: 12000, MEIOS_DE_PAGAMENTO: 2500 });
+  // Exportação (CSV da DRE usa linha.componentes): componentes de cada linha somam a linha; as deduções trazem as taxas e comissões.
+  for (const linha of ap.dre.linhas.filter((x) => x.componentes?.length && !["RECEITA_LIQUIDA_COMERCIAL", "RESULTADO_APOS_CUSTOS", "RESULTADO_GERENCIAL"].includes(x.codigo))) {
+    assert.equal(linha.componentes.reduce((s, c) => s + c.valorCentavos, 0), linha.valorCentavos, `componentes de ${linha.codigo}`);
+  }
+  const comp = ap.dre.linhas.find((x) => x.codigo === "DEDUCOES_COMERCIAIS").componentes.map((c) => c.nome).join("|");
+  assert.equal(comp, "iFood|Maquininhas e meios de pagamento", "a exportação mostra as deduções por canal/meio de pagamento"); assert.doesNotMatch(comp, /ROYALTIES|AFSB/);
 });

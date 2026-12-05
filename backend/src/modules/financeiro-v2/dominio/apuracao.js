@@ -34,7 +34,9 @@ export const CLASSIFICACOES_DE_CUSTO_DE_CANAL = Object.freeze([K.DESPESAS_COMERC
 export const MEIOS_DE_PAGAMENTO = "MEIOS_DE_PAGAMENTO";
 export const NOME_DO_GRUPO_DE_DEDUCAO = Object.freeze({ BALCAO: "Balcão", ANOTA_AI: "Anota AI", IFOOD: "iFood", NOVENTA_E_NOVE_FOOD: "99Food", OUTRO: "Outros canais", NAO_IDENTIFICADO: "Sem canal identificado", MEIOS_DE_PAGAMENTO: "Maquininhas e meios de pagamento" });
 /** Categorias que NUNCA viram dedução de canal (decisão do dono: Entrega Sob Demanda fica onde está; entregadores próprios são operação). */
-const FICAM_NAS_DESPESAS = new Set(["ENTREGA_SOB_DEMANDA_IFOOD", "ENTREGADORES_PROPRIOS", "ENTREGAS_TERCEIRIZADAS"]);
+// Despesas de franquia (Royalties, Fundo de publicidade AFSB e o que o dono criar sob esse grupo) também ficam: o grupo do plano
+// usa a classificação DESPESAS_COMERCIAIS, e um royalty marcado com canal NÃO pode virar dedução do canal.
+const FICAM_NAS_DESPESAS = new Set(["ENTREGA_SOB_DEMANDA_IFOOD", "ENTREGADORES_PROPRIOS", "ENTREGAS_TERCEIRIZADAS", "ROYALTIES", "FUNDO_DE_PUBLICIDADE_AFSB", "DESPESAS_DE_FRANQUIA"]);
 const ficaNasDespesas = (l) => FICAM_NAS_DESPESAS.has(l.categoria) || /^ifood-conciliacao:[^:]+:ENTREGA_SOB_DEMANDA:/.test(String(l.fonte?.idExterno ?? ""));
 
 export const SITUACAO_INDICADOR = Object.freeze({
@@ -61,7 +63,7 @@ const naDre = (l) => l.categoria !== CATEGORIA_FORA_ATE_CLASSIFICAR;
 /** Linhas da DRE: classificações (e natureza) que cada linha soma, e o sinal com que entram no resultado. */
 const LINHAS_BASE = [
   { codigo: "FATURAMENTO_BRUTO_PROPRIO", nome: "(+) Faturamento Bruto Próprio", sinal: 1, filtro: (l) => l.natureza === N.RECEITA && l.classificacao === K.RECEITA_OPERACIONAL },
-  { codigo: "DEDUCOES_COMERCIAIS", nome: "(−) Deduções da Receita — Canais de Venda", sinal: -1, filtro: (l) => l.natureza === N.DEDUCAO },
+  { codigo: "DEDUCOES_COMERCIAIS", nome: "(−) Deduções — Canais de Venda e Meios de Pagamento", sinal: -1, filtro: (l) => l.natureza === N.DEDUCAO },
   { codigo: "CUSTOS_OPERACIONAIS", nome: "(−) Custos Operacionais Gerenciais", sinal: -1, filtro: (l) => l.natureza === N.DESPESA && l.classificacao === K.CUSTOS_OPERACIONAIS },
   {
     codigo: "DESPESAS_OPERACIONAIS", nome: "(−) Despesas Operacionais", sinal: -1,
@@ -289,7 +291,11 @@ export function apurar(d, p) {
   // Custo do canal (estrutura de apresentação): despesa comercial/de plataforma/de processamento/de marketing LIGADA a um canal
   // de venda, ou taxa de processamento de pagamento (maquininha, mesmo sem canal). Despesa geral (ex.: publicidade da loja sem
   // canal) continua em Despesas Operacionais. Entrega Sob Demanda e entregadores ficam onde estão.
-  const ehCustoDeCanal = (l) => naDre(l) && l.natureza === N.DESPESA && CLASSIFICACOES_DE_CUSTO_DE_CANAL.includes(l.classificacao) && !ficaNasDespesas(l)
+  const sobGrupoQueFica = (l) => { // ascendência no plano de contas (categoria criada pela empresa sob "Despesas de franquia")
+    for (let c = categorias.get(l.categoriaId) ?? porCodigo.get(l.categoria), n = 0; c && n < 8; c = c.paiId ? categorias.get(c.paiId) : null, n += 1) if (FICAM_NAS_DESPESAS.has(c.codigo)) return true;
+    return false;
+  };
+  const ehCustoDeCanal = (l) => naDre(l) && l.natureza === N.DESPESA && CLASSIFICACOES_DE_CUSTO_DE_CANAL.includes(l.classificacao) && !ficaNasDespesas(l) && !sobGrupoQueFica(l)
     && ((canalDe(l) !== null && canalDe(l) !== SEM_CANAL) || l.classificacao === K.DESPESAS_RECEBIMENTO_PROCESSAMENTO);
   const grupoDeDeducao = (l) => { const c = canalDe(l); return c && c !== SEM_CANAL ? c : l.natureza === N.DESPESA ? MEIOS_DE_PAGAMENTO : SEM_CANAL; };
   const linhasDaApuracao = LINHAS.map((def) => (def.codigo === "DEDUCOES_COMERCIAIS" ? { ...def, filtro: (l) => def.filtro(l) || ehCustoDeCanal(l) }

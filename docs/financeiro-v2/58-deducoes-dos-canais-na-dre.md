@@ -1,9 +1,9 @@
-# 58 — Deduções dos canais de venda na DRE gerencial (05/12/2026)
+# 58 — Deduções dos canais de venda e meios de pagamento na DRE gerencial (05/12/2026)
 
 ## Regra
 
 ```
-Receita bruta − Deduções dos canais = Receita líquida gerencial
+Receita bruta − Deduções dos canais e meios de pagamento = Receita líquida gerencial
 Receita líquida gerencial − CMV = Lucro bruto gerencial
 Lucro bruto gerencial − Despesas operacionais ± Financeiro ± Demais efeitos = Resultado (inalterado)
 ```
@@ -27,7 +27,8 @@ Ela **não** é a receita líquida da DRE contábil tradicional, nem lucro, nem 
 - **Entrega Sob Demanda (iFood).** Continua nas despesas operacionais, como já decidido.
 - **Entregadores próprios** e **entregas terceirizadas.**
 - **Publicidade da loja sem canal** (ex.: panfletos). Continua sendo despesa operacional.
-- **Antecipação de recebíveis.** Fica no resultado financeiro.
+- **Royalties, Fundo de publicidade AFSB e qualquer categoria criada sob "Despesas de franquia"**, mesmo que o lançamento tenha canal. O grupo de franquia do plano usa a classificação `DESPESAS_COMERCIAIS`, então a exclusão é feita pela categoria e pela ascendência no plano de contas (teste DC-10).
+- **Antecipação de recebíveis (juros).** Fica no resultado financeiro: `TAXAS_ANTECIPACAO` é despesa financeira, nunca taxa de processamento.
 - **Ressarcimentos.** Ficam em demais efeitos.
 - **Repasses, transferências, antecipações e saldos transportados.** Nunca foram resultado e continuam fora.
 
@@ -40,6 +41,11 @@ Ela **não** é a receita líquida da DRE contábil tradicional, nem lucro, nem 
 - **Na evolução mensal**, um mês na estrutura anterior não é comparado linha a linha com a estrutura atual nas linhas reorganizadas (deduções, receita líquida, lucro bruto e despesas). O resultado continua comparável.
 - **A regra é global**, por classificação e vínculo de canal, sem regra por empresa.
 - **Nenhuma escrita.** Nenhum lançamento, pagamento, recebível, repasse ou conciliação é criado ou alterado.
+
+## Exportação e fechamento
+
+- O CSV da DRE usa as linhas da apuração: a linha de deduções traz os componentes por canal e meio de pagamento (iFood, 99Food, Anota AI, "Maquininhas e meios de pagamento"), e os componentes somam a linha (DC-10).
+- O fechamento mensal e a homologação usam a mesma apuração. A impressão não muda, então um mês já homologado continua reproduzindo o seu retrato, na estrutura anterior e com aviso na tela.
 
 ## Onde aparece
 
