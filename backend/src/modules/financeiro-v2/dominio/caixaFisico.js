@@ -40,7 +40,8 @@ const exigirCentavos = (v, campo, { min = 0 } = {}) => {
 /**
  * Fundos fixos com vigência. `fundos` = [{ caixa: string|null (null = todas as frentes da unidade), valorCentavos, vigenteDesde }].
  * Vale o MAIS ESPECÍFICO (frente antes da unidade) com a maior vigência ≤ data. Sem configuração vigente ⇒ null (nunca presumido).
- * `legado` = o fundo único antigo (`fundoFixoCaixaCentavos`), usado só quando não há nenhuma vigência cadastrada.
+ * `legado` = o fundo único antigo (`fundoFixoCaixaCentavos`), sem data: vale para as datas que NENHUMA vigência cadastrada alcança
+ * (decisão do dono, 06/12/2026: uma vigência nova não apaga o legado das conferências e fechamentos anteriores; nenhuma data é inventada).
  */
 export function fundoFixoVigente({ fundos = [], legado = null }, { caixa, data }) {
   const validos = fundos.filter((f) => f.vigenteDesde <= data);
@@ -49,7 +50,7 @@ export function fundoFixoVigente({ fundos = [], legado = null }, { caixa, data }
   const daUnidade = melhor(validos.filter((f) => f.caixa === null));
   const escolhido = daFrente ?? daUnidade;
   if (escolhido) return { valorCentavos: escolhido.valorCentavos, origem: daFrente ? "FRENTE_DE_CAIXA" : "UNIDADE", vigenteDesde: escolhido.vigenteDesde };
-  if (!fundos.length && Number.isInteger(legado)) return { valorCentavos: legado, origem: "CONFIGURACAO_ANTERIOR", vigenteDesde: null };
+  if (Number.isInteger(legado)) return { valorCentavos: legado, origem: "CONFIGURACAO_ANTERIOR", vigenteDesde: null };
   return { valorCentavos: null, origem: null, vigenteDesde: null };
 }
 
