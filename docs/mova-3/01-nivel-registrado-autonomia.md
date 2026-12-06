@@ -52,3 +52,14 @@ Os indicadores devem ler `coalesce(correção, nivel gravado)`. O registro origi
 ## Risco / rollback / produção
 Mudança de registro apenas (não altera decisão, política, limite nem escrita financeira). Sem migration. Rollback = reverter o PR.
 Após o deploy, novas operações passam a gravar o nível correto; os 3 históricos seguem com o rótulo antigo até a correção acima ser aprovada.
+
+## Complemento (encerramento da Fase 1)
+**Chamadores de `executarComReserva` (6, todos revisados):** correção de conta cadastral e operacional (nível fixo COM_CONFIRMACAO, exigem `confirmadoPor`); conta a pagar documental (nível da política: AUTOMATICO ou COM_CONFIRMACAO); conta relatada/parcelada (nível da política, exige `esclarecidoPor`); intercompany (menos permissivo das duas unidades; exige `esclarecidoPor`); anexar documento (só AUTOMATICO). Nenhum caminho usa padrão implícito. `NIV-1/NIV-2` varrem o código e falham se surgir chamador sem nível, nível AUTOMÁTICO literal ou valor padrão na assinatura.
+
+**Correspondência política → decisão → autorização → registro:** a decisão (`decidirAutonomia`) é gravada na proposta (`dados.autonomia`); o mesmo `nivel` vai à reserva (`operacao_executada.nivel`) e à auditoria `OPERACAO_EXECUTADA`; a autorização humana (`confirmadoPor`/`esclarecidoPor`) é exigida quando o nível é COM_CONFIRMACAO e conferida antes da reserva. Cobertos por EC-5/EC-5b/CR-6 + NIV-1.
+
+**Correção dos 3 registros históricos — scripts em `database/mova-financeiro/correcoes/0001_nivel_registrado_{PREVIA,APLICAR,REVERTER}.sql` (NÃO executados em produção):**
+- PRÉVIA: só leitura; mostra nível gravado × decidido × efetivo nos indicadores.
+- APLICAR (`$1` = responsável): só INSERE na trilha append-only; idempotente (não duplica); `operacao_executada` e `proposta` não são tocadas.
+- REVERTER: como a trilha é append-only (gatilho recusa UPDATE/DELETE), a reversão ACRESCENTA uma linha; vale a última linha por operação; reaplicável.
+- Testes `HIST-1..3` (banco isolado, dados sintéticos): prévia não escreve; aplicar duas vezes = uma; original intacto; reverter volta ao gravado e preserva todas as linhas; apagar a trilha é recusado.
