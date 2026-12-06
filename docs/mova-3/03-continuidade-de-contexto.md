@@ -29,3 +29,8 @@ contexto e o efeito colateral. A camada de orquestração CORE × motor antigo t
 
 ## Risco / produção / rollback
 Sem migration. Comportamento novo só para respostas curtas citando pergunta de esclarecimento já respondida. Rollback: reverter o PR.
+
+## Complemento (encerramento da Fase 1) — rodadas, várias pendências e proteção contra associação incorreta
+**Defeito novo encontrado e corrigido (RD-2):** resposta LIVRE curta ("Outra compra", "Subway Saci") com DUAS perguntas abertas da mesma pessoa era associada à mais recente e podia **executar a operação errada**. Agora, com mais de uma pergunta aberta da mesma pessoa, o MOVA pergunta qual (pedindo para citar a pergunta), não consome nenhuma e não executa. Mudança estrutural em `motor.js` (antes do `tomarPendenteRecente`), sem condição dos casos históricos.
+Testes novos (`continuidade-contexto-rodadas.test.js`): RD-1 duas pendências, resposta citando em qualquer ordem, cada uma resolve só a sua e executa uma vez · RD-2 resposta livre ambígua não adivinha · RD-3 resposta livre com uma pendência continua; repetição não reexecuta · RD-4 resposta ininteligível não consome nem duplica a pendência (assertiva intencionalmente tolerante: ≤ 1 pendência e ≤ 1 execução) · RD-5 citação a partir de outro grupo não consome. Somados a CC-1..6 (caso 3A3AAF00, 4A2502FB, concorrência, reinício e falha transitória) e CR-1/CR-4.
+**O que NÃO está provado:** texto LONGO sem citação com uma pendência aberta ainda segue o fluxo normal (pode virar consulta no CORE) — sem citação não há como provar que pertence à operação; a pendência única por documento e a orquestração CORE × motor antigo continuam sendo a Fase 2. As mensagens reais de produção (3A3AAF00, 4A2502FB) são passivo: não são reenviadas.

@@ -431,6 +431,12 @@ export function criarMotor({ cfg, porta, extrator, armazenamento: a, relogio = (
       const ehUnidade = !evento.respostaA && evento.tipo === "TEXTO" && ehEsclarecimentoDeUnidade(evento.texto, daPessoa);
       const ehRespostaCurta = !evento.respostaA && evento.tipo === "TEXTO" && parecerRespostaDeDivergencia(evento.texto);
       if ((ehUnidade || ehRespostaCurta) && typeof a.mensagens.tomarPendenteRecente === "function") {
+        // MOVA 3.0 (Frente E): resposta livre com MAIS DE UMA pergunta aberta da mesma pessoa não pode ser associada por adivinhação (antes valia a
+        // mais recente, que podia executar a operação errada): pergunta QUAL (citando a pergunta) e não consome nenhuma.
+        if (typeof a.mensagens.pendentesDoGrupo === "function") {
+          const proprias = (await a.mensagens.pendentesDoGrupo({ grupoId: evento.grupoId, validadeMs: MEMORIA_CURTA_MS })).filter((x) => x.pendente?.evento?.participanteId === evento.participanteId);
+          if (proprias.length > 1) return concluir(evento, { decisao: DECISAO.PEDIR_INFORMACAO, motivo: "VARIAS_PENDENCIAS_ABERTAS", resposta: RESPOSTA.qualPendencia(proprias.length), extra: { retomou: null } });
+        }
         const pend = await a.mensagens.tomarPendenteRecente({ grupoId: evento.grupoId, participanteId: evento.participanteId, validadeMs: MEMORIA_CURTA_MS });
         if (pend?.pendente && !pend.pendente.divergencia && !ehUnidade) {
           // era a pergunta de unidade e a resposta curta não é uma unidade: devolve a pendência e segue o fluxo normal da mensagem
