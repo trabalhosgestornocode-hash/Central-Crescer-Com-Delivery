@@ -347,7 +347,9 @@ export function operacoesDaConciliacaoBancaria(b, formacao) {
       a.push({ codigo: "BAIXAR_AGRUPADO", rota: "obrigacoes/vincular-extrato-agrupado", efeito: "Baixa várias contas com esta saída, só com soma exata e confirmação." });
     }
     if (l.situacao === "PENDENTE_REGISTRO") a.push({ codigo: "REGISTRAR_LINHA", rota: "conciliacao-bancaria/registrar-linha", efeito: "Registra a movimentação como está no extrato, sem receita nem despesa." });
-    if (["REGISTRADA", "PENDENTE_REGISTRO"].includes(l.situacao) && !(st?.sugestoes.length) && !(sp?.sugestoes.length)) a.push({ codigo: "PREPARAR_CONTA", rota: null, efeito: "Nenhuma conta existe para esta saída: cadastrar a conta em Contas a Pagar (nada é criado automaticamente)." });
+    if (["REGISTRADA", "PENDENTE_REGISTRO"].includes(l.situacao) && !(st?.sugestoes.length) && !(sp?.sugestoes.length)) a.push(l.sentido === "SAIDA"
+      ? { codigo: "PREPARAR_CONTA", rota: null, efeito: "Nenhuma conta existe para esta saída: cadastrar a conta em Contas a Pagar (nada é criado automaticamente)." }
+      : { codigo: "CONFERIR_RECEBIVEL", rota: null, efeito: "Nenhum recebível em aberto corresponde a este crédito: conferir a origem em Contas a Receber ou classificar a linha (nada é criado automaticamente)." });
     if (["CONCILIADA"].includes(l.situacao)) a.push({ codigo: "DESFAZER", rota: "conciliacao-bancaria/desfazer", efeito: "Desfaz o vínculo com trilha; nada é apagado." });
     return a;
   }

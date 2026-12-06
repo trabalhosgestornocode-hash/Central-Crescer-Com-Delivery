@@ -60,7 +60,7 @@ function saldos(s) {
   return `<section class="cb-saldos" aria-label="Saldos da conta no período">
   <div class="cb-saldo"><span class="cb-saldo__rotulo">Saldo inicial do extrato</span>${valor(s.inicialOficialCentavos)}<span class="nota">registrado no sistema: ${esc(moeda(s.inicialRegistradoCentavos))}</span></div>
   <div class="cb-saldo"><span class="cb-saldo__rotulo">Saldo final do extrato${s.dataFinalOficial ? ` em ${esc(dataBR(s.dataFinalOficial))}` : ""}</span>${valor(s.finalOficialCentavos)}<span class="nota">o que o banco mostra</span></div>
-  <div class="cb-saldo"><span class="cb-saldo__rotulo">Saldo registrado no sistema</span>${valor(s.finalRegistradoCentavos)}<span class="nota">soma das movimentações da conta</span></div>
+  <div class="cb-saldo"><span class="cb-saldo__rotulo">Saldo registrado no sistema</span>${valor(s.finalRegistradoCentavos)}<span class="nota">${s.origemDoSaldoRegistrado === "SALDO_INFORMADO_MAIS_MOVIMENTACOES" ? "saldo informado da conta + movimentações registradas" : "soma das movimentações da conta"}</span></div>
   <div class="cb-saldo cb-saldo--${dif === 0 ? "ok" : "alerta"}"><span class="cb-saldo__rotulo">Diferença</span>${valor(dif)}<span class="nota">${dif === 0 ? "O sistema reproduz o extrato." : `Linhas ainda a registrar somam ${esc(moeda(s.explicacao?.aRegistrarCentavos ?? 0))}. O restante está nos pagamentos sem linha e nos registros em dobro abaixo. Nada é ajustado para fechar.`}</span></div>
 </section>`;
 }
@@ -248,7 +248,7 @@ function inteligencia(d, ctx) {
   if (!ia) return "";
   const l = d.linha;
   const baixa = l.situacao === "REGISTRADA" && l.sentido === "SAIDA" && l.movimentacao && pode(ctx, "vincular_pagamento");
-  const EFEITO = { VINCULAR_PAGAMENTO_EXISTENTE: "Vincular ao pagamento já registrado", BAIXAR_CONTA_ABERTA: "Baixar conta em aberto", BAIXAR_AGRUPADO: "Baixa agrupada", REGISTRAR_LINHA: "Registrar a linha", PREPARAR_CONTA: "Preparar conta a pagar", DESFAZER: "Desfazer vínculo" };
+  const EFEITO = { VINCULAR_PAGAMENTO_EXISTENTE: "Vincular ao pagamento já registrado", BAIXAR_CONTA_ABERTA: "Baixar conta em aberto", BAIXAR_AGRUPADO: "Baixa agrupada", REGISTRAR_LINHA: "Registrar a linha", PREPARAR_CONTA: "Preparar conta a pagar", CONFERIR_RECEBIVEL: "Conferir o recebível", DESFAZER: "Desfazer vínculo" };
   const comb = ia.combinacoes?.combinacoes ?? [];
   return `<div class="cb-ia">
 ${sugestoesExplicadas("Pagamentos já registrados que podem ser esta linha", ia.pagamentos)}
