@@ -21,7 +21,7 @@ import { grupoAutorizado, mascarar, normalizar, requisitosParaOperacao } from ".
 import { RESULTADO_UNIDADE, resolverUnidade, unidadesCitadas } from "../dominio/unidade.js";
 import { CANAIS_SO_PELA_PLATAFORMA, fontesOficiais } from "../dominio/fontesDeReceita.js";
 import { ehSaudacaoOuAjuda, mascararDadosSensiveis, pedidoForaDoEscopo, pedidoRestrito } from "../dominio/privacidade.js";
-import { INTENCOES_BLOQUEADAS, INTENCOES_DE_REVISAO, SAIDA_VAZIA, sinaisDeInjecao, validarSaidaDaIa } from "../ia/contratos.js";
+import { INTENCOES_BLOQUEADAS, INTENCOES_DE_REVISAO, SAIDA_VAZIA, avisosParaPersistir, sinaisDeInjecao, validarSaidaDaIa } from "../ia/contratos.js";
 import { RESPOSTA, reais } from "./respostas.js";
 import { TIPO_CORRECAO, criarCorrecaoNaConversa, ehPendenciaDeCorrecao } from "./correcaoNaConversa.js";
 import { criarFerramentas, periodoDaConsulta } from "./ferramentas.js";
@@ -738,8 +738,10 @@ export function criarMotor({ cfg, porta, extrator, armazenamento: a, relogio = (
   }
 
   async function marcarDocumento(evento, escopo, propostaId, leitura) {
+    // MOVA 3.0: os avisos de leitura (campos descritivos descartados) vão junto da leitura do documento, só como metadados (nunca o conteúdo descartado).
+    const avisosDeLeitura = avisosParaPersistir(leitura, { documentoSha256: evento.midia?.sha256 ?? null, extrator: extrator?.versao ?? extrator?.modelo ?? null });
     if (evento.midia) await a.documentos.marcar(evento.midia.sha256, { organizacaoId: escopo.organizacaoId, unidadeId: escopo.unidadeId, propostaId, eventoId: evento.eventoId,
-      leitura: leitura ? { ...leitura, chaveDocumento: chaveDoDocumento(leitura) } : leitura });
+      leitura: leitura ? { ...leitura, chaveDocumento: chaveDoDocumento(leitura), ...(avisosDeLeitura.length ? { avisosDeLeitura } : {}) } : leitura });
   }
 
   async function competenciaAberta({ evento, escopo, injecao }, competencia) {
@@ -774,6 +776,7 @@ O identificador da transação está cortado na imagem: envie o comprovante comp
         instituicaoDestino: saida.instituicaoDestino ?? null, horaTransacao: saida.horaTransacao ?? null, dataPagamento: saida.dataPagamento ?? null, valorCentavos: saida.valorCentavos ?? null,
         // Execução 17: situação IMPRESSA e a avaliação determinística do comprovante (a IA não atesta autenticidade).
         situacaoTransacao: saida.situacaoTransacao ?? null, incertezas: saida.incertezas ?? [],
+        ...(avisosParaPersistir(saida).length ? { avisosDeLeitura: avisosParaPersistir(saida, { documentoSha256: evento.midia?.sha256 ?? null, extrator: extrator?.versao ?? extrator?.modelo ?? null }) } : {}),
         comprovante: evento.midia && saida.tipoDocumento === "COMPROVANTE_PAGAMENTO" ? avaliarComprovante(saida, { hoje: hoje() }) : null,
         justificativa: saida.justificativa ? mascararDadosSensiveis(String(saida.justificativa).slice(0, 300)) : null, camposAusentes: saida.camposAusentes ?? [],
         // 24/11: COMO a unidade foi identificada (TITULAR_DO_PAGADOR, DOCUMENTO_DO_PAGADOR, TEXTO, DOCUMENTO, GRUPO_DE_UMA_UNIDADE…), para a auditoria.

@@ -377,7 +377,8 @@ export function criarEntregadoresMova({ cfg, porta, armazenamento: a, operaciona
       if (!v.ok) return { erro: `LEITURA_INVALIDA:${v.erro}` };
       const x = v.saida;
       const leitura = { tipoDocumento: x.tipoDocumento, legivel: x.legivel, valorCentavos: x.valorCentavos, competencia: x.competencia, dataEmissao: x.dataEmissao, favorecido: x.favorecido,
-        pagador: x.pagador ?? null, documentoDestinatario: x.documentoDestinatario, identificadorDocumento: x.identificadorDocumento, confianca: x.confianca, fonte: FONTE.IA };
+        pagador: x.pagador ?? null, documentoDestinatario: x.documentoDestinatario, identificadorDocumento: x.identificadorDocumento, confianca: x.confianca, fonte: FONTE.IA,
+        ...(v.avisos?.length ? { avisosDeLeitura: v.avisos.map((w) => ({ ...w, documento: temSha ? sha : null })) } : {}) };
       if (temSha && a.leiturasFiscais) await a.leiturasFiscais.gravar({ sha256: sha, fonte: FONTE.IA, dados: leitura, chamadasIa: 1 }).catch(() => {});
       return { leitura, fonte: FONTE.IA };
     } catch (e) {

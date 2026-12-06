@@ -97,7 +97,9 @@ const dataValida = (v) => v === null || (typeof v === "string" && DATA.test(v) &
 export function validarSaidaDaIa(entrada) {
   const { saida: s, avisos } = descartarDescritivosInvalidos(entrada);
   const r = validarEstrito(s);
-  return r.ok && avisos.length ? { ...r, avisos: Object.freeze(avisos) } : r;
+  if (!r.ok || !avisos.length) return r;
+  // os avisos acompanham a saída (símbolo não enumerável em JSON): quem grava a leitura os persiste; o contrato continua fechado
+  return { ...r, saida: Object.freeze({ ...r.saida, [AVISOS_DE_LEITURA]: Object.freeze(avisos) }), avisos: Object.freeze(avisos) };
 }
 function validarEstrito(s) {
   if (s === null || typeof s !== "object" || Array.isArray(s)) return { ok: false, erro: "saida_invalida" };
@@ -196,16 +198,32 @@ export function normalizarSentinelas(saida) {
  * o texto (não vira informação válida artificialmente). Campos que decidem (valor, datas, favorecido, pagador, documentos, ids,
  * linha digitável, situação, finalidade, unidade...) continuam estritos: inválido ⇒ a leitura é rejeitada.
  */
-const DESCRITIVOS_TOLERADOS = Object.freeze({ instituicao: 60, instituicaoDestino: 60, descricaoCompra: 120, justificativa: 500 });
+export const DESCRITIVOS_TOLERADOS = Object.freeze({ instituicao: 60, instituicaoDestino: 60, descricaoCompra: 120, justificativa: 500 });
+/** Versão do contrato de leitura gravada junto de cada aviso (rastreabilidade: qual regra descartou o campo). Mude ao alterar o contrato. */
+export const VERSAO_DO_CONTRATO_DE_LEITURA = "2026-12-06.1";
+/** O que o descarte de cada campo afeta (nenhum deles entra em identificação de empresa, duplicidade nem autonomia financeira). */
+export const IMPACTO_DO_DESCARTE = Object.freeze({
+  instituicao: { impacto: "APENAS_TEXTO_DE_APRESENTACAO", exigeRevisao: false },
+  instituicaoDestino: { impacto: "SEM_DICA_DE_BANCO_DO_RECEBEDOR_NA_CONCILIACAO", exigeRevisao: false },
+  descricaoCompra: { impacto: "DESCRICAO_PEDIDA_AO_RESPONSAVEL", exigeRevisao: true },
+  justificativa: { impacto: "APENAS_TEXTO_DE_APOIO_DA_REVISAO", exigeRevisao: false },
+});
+const motivoDoDescarte = (v, max) => (typeof v !== "string" ? "TIPO_INVALIDO" : v.trim() === "" ? "VAZIO" : v.includes(" ") ? "CARACTERE_NULO" : v.length > max ? "EXCEDE_LIMITE" : "FORMATO_INVALIDO");
 export function descartarDescritivosInvalidos(saida) {
   if (saida === null || typeof saida !== "object" || Array.isArray(saida)) return { saida, avisos: [] };
   const o = { ...saida }; const avisos = [];
   for (const [k, max] of Object.entries(DESCRITIVOS_TOLERADOS)) {
     if (!(k in o) || o[k] === null) continue;
-    if (!textoCurto(o[k], max)) { o[k] = null; avisos.push({ campo: k, situacao: "INFORMACAO_INVALIDA_DESCARTADA" }); }
+    // só metadados (campo, motivo, tamanho): o conteúdo descartado NUNCA é guardado nem logado (pode conter dado sensível)
+    if (!textoCurto(o[k], max)) { avisos.push({ campo: k, situacao: "INFORMACAO_INVALIDA_DESCARTADA", motivo: motivoDoDescarte(o[k], max), tamanhoRecebido: typeof o[k] === "string" ? o[k].length : null, limite: max, ...IMPACTO_DO_DESCARTE[k], versaoContrato: VERSAO_DO_CONTRATO_DE_LEITURA }); o[k] = null; }
   }
   return { saida: o, avisos };
 }
+/** Chave (símbolo, fora do JSON e dos contratos) que leva os avisos junto da saída validada, inclusive por cópias `{...saida}`. */
+export const AVISOS_DE_LEITURA = Symbol("mova.avisosDeLeitura");
+/** Avisos prontos para persistir junto da leitura do documento (com o hash do documento e a versão do extrator). */
+export const avisosParaPersistir = (saida, { documentoSha256 = null, extrator = null } = {}) =>
+  (saida?.[AVISOS_DE_LEITURA] ?? []).map((a) => ({ ...a, documento: documentoSha256 ?? null, extrator: extrator ?? null }));
 
 /** Instruções fixas do extrator. O conteúdo do usuário entra SEMPRE entre os delimitadores, como dado. */
 export const PROMPT_DO_EXTRATOR = [

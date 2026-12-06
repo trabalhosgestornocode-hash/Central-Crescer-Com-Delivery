@@ -30,3 +30,9 @@ Novo teste em `leitura-comprovante-ia.test.js` (descarte com aviso, sem truncar,
 
 ## Risco / rollback
 Baixo; sem migration; não relaxa nenhum campo decisivo. Rollback: reverter o PR.
+
+## Complemento (encerramento da Fase 1) — rastreabilidade dos avisos
+- Cada campo descritivo descartado gera um aviso **persistido** em `leitura.avisosDeLeitura` da proposta (e na leitura do documento/nota): `campo`, `situacao`, `motivo` (EXCEDE_LIMITE | CARACTERE_NULO | VAZIO | TIPO_INVALIDO), `tamanhoRecebido`, `limite`, `impacto`, `exigeRevisao`, `versaoContrato`, `documento` (sha256) e `extrator` (versão/modelo quando o extrator informa). **Nunca o conteúdo descartado** (pode ser sensível). Sem migration: vai dentro do jsonb já existente.
+- Campos tolerados e impacto: `instituicao` (texto de apresentação), `instituicaoDestino` (sem dica de banco do recebedor na conciliação — hoje só é guardado, nenhuma decisão o lê), `descricaoCompra` (a descrição é pedida ao responsável; exige revisão), `justificativa` (texto de apoio).
+- Garantias provadas (LA-1..LA-3): campos que identificam empresa, decidem pagamento ou duplicidade (pagador, documentos, unidadeSugerida, favorecido, valor, datas, IDs, linha digitável, tipo, situação) continuam estritos — inválido rejeita a leitura; com o campo descartado a decisão, a identificação, a conferência e a autonomia são idênticas às de uma leitura sem o campo; o aviso não contém o texto descartado.
+- Pendência fora do escopo: o mesmo mecanismo ainda não cobre campos novos que a IA venha a acrescentar (incluí-los exige decidir explicitamente se são descartáveis).
