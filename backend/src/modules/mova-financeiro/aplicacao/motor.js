@@ -342,6 +342,26 @@ export function criarMotor({ cfg, porta, extrator, armazenamento: a, relogio = (
           const doOrigem = origemCitada?.eventoId ? await unidadesDoEvento(origemCitada.eventoId, daPessoa) : [];
           return correcoes.iniciar({ evento, grupo, participante, daPessoa, pedido: correcaoCitada, unidadeContexto: doOrigem.length === 1 ? doOrigem[0].unidadeId : null, origemCitada });
         }
+        // MOVA 3.0 (Frente E, caso 4A2502FB): resposta CURTA ("Subway Saci", "Novembro/2026", "Outra compra", "sim") citando uma PERGUNTA minha
+        // (feita ANTES de existir proposta) cuja pendência JÁ foi resolvida por outra resposta da mesma solicitação. Não é consulta nova, não
+        // vai ao CORE e NÃO reclassifica a proposta que já nasceu (antes, "Outra compra" virava categoria; "Subway Saci" virava consulta).
+        // Diz a situação da solicitação e não registra nada. Texto longo (pedido novo completo) segue o fluxo normal.
+        if (origemCitada?.eventoId && evento.texto && typeof a.mensagens.pendenciaResolvidaDoEvento === "function") {
+          const curta = evento.texto.trim().length <= 40 || ehEsclarecimentoDeUnidade(evento.texto, daPessoa) || parecerRespostaDeDivergencia(evento.texto) || confirmacaoDeProposta(evento.texto);
+          if (curta && await a.mensagens.pendenciaResolvidaDoEvento({ eventoId: origemCitada.eventoId, grupoId: evento.grupoId })) {
+            const propostasDoEvento = typeof a.propostas.porEvento === "function" ? await a.propostas.porEvento(origemCitada.eventoId) : [];
+            // pergunta da fase de esclarecimento = feita ANTES da primeira proposta do evento (ou sem proposta alguma)
+            const primeira = propostasDoEvento.map((p) => p.criadaEm).filter(Boolean).sort()[0] ?? null;
+            const eraPerguntaDeEsclarecimento = !primeira || (origemCitada.criadaEm && origemCitada.criadaEm < primeira);
+            if (eraPerguntaDeEsclarecimento) {
+              const doOrigem = await unidadesDoEvento(origemCitada.eventoId, daPessoa);
+              const situacao = propostasDoEvento.length
+                ? propostasDoEvento.map((p) => (p.estado === "APLICADA" ? "já registrada" : p.estado === "AGUARDANDO_REVISAO" ? "proposta aguardando aprovação no Centro Financeiro" : `proposta ${String(p.estado).toLowerCase().replace(/_/g, " ")}`)).join("; ")
+                : "ainda sem proposta; se faltar alguma informação eu pergunto de novo";
+              return concluir(evento, { decisao: DECISAO.ORIENTACAO, motivo: "PERGUNTA_JA_RESPONDIDA", escopo: doOrigem[0] ? escopoDe(doOrigem[0]) : undefined, resposta: RESPOSTA.perguntaJaRespondida(situacao), extra: { retomou: null } });
+            }
+          }
+        }
         // 5a0. 27/11 — ESCLARECIMENTO de uma dúvida da leitura ("o 18.000 são os BTUs; o pagamento foi de R$ 260,00") citando a proposta:
         // resolve ESSA dúvida (a original fica na auditoria) e reavalia a proposta pela política vigente. Mesma proposta, sem outra despesa.
         if (origemCitada?.eventoId && evento.texto && !confirmacaoDeProposta(evento.texto)) {

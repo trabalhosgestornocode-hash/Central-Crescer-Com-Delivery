@@ -300,6 +300,10 @@ export function criarArmazenamentoPostgres({ pool, gerarId = randomUUID }) {
                             order by criada_em desc limit $3`, [grupoId, validadeMs, limite]);
         return r.rows.map((x) => ({ mensagemId: x.mensagem_id, grupoId: x.grupo_jid, pendente: x.leitura }));
       },
+      /** MOVA 3.0 (Frente E): este evento JÁ teve pendência resolvida (a pergunta do MOVA foi respondida)? Só leitura. */
+      async pendenciaResolvidaDoEvento({ eventoId, grupoId }) {
+        return (await q("select 1 from mova.mensagem_pendente where evento_id = $1 and grupo_jid = $2 and resolvida_em is not null limit 1", [eventoId, grupoId])).rowCount > 0;
+      },
       async temPendenteAberta({ mensagemId, grupoId }) {
         return (await q("select 1 from mova.mensagem_pendente where mensagem_id = $1 and grupo_jid = $2 and resolvida_em is null", [mensagemId, grupoId])).rowCount > 0;
       },
@@ -768,8 +772,8 @@ export function criarArmazenamentoPostgres({ pool, gerarId = randomUUID }) {
       /** 24/11: de qual evento é a resposta do MOVA que a pessoa CITOU (id do provedor confirmado pelo Gateway/relé), nesta conversa. */
       async origemDaResposta({ providerMessageId, grupoId }) {
         if (!providerMessageId || providerMessageId === "SEM_ID") return null;
-        const r = await q("select evento_id as \"eventoId\", resposta_a as \"respostaA\" from mova.resposta where provider_message_id = $1 and grupo_jid = $2", [providerMessageId, grupoId]);
-        return r.rows[0] ?? null;
+        const r = await q("select evento_id as \"eventoId\", resposta_a as \"respostaA\", criada_em as \"criadaEm\" from mova.resposta where provider_message_id = $1 and grupo_jid = $2", [providerMessageId, grupoId]);
+        return r.rows[0] ? { ...r.rows[0], criadaEm: r.rows[0].criadaEm?.toISOString?.() ?? null } : null;
       },
       async ehRespostaPropria(mensagemId) {
         return (await q("select 1 from mova.resposta where provider_message_id = $1", [mensagemId])).rowCount > 0;

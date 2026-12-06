@@ -25,6 +25,7 @@ export function criarArmazenamentoMemoria({ gerarId = randomUUID, relogio = () =
   const avisosDiarios = new Map();
   const politicas = [];
   const operacoes = new Map();
+  const resolvidasPorEvento = new Set(); // MOVA 3.0: "grupo|evento" cujas pendências já foram resolvidas
   const notas = new Map();
   const envios = new Map();
   const marcos = new Map();
@@ -119,12 +120,14 @@ export function criarArmazenamentoMemoria({ gerarId = randomUUID, relogio = () =
     }),
     mensagens: Object.freeze({
       async lembrar(mensagemId, { grupoId, pendente }) { if (pendente) pendentes.set(mensagemId, { grupoId, pendente, criadaEm: relogio() }); else pendentes.delete(mensagemId); },
+      /** MOVA 3.0 (Frente E): este evento JÁ teve pendência que foi resolvida (a pergunta do MOVA foi respondida)? */
+      async pendenciaResolvidaDoEvento({ eventoId, grupoId }) { return resolvidasPorEvento.has(`${grupoId}|${eventoId}`); },
       async tomarPendente(mensagemId, { podeConfirmar = () => true, validadeMs = null } = {}) {
         const p = pendentes.get(mensagemId) ?? null;
         if (!p) return null;
         if (!podeConfirmar(p.pendente?.evento, p.pendente)) return { outroParticipante: true };
         if (validadeMs !== null && p.criadaEm < new Date(relogio().getTime() - validadeMs)) return { expirada: true };
-        pendentes.delete(mensagemId); return p;
+        pendentes.delete(mensagemId); resolvidasPorEvento.add(`${p.grupoId}|${p.pendente?.evento?.eventoId}`); return p;
       },
       /** 24/11 — citação exata (mesma regra do Postgres): pendência aberta do evento nesta conversa, dentro da validade. */
       async tomarPendenteDoEvento({ eventoId, grupoId, validadeMs, podeConfirmar = () => true }) {
@@ -133,7 +136,7 @@ export function criarArmazenamentoMemoria({ gerarId = randomUUID, relogio = () =
         const [chave, x] = candidatas[0];
         if (!podeConfirmar(x.pendente?.evento, x.pendente)) return { outroParticipante: true };
         if (x.criadaEm < new Date(relogio().getTime() - validadeMs)) return { expirada: true };
-        pendentes.delete(chave);
+        pendentes.delete(chave); resolvidasPorEvento.add(`${x.grupoId}|${eventoId}`);
         return { grupoId: x.grupoId, pendente: x.pendente };
       },
       /** 24/11 — a mesma pendência da memória curta, só lida (não resolve). */
@@ -158,7 +161,7 @@ export function criarArmazenamentoMemoria({ gerarId = randomUUID, relogio = () =
         const [id, p] = [...pendentes.entries()].filter(([, x]) => x.grupoId === grupoId && x.pendente?.evento?.participanteId === participanteId && x.criadaEm >= desde)
           .sort((a, b) => b[1].criadaEm - a[1].criadaEm)[0] ?? [];
         if (!id) return null;
-        pendentes.delete(id);
+        pendentes.delete(id); resolvidasPorEvento.add(`${p.grupoId}|${p.pendente?.evento?.eventoId}`);
         return p;
       },
     }),
@@ -351,7 +354,7 @@ export function criarArmazenamentoMemoria({ gerarId = randomUUID, relogio = () =
       async origemDaResposta({ providerMessageId, grupoId }) {
         if (!providerMessageId || providerMessageId === "SEM_ID") return null;
         const r = saida.find((x) => x.providerMessageId === providerMessageId && x.grupoId === grupoId);
-        return r ? { eventoId: r.eventoId ?? null, respostaA: r.respostaA ?? null } : null;
+        return r ? { eventoId: r.eventoId ?? null, respostaA: r.respostaA ?? null, criadaEm: r.criadaEm ?? null } : null;
       },
       async ehRespostaPropria(mensagemId) { return saida.some((r) => r.providerMessageId && r.providerMessageId === mensagemId); },
       /** 28/11 — mesma regra do PostgreSQL: uma cópia, uma vez, nunca de uma cópia. */
