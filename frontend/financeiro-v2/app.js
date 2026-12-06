@@ -1,7 +1,7 @@
 // Aplicação do Financeiro v2 (demonstração local): roteamento por hash, filtros, carregamento sem flash de dados antigos,
 // expansões acessíveis, painel "Ver composição completa" e detalhes de títulos. Nenhum cálculo financeiro: só consome as
 // consultas do motor. Datas de período (início/fim do mês, +30 dias) são só calendário, nunca valores.
-import { criarConsultor, definirTransporte, enviar, invalidarCache, lerJson } from "./consulta.js";
+import { aoInvalidarCache, criarConsultor, definirTransporte, enviar, invalidarCache, lerJson } from "./consulta.js";
 import { ROTAS_PLATAFORMA, aquecerCredenciais, credenciaisDaPlataforma, criarTransportePlataforma, emModoPlataforma, estadoDoErro, renovarCredenciaisDaPlataforma } from "./plataforma.js";
 import * as telas from "./telas.js";
 import * as evo from "./telasEvolucao.js";
@@ -565,6 +565,7 @@ function ligarDeducoesPorLoja(meuCarregamento, conteudo) {
 // ------------------------------------------------------------------ faturamento diário (04/12)
 /** Visão Geral: o bruto do dia por canal e o calendário do mês. Trocar de dia não recarrega a tela; outro mês = uma consulta (guardada). */
 const fdMeses = new Map();
+aoInvalidarCache(() => fdMeses.clear()); // 06/12: nome de loja salvo ou relatório aplicado → a Visão Geral relê o mês
 let fdDia = null;
 const consultorFd = criarConsultor();
 async function mesDoFaturamento(mes) {
