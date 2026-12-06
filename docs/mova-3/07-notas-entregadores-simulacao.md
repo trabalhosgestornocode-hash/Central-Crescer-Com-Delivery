@@ -20,9 +20,9 @@ Total 24. A correção cadastral **não aprova** nenhuma: as 12 só ficam aptas 
 - **Gregório:** semana 16/11 com duas pendentes por emitente; semana 23/11 com duas anexadas cuja competência é 2026-10 (período diferente): pedir nota substitutiva; o valor coincide com o fechamento.
 
 ## Pagamentos × notas × avisos (achado importante)
-- As 24 semanas têm obrigação **quitada** com liquidação válida do valor exato, e o fechamento está LIBERADO_PAGAMENTO — **independente** de a nota estar conferida. Logo, "pagamento realizado" não prova nota conferida (alerta `PAGAMENTO_REALIZADO_SEM_NOTA_CONFERIDA` em 12 das 24 hoje e nas demais enquanto não houver aprovação humana).
-- 15 avisos de pagamento ao entregador + 15 avisos ao grupo, todos ENVIADOS, **todos com baixa vinculada** (`notificacao_pagamento_item` = BAIXA) e posteriores à liquidação: nenhum aviso sem evidência financeira. As 9 semanas de 16/11 foram pagas em 25/11, antes do recurso de avisos (sem aviso).
-- Avisos do Açaí saíram 1 dia depois do pagamento (grupo multiempresa), os da Subway no mesmo dia.
+- As 24 semanas têm obrigação **quitada** com liquidação válida do valor exato, e o fechamento está LIBERADO_PAGAMENTO — **independente** de a nota estar conferida. Logo, "pagamento realizado" não prova nota conferida (alerta `PAGAMENTO_REALIZADO_SEM_NOTA_CONFERIDA` em todas as 24 hoje: nenhuma nota está conferida).
+- 15 avisos de pagamento ao entregador + 15 avisos ao grupo, todos ENVIADOS, **todos com baixa vinculada** (`notificacao_pagamento_item` = BAIXA) e posteriores à liquidação: nenhum aviso sem evidência financeira. As 7 semanas de 16/11 foram pagas em 25/11, antes do recurso de avisos (sem aviso).
+- Vários avisos do Açaí saíram 1 dia depois do pagamento; os da Subway, no mesmo dia (causa não investigada nesta etapa).
 - Se a regra de negócio exigir nota conferida antes do pagamento, ela hoje **não é imposta** (decisão do proprietário).
 
 ## Lacuna de dados
