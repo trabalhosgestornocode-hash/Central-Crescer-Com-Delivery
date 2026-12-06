@@ -1,6 +1,9 @@
 // 04/12/2026 — Central de Conciliação Bancária (Caixa e Bancos → Conciliação bancária). Funções PURAS: dados → HTML escapado.
 // Nenhuma conta aqui: saldos, situações, classes e diferenças chegam prontos do backend. A tela separa sempre:
 // registro bancário (a linha existe na conta) · conciliação (é o mesmo dinheiro de um pagamento) · classificação gerencial · DRE.
+// 06/12/2026 — 2.0: cabeçalho com cobertura, indicadores com definição, abas internas (Visão Geral, Pagamentos, Recebimentos,
+// Conciliação Agrupada, Transferências e Estornos, Histórico), ordenação, próxima pendência, exportação e, no painel, as
+// sugestões EXPLICADAS do motor único (evidências a favor e contra, diferenças, restrições). A pontuação só ordena.
 import { dataBR, esc, moeda } from "./formatar.js";
 import { blocoNaLinha } from "./telasDespesasCompartilhadas.js";
 
@@ -19,9 +22,22 @@ const acao = ({ url, campos, aviso, rotulo, classe = "" }) => `<form class="acao
 const oculto = (nome, v) => `<input type="hidden" name="${esc(nome)}" value="${esc(v)}">`;
 const pode = (ctx, p) => (ctx?.permissoes ?? []).includes(`financeiro_v2.${p}`);
 
-function filtros(d) {
+const ORDENS = [["data", "Data (mais antiga primeiro)"], ["data-desc", "Data (mais recente primeiro)"], ["valor-desc", "Maior valor"], ["valor", "Menor valor"], ["situacao", "Situação (pendentes primeiro)"]];
+const PESO_SITUACAO = { PENDENTE_VINCULO: 0, REGISTRADA: 1, PENDENTE_REGISTRO: 2, CONCILIADA: 3, REGISTRADA_CONCILIADA: 3, DESCARTADA: 4 };
+export function ordenarLinhas(linhas, ordem = "data") {
+  const l = [...linhas];
+  const porData = (a, b) => a.data.localeCompare(b.data) || (a.ordem ?? 0) - (b.ordem ?? 0);
+  if (ordem === "data-desc") return l.sort((a, b) => -porData(a, b));
+  if (ordem === "valor-desc") return l.sort((a, b) => b.valorCentavos - a.valorCentavos || porData(a, b));
+  if (ordem === "valor") return l.sort((a, b) => a.valorCentavos - b.valorCentavos || porData(a, b));
+  if (ordem === "situacao") return l.sort((a, b) => (PESO_SITUACAO[a.situacao] ?? 9) - (PESO_SITUACAO[b.situacao] ?? 9) || porData(a, b));
+  return l.sort(porData);
+}
+const PENDENTE = (l) => ["PENDENTE_VINCULO", "PENDENTE_REGISTRO", "REGISTRADA"].includes(l.situacao) && !l.parDeEstorno;
+
+function filtros(d, ctxOrdem = "data", ctxAba = "") {
   const f = d.filtros ?? {};
-  const situacoes = [["", "Todas as situações"], ["PENDENTE_VINCULO", "Pagamento existente a conferir"], ["PENDENTE_REGISTRO", "A registrar"], ["REGISTRADA", "Registradas sem conciliação"], ["CONCILIADAS", "Conciliadas"], ["SEM_CLASSIFICACAO", "Sem classificação"]];
+  const situacoes = [["", "Todas as situações"], ["PENDENTES", "Todas as pendentes"], ["PENDENTE_VINCULO", "Pagamento existente a conferir"], ["PENDENTE_REGISTRO", "A registrar"], ["REGISTRADA", "Registradas sem conciliação"], ["CONCILIADAS", "Conciliadas"], ["SEM_CLASSIFICACAO", "Sem classificação"]];
   const classes = [["", "Todas as correspondências"], ...Object.entries(CLASSE_CURTA)];
   return `<form class="filtros cb-filtros" data-filtro-local="conciliacao-bancaria" aria-label="Filtrar a conciliação">
   <label>Conta bancária <select name="conta">${(d.contas ?? []).map((c) => opcao(c.id, c.nome, d.conta?.id)).join("")}</select></label>
@@ -32,6 +48,8 @@ function filtros(d) {
   <label>Sentido <select name="sentido">${[["", "Entradas e saídas"], ["ENTRADA", "Só entradas"], ["SAIDA", "Só saídas"]].map(([v, r]) => opcao(v, r, f.sentido)).join("")}</select></label>
   <label>Classificação <select name="classificacao">${[["", "Qualquer"], ...Object.entries(d.classificacoes ?? {})].map(([v, r]) => opcao(v, r, f.classificacao)).join("")}</select></label>
   <label class="cb-filtros__busca">Favorecido ou histórico <input type="search" name="favorecido" value="${esc(f.favorecido ?? "")}" placeholder="Nome como está no extrato"></label>
+  <label>Ordenar por <select name="ordem">${ORDENS.map(([v, r]) => opcao(v, r, f.ordem ?? ctxOrdem)).join("")}</select></label>
+  ${f.aba || ctxAba ? `<input type="hidden" name="aba" value="${esc(f.aba ?? ctxAba)}">` : ""}
   <button type="submit" class="botao">Aplicar</button>
 </form>`;
 }
@@ -97,24 +115,150 @@ ${sem.length ? `<h3>Pagamentos sem linha no extrato do período</h3><p class="no
 </section>`;
 }
 
+const ABAS = [["visao", "Visão Geral"], ["pagamentos", "Pagamentos"], ["recebimentos", "Recebimentos"], ["agrupada", "Conciliação Agrupada"], ["transferencias", "Transferências e Estornos"], ["historico", "Histórico"]];
+/** Origem do crédito pelo histórico do extrato (só agrupa a leitura; não classifica nem reconhece receita). */
+const ORIGENS = [["iFood", /IFOOD/i], ["99Food", /\b99\b|NOVENTA|99 ?FOOD|99TECNOLOGIA|99 TECNOLOGIA/i], ["FirstData / Fiserv", /FIRST ?DATA|FISERV|\bBIN\b/i], ["Mercado Pago", /MERCADO ?PAGO|MP ALIMENTOS|\bMP\b/i], ["Pix recebido", /PIX/i]];
+export const origemDoCredito = (h) => (ORIGENS.find(([, re]) => re.test(h ?? "")) ?? ["Outros"])[0];
+
+function indicadores(d) {
+  const s = d.saldos ?? {}; const i = d.indicadores;
+  if (!i) return "";
+  const card = (rotulo, conteudo, nota, tom = "") => `<div class="cb-ind${tom ? ` cb-ind--${tom}` : ""}"><span class="cb-ind__rotulo">${esc(rotulo)}</span>${conteudo}${nota ? `<span class="nota">${esc(nota)}</span>` : ""}</div>`;
+  const qtd = (n) => `<span class="cb-ind__qtd">${esc(String(n))}</span>`;
+  return `<section class="cb-indicadores" aria-label="Indicadores da conta no período">
+${card("Saldo inicial registrado", valor(s.inicialRegistradoCentavos), s.origemDoSaldoRegistrado === "SALDO_INFORMADO_MAIS_MOVIMENTACOES" ? "saldo informado da conta + movimentações" : "sem saldo informado: só movimentações")}
+${card("Entradas no extrato", valor(i.entradasCentavos), "soma dos créditos do período")}
+${card("Saídas no extrato", valor(-i.saidasCentavos), "soma dos débitos do período")}
+${card("Conciliadas", `${qtd(i.conciliadas.quantidade)}${valor(i.conciliadas.valorCentavos)}`, i.definicoes?.conciliadas, "ok")}
+${card("Pendentes", `${qtd(i.pendentes.quantidade)}${valor(i.pendentes.valorCentavos)}`, i.definicoes?.pendentes, i.pendentes.quantidade ? "alerta" : "ok")}
+${card("Comprovadas a vincular", qtd(i.comprovadas), "identidade + valor + data, um único candidato", "ok")}
+${card("Prováveis a conferir", qtd(i.provaveis), "faltam evidências de identidade: conferir o comprovante", "info")}
+</section>`;
+}
+
+function cabecalho(d, ctx) {
+  const linhas = d.totalLinhas ?? (d.linhas ?? []).length;
+  const i = d.indicadores;
+  const resolvidas = i ? linhas - i.pendentes.quantidade : null;
+  const cobertura = linhas && resolvidas !== null ? Math.round((resolvidas / linhas) * 100) : null;
+  const comprovadas = d.resumo?.porClasse?.COMPROVADA?.quantidade ?? 0;
+  const proxima = ordenarLinhas((d.linhas ?? []).filter(PENDENTE), "data")[0];
+  const meta = [ctx.unidadeNome, d.conta.nome, d.periodo.inicio.slice(0, 7) === d.periodo.fim.slice(0, 7) ? `competência ${d.periodo.inicio.slice(5, 7)}/${d.periodo.inicio.slice(0, 4)}` : null,
+    `${dataBR(d.periodo.inicio)} a ${dataBR(d.periodo.fim)}`, d.saldos?.dataFinalOficial ? `extrato até ${dataBR(d.saldos.dataFinalOficial)}` : null].filter(Boolean);
+  return `<header class="cabecalho cb-cabecalho"><div><h1>Conciliação bancária</h1><p class="subtitulo">${meta.map(esc).join(" · ")}</p>
+<p class="nota cb-cobertura">${cobertura === null ? "" : `${esc(String(resolvidas))} de ${esc(String(linhas))} linha(s) resolvidas (${esc(String(cobertura))}%)`}${d.atualizadoEm ? ` · atualizado ${esc(dataBR(String(d.atualizadoEm).slice(0, 10)))} ${esc(String(d.atualizadoEm).slice(11, 16))}` : ""}</p></div>
+<div class="cb-cabecalho__acoes">
+${proxima ? `<button type="button" class="botao" data-detalhe="cb-linha:${esc(proxima.propostaId)}">Próxima pendência</button>` : ""}
+<button type="button" class="botao" data-cb-exportar>Exportar CSV</button>
+${comprovadas && pode(ctx, "conciliar") ? `<button type="button" class="botao botao--primario" data-detalhe="cb-lote:${esc(d.conta.id)}|${esc(d.periodo.inicio)}|${esc(d.periodo.fim)}">Conferir lote de comprovadas (${esc(String(comprovadas))})</button>` : ""}
+</div></header>`;
+}
+
+function tabelaDeLinhas(d, linhas, { vazio = "Nenhuma linha com estes filtros." } = {}) {
+  if (!linhas.length) return `<p class="nota vazio-lista">${esc(vazio)}</p>`;
+  return `<div class="tabela-rolavel"><table class="tabela"><thead><tr><th scope="col">Data</th><th scope="col" class="esquerda">Extrato</th><th scope="col" class="num">Valor</th><th scope="col" class="esquerda">Situação</th><th scope="col" class="esquerda">Classificação</th><th scope="col"><span class="visualmente-oculto">Ação</span></th></tr></thead>
+<tbody>${linhas.map((l) => linhaDaTabela({ ...l, rotuloSugestao: d.classificacoes?.[l.sugestaoClassificacao], rotuloClassificacao: l.classificacao ? d.classificacoes?.[l.classificacao.codigo] : null })).join("")}</tbody></table></div>`;
+}
+
+function recebimentosPorOrigem(linhas) {
+  const grupos = new Map();
+  for (const l of linhas.filter((x) => x.sentido === "ENTRADA")) {
+    const o = origemDoCredito(l.historico);
+    const g = grupos.get(o) ?? { quantidade: 0, valorCentavos: 0, pendentes: 0 };
+    g.quantidade += 1; g.valorCentavos += l.valorCentavos; if (PENDENTE(l)) g.pendentes += 1;
+    grupos.set(o, g);
+  }
+  if (!grupos.size) return "";
+  return `<ul class="cb-origens">${[...grupos].sort((a, b) => b[1].valorCentavos - a[1].valorCentavos).map(([o, g]) => `<li><strong>${esc(o)}</strong><span>${esc(String(g.quantidade))} crédito(s) · ${esc(moeda(g.valorCentavos))}</span><span class="nota">${esc(String(g.pendentes))} pendente(s)</span></li>`).join("")}</ul>
+<p class="nota">A origem é lida do histórico do extrato só para organizar. Repasse de plataforma liquida recebível (não é receita nova); taxa de processamento e juros de antecipação são conferidos no recebível, separadamente.</p>`;
+}
+
+function transferencias(d) {
+  const t = d.transferenciasEEstornos;
+  if (!t) return '<p class="nota">Sem informação.</p>';
+  const lado = (l, rot) => `<div class="cb-lado"><span class="par-vinculo__rotulo">${esc(rot)}</span><strong>${esc(l.favorecido ?? l.historico)}</strong><span class="nota">${esc(dataBR(l.data))} · ${esc(l.historico)}</span><span class="par-vinculo__valor">${valor(l.sentido === "SAIDA" ? -l.valorCentavos : l.valorCentavos)}</span><button type="button" class="link-botao" data-detalhe="cb-linha:${esc(l.propostaId)}">abrir</button></div>`;
+  const TIPO = { ESTORNO_OU_DEVOLUCAO: "Estorno ou devolução", TRANSFERENCIA: "Transferência", MESMO_VALOR: "Mesmo valor" };
+  return `<p class="aviso">${esc(t.aviso)}</p>
+${t.pares.length ? `<ul class="cb-pares">${t.pares.map((p) => `<li class="cb-par cb-par--${esc(p.forca.toLowerCase())}"><p><span class="selo selo--${p.forca === "FRACO" ? "neutro" : "info"}">${esc(TIPO[p.tipo] ?? p.tipo)}</span>${p.forca === "FRACO" ? ' <span class="nota">indício fraco: só o valor coincide</span>' : ""} <span class="nota">${esc(p.evidencias.map((e) => e.toLowerCase().replaceAll("_", " ")).join(" · "))}${p.diferencaDias ? ` · ${esc(String(Math.abs(p.diferencaDias)))} dia(s) entre as linhas` : ""}</span></p>
+<div class="cb-lado-a-lado">${lado(p.saida, "Saída")}<span class="par-vinculo__liga" aria-hidden="true">⇄</span>${lado(p.entrada, "Entrada")}</div></li>`).join("")}</ul>` : '<p class="nota">Nenhum par de mesmo valor e sentidos opostos no período.</p>'}
+${t.transferenciasSemPar.length ? `<h3>Transferências sem par nesta conta</h3><p class="nota">A conta do outro lado não é presumida: confirmar com o extrato da outra conta ou com o comprovante.</p><ul class="lista-simples">${t.transferenciasSemPar.map((x) => `<li><span>${esc(dataBR(x.linha.data))} · ${esc(x.linha.historico)}</span>${valor(x.linha.sentido === "SAIDA" ? -x.linha.valorCentavos : x.linha.valorCentavos)}<button type="button" class="link-botao" data-detalhe="cb-linha:${esc(x.linha.propostaId)}">abrir</button></li>`).join("")}</ul>` : ""}`;
+}
+
+function historico(d, linhas) {
+  const feitas = linhas.filter((l) => ["CONCILIADA", "REGISTRADA_CONCILIADA"].includes(l.situacao) || l.desfeito);
+  if (!feitas.length) return '<p class="nota vazio-lista">Nenhuma conciliação neste período.</p>';
+  return `<ul class="lista-simples cb-historico">${ordenarLinhas(feitas, "data-desc").map((l) => `<li><span><strong>${esc(l.favorecido ?? l.historico)}</strong> · ${esc(dataBR(l.data))}<br><span class="nota">${l.situacao === "CONCILIADA" ? `vinculada a pagamento já registrado${l.vinculo?.em ? ` em ${esc(dataBR(String(l.vinculo.em).slice(0, 10)))}` : ""}` : l.situacao === "REGISTRADA_CONCILIADA" ? "registrada e com baixa/liquidação" : ""}${l.desfeito ? ` · vínculo anterior desfeito em ${esc(dataBR(String(l.desfeito.em).slice(0, 10)))}: ${esc(l.desfeito.justificativa ?? "")}` : ""}</span></span>${valor(l.sentido === "SAIDA" ? -l.valorCentavos : l.valorCentavos)}<button type="button" class="link-botao" data-detalhe="cb-linha:${esc(l.propostaId)}">abrir</button></li>`).join("")}</ul>`;
+}
+
+/** CSV das linhas da tela (filtros aplicados). Sem ids internos além da referência da linha. */
+export function csvDasLinhas(d) {
+  const c = (v) => `"${String(v ?? "").replaceAll('"', '""')}"`;
+  const reais = (n) => (n / 100).toFixed(2).replace(".", ",");
+  const cab = ["Data", "Sentido", "Valor", "Favorecido", "Histórico", "Situação", "Correspondência", "Classificação", "Ação sugerida"];
+  return [cab.map(c).join(";"), ...ordenarLinhas(d.linhas ?? [], "data").map((l) => [dataBR(l.data), l.sentido === "SAIDA" ? "Saída" : "Entrada", reais(l.sentido === "SAIDA" ? -l.valorCentavos : l.valorCentavos), l.favorecido, l.historico, l.rotuloSituacao, CLASSE_CURTA[l.classe] ?? "", l.classificacao?.codigo ?? "", l.acaoSugerida ?? ""].map(c).join(";"))].join("\r\n");
+}
+
 /** Tela principal. */
 export function conciliacaoBancaria(d, ctx = {}) {
   if (!d?.conta) {
     return `<header class="cabecalho"><div><h1>Conciliação bancária</h1><p class="subtitulo">Nenhuma conta bancária cadastrada nesta unidade.</p></div></header>`;
   }
-  const linhas = d.linhas ?? [];
-  const comprovadas = d.resumo?.porClasse?.COMPROVADA?.quantidade ?? 0;
-  return `<header class="cabecalho"><div><h1>Conciliação bancária</h1><p class="subtitulo">${esc(d.conta.nome)} · ${esc(dataBR(d.periodo.inicio))} a ${esc(dataBR(d.periodo.fim))}</p></div>
-${comprovadas && pode(ctx, "conciliar") ? `<button type="button" class="botao botao--primario" data-detalhe="cb-lote:${esc(d.conta.id)}|${esc(d.periodo.inicio)}|${esc(d.periodo.fim)}">Conferir lote de comprovadas (${esc(String(comprovadas))})</button>` : ""}</header>
-${filtros(d)}
+  const aba = ABAS.some(([k]) => k === ctx.aba) ? ctx.aba : "visao";
+  const linhas = ordenarLinhas(d.linhas ?? [], ctx.ordem ?? "data");
+  const painel = (k, conteudo) => `<section class="cb-painel" data-cb-painel="${k}" id="cb-painel-${k}" role="tabpanel" aria-labelledby="cb-aba-${k}"${k === aba ? "" : " hidden"}>${conteudo}</section>`;
+  const tabela = (titulo, ls, vazio) => `<section class="card cb-tabela" aria-labelledby="cb-t-${titulo.length}"><h2 id="cb-t-${titulo.length}" class="cb-h2">${esc(titulo)} <span class="nota">${esc(String(ls.length))} de ${esc(String(d.totalLinhas ?? linhas.length))}</span></h2>${tabelaDeLinhas(d, ls, { vazio })}</section>`;
+  return `${cabecalho(d, ctx)}
+${filtros(d, ctx.ordem ?? "data", aba)}
 <p class="aviso cb-aviso">${esc(d.aviso ?? "")}</p>
 ${saldos(d.saldos)}
-${resumo(d.resumo)}
+${indicadores(d)}
+<nav class="abas abas--botoes cb-abas" role="tablist" aria-label="Partes da conciliação">${ABAS.map(([k, r]) => `<button type="button" role="tab" id="cb-aba-${k}" aria-controls="cb-painel-${k}" data-cb-aba="${k}" aria-selected="${k === aba}"${k === aba ? ' aria-current="page"' : ""}>${esc(r)}</button>`).join("")}</nav>
+${painel("visao", `${resumo(d.resumo)}
 <section class="card cb-tabela" aria-labelledby="cb-linhas-t"><h2 id="cb-linhas-t" class="cb-h2">Linhas do extrato <span class="nota">${esc(String(linhas.length))} de ${esc(String(d.totalLinhas ?? linhas.length))}</span></h2>
-${linhas.length ? `<div class="tabela-rolavel"><table class="tabela"><thead><tr><th scope="col">Data</th><th scope="col" class="esquerda">Extrato</th><th scope="col" class="num">Valor</th><th scope="col" class="esquerda">Situação</th><th scope="col" class="esquerda">Classificação</th><th scope="col"><span class="visualmente-oculto">Ação</span></th></tr></thead>
-<tbody>${linhas.map((l) => linhaDaTabela({ ...l, rotuloSugestao: d.classificacoes?.[l.sugestaoClassificacao], rotuloClassificacao: l.classificacao ? d.classificacoes?.[l.classificacao.codigo] : null })).join("")}</tbody></table></div>` : '<p class="nota vazio-lista">Nenhuma linha com estes filtros.</p>'}
-</section>
-${semLinha(d)}`;
+${tabelaDeLinhas(d, linhas)}</section>
+${semLinha(d)}`)}
+${painel("pagamentos", tabela("Saídas do extrato", linhas.filter((l) => l.sentido === "SAIDA"), "Nenhuma saída com estes filtros."))}
+${painel("recebimentos", `<section class="card"><h2 class="cb-h2">Créditos por origem</h2>${recebimentosPorOrigem(linhas) || '<p class="nota">Nenhum crédito no período.</p>'}</section>${tabela("Entradas do extrato", linhas.filter((l) => l.sentido === "ENTRADA"), "Nenhuma entrada com estes filtros.")}`)}
+${painel("agrupada", `<p class="nota">Uma linha que paga várias contas (ou várias linhas para uma conta). Abra a linha para ver as combinações de soma EXATA sugeridas; diferença não explicada nunca é completada nem rateada.</p>${tabela("Agrupadas e divergentes", linhas.filter((l) => ["AGRUPADA", "DIVERGENTE"].includes(l.classe) || (l.situacao === "REGISTRADA" && l.sentido === "SAIDA")), "Nenhuma linha agrupada ou divergente.")}`)}
+${painel("transferencias", `<section class="card">${transferencias(d)}</section>`)}
+${painel("historico", `<section class="card"><h2 class="cb-h2">Conciliações do período</h2>${historico(d, linhas)}</section>`)}`;
+}
+
+/** Bloco das sugestões explicadas (motor único). */
+function sugestoesExplicadas(titulo, s, { acaoDe } = {}) {
+  if (!s) return "";
+  const TOM_NIVEL = { COMPROVADA: "ok", PROVAVEL: "info", AMBIGUA: "alerta", DIVERGENTE: "erro", SEM_CORRESPONDENCIA: "neutro" };
+  const ev = (lista, sinal) => lista.map((e) => `<li class="cb-ev cb-ev--${sinal}">${sinal === "a-favor" ? "✓" : "✗"} ${esc(e.texto)}</li>`).join("");
+  const nome = (c) => c.contraparteNome ?? c.favorecido ?? (c.nomes ?? [])[0] ?? c.descricao ?? "Sem descrição";
+  const cartao = (x) => `<li class="cb-sug${x.principal ? " cb-sug--principal" : ""}"><div class="cb-sug__topo"><strong>${esc(nome(x.candidato))}</strong>${valor(x.candidato.saldoCentavos ?? x.candidato.valorCentavos)}</div>
+<span class="nota">${x.candidato.data ? esc(dataBR(x.candidato.data)) : ""}${x.candidato.descricao && x.candidato.descricao !== nome(x.candidato) ? ` · ${esc(x.candidato.descricao)}` : ""}${x.candidato.conta ? ` · ${esc(x.candidato.conta.nome)}` : ""}</span>
+<span class="nota">Diferença de valor: ${esc(x.diferencaCentavos ? moeda(x.diferencaCentavos) : "nenhuma")} · ${x.diferencaDias === null ? "sem data" : x.diferencaDias === 0 ? "mesma data" : `${esc(String(Math.abs(x.diferencaDias)))} dia(s) de distância`} · pontuação ${esc(String(x.pontuacao))}</span>
+<ul class="cb-evidencias">${ev(x.favoraveis, "a-favor")}${ev(x.contrarias, "contra")}</ul>${acaoDe ? acaoDe(x) : ""}</li>`;
+  return `<section class="cb-inteligencia" aria-label="${esc(titulo)}"><h3>${esc(titulo)}</h3>
+<p class="cb-situacao"><span class="selo selo--${TOM_NIVEL[s.nivel] ?? "neutro"}">${esc(s.rotulo)}</span> <span>${esc(s.motivo)}</span></p>
+${s.sugestoes.length ? `<ol class="cb-sugestoes">${s.sugestoes.map(cartao).join("")}</ol>` : ""}
+${s.outrosCandidatos ? `<p class="nota">Mais ${esc(String(s.outrosCandidatos))} candidato(s) com pontuação menor.</p>` : ""}
+${s.bloqueados?.length ? `<details><summary>${esc(String(s.bloqueados.length))} candidato(s) bloqueado(s) por segurança</summary><ul class="lista-simples">${s.bloqueados.map((b) => `<li><span>${esc(nome(b.candidato))} · ${esc(moeda(b.candidato.saldoCentavos ?? b.candidato.valorCentavos))}<br><span class="nota">${esc(b.restricoes.map((r) => r.texto).join("; "))}</span></span></li>`).join("")}</ul></details>` : ""}
+<p class="nota">${esc(s.aviso)}</p></section>`;
+}
+
+/** Sugestões do motor único no painel da linha: pagamentos já registrados (vínculo), contas em aberto (baixa) e combinações. */
+function inteligencia(d, ctx) {
+  const ia = d.inteligencia;
+  if (!ia) return "";
+  const l = d.linha;
+  const baixa = l.situacao === "REGISTRADA" && l.sentido === "SAIDA" && l.movimentacao && pode(ctx, "vincular_pagamento");
+  const EFEITO = { VINCULAR_PAGAMENTO_EXISTENTE: "Vincular ao pagamento já registrado", BAIXAR_CONTA_ABERTA: "Baixar conta em aberto", BAIXAR_AGRUPADO: "Baixa agrupada", REGISTRAR_LINHA: "Registrar a linha", PREPARAR_CONTA: "Preparar conta a pagar", DESFAZER: "Desfazer vínculo" };
+  const comb = ia.combinacoes?.combinacoes ?? [];
+  return `<div class="cb-ia">
+${sugestoesExplicadas("Pagamentos já registrados que podem ser esta linha", ia.pagamentos)}
+${sugestoesExplicadas(l.sentido === "SAIDA" ? "Contas a pagar em aberto que esta saída pode quitar" : "Recebíveis em aberto que este crédito pode liquidar", ia.titulos, {
+    acaoDe: (x) => (baixa && x.candidato.tipo === "OBRIGACAO" ? `<button type="button" class="botao botao--pequeno" data-detalhe="vinculo:${esc(x.id)}|${esc(l.movimentacao.id)}">${x.diferencaCentavos < 0 ? "Prévia da baixa parcial" : "Prévia da baixa"}</button>` : "") })}
+${comb.length ? `<section class="cb-inteligencia"><h3>Combinações com soma exata</h3><p class="nota">Contas cuja soma é exatamente o valor da linha. Nada é rateado: só soma exata, e a baixa só acontece depois da prévia e da confirmação.</p>
+${comb.map((c, i) => `<form class="cb-agrupada" aria-label="Combinação ${i + 1}"><ul class="lista-simples">${c.itens.map((t) => `<li><label class="caixa-marcar"><input type="checkbox" data-cb-agrupar value="${esc(t.id)}" checked> ${esc(t.contraparteNome ?? t.descricao ?? "")}${t.descricao && t.contraparteNome ? ` · ${esc(t.descricao)}` : ""}${t.vencimento ? ` · vence ${esc(dataBR(t.vencimento))}` : ""}</label>${valor(t.valorCentavos)}</li>`).join("")}</ul>${baixa ? `<button type="button" class="botao" data-cb-previa-agrupada="${esc(l.movimentacao.id)}">Prévia da baixa agrupada</button>` : ""}</form>`).join("")}
+${ia.combinacoes.limiteAtingido ? '<p class="nota">A busca parou no limite de segurança: pode haver outras combinações.</p>' : ""}</section>` : ""}
+${(ia.acoes ?? []).length ? `<section class="cb-inteligencia"><h3>O que pode ser feito com esta linha</h3><ul class="lista-simples">${ia.acoes.map((a) => `<li><span><strong>${esc(EFEITO[a.codigo] ?? a.codigo)}</strong><br><span class="nota">${esc(a.efeito)}</span></span></li>`).join("")}</ul></section>` : ""}
+</div>`;
 }
 
 /** Painel de UMA linha: o extrato e o(s) pagamento(s) lado a lado, e as ações possíveis para a situação dela. */
@@ -173,6 +317,7 @@ ${l.divergenciaRegistrada ? `<p class="aviso aviso--alerta">Divergência registr
 <div class="cb-lado-a-lado" role="group" aria-label="Extrato e pagamentos lado a lado">${lado}<span class="par-vinculo__liga" aria-hidden="true">⇄</span><div class="cb-candidatos"><span class="par-vinculo__rotulo">${esc(vinculados)}</span>${candidatos.length ? candidatos.map(cand).join("") : l.movimentacao ? cand(l.movimentacao) : '<p class="nota">Nenhum pagamento registrado corresponde a esta linha.</p>'}</div></div>
 ${l.acaoSugerida ? `<p class="cb-sugerida"><strong>Ação sugerida:</strong> ${esc(l.acaoSugerida)}</p>` : ""}
 ${blocoNaLinha(d.despesaCompartilhada, l, ctx)}
+${inteligencia(d, ctx)}
 ${blocos.join("\n")}`;
 }
 

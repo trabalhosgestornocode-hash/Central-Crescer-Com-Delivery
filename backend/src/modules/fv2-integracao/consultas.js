@@ -297,6 +297,7 @@ export const CONSULTAS = Object.freeze({
     ...Object.fromEntries(["situacao", "classe", "sentido", "favorecido", "classificacao"].filter((k) => p[k]).map((k) => [k, String(p[k])])) }),
   "/conciliacao-bancaria/linha": (n, c, p) => n.detalharLinhaDoExtrato(c, { propostaId: uuidOu(p.id) }),
   "/conciliacao-bancaria/previa-comprovadas": (n, c, p) => n.previaDasComprovadas(c, { ...(p.conta ? { contaId: uuidOu(p.conta) } : {}), inicio: p.inicio, fim: p.fim }),
+  "/conciliacao-bancaria/titulo": (n, c, p) => n.sugestoesDoTitulo(c, { tipo: p.tipo === "RECEBIVEL" ? "RECEBIVEL" : "OBRIGACAO", id: uuidOu(p.id) }),
   "/vinculo-extrato": async (n, c, p) => {
     const r = await n.previaDoVinculoDoExtrato(c, { obrigacaoId: uuidOu(p.obrigacao), ...(p.movimentacao ? { movimentacaoId: uuidOu(p.movimentacao) } : {}) });
     if (!r?.escolhida) return r;

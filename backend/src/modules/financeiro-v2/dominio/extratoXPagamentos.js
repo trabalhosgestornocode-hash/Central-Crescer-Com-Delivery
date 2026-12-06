@@ -41,12 +41,13 @@ const diasEntre = (a, b) => Math.round((Date.parse(`${b}T00:00:00Z`) - Date.pars
 const COMUNS = new Set(["silva", "santos", "souza", "sousa", "oliveira", "lima", "pereira", "ferreira", "costa", "rodrigues", "almeida", "alves", "gomes",
   "ribeiro", "carvalho", "nascimento", "araujo", "martins", "barbosa", "rocha", "dias", "melo", "cardoso", "maria", "jose", "joao", "francisco", "antonio",
   "ana", "paulo", "carlos", "pagamento", "fornecimento", "funcionarios", "semana", "periodo", "proprio", "entregador", "mercadorias", "bebidas"]);
-const casaNome = (palavrasLinha, c) => {
+/** Exportado (06/12) para o motor de sugestões reaproveitar a MESMA regra de nome (sem segundo critério). */
+export const casaNome = (palavrasLinha, c) => {
   if (!palavrasLinha.length) return false;
   const comuns = palavrasDoNome([c.descricao, ...(c.nomes ?? [])].join(" ")).filter((p) => palavrasLinha.includes(p));
   return comuns.some((p) => !COMUNS.has(p)) || comuns.length >= 2;
 };
-const documentoForte = (d) => d && d.replace(/\D/g, "").length >= 6; // "PGTO PIX" não é identificador; número de documento/autenticação é
+export const documentoForte = (d) => d && d.replace(/\D/g, "").length >= 6; // "PGTO PIX" não é identificador; número de documento/autenticação é
 
 /**
  * @param {{data:string, sentido:"ENTRADA"|"SAIDA", valorCentavos:number, historico:string}} linha  (valor sempre positivo)

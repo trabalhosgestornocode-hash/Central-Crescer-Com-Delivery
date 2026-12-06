@@ -1445,7 +1445,6 @@ html[data-modo="plataforma"] .faixa-demo { display: none; }
 .fm-area__itens summary { cursor: pointer; font-size: 13px; font-weight: 600; }
 .fm-area__itens li { font-size: 13px; }
 .fm-area__ir { margin-top: auto; font-weight: 600; font-size: 13.5px; }
-=======
 /* ===== 04/12 — Central de Conciliação Bancária (Tesouraria) ===== */
 .cb-h2 { font-size: var(--t-medio, 1.05rem); margin: 0 0 .75rem; display: flex; gap: .5rem; align-items: baseline; }
 .cb-filtros { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: .6rem .8rem; align-items: end; margin-bottom: 1rem; }
@@ -1645,3 +1644,42 @@ form.acao textarea { width: 100%; box-sizing: border-box; }
 .ponto-conexao .grade-indicadores p { margin: 0; padding: .6rem .75rem; border: 1px solid var(--borda, #e4e4ea); border-radius: .6rem; background: var(--fundo-suave, #fafafb); }
 .ponto-conexao .grade-indicadores strong { display: block; font-size: 1.35rem; }
 @media (max-width: 640px) { .card.ponto-conexao > .ficha:not(.ficha--compacta) { grid-template-columns: minmax(0, 1fr); } .ponto-conexao .ficha dt { margin-top: .4rem; } }
+/* ===== 06/12 — Central de Conciliação Bancária Inteligente 2.0 ===== */
+.cb-cabecalho { align-items: flex-start; gap: 1rem; flex-wrap: wrap; }
+.cb-cabecalho__acoes { display: flex; gap: .5rem; flex-wrap: wrap; }
+.cb-cobertura { margin: .25rem 0 0; }
+.cb-indicadores { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: .6rem; margin: 0 0 1rem; }
+.cb-ind { border: 1px solid var(--linha, #e5e1e3); border-left: 4px solid var(--neutro, #8a8a8a); border-radius: var(--raio-sm, 10px); padding: .55rem .75rem; display: flex; flex-direction: column; gap: .15rem; background: var(--card, #fff); }
+.cb-ind--ok { border-left-color: var(--ok, #1f7a4d); } .cb-ind--info { border-left-color: var(--info, #2b5fa8); } .cb-ind--alerta { border-left-color: var(--alerta, #b26a00); }
+.cb-ind__rotulo { font-size: var(--t-pequeno, .82rem); color: var(--suave, #6b6b6b); }
+.cb-ind__qtd { font-size: 1.2rem; font-weight: 700; margin-right: .4rem; }
+.cb-ind .valor { font-variant-numeric: tabular-nums; font-weight: 600; }
+.cb-ind .nota { font-size: var(--t-micro, .75rem); }
+.cb-abas { overflow-x: auto; }
+.cb-painel > .card + .card { margin-top: 1rem; }
+.cb-origens { list-style: none; margin: 0 0 .5rem; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: .5rem; }
+.cb-origens li { border: 1px solid var(--linha, #e5e1e3); border-radius: var(--raio-sm, 10px); padding: .5rem .7rem; display: flex; flex-direction: column; gap: .1rem; }
+.cb-pares { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .75rem; }
+.cb-par { border-bottom: 1px solid var(--linha, #e5e1e3); padding-bottom: .5rem; }
+.cb-par--fraco { opacity: .85; }
+.cb-ia { display: flex; flex-direction: column; gap: .5rem; }
+.cb-inteligencia { border: 1px solid var(--linha, #e5e1e3); border-radius: var(--raio-sm, 10px); padding: .6rem .8rem; }
+.cb-inteligencia h3 { margin-top: 0; }
+.cb-sugestoes { list-style: none; margin: .5rem 0; padding: 0; display: flex; flex-direction: column; gap: .5rem; }
+.cb-sug { border: 1px solid var(--linha, #e5e1e3); border-radius: var(--raio-sm, 10px); padding: .5rem .7rem; display: flex; flex-direction: column; gap: .2rem; }
+.cb-sug--principal { border-color: var(--ok, #1f7a4d); box-shadow: inset 3px 0 0 var(--ok, #1f7a4d); }
+.cb-sug__topo { display: flex; justify-content: space-between; gap: .5rem; align-items: baseline; }
+.cb-evidencias { list-style: none; margin: .2rem 0; padding: 0; display: flex; flex-wrap: wrap; gap: .25rem .5rem; font-size: var(--t-pequeno, .82rem); }
+.cb-ev--a-favor { color: var(--ok, #1f7a4d); } .cb-ev--contra { color: var(--erro, #b3261e); }
+.cb-sug .botao { align-self: flex-start; }
+/* Duas colunas no desktop: a lista continua visível e clicável com o detalhe aberto à direita. */
+@media (min-width: 1280px) {
+  html[data-rota="conciliacao-bancaria"] .painel-fundo { background: transparent; pointer-events: none; }
+  html[data-rota="conciliacao-bancaria"] .painel { pointer-events: auto; width: min(560px, 40vw); border-left: 1px solid var(--linha, #e5e1e3); }
+  html[data-rota="conciliacao-bancaria"]:has(#painel:not([hidden])) #conteudo { margin-right: min(560px, 40vw); }
+}
+@media (max-width: 600px) {
+  .cb-indicadores { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .cb-cabecalho__acoes { width: 100%; }
+  .cb-cabecalho__acoes .botao { flex: 1 1 auto; }
+}

@@ -423,7 +423,7 @@ function desenhar(dados) {
     case "dre": return telas.dre(dados, { unidadeNome: nomeUnidade(), aba: estado.filtros.dre?.aba });
     case "tesouraria": return tes.tesouraria(dados, { unidadeNome: nomeUnidade() });
     case "fechamento-do-mes": return fm.fechamentoDoMes(dados, { unidadeNome: nomeUnidade() });
-    case "conciliacao-bancaria": return cb.conciliacaoBancaria(dados, { permissoes: permissoesDaUnidade() });
+    case "conciliacao-bancaria": estado.cbDados = dados; return cb.conciliacaoBancaria(dados, { permissoes: permissoesDaUnidade(), unidadeNome: nomeUnidade(), aba: f.aba, ordem: f.ordem });
     case "entregadores-proprios": return ent.entregadoresProprios(dados, f, { permissoes: permissoesDaUnidade(), unidadeNome: nomeUnidade(), cadastro: estado.cadEnt });
     case "saipos": estado.dadosDaFonte = dados; return can.saipos(dados, estado.filtros.saipos ?? {}, { competencia: estado.competencia, movimentos: estado.filtros.saipos?.aba === "sangrias" ? dados : null, permissoes: permissoesDaUnidade(), ...contextoDoCalendario(), ...contextoDasImportacoes(), abrirProvisorio: estado.filtros.saipos?.foco === "provisorio" });
     case "operadoras-taxas": return can.operadorasTaxas(dados, { permissoes: permissoesDaUnidade(), filtro: estado.filtros["operadoras-taxas"] ?? {} });
@@ -1163,6 +1163,15 @@ function aplicarFiltrosDaUrl({ comRevisao = false } = {}) {
     const col = p.get("colaborador");
     estado.filtros.colaboradores = { secao: colab.normalizarSecao(p.get("secao") ?? ""), ...(/^[\w-]{1,64}$/.test(col ?? "") ? { colaborador: col } : {}), ...(/^[\w-]{1,64}$/.test(col ?? "") && /^[0-9a-f-]{36}$/i.test(p.get("origem") ?? "") ? { origem: p.get("origem") } : {}), ...(p.get("lotacao") === "todas" ? { lotacao: "todas" } : {}), ...(/^[0-9a-f-]{36}$/i.test(p.get("escala") ?? "") ? { escala: p.get("escala") } : {}) };
   }
+  // 06/12: ligação do painel de fechamento (ou de outra tela) para uma lista da Central de Conciliação: só filtros conhecidos.
+  if (estado.rota === "conciliacao-bancaria" && consulta) {
+    const p = new URLSearchParams(consulta);
+    const ok = (k, re) => (re.test(p.get(k) ?? "") ? [[k, p.get(k)]] : []);
+    estado.filtros[estado.rota] = Object.fromEntries([
+      ...ok("conta", /^[0-9a-f-]{36}$/i), ...ok("inicio", /^\d{4}-\d{2}-\d{2}$/), ...ok("fim", /^\d{4}-\d{2}-\d{2}$/),
+      ...ok("situacao", /^[A-Z_]{3,30}$/), ...ok("classe", /^[A-Z_]{3,30}$/), ...ok("sentido", /^(ENTRADA|SAIDA)$/), ...ok("aba", /^[a-z-]{3,20}$/),
+    ]);
+  }
   if (estado.rota === "conferencias" && consulta) {
     const p = new URLSearchParams(consulta);
     estado.filtros.conferencias = { secao: "resumo", ...Object.fromEntries(FILTROS_URL_CONFERENCIAS.filter((k) => p.get(k)).map((k) => [k, p.get(k)])) };
@@ -1465,6 +1474,22 @@ document.addEventListener("click", (e) => {
     const atual = estado.filtros["conciliacao-bancaria"] ?? {};
     estado.filtros["conciliacao-bancaria"] = { conta: atual.conta, inicio: atual.inicio, fim: atual.fim, ...Object.fromEntries(new URLSearchParams(atalho.dataset.cbFiltrar)) };
     carregar();
+    return;
+  }
+  // 06/12: abas internas da Central (os painéis já vieram; troca no navegador e a escolha fica para a próxima visita).
+  const abaCb = e.target.closest?.("button[data-cb-aba]");
+  if (abaCb) {
+    const k = abaCb.dataset.cbAba;
+    estado.filtros["conciliacao-bancaria"] = { ...(estado.filtros["conciliacao-bancaria"] ?? {}), aba: k };
+    for (const b of document.querySelectorAll("[data-cb-aba]")) { const sel = b.dataset.cbAba === k; b.setAttribute("aria-selected", String(sel)); if (sel) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current"); }
+    for (const p of document.querySelectorAll("[data-cb-painel]")) p.hidden = p.dataset.cbPainel !== k;
+    return;
+  }
+  // Exportar as linhas que estão na tela (com os filtros aplicados) em CSV, gerado no navegador.
+  if (e.target.closest?.("[data-cb-exportar]") && estado.cbDados) {
+    const url = URL.createObjectURL(new Blob(["\ufeff", cb.csvDasLinhas(estado.cbDados)], { type: "text/csv;charset=utf-8" }));
+    const a = Object.assign(document.createElement("a"), { href: url, download: `conciliacao-${estado.cbDados.periodo?.inicio ?? ""}-${estado.cbDados.periodo?.fim ?? ""}.csv` });
+    document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000);
     return;
   }
   const agrupada = e.target.closest?.("[data-cb-previa-agrupada]");

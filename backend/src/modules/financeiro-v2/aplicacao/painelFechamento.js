@@ -103,7 +103,12 @@ export function operacoesDoPainelDeFechamento(b, nucleo) {
       const conc = secao("CONCILIACAO_BANCARIA");
       areas.push(area("CONCILIACOES", "Conciliações", !extratos.length ? ESTADO_AREA.NAO_APLICAVEL : linhas === 0 && conc?.situacao === "CONFERIDO" ? ESTADO_AREA.COMPLETO : ESTADO_AREA.PENDENTE,
         `${linhas} linha(s) do extrato a conferir; ${naoConc} movimentação(ões) sem conciliação. ${conc?.resumo ?? ""}`.trim(),
-        { destino: { rota: "conferencias", filtro: { secao: "conciliacoes" } } }));
+        // 06/12: cada conta com linha a conferir leva DIRETO à lista dela na Central de Conciliação (mesma contagem, mesmo bloqueio).
+        { destino: { rota: "conciliacao-bancaria", filtro: { situacao: "PENDENTES" } },
+          itens: [
+            ...extratos.filter((x) => x.linhasAConferir > 0).map((x) => ({ descricao: `${x.nome}: ${x.linhasAConferir} linha(s) do extrato a conferir`, contaId: x.contaId, rota: { rota: "conciliacao-bancaria", filtro: { conta: x.contaId, situacao: "PENDENTES" } } })),
+            ...(conc && conc.situacao !== "CONFERIDO" ? [{ descricao: `Conferência das conciliações: ${conc.resumo ?? "pendente"}`, rota: { rota: "conferencias", filtro: { secao: "conciliacoes" } } }] : []),
+          ] }));
 
       // 7. Sangrias: prestação de contas das retiradas do caixa.
       const sg = await nucleo.consultarPrestacaoDeSangrias(ctx, { inicio, fim });

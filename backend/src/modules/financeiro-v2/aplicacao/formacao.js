@@ -43,10 +43,18 @@ export async function pagamentosDaConta(tx, cx, contaId) {
   if (!movs.length) return [];
   const ids = new Set(movs.map((m) => m.id));
   const liqs = await tx.listar(cx, TIPO.LIQUIDACAO, { predicado: (l) => ids.has(l.movimentacaoId) && l.situacao !== "ESTORNADA" });
+  // 06/12: leitura em lote (antes, duas idas ao banco por liquidação).
+  const alvos = new Map();
+  for (const [tipo, rec] of [[TIPO.OBRIGACAO, false], [TIPO.RECEBIVEL, true]]) {
+    const idsAlvo = [...new Set(liqs.filter((l) => (l.alvoTipo === "RECEBIVEL") === rec).map((l) => l.alvoId))];
+    if (idsAlvo.length) for (const a of await tx.obterVarios(cx, tipo, idsAlvo)) alvos.set(a.id, a);
+  }
+  const idsCp = [...new Set([...alvos.values()].map((a) => a.contraparteId).filter(Boolean))];
+  const cps = new Map((idsCp.length ? await tx.obterVarios(cx, TIPO.CONTRAPARTE, idsCp) : []).map((c) => [c.id, c]));
   const nomes = new Map();
   for (const l of liqs) {
-    const alvo = await tx.obter(cx, l.alvoTipo === "RECEBIVEL" ? TIPO.RECEBIVEL : TIPO.OBRIGACAO, l.alvoId);
-    const cp = alvo?.contraparteId ? await tx.obter(cx, TIPO.CONTRAPARTE, alvo.contraparteId) : null;
+    const alvo = alvos.get(l.alvoId) ?? null;
+    const cp = alvo?.contraparteId ? cps.get(alvo.contraparteId) ?? null : null;
     nomes.set(l.movimentacaoId, [...(nomes.get(l.movimentacaoId) ?? []), cp?.nome, alvo?.descricao].filter(Boolean));
   }
   return movs.map((m) => ({ id: m.id, dataEfetiva: m.dataEfetiva, sentido: m.sentido, valorCentavos: m.valorCentavos, descricao: m.descricao ?? "", nomes: nomes.get(m.id) ?? [], documentos: [m.fonte?.idExterno].filter(Boolean), fonte: m.fonte?.sistema ?? "MANUAL" }));

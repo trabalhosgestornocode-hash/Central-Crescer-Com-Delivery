@@ -231,10 +231,13 @@ function seletorDeConta(contas, nome) {
 function listaDeSaidas(t, saidas) {
   const alvo = t.saldoCentavos;
   const dias = (a, b) => Math.abs((Date.parse(`${a}T12:00:00Z`) - Date.parse(`${b}T12:00:00Z`)) / 86400000);
-  const ordenadas = [...saidas].sort((x, y) => (Number(y.disponivelCentavos === alvo) - Number(x.disponivelCentavos === alvo)) || (dias(x.data, t.vencimento) - dias(y.data, t.vencimento)));
+  // 06/12: primeiro a pontuação da MESMA avaliação da Central de Conciliação (identidade, valor, data); depois o critério anterior.
+  // Só ordena: nenhuma saída vem marcada.
+  const pont = (s) => s.avaliacao?.pontuacao ?? 0;
+  const ordenadas = [...saidas].sort((x, y) => (pont(y) - pont(x)) || (Number(y.disponivelCentavos === alvo) - Number(x.disponivelCentavos === alvo)) || (dias(x.data, t.vencimento) - dias(y.data, t.vencimento)));
   const linha = (s) => `<label class="saida${s.competenciaAceitaBaixa ? "" : " saida--bloqueada"}"><input type="radio" name="movimentacao" value="${esc(s.id)}"${s.competenciaAceitaBaixa ? "" : " disabled"} required>
 <span class="saida__corpo"><span class="saida__topo"><strong>${esc(nomeDaSaida(s.descricao))}</strong><span class="saida__valor">${esc(moeda(s.disponivelCentavos))}</span></span>
-<span class="saida__meta">${esc(dataBR(s.data))} · ${esc(s.conta)}${s.disponivelCentavos === alvo ? ' <span class="selo selo--ok">mesmo valor da conta</span>' : ""}${s.alocadoCentavos ? ` <span class="selo selo--neutro">parte já usada</span>` : ""}${s.competenciaAceitaBaixa ? "" : ' <span class="selo selo--alerta">competência homologada</span>'}</span></span></label>`;
+<span class="saida__meta">${esc(dataBR(s.data))} · ${esc(s.conta)}${s.disponivelCentavos === alvo ? ' <span class="selo selo--ok">mesmo valor da conta</span>' : ""}${s.alocadoCentavos ? ` <span class="selo selo--neutro">parte já usada</span>` : ""}${s.competenciaAceitaBaixa ? "" : ' <span class="selo selo--alerta">competência homologada</span>'}</span>${s.avaliacao?.favoraveis?.length ? `<span class="saida__meta nota">${s.avaliacao.identidade ? '<span class="selo selo--info">favorecido confere</span> ' : ""}${esc(s.avaliacao.favoraveis.join(" · "))}${s.avaliacao.contrarias?.length ? ` · contra: ${esc(s.avaliacao.contrarias.join(" · "))}` : ""}</span>` : ""}</span></label>`;
   const primeiras = ordenadas.slice(0, 6);
   const resto = ordenadas.slice(6);
   return `${primeiras.map(linha).join("")}${resto.length ? `<details class="mais-saidas"><summary>Mostrar mais ${resto.length} saída(s)</summary>${resto.map(linha).join("")}</details>` : ""}`;
