@@ -94,7 +94,12 @@ const dataValida = (v) => v === null || (typeof v === "string" && DATA.test(v) &
  * Valida a saída do extrator. Devolve a saída congelada ou o CÓDIGO do primeiro erro (nunca ecoa o valor).
  * @returns {{ok:true, saida:object} | {ok:false, erro:string}}
  */
-export function validarSaidaDaIa(s) {
+export function validarSaidaDaIa(entrada) {
+  const { saida: s, avisos } = descartarDescritivosInvalidos(entrada);
+  const r = validarEstrito(s);
+  return r.ok && avisos.length ? { ...r, avisos: Object.freeze(avisos) } : r;
+}
+function validarEstrito(s) {
   if (s === null || typeof s !== "object" || Array.isArray(s)) return { ok: false, erro: "saida_invalida" };
   for (const k of Object.keys(s)) if (!CHAVES.includes(k) && !(k in OPCIONAIS)) return { ok: false, erro: "campo_nao_permitido" };
   for (const k of CHAVES) if (!(k in s)) return { ok: false, erro: `${k}_ausente` };
@@ -180,8 +185,26 @@ const CAMPOS_COM_SENTINELA = Object.freeze(["unidadeSugerida", "documentoDestina
 export function normalizarSentinelas(saida) {
   if (saida === null || typeof saida !== "object" || Array.isArray(saida)) return saida;
   const o = { ...saida };
-  for (const k of CAMPOS_COM_SENTINELA) if (k in o && (o[k] === "" || (/Centavos$/.test(k) && o[k] === 0))) o[k] = null;
+  for (const k of CAMPOS_COM_SENTINELA) if (k in o && (o[k] === "" || (typeof o[k] === "string" && o[k].trim() === "") || (/Centavos$/.test(k) && o[k] === 0))) o[k] = null;
   return o;
+}
+
+/**
+ * MOVA 3.0 (Frente C): campos DESCRITIVOS e opcionais que NÃO decidem execução financeira. Se vierem inválidos (texto acima do limite,
+ * caractere nulo), o campo é DESCARTADO (vira null, "não confiável"), registrado em `avisos`, e o documento segue — antes, um único
+ * `instituicaoDestino` longo derrubava a leitura inteira (IA_SAIDA_INVALIDA:instituicaoDestino). Nunca se trunca nem se "conserta"
+ * o texto (não vira informação válida artificialmente). Campos que decidem (valor, datas, favorecido, pagador, documentos, ids,
+ * linha digitável, situação, finalidade, unidade...) continuam estritos: inválido ⇒ a leitura é rejeitada.
+ */
+const DESCRITIVOS_TOLERADOS = Object.freeze({ instituicao: 60, instituicaoDestino: 60, descricaoCompra: 120, justificativa: 500 });
+export function descartarDescritivosInvalidos(saida) {
+  if (saida === null || typeof saida !== "object" || Array.isArray(saida)) return { saida, avisos: [] };
+  const o = { ...saida }; const avisos = [];
+  for (const [k, max] of Object.entries(DESCRITIVOS_TOLERADOS)) {
+    if (!(k in o) || o[k] === null) continue;
+    if (!textoCurto(o[k], max)) { o[k] = null; avisos.push({ campo: k, situacao: "INFORMACAO_INVALIDA_DESCARTADA" }); }
+  }
+  return { saida: o, avisos };
 }
 
 /** Instruções fixas do extrator. O conteúdo do usuário entra SEMPRE entre os delimitadores, como dado. */

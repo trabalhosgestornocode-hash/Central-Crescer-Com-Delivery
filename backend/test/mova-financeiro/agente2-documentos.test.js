@@ -45,7 +45,9 @@ t("A2-B3 o ID da transação não cruza empresas: o mesmo ID em outra organizaç
 t("A2-B4 contrato: ID da transação com espaço/controle invalida a leitura inteira; campos ausentes ficam null", () => {
   assert.equal(validarSaidaDaIa(PIX({ idTransacao: "E000 0000" })).ok, false);
   assert.equal(validarSaidaDaIa(PIX({ idTransacao: "ab" })).ok, false);
-  assert.equal(validarSaidaDaIa(PIX({ instituicao: "x".repeat(61) })).ok, false);
+  // MOVA 3.0: instituição (descritiva, não decide execução) acima do limite é DESCARTADA com aviso; não invalida mais a leitura inteira
+  const longa = validarSaidaDaIa(PIX({ instituicao: "x".repeat(61) }));
+  assert.deepEqual([longa.ok, longa.saida.instituicao, longa.avisos.map((a) => a.campo)], [true, null, ["instituicao"]]);
   const { pagador, instituicao, idTransacao, ...antigo } = PIX();
   const v = validarSaidaDaIa(antigo); // saída sem os campos novos (contrato anterior) continua válida
   assert.deepEqual([v.ok, v.saida.idTransacao, v.saida.pagador, v.saida.instituicao], [true, null, null, null]);

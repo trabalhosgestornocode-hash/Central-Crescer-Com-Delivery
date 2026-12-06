@@ -123,3 +123,24 @@ test("sentinelas do esquema ('' e valor 0) voltam a null antes da validação es
   assert.ok(validarSaidaDaIa(n).ok);
   assert.equal(normalizarSentinelas(null), null);
 });
+
+test("MOVA 3.0 · campo descritivo opcional inválido NÃO derruba o documento: é descartado e avisado; campo que decide continua estrito", () => {
+  // só espaços = ausente (normalizador); texto acima do limite / com NUL em campo descritivo = descartado com aviso (nunca truncado)
+  const longo = "461 - ".padEnd(61, "X");
+  const bruta = { ...COMPROVANTE, instituicaoDestino: "   ", instituicao: longo, descricaoCompra: "ok\u0000ruim" };
+  const n = normalizarSentinelas(bruta);
+  assert.equal(n.instituicaoDestino, null, "só espaços = informação não encontrada");
+  const v = validarSaidaDaIa(n);
+  assert.ok(v.ok, v.erro);
+  assert.equal(v.saida.instituicao, null, "não é truncado nem 'consertado'");
+  assert.equal(v.saida.descricaoCompra, null);
+  assert.deepEqual(v.avisos.map((a) => [a.campo, a.situacao]), [["instituicao", "INFORMACAO_INVALIDA_DESCARTADA"], ["descricaoCompra", "INFORMACAO_INVALIDA_DESCARTADA"]]);
+  assert.equal(v.saida.valorCentavos, COMPROVANTE.valorCentavos, "o restante do documento é preservado");
+  // sem problema nenhum: sem avisos
+  assert.equal(validarSaidaDaIa(COMPROVANTE).avisos, undefined);
+  // os que DECIDEM seguem estritos: nenhum é descartado
+  for (const [campo, valor] of [["pagador", "x".repeat(121)], ["favorecido", "  "], ["valorCentavos", -5], ["dataPagamento", "2026-13-40"], ["idTransacao", "@@"], ["linhaDigitavel", "12"], ["documentoPagador", "y".repeat(41)], ["situacaoTransacao", "TALVEZ"]]) {
+    const r = validarSaidaDaIa({ ...COMPROVANTE, [campo]: valor });
+    assert.deepEqual([r.ok, r.erro], [false, campo], `${campo} inválido continua rejeitando a leitura`);
+  }
+});
