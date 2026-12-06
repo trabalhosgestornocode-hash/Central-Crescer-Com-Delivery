@@ -147,6 +147,13 @@ function remetente(mova, participanteId) {
 }
 const documentoParaTela = (mova, d) => { const { participanteId, ...resto } = d; return { ...resto, remetente: remetente(mova, participanteId) }; };
 
+const STATUS_IDENTIDADE = Object.freeze({ GRAVACAO_DESLIGADA: 409, SEM_MIGRACAO_0029: 503, DOCUMENTO_DE_OUTRA_UNIDADE: 409, UNIDADE_DESCONHECIDA: 404 });
+/** Chama a confirmação da identidade empresarial SEMPRE no escopo da sessão (nunca de outra unidade); erros públicos viram recusa HTTP. */
+async function identidadeEmpresarial(mova, operacao, ctx, corpo = {}) {
+  if (!mova.identidadeEmpresarial) throw recusa(503, "IDENTIDADE_EMPRESARIAL_INDISPONIVEL", "Identidade empresarial indisponível.");
+  try { return await mova.identidadeEmpresarial[operacao]({ organizacaoId: ctx.organizacaoId, unidadeId: ctx.unidadeId }, corpo); }
+  catch (e) { if (e?.publico) throw recusa(STATUS_IDENTIDADE[e.codigo] ?? 400, e.codigo, e.message); throw e; }
+}
 const exigirConfigurar = (ctx) => { if (!ctx?.permissoes?.includes(ACAO.CONFIGURAR)) throw recusa(403, "PERMISSAO_INSUFICIENTE", "Alterar automações exige permissão de configuração."); };
 function exigirVer(ctx) {
   if (!ctx?.permissoes?.includes(ACAO.VER)) throw recusa(403, "PERMISSAO_INSUFICIENTE", "Permissão financeira insuficiente.");
@@ -261,6 +268,8 @@ export const CONSULTAS_MOVA = Object.freeze({
   // 28/11: PAINEL DE ENVIO — uso do dia, limites efetivos, represamento, alertas, falhas e consumo de IA. Escopo da unidade da sessão; os totais
   // gerais (todas as empresas) só com a permissão de configurar. Nunca devolve texto de mensagem nem telefone (só contagens e identificadores mascarados).
   // 28/11: IDENTIDADE FISCAL aprendida das notas — contagens da unidade, casos em revisão (documento sempre mascarado) e consumo de leitura (arquivos, IA, tokens).
+  // MOVA 3.0 · Frente D: evidência da identidade empresarial da UNIDADE DA SESSÃO (documento sempre mascarado). Só leitura; confirmar é uma ação à parte.
+  "/mova/identidade-empresarial": async ({ ctx, mova }) => { exigirVer(ctx); return identidadeEmpresarial(mova, "sugestoes", ctx); },
   "/mova/identidade-fiscal": async ({ ctx, mova }) => {
     exigirVer(ctx);
     const f = mova.armazenamento.identidadesFiscais;
@@ -362,6 +371,16 @@ export const ACOES_MOVA = Object.freeze({
       if (r.disponivel === false) throw recusa(503, "SEM_MIGRACAO_0029", "Identidade fiscal indisponível (migração 0029 não aplicada).");
       return { documentosAnalisados: r.documentosAnalisados, consolidadas: r.consolidadas, emRevisao: r.emRevisao, semHistorico: r.semHistorico, divergencias: r.divergencias, evidenciasNovas: r.evidenciasNovas };
     } },
+  // MOVA 3.0 · Frente D: confirmação administrativa da identidade empresarial (documento do tomador da UNIDADE DA SESSÃO). Sugestões e prévia são
+  // só leitura (documento mascarado); confirmar/revogar só gravam com a chave `identidadeEmpresarialGravar` (desligada por padrão). Quem pode: configurar.
+  "/mova/identidade-empresarial-sugestoes": { campos: [], escreveNoFinanceiro: false,
+    fazer: async ({ ctx, mova }) => { exigirConfigurar(ctx); return identidadeEmpresarial(mova, "sugestoes", ctx); } },
+  "/mova/identidade-empresarial-previa": { campos: ["documento"], escreveNoFinanceiro: false,
+    fazer: async ({ ctx, mova, b }) => { exigirConfigurar(ctx); return identidadeEmpresarial(mova, "previa", ctx, { documento: b.documento }); } },
+  "/mova/identidade-empresarial-confirmar": { campos: ["documento", "confirmacaoDigitada", "justificativa", "evidenciaAdicional"], escreveNoFinanceiro: false,
+    fazer: async ({ ctx, mova, b }) => { exigirConfigurar(ctx); return identidadeEmpresarial(mova, "confirmar", ctx, { documento: b.documento, confirmacaoDigitada: b.confirmacaoDigitada, justificativa: b.justificativa, evidenciaAdicional: b.evidenciaAdicional ?? null, por: String(ctx.usuarioId ?? "usuario") }); } },
+  "/mova/identidade-empresarial-revogar": { campos: ["justificativa"], escreveNoFinanceiro: false,
+    fazer: async ({ ctx, mova, b }) => { exigirConfigurar(ctx); return identidadeEmpresarial(mova, "revogar", ctx, { justificativa: b.justificativa, por: String(ctx.usuarioId ?? "usuario") }); } },
   "/mova/limite-envio": { campos: ["escopo", "chave", "campo", "valor", "ativo", "justificativa"], escreveNoFinanceiro: false,
     fazer: async ({ ctx, mova, b }) => {
       exigirConfigurar(ctx);

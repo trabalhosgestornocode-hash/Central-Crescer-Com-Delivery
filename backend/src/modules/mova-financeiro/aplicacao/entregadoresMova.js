@@ -400,7 +400,10 @@ export function criarEntregadoresMova({ cfg, porta, armazenamento: a, operaciona
       await identidadeFiscal.aprender({ entregador: nota.entregador }).catch((e) => { if (e instanceof ErroTransitorio) throw e; });
       identidade = await fiscal.doEntregador(ent);
     }
-    const tomador = cnpjDe(nota.unidadeId) ?? (await fiscal.tomadorDaUnidade(nota.unidadeId))?.documento ?? null;
+    const linhaTomador = await fiscal.tomadorDaUnidade(nota.unidadeId);
+    const tomador = cnpjDe(nota.unidadeId) ?? linhaTomador?.documento ?? null;
+    // MOVA 3.0: o documento CONFIRMADO por um administrador na Central (situacao CONFIGURADO) vale junto com os do cadastro (matriz/filial); o aprendido, não.
+    const tomadorConfirmado = linhaTomador?.situacao === "CONFIGURADO" ? linhaTomador.documento : null;
     const norm = normalizarLeitura(leitura, leitura.fonte ?? FONTE.IA);
     const dup = norm?.chaveAcesso ? await fiscal.chaveJaVista({ chaveAcesso: norm.chaveAcesso, sha256: nota.sha256 }) : null;
     const obrigacao = { valorCentavos: fechamento.valorCentavos, semanaInicio: fechamento.semanaInicio, semanaFim: fechamento.semanaFim };
@@ -424,7 +427,7 @@ export function criarEntregadoresMova({ cfg, porta, armazenamento: a, operaciona
       }
     }
     return {
-      identidade, tomador, chaveDuplicada: Boolean(dup),
+      identidade, tomador, tomadorConfirmado, chaveDuplicada: Boolean(dup),
       /** Depois da conferência: guarda a nota como evidência (FORTE só se confere, vigente e sem sinal contrário). */
       async concluir(conferencia) {
         if (!nota.sha256 || !norm) return;
@@ -444,7 +447,7 @@ export function criarEntregadoresMova({ cfg, porta, armazenamento: a, operaciona
     const leitura = lida.leitura ?? null;
     const fisc = await contextoFiscal(nota, fechamento, leitura);
     const conferencia = leitura
-      ? conferirNotaDoEntregador({ leitura, fechamento, ...rotuloDe(nota.unidadeId), cnpjTomador: cnpjsDe(nota.unidadeId), identidade: fisc.identidade, tomadorAprendido: fisc.tomador, chaveDuplicada: fisc.chaveDuplicada })
+      ? conferirNotaDoEntregador({ leitura, fechamento, ...rotuloDe(nota.unidadeId), cnpjTomador: [...new Set([...cnpjsDe(nota.unidadeId), ...(fisc.tomadorConfirmado ? [fisc.tomadorConfirmado] : [])])], identidade: fisc.identidade, tomadorAprendido: fisc.tomador, chaveDuplicada: fisc.chaveDuplicada })
       : { resultado: "INCONCLUSIVA", motivos: [lida.erro] };
     // o CPF/CNPJ completo fica só nas tabelas fiscais protegidas; a leitura gravada na nota leva o documento mascarado
     const gravada = leitura

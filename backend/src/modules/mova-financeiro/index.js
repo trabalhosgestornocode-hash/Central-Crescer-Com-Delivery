@@ -50,7 +50,7 @@ export { carregarConfiguracao, criarArmazenamentoPostgres, criarConsultasPostgre
  * @param {{configuracao:object, nucleo:object, concessoes:{listar:Function}, financeiro:object, extrator:{extrair:Function}, pool?:object,
  *          obterMidia?:Function, relogio?:() => Date, registrar?:Function, fila?:object}} deps
  */
-export function criarMova({ configuracao, nucleo, concessoes, financeiro, extrator, pool = null, obterMidia = null, relogio = () => new Date(), registrar = () => {}, fila, controle = null, redator = null, somenteConsultas = false, comandosDeterministicos = false, autonomia = false, operacional = null, entregadores = false, interpretadorEntregador = null, leitorDeNota = null, fechamentoSaipos = null, recebimentoDocumental = false, pagamentoPorComprovante = false, criarDespesas = false, registrarJuros = false, criarContas = false, corrigirContas = false, operarContas = false, avisosNoGrupo = {}, avisosDiarios = null, conversaNova = null, titularDaFila = null }) {
+export function criarMova({ configuracao, nucleo, concessoes, financeiro, extrator, pool = null, obterMidia = null, relogio = () => new Date(), registrar = () => {}, fila, controle = null, redator = null, somenteConsultas = false, comandosDeterministicos = false, autonomia = false, operacional = null, entregadores = false, identidadeEmpresarialGravar = false, interpretadorEntregador = null, leitorDeNota = null, fechamentoSaipos = null, recebimentoDocumental = false, pagamentoPorComprovante = false, criarDespesas = false, registrarJuros = false, criarContas = false, corrigirContas = false, operarContas = false, avisosNoGrupo = {}, avisosDiarios = null, conversaNova = null, titularDaFila = null }) {
   // 23/11: configuração VIVA (lista de entregadores recarregável) já vem validada: é usada como está, senão a recarga não chegaria aqui.
   const cfg = typeof configuracao?.recarregarEntregadores === "function" ? configuracao : validarConfiguracao(configuracao);
   const armazenamento = pool ? criarArmazenamentoPostgres({ pool }) : criarArmazenamentoMemoria({ relogio });
@@ -76,7 +76,9 @@ export function criarMova({ configuracao, nucleo, concessoes, financeiro, extrat
   const consultas = pool ? criarConsultasPostgres({ pool }) : null;
   // 26/11: aviso diário de contas a pagar no grupo (determinístico, sem IA). Só com grupos indicados na configuração.
   const avisos = avisosDiarios?.grupos?.length ? criarAvisosDiarios({ cfg, porta, armazenamento, relogio, registrar, avisos: avisosDiarios }) : null;
-  return Object.freeze({ cfg, receptor, motor, aprovador, consultas, armazenamento, evidencias, fila: filaUsada, porta, execucao, entregadores: fluxoEntregadores, fechamentoSaipos: rotinaFechamento, pagamentos, avisos, recebimentoDocumental, pagamentoPorComprovante: Boolean(pagamentoPorComprovante) });
+  // MOVA 3.0 · Frente D: confirmação administrativa da identidade empresarial (a gravação fica DESLIGADA por padrão).
+  const identidadeEmpresarial = criarIdentidadeEmpresarialAdmin({ cfg, armazenamento, relogio, gravar: Boolean(identidadeEmpresarialGravar) });
+  return Object.freeze({ cfg, identidadeEmpresarial, receptor, motor, aprovador, consultas, armazenamento, evidencias, fila: filaUsada, porta, execucao, entregadores: fluxoEntregadores, fechamentoSaipos: rotinaFechamento, pagamentos, avisos, recebimentoDocumental, pagamentoPorComprovante: Boolean(pagamentoPorComprovante) });
 }
 /** Nome mantido da Execução 01. */
 export const criarMovaSimulado = criarMova;
@@ -93,6 +95,7 @@ export { JANELAS_PADRAO, criarAvisosDiarios, normalizarJanelas } from "./aplicac
 export { MOTIVO as MOTIVO_PENDENCIA, MOTIVO_SAIDA, ROTULO_MOTIVO, ROTULO_SAIDA, classificarSaidas, contasRelacionadas, linhaDoTempo, montarConferencia, pendenciaDaConta } from "./aplicacao/centralConferencia.js";
 export { ESTADO_CONFERENCIA, MIMES_SEM_LEITURA, RESPOSTA_DOCUMENTO, TIPOS_INFORMADOS, conferirArquivo } from "./aplicacao/recebimentoDocumental.js";
 import { criarEntregadoresMova } from "./aplicacao/entregadoresMova.js";
+import { criarIdentidadeEmpresarialAdmin } from "./aplicacao/identidadeEmpresarialAdmin.js";
 import { criarNotificacoesPagamento } from "./aplicacao/notificacoesPagamento.js";
 export { AUTOMACAO_PAGAMENTO, criarNotificacoesPagamento } from "./aplicacao/notificacoesPagamento.js";
 export { ASSINATURA, ESTADO_NOTIFICACAO, LIMITE_DE_REENVIOS, TIPO_NOTIFICACAO, mensagemDePagamento } from "./dominio/notificacaoPagamento.js";
