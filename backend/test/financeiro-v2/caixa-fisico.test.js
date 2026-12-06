@@ -364,7 +364,7 @@ test("CF-22 mesma retirada vista no total da imagem (frente 90000001) e na linha
 });
 
 // ───────────────────── fundo fixo da Subway Saci (decisão de 02/12): R$ 300 a partir da implantação, sem presumir para trás ─────────────────────
-test("CF-FF Subway: legado R$ 106 → nova vigência R$ 300 desde a implantação; antes dela não há fundo (nada presumido); depois, 300 em todo cálculo", async () => {
+test("CF-FF Subway (decisão de 06/12): legado R$ 106 continua nas datas anteriores à vigência de R$ 300; depois dela, 300 em todo cálculo", async () => {
   const { fundoFixoNaData } = await import("../../src/modules/financeiro-v2/aplicacao/movimentosDeCaixa.js");
   const { nucleo: n } = montar({ relogio: DEZEMBRO });
   await n.configurarUnidade(c, { nomeExibicao: "Subway sintética", fundoFixoCaixaCentavos: 10600, justificativa: "Estado atual (legado)." });
@@ -373,8 +373,9 @@ test("CF-FF Subway: legado R$ 106 → nova vigência R$ 300 desde a implantaçã
   const IMPLANTACAO = "2026-12-05"; // data da implantação do Caixa Físico (parâmetro do pacote)
   await n.definirFundoFixo(c, { valorCentavos: 30000, vigenteDesde: IMPLANTACAO, justificativa: "Decisão do dono em 02/12: fundo fixo de R$ 300 a partir da implantação." });
   const cfg = { fundoFixoCaixaCentavos: 10600, fundosFixos: [{ caixa: null, valorCentavos: 30000, vigenteDesde: IMPLANTACAO }] };
-  assert.equal(fundoFixoNaData(cfg, "2026-12-04"), null, "antes da implantação: nem 300 (presumido) nem 106 (decisão diz que está errado)");
+  assert.equal(fundoFixoNaData(cfg, "2026-12-04"), 10600, "antes da implantação: o legado (106) das conferências anteriores é preservado; 300 nunca vale para trás");
   assert.equal(fundoFixoNaData(cfg, IMPLANTACAO), 30000);
   assert.equal(fundoFixoNaData(cfg, "2026-12-31", "CAIXA 1"), 30000, "vigência da unidade vale para qualquer frente");
-  assert.equal(fundoFixoVigente({ fundos: cfg.fundosFixos, legado: 10600 }, { caixa: null, data: "2026-11-30" }).valorCentavos, null);
+  assert.deepEqual(fundoFixoVigente({ fundos: cfg.fundosFixos, legado: 10600 }, { caixa: null, data: "2026-11-30" }), { valorCentavos: 10600, origem: "CONFIGURACAO_ANTERIOR", vigenteDesde: null });
+  assert.equal(fundoFixoVigente({ fundos: cfg.fundosFixos, legado: null }, { caixa: null, data: "2026-11-30" }).valorCentavos, null, "sem legado, nada é presumido");
 });
