@@ -195,8 +195,11 @@ export function conferirNotaDoEntregador({ leitura, fechamento, unidade = null, 
   if (leitura.periodo?.inicio && fechamento.semanaFim && (leitura.periodo.inicio !== fechamento.semanaInicio || leitura.periodo.fim !== fechamento.semanaFim)) motivos.push("PERIODO_DIFERENTE");
   if (chaveDuplicada) motivos.push("NOTA_FISCAL_JA_RECEBIDA");
   const tomador = leitura.pagador ?? null, docTomador = soDigitos(leitura.documentoDestinatario);
-  const cnpjDoTomador = cnpjTomador ?? tomadorAprendido;
-  if (cnpjDoTomador && docTomador.length === 14) { if (docTomador !== soDigitos(cnpjDoTomador)) motivos.push("TOMADOR_DIFERENTE"); }
+  // MOVA 3.0 (Frente D): a unidade pode ter MAIS DE UM CNPJ cadastrado (documentos + titulares); `cnpjTomador` aceita texto ou lista. A nota do tomador cadastrado
+  // confere; o tomador aprendido só vale na falta de cadastro (precedência de antes).
+  const cadastrados = [].concat(cnpjTomador ?? []).map(soDigitos).filter((d) => d.length === 14);
+  const cnpjsDoTomador = cadastrados.length ? cadastrados : [soDigitos(tomadorAprendido)].filter((d) => d.length === 14);
+  if (cnpjsDoTomador.length && docTomador.length === 14) { if (!cnpjsDoTomador.includes(docTomador)) motivos.push("TOMADOR_DIFERENTE"); }
   else if (!tomador) incertos.push("TOMADOR_NAO_LIDO");
   else if (!nomesConferem(tomador, empresa) && !nomesConferem(tomador, unidade)) incertos.push("TOMADOR_NAO_CONFIRMADO");
   const resultado = motivos.length ? "DIVERGENTE" : incertos.length ? "INCONCLUSIVA" : "CONFERE";

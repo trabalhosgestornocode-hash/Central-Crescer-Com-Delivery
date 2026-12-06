@@ -60,7 +60,7 @@ const somarDias = (d, n) => new Date(Date.parse(`${d}T12:00:00Z`) + n * 86400000
  * @param {{cfg:object, porta:object, armazenamento:object, operacional?:object|null, obterEvidencia:Function, relogio?:Function, registrar?:Function}} deps
  */
 export function criarEntregadoresMova({ cfg, porta, armazenamento: a, operacional = null, extrator = null, interpretador = null, leitorDeNota = null, obterEvidencia, relogio = () => new Date(), registrar = () => {}, avisosNoGrupo = {} }) {
-  const { unidadeDe, rotuloDe, cnpjDe, grupoDaUnidade, escopoDe } = criarAuxiliaresDeUnidade({ cfg, avisosNoGrupo });
+  const { unidadeDe, rotuloDe, cnpjDe, cnpjsDe, grupoDaUnidade, escopoDe } = criarAuxiliaresDeUnidade({ cfg, avisosNoGrupo });
   const identidadeFiscal = criarIdentidadeFiscal({ cfg, porta, armazenamento: a, escopoDe, cnpjDe, registrar });
   const lerFechamentos = async (ent) => {
     try { return (await porta.ler("consultarEntregador", escopoDe(ent.unidadeId), { entregador: ent.chave })).fechamentos.filter((f) => f.entregador?.chave === ent.chave); }
@@ -444,7 +444,7 @@ export function criarEntregadoresMova({ cfg, porta, armazenamento: a, operaciona
     const leitura = lida.leitura ?? null;
     const fisc = await contextoFiscal(nota, fechamento, leitura);
     const conferencia = leitura
-      ? conferirNotaDoEntregador({ leitura, fechamento, ...rotuloDe(nota.unidadeId), cnpjTomador: cnpjDe(nota.unidadeId), identidade: fisc.identidade, tomadorAprendido: fisc.tomador, chaveDuplicada: fisc.chaveDuplicada })
+      ? conferirNotaDoEntregador({ leitura, fechamento, ...rotuloDe(nota.unidadeId), cnpjTomador: cnpjsDe(nota.unidadeId), identidade: fisc.identidade, tomadorAprendido: fisc.tomador, chaveDuplicada: fisc.chaveDuplicada })
       : { resultado: "INCONCLUSIVA", motivos: [lida.erro] };
     // o CPF/CNPJ completo fica só nas tabelas fiscais protegidas; a leitura gravada na nota leva o documento mascarado
     const gravada = leitura
