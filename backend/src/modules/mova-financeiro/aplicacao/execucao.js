@@ -15,6 +15,7 @@ import { createHash } from "node:crypto";
 //   Execução 17 — SEM saída no extrato ainda: com política BAIXA_DOCUMENTAL e comprovante avaliado como PIX_CONCLUIDO, a conta
 //   é registrada como PAGA POR COMPROVANTE (registrarPagamentoPorComprovante: nenhuma saída inventada; conciliação PENDENTE).
 //   Quando o extrato chega, conciliarPendentes LIGA a saída à mesma baixa (conciliarPagamentoPorComprovante) — nunca 2ª baixa.
+import { reavaliarProposta, resumirReavaliacoes } from "../dominio/reavaliacao.js";
 import { ErroTransitorio } from "../gateway/fila.js";
 import { NIVEL, OPERACAO, conferirComExtrato, decidirAutonomia, validarPolitica } from "../dominio/autonomia.js";
 import { avaliarComprovante } from "../dominio/comprovante.js";
@@ -768,5 +769,29 @@ export function criarExecucao({ armazenamento: a, porta, identidadeLeitura, oper
     return resultados;
   }
 
-  return Object.freeze({ podeRegistrarEmprestimo, aposCorrecaoDeConta, corrigirContas: Boolean(corrigirContas), operarContas: Boolean(operarContas), descartarArquivo, pagamentoPorComprovante: Boolean(pagamentoPorComprovante), criarDespesas: despesasLigadas, registrarJuros: jurosLigados, conferir, liquidar, pagarPorComprovante, anexarEPagar, registrarDespesaPaga, aposBaixa, aposDespesaNova, aposJuros, aposContaNova, aposContaRelatada, aposIntercompany, aposVinculoDeDocumento, anexarDocumento, criarContas: contasLigadas, reconferirPendentes, conciliarPendentes, operacional });
+  /**
+   * MOVA 3.0 · Frente B — REAVALIAÇÃO EM SIMULAÇÃO das propostas pendentes (inclui DESPESA_PAGA). SOMENTE LEITURA: não anota, não transiciona,
+   * não reserva, não audita, não executa e não chama nenhuma operação do Financeiro (só `contasAPagarTodas`, leitura). Usa a política VIGENTE hoje e a
+   * leitura documental atual guardada na proposta. O resultado diz o que MUDARIA e com que evidência; nada vira operação.
+   */
+  async function simularReavaliacao(escopo, { propostas = null } = {}) {
+    const todas = await a.propostas.listar(escopo);
+    const pendentes = (propostas ?? todas).filter((p) => p.estado === "AGUARDANDO_REVISAO" && ["DESPESA_PAGA", "BAIXA_DE_OBRIGACAO"].includes(p.tipo));
+    const politicas = await politicasDe(escopo.organizacaoId);
+    let contas = [];
+    try { contas = await porta.contasAPagarTodas({ organizacaoId: escopo.organizacaoId, unidadeId: escopo.unidadeId, usuarioId: identidadeLeitura }); } catch (e) { if (!(e instanceof ErroTransitorio) && !/PERMISSAO|ESCOPO/.test(String(e?.codigo ?? ""))) throw e; }
+    const resultados = [];
+    // A proposta guarda só um recorte da leitura (sem a linha digitável, p.ex.); a leitura COMPLETA está no documento (sha256).
+    const comLeituraCompleta = async (p) => {
+      const doc = p.evidencia?.sha256 && typeof a.documentos?.leituraDe === "function" ? await a.documentos.leituraDe(p.evidencia.sha256) : null;
+      const naoNulos = Object.fromEntries(Object.entries(p.leitura ?? {}).filter(([, v]) => v !== null && v !== undefined && !(Array.isArray(v) && v.length === 0)));
+      return doc ? { ...p, leitura: { ...doc, ...naoNulos } } : p;
+    };
+    const completas = [];
+    for (const p of todas) completas.push(p.estado === "AGUARDANDO_REVISAO" ? await comLeituraCompleta(p) : p);
+    for (const proposta of pendentes) resultados.push(reavaliarProposta({ proposta: completas.find((c) => c.id === proposta.id) ?? proposta, hoje: hoje(), politicas, outras: completas, contas, acumuladoCentavos: await acumuladoDocumental(escopo, proposta) }));
+    return Object.freeze({ simulacao: true, geradaEm: relogio().toISOString(), resultados: Object.freeze(resultados), resumo: resumirReavaliacoes(resultados) });
+  }
+
+  return Object.freeze({ simularReavaliacao, podeRegistrarEmprestimo, aposCorrecaoDeConta, corrigirContas: Boolean(corrigirContas), operarContas: Boolean(operarContas), descartarArquivo, pagamentoPorComprovante: Boolean(pagamentoPorComprovante), criarDespesas: despesasLigadas, registrarJuros: jurosLigados, conferir, liquidar, pagarPorComprovante, anexarEPagar, registrarDespesaPaga, aposBaixa, aposDespesaNova, aposJuros, aposContaNova, aposContaRelatada, aposIntercompany, aposVinculoDeDocumento, anexarDocumento, criarContas: contasLigadas, reconferirPendentes, conciliarPendentes, operacional });
 }

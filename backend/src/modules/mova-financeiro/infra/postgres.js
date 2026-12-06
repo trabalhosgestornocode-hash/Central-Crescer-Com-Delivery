@@ -186,6 +186,11 @@ export function criarArmazenamentoPostgres({ pool, gerarId = randomUUID }) {
       },
     }),
     documentos: Object.freeze({
+      /** MOVA 3.0 (reavaliação): a leitura COMPLETA guardada com o documento (a proposta guarda só um recorte). Só leitura. */
+      async leituraDe(sha256) {
+        const r = await q("select leitura from mova.documento where sha256 = $1", [sha256]);
+        return r.rows[0]?.leitura ?? null;
+      },
       async visto(sha256) {
         const r = await q("select organizacao_id, unidade_id, proposta_id, evento_id from mova.documento where sha256 = $1", [sha256]);
         const x = r.rows[0];
