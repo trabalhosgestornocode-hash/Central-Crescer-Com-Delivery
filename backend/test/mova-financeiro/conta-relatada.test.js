@@ -173,6 +173,13 @@ t("CR-6 parcelada: com a política CONTA_PARCELADA_RELATADA e a concessão estre
   const cs = await s.contas();
   assert.deepEqual([cs.length, cs.every((x) => x.saldoCentavos === 19450), cs.every((x) => (x.documentoIds ?? []).length === 0), await s.categoriasDas(cs)], [2, true, true, ["IMOBILIZADO", "IMOBILIZADO"]], "IMOBILIZADO porque a pessoa escolheu a opção 1");
   assert.ok(cs.every((x) => x.situacao !== "QUITADA"), "nunca registrada como paga");
+  // MOVA 3.0 (Frente A): o nível gravado é o da política vigente (COM_CONFIRMACAO + 'sim' de pessoa), não o AUTOMATICO implícito de antes
+  const propostaIds = (await s.propostas()).map((x) => x.id);
+  assert.equal(propostaIds.length, 1);
+  const op = (await s.mova.armazenamento.operacoes.listar({ organizacaoId: ORG, unidadeId: ALFA })).filter((x) => x.propostaId === propostaIds[0]);
+  assert.deepEqual(op.map((x) => [x.operacao, x.nivel]), [["CONTA_PARCELADA_RELATADA", "APLICAR_COM_CONFIRMACAO"]]);
+  const aud = (await s.mova.armazenamento.auditoria.listar()).filter((x) => x.acao === "OPERACAO_EXECUTADA" && x.alvo === propostaIds[0]);
+  assert.deepEqual(aud.map((x) => [x.dados.operacao, x.dados.nivel]), [["CONTA_PARCELADA_RELATADA", "APLICAR_COM_CONFIRMACAO"]]);
   const sc = await relatada({ politica: {}, concessao: ["financeiro_v2.ver", "financeiro_v2.registrar_obrigacao"], criarContas: true });
   await sc.ateOResumo(gw({ texto: POR_PARCELA }));
   await sc.enviar(gw({ texto: "sim" }));

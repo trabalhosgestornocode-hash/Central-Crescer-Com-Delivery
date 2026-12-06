@@ -687,9 +687,32 @@ t("EC-5 conta EXISTENTE + política nas DUAS + concessão estreita nas DUAS: o '
   const ic = s.chamadas.filter((x) => x.nome === "registrarPagamentoPorOutraEmpresa");
   assert.equal(ic.length, 1);
   assert.deepEqual(ic[0].permissoes, ["financeiro_v2.ver", "financeiro_v2.registrar_intercompany"]);
+  // MOVA 3.0 (Frente A): o nível GRAVADO é o decidido (COM_CONFIRMACAO, "sim" de pessoa), nunca o AUTOMATICO implícito de antes
+  const gravada = (await s.banco.pool.query("select nivel, operacao, resultado->>'confirmadoPor' conf, politica_id from mova.operacao_executada where operacao = 'OPERACAO_ENTRE_EMPRESAS'")).rows;
+  assert.equal(gravada.length, 1);
+  assert.deepEqual([gravada[0].nivel, gravada[0].operacao], ["APLICAR_COM_CONFIRMACAO", "OPERACAO_ENTRE_EMPRESAS"]);
+  assert.ok(gravada[0].conf, "o participante que confirmou fica identificado na operação");
+  assert.equal(gravada[0].nivel, p.autonomia.nivel, "nível registrado = nível decidido da proposta");
+  const audExec = (await s.mova.armazenamento.auditoria.listar()).filter((x) => x.acao === "OPERACAO_EXECUTADA" && x.alvo === p.id);
+  assert.deepEqual(audExec.map((x) => x.dados.nivel), ["APLICAR_COM_CONFIRMACAO"], "a auditoria também registra o nível efetivo");
   // o mesmo comprovante de novo não registra duas vezes
   await s.enviar(s.privado({ texto: "MOVA comprovante, distribuidora alfa", doc: pdf("ic-5") }));
   assert.deepEqual([(await entre(s, ORG, ALFA)).aPagarCentavos, s.chamadas.filter((x) => x.nome === "registrarPagamentoPorOutraEmpresa").length], [VALOR_IC, 1], "idempotente");
+});
+
+t("EC-5b nível efetivo = o MENOS permissivo das duas unidades: devedora AUTOMÁTICA + credora COM_CONFIRMACAO registra COM_CONFIRMACAO (e o inverso)", async () => {
+  for (const [nivA, nivX] of [["APLICAR_AUTOMATICO", "APLICAR_COM_CONFIRMACAO"], ["APLICAR_COM_CONFIRMACAO", "APLICAR_AUTOMATICO"]]) {
+    const s = await multi({ responder: () => comprovanteIC(), acoes: ACOES_IC });
+    const pol = (org, u, nivel, limiteCentavos) => s.mova.armazenamento.politicas.criar(POL("OPERACAO_ENTRE_EMPRESAS", org, u, { limiteCentavos, nivel }), { criadaPor: HUMANO });
+    await pol(ORG, ALFA, nivA, 1_000_000); await pol(ORG_X, XIS, nivX, 3_000_000);
+    await s.conta("2026-10-14", VALOR_IC);
+    await confirmarIC(s, { marca: `ic-5b-${nivA}` });
+    const [p] = await s.propostas(ORG, ALFA);
+    assert.equal(p.estado, "APLICADA");
+    const g = (await s.banco.pool.query("select nivel from mova.operacao_executada where operacao = 'OPERACAO_ENTRE_EMPRESAS'")).rows;
+    assert.deepEqual(g.map((x) => x.nivel), ["APLICAR_COM_CONFIRMACAO"], `${nivA}/${nivX}: nunca registra como automática quando uma das duas exige confirmação`);
+    assert.equal(p.autonomia.nivel, "APLICAR_COM_CONFIRMACAO");
+  }
 });
 
 t("EC-6 vale o MENOR limite das duas unidades: acima do limite da credora (ou sem política nela) fica a PROPOSTA; nada escrito em nenhuma empresa", async () => {

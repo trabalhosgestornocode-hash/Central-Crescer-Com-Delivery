@@ -21,6 +21,8 @@ export const NIVEL = Object.freeze({
   APLICAR_AUTOMATICO: "APLICAR_AUTOMATICO",           // aplicação pelo serviço oficial, reversível pelo estorno oficial
 });
 const ORDEM = [NIVEL.PROIBIDO, NIVEL.SOMENTE_PROPOR, NIVEL.APLICAR_COM_CONFIRMACAO, NIVEL.APLICAR_AUTOMATICO];
+/** Do MENOS ao MAIS permissivo (para escolher o nível efetivo quando duas decisões se aplicam à mesma operação). */
+export const NIVEIS_ORDEM = Object.freeze([...ORDEM]);
 
 /** Operações que uma política pode cobrir. Qualquer outra (ex.: PAGAMENTO_BANCARIO) é sempre PROIBIDA. */
 export const OPERACAO = Object.freeze({

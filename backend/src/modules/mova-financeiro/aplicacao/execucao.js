@@ -16,7 +16,7 @@ import { createHash } from "node:crypto";
 //   é registrada como PAGA POR COMPROVANTE (registrarPagamentoPorComprovante: nenhuma saída inventada; conciliação PENDENTE).
 //   Quando o extrato chega, conciliarPendentes LIGA a saída à mesma baixa (conciliarPagamentoPorComprovante) — nunca 2ª baixa.
 import { ErroTransitorio } from "../gateway/fila.js";
-import { NIVEL, OPERACAO, conferirComExtrato, decidirAutonomia, validarPolitica } from "../dominio/autonomia.js";
+import { NIVEIS_ORDEM, NIVEL, OPERACAO, conferirComExtrato, decidirAutonomia, validarPolitica } from "../dominio/autonomia.js";
 import { avaliarComprovante } from "../dominio/comprovante.js";
 import { ErroDeExecucao } from "./portaOperacional.js";
 import { revalidarUnidadeDaProposta } from "../dominio/unidade.js";
@@ -387,18 +387,19 @@ export function criarExecucao({ armazenamento: a, porta, identidadeLeitura, oper
     if (!operacional) return { ...r0, motivosDocumentais: [...motivos0, "SEM_IDENTIDADE_OPERACIONAL"] };
     const operacaoFinanceira = emprestimo ? "registrarPagamentoDeEmprestimoPorComprovante" : encargos ? "registrarDespesaPagaComEncargo" : "registrarDespesaPagaPorComprovante";
     if (!(await operacional.pode(operacaoFinanceira, escopo))) return { ...r0, motivosDocumentais: [...motivos0, "SEM_CONCESSAO_OPERACIONAL"] };
-    const { reserva, repetida } = await reservar(OPERACAO.DESPESA_DOCUMENTAL, proposta, escopo, NIVEL.APLICAR_AUTOMATICO, decisao.politicaId, operacional);
+    const nivelEfetivo = emprestimo ? decisao.nivel : NIVEL.APLICAR_AUTOMATICO;
+    const { reserva, repetida } = await reservar(OPERACAO.DESPESA_DOCUMENTAL, proposta, escopo, nivelEfetivo, decisao.politicaId, operacional);
     if (repetida) return { ...r0, ...(repetida.ok ? { situacao: "PAGO_POR_COMPROVANTE", resultado: repetida.operacao?.resultado } : { motivo: repetida.motivo }) };
     const tomada = await a.propostas.transicionar(escopo, proposta.id, "AGUARDANDO_REVISAO", "APLICANDO");
     if (!tomada) { await a.operacoes.falhar(reserva.id, "PROPOSTA_JA_DECIDIDA"); return { ...r0, motivo: "PROPOSTA_JA_DECIDIDA" }; }
     try {
-      const resultado = { ...(await registrarDespesaPaga({ proposta, escopo, nivel: emprestimo ? NIVEL.APLICAR_COM_CONFIRMACAO : NIVEL.APLICAR_AUTOMATICO, executor: operacional, operacaoFinanceira })), ...(emprestimo ? { confirmadoPor } : {}) };
+      const resultado = { ...(await registrarDespesaPaga({ proposta, escopo, nivel: nivelEfetivo, executor: operacional, operacaoFinanceira })), ...(emprestimo ? { confirmadoPor } : {}) };
       const { obrigacaoId } = resultado;
       await a.propostas.transicionar(escopo, proposta.id, "APLICANDO", "APLICADA", resultado);
       await descartarArquivo(proposta, escopo);
       const operacao = await a.operacoes.concluir(reserva.id, resultado);
       await a.auditoria.registrar({ acao: "OPERACAO_EXECUTADA", atorTipo: "SISTEMA", atorRef: operacional.identidade, alvo: proposta.id,
-        dados: { operacao: OPERACAO.DESPESA_DOCUMENTAL, nivel: emprestimo ? NIVEL.APLICAR_COM_CONFIRMACAO : NIVEL.APLICAR_AUTOMATICO, politicaId: decisao.politicaId, valorCentavos: proposta.valorCentavos, obrigacaoId, movimentacaoId: null, conciliacao: "PENDENTE",
+        dados: { operacao: OPERACAO.DESPESA_DOCUMENTAL, nivel: nivelEfetivo, politicaId: decisao.politicaId, valorCentavos: proposta.valorCentavos, obrigacaoId, movimentacaoId: null, conciliacao: "PENDENTE",
           ...(emprestimo ? { categoria: CATEGORIA_EMPRESTIMO, confirmadoPor, composicao: proposta.comando.composicaoEmprestimo.fonte } : {}) } });
       return { ...r0, situacao: "PAGO_POR_COMPROVANTE", resultado, operacao };
     } catch (erro) {
@@ -501,7 +502,11 @@ export function criarExecucao({ armazenamento: a, porta, identidadeLeitura, oper
   }
 
   /** Executa UMA operação de escrita da proposta com reserva idempotente, trava da proposta e auditoria (padrão das demais). */
-  async function executarComReserva({ operacao, proposta, escopo, politicaId, passos, nivel = NIVEL.APLICAR_AUTOMATICO, dadosDaAuditoria = null }) {
+  async function executarComReserva({ operacao, proposta, escopo, politicaId, passos, nivel, dadosDaAuditoria = null }) {
+    // MOVA 3.0 (auditoria 06/12): o nível gravado em `operacao_executada` e na auditoria é SEMPRE o efetivamente decidido por quem
+    // chama. Sem padrão implícito: antes, `nivel` omitido virava APLICAR_AUTOMATICO e uma operação confirmada por pessoa
+    // (intercompany, conta relatada) ficava registrada como automática. Nível ausente ou que não executa é erro de programação.
+    if (nivel !== NIVEL.APLICAR_AUTOMATICO && nivel !== NIVEL.APLICAR_COM_CONFIRMACAO) throw new Error(`executarComReserva: nível de autonomia ausente ou inválido (${String(nivel)}) para ${operacao}`);
     const { reserva, repetida } = await reservar(operacao, proposta, escopo, nivel, politicaId, operacional);
     if (repetida) return repetida.ok ? { ok: true, repetida: true, resultado: repetida.operacao?.resultado } : { ok: false, motivo: repetida.motivo };
     const tomada = await a.propostas.transicionar(escopo, proposta.id, "AGUARDANDO_REVISAO", "APLICANDO");
@@ -693,7 +698,7 @@ export function criarExecucao({ armazenamento: a, porta, identidadeLeitura, oper
     const opConta = e.categoria === CATEGORIA_EMPRESTIMO ? "registrarContaParceladaDeEmprestimo" : "registrarContaParcelada";
     if (e.categoria === CATEGORIA_EMPRESTIMO && !proposta.comando?.composicaoEmprestimo) return { ...r0, motivos: [...decisao.motivos, "EMPRESTIMO_COMPOSICAO_DESCONHECIDA"] };
     if (!(await operacional.pode(opConta, escopo))) return { ...r0, motivos: [...decisao.motivos, "SEM_CONCESSAO_OPERACIONAL"] };
-    const r = await executarComReserva({ operacao, proposta, escopo, politicaId: decisao.politicaId, passos: async () => {
+    const r = await executarComReserva({ operacao, proposta, escopo, politicaId: decisao.politicaId, nivel: decisao.nivel, passos: async () => {
       const ob = await operacional.chamar(opConta, escopo, { ...e, fonte: { sistema: "MANUAL", idExterno: `MOVA:${proposta.id}` } });
       return { obrigacaoId: ob.obrigacoes[0].id, obrigacaoIds: ob.obrigacoes.map((o) => o.id), contaCriada: !ob.repetido, lancamentoId: ob.lancamento?.id ?? null,
         categoria: e.categoria, competencia: e.competencia, parcelas: e.parcelas.length, confirmadoPor: proposta.esclarecidoPor, situacaoConta: "ABERTA" };
@@ -720,14 +725,16 @@ export function criarExecucao({ armazenamento: a, porta, identidadeLeitura, oper
       unidadeId: e.unidadeId, valorCentavos: proposta.valorCentavos, hoje: hoje() });
     const [dD, dC] = [await decidir(cmd.devedora), await decidir(cmd.credora)];
     const executa = (d) => [NIVEL.APLICAR_AUTOMATICO, NIVEL.APLICAR_COM_CONFIRMACAO].includes(d.nivel);
-    const decisao = { nivel: executa(dD) && executa(dC) ? dD.nivel : NIVEL.SOMENTE_PROPOR, motivos: [...new Set([...dD.motivos, ...dC.motivos.map((m) => `CREDORA:${m}`)])],
+    // vale o nível MENOS permissivo das duas unidades (a que exige confirmação prevalece sobre a automática), nunca o da devedora sozinho
+    const menosPermissivo = (x, y) => (NIVEIS_ORDEM.indexOf(x) <= NIVEIS_ORDEM.indexOf(y) ? x : y);
+    const decisao = { nivel: executa(dD) && executa(dC) ? menosPermissivo(dD.nivel, dC.nivel) : NIVEL.SOMENTE_PROPOR, motivos: [...new Set([...dD.motivos, ...dC.motivos.map((m) => `CREDORA:${m}`)])],
       politicaId: dD.politicaId ?? null, politicaCredoraId: dC.politicaId ?? null };
     await a.propostas.anotar(escopo, proposta.id, { autonomia: decisao });
     const r0 = { ...base, nivel: decisao.nivel, motivos: decisao.motivos };
     if (!executa(dD) || !executa(dC) || !proposta.esclarecidoPor) return r0;
     if (!operacional || typeof operacional.chamarEntreEmpresas !== "function") return { ...r0, motivos: [...decisao.motivos, "SEM_IDENTIDADE_OPERACIONAL"] };
     if (!(await operacional.podeEntreEmpresas("registrarPagamentoPorOutraEmpresa", [cmd.devedora, cmd.credora]))) return { ...r0, motivos: [...decisao.motivos, "SEM_CONCESSAO_OPERACIONAL"] };
-    const r = await executarComReserva({ operacao: OPERACAO.OPERACAO_ENTRE_EMPRESAS, proposta, escopo, politicaId: decisao.politicaId, passos: async () => {
+    const r = await executarComReserva({ operacao: OPERACAO.OPERACAO_ENTRE_EMPRESAS, proposta, escopo, politicaId: decisao.politicaId, nivel: decisao.nivel, passos: async () => {
       const x = await operacional.chamarEntreEmpresas("registrarPagamentoPorOutraEmpresa", [cmd.devedora, cmd.credora], cmd.entrada);
       return { obrigacaoId: x.titulo?.id ?? cmd.entrada.obrigacaoId, vinculoId: x.vinculoId, repetido: x.repetido === true, credora: cmd.credora.unidadeId,
         politicaCredoraId: decisao.politicaCredoraId, confirmadoPor: proposta.esclarecidoPor, movimentacaoId: null };
@@ -753,7 +760,7 @@ export function criarExecucao({ armazenamento: a, porta, identidadeLeitura, oper
     if (decisao.nivel !== NIVEL.APLICAR_AUTOMATICO) return r0;
     if (!operacional) return { ...r0, motivos: [...decisao.motivos, "SEM_IDENTIDADE_OPERACIONAL"] };
     if (!(await operacional.pode("enviarEvidencia", escopo))) return { ...r0, motivos: [...decisao.motivos, "SEM_CONCESSAO_OPERACIONAL"] };
-    const r = await executarComReserva({ operacao: OPERACAO.ANEXAR_DOCUMENTO, proposta, escopo, politicaId: decisao.politicaId, passos: async () => {
+    const r = await executarComReserva({ operacao: OPERACAO.ANEXAR_DOCUMENTO, proposta, escopo, politicaId: decisao.politicaId, nivel: decisao.nivel, passos: async () => {
       const doc = await anexarDocumento({ proposta, escopo, obrigacaoId });
       return { obrigacaoId, documentoId: doc.documento.id };
     } });
