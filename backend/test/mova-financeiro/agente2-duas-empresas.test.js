@@ -125,7 +125,12 @@ t("H1 segunda 14h: Açaí e Subway enviam cada uma o SEU demonstrativo; o entreg
   const again = await s.mova.entregadores.rotina();
   assert.deepEqual([again.semanais, again.avisos], [0, 0], "idempotente: nada repetido");
   const envios = await s.mova.armazenamento.enviosEntregador.listar?.({ organizacaoId: ORG_X, unidadeId: XIS });
-  if (envios) assert.ok(envios.every((e) => e.semanaInicio === SEG));
+  // #290 (aviso de liberação "só daqui para frente"): a rotina grava UMA linha-base por unidade (entregador "BASE", sem texto), que marca o início da
+  // vigência e não é envio a ninguém. Os envios REAIS (com entregador) continuam todos da semana fechada; a linha-base é a da semana corrente.
+  if (envios) {
+    assert.ok(envios.filter((e) => e.entregador !== "BASE").every((e) => e.semanaInicio === SEG));
+    assert.ok(envios.filter((e) => e.entregador === "BASE").every((e) => e.tipo === "AVISO_LIBERACAO" || e.tipo === undefined), "a linha-base é só do aviso de liberação");
+  }
 });
 
 t("H2 nota com legenda 'subway' vai para a obrigação da SUBWAY (anexo oficial na unidade dela); a do Açaí continua aguardando; aviso só no grupo da Subway", async () => {

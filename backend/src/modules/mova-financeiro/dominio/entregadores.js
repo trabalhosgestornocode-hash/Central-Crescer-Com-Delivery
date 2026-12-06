@@ -218,7 +218,11 @@ export function substituivelPorCompetencia(fechamento, notasDaSemana, shaNovo = 
   if (!["NF_RECEBIDA", "NF_EM_CONFERENCIA", "NF_APROVADA"].includes(fechamento?.situacaoDocumental) || fechamento.situacaoPagamento === "PAGO" || fechamento.duplicidade) return false;
   if (notasDaSemana.some((n) => n.sha256 !== shaNovo && n.estado === "PENDENTE_ANEXO")) return false;
   const ultima = notasDaSemana.filter((n) => n.estado === "ANEXADA" && n.sha256 !== shaNovo).sort((x, y) => String(y.criadaEm).localeCompare(String(x.criadaEm)))[0];
-  return Boolean(ultima && ultima.conferencia === "DIVERGENTE" && (ultima.leitura?.motivos ?? []).some((m) => ["COMPETENCIA_DIVERGENTE", "PERIODO_DIFERENTE"].includes(m)));
+  if (ultima && ultima.conferencia === "DIVERGENTE" && (ultima.leitura?.motivos ?? []).some((m) => ["COMPETENCIA_DIVERGENTE", "PERIODO_DIFERENTE"].includes(m))) return true;
+  // MOVA 3.0 (Frente F): nota que o MOVA NÃO conseguiu ler/confirmar (foto ilegível, leitura inconclusiva) também pode ser substituída por uma nota que
+  // CONFERE — antes ela travava a semana ("já tem nota recebida") e o entregador não conseguia mais enviar a nota correta. Só enquanto ninguém aprovou
+  // (NF_RECEBIDA / NF_EM_CONFERENCIA); nunca depois de aprovada, liberada ou paga. A nota nova só entra se CONFERIR (regra da substitutiva).
+  return Boolean(ultima && ultima.conferencia === "INCONCLUSIVA" && ["NF_RECEBIDA", "NF_EM_CONFERENCIA"].includes(fechamento.situacaoDocumental));
 }
 
 /**
