@@ -16,7 +16,11 @@ export const VALIDADE_DO_CACHE_MS = 15_000;
 const cache = new Map();
 const copia = (x) => (typeof structuredClone === "function" ? structuredClone(x) : JSON.parse(JSON.stringify(x)));
 const chaveDoCache = (url, cabecalhos) => `${cabecalhos?.["x-fv2-demo-sessao"] ?? ""}|${url}`;
-export function invalidarCache() { cache.clear(); }
+// 06/12: guardas de tela fora deste cache (ex.: meses do faturamento diário da Visão Geral) se inscrevem aqui e são esvaziadas
+// junto: depois de uma ação confirmada (nomear loja, aplicar relatório) nenhuma tela continua com o dado de antes.
+const aoInvalidar = new Set();
+export function aoInvalidarCache(fn) { aoInvalidar.add(fn); return () => aoInvalidar.delete(fn); }
+export function invalidarCache() { cache.clear(); for (const fn of aoInvalidar) { try { fn(); } catch { /* uma guarda com falha não impede as outras */ } } }
 const lerDoCache = (chave, agora = Date.now()) => { const e = cache.get(chave); if (!e) return null; if (agora - e.em > VALIDADE_DO_CACHE_MS) { cache.delete(chave); return null; } return copia(e.resposta); };
 
 export function criarConsultor(fetchFn = (...a) => transporte(...a), { usarCache = true } = {}) {
