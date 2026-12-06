@@ -336,6 +336,14 @@ export function criarMotor({ cfg, porta, extrator, armazenamento: a, relogio = (
           }
         }
         if (pend?.pendente) return retomarPendencia(evento, pend, motivoRelacao);
+        // MOVA 3.0 (Frente F, ES-2): o esclarecimento de uma dúvida da leitura ("o valor certo foi R$ 18.000") vem ANTES do pedido de correção de conta:
+        // só vale com proposta em revisão COM incerteza aberta (esclarecerProposta devolve null nos demais casos), então não captura correções legítimas.
+        // 5a0. 27/11 — ESCLARECIMENTO de uma dúvida da leitura ("o 18.000 são os BTUs; o pagamento foi de R$ 260,00") citando a proposta:
+        // resolve ESSA dúvida (a original fica na auditoria) e reavalia a proposta pela política vigente. Mesma proposta, sem outra despesa.
+        if (origemCitada?.eventoId && evento.texto && !confirmacaoDeProposta(evento.texto)) {
+          const esc = await esclarecerProposta(evento, origemCitada.eventoId, { grupo, participante, daPessoa, podeConfirmar, recusarOutro });
+          if (esc) return esc;
+        }
         // 28/11: PEDIDO DE CORREÇÃO citando uma mensagem do MOVA ("adicione uma observação nessa conta: …"): a conta é a da mensagem citada
         const correcaoCitada = evento.texto ? correcoes.interpretar(evento.texto) : null;
         if (correcaoCitada) {
@@ -361,12 +369,6 @@ export function criarMotor({ cfg, porta, extrator, armazenamento: a, relogio = (
               return concluir(evento, { decisao: DECISAO.ORIENTACAO, motivo: "PERGUNTA_JA_RESPONDIDA", escopo: doOrigem[0] ? escopoDe(doOrigem[0]) : undefined, resposta: RESPOSTA.perguntaJaRespondida(situacao), extra: { retomou: null } });
             }
           }
-        }
-        // 5a0. 27/11 — ESCLARECIMENTO de uma dúvida da leitura ("o 18.000 são os BTUs; o pagamento foi de R$ 260,00") citando a proposta:
-        // resolve ESSA dúvida (a original fica na auditoria) e reavalia a proposta pela política vigente. Mesma proposta, sem outra despesa.
-        if (origemCitada?.eventoId && evento.texto && !confirmacaoDeProposta(evento.texto)) {
-          const esc = await esclarecerProposta(evento, origemCitada.eventoId, { grupo, participante, daPessoa, podeConfirmar, recusarOutro });
-          if (esc) return esc;
         }
         // 5a. 25/11 — RETOMADA pela citação da resposta do MOVA sobre uma PROPOSTA (sem pergunta pendente): "registrar", "tenta de novo".
         // Nada novo é exigido (nem novo comprovante); a execução automática é refeita com TUDO revalidado (política, chaves, concessão,
