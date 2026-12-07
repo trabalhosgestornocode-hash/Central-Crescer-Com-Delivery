@@ -121,6 +121,7 @@ const CAMPOS = {
     categoria: (v) => { if (vazio(v)) return null; if (!/^[a-z0-9_]{2,40}$/.test(String(v))) throw ApiError.badRequest("Categoria inválida."); return String(v); },
     vencimento: (v) => data(v, "Vencimento"), data_pagamento: (v) => data(v, "Data de pagamento"),
     fornecedor: (v) => texto(v, "Fornecedor", 200), comprovante: (v) => texto(v, "Comprovante", 500),
+    forma_pagamento: (v) => texto(v, "Forma de pagamento", 60),
     recorrencia: (v) => { if (!RECORRENCIAS.includes(v)) throw ApiError.badRequest("Recorrência inválida."); return v; },
     cancelada_em: (v) => data(v, "Data do cancelamento"), motivo_cancelamento: (v) => texto(v, "Motivo do cancelamento", 500),
   },
