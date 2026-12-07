@@ -1,5 +1,5 @@
 // Gestão Crescer — rotas HTTP pela cadeia REAL do Painel Administrativo (administrativoRouter), com banco falso:
-//   * usuário de empresa (sem Painel) não alcança nada; * Painel sem gestao.* também não;
+//   * usuário de empresa (sem Painel) não alcança nada; * 2.0: Painel ATIVO ve e edita automaticamente, Painel inativo nada;
 //   * gestao.ver só lê; gestao.editar escreve; gestao.importar importa; * permissões só por SuperAdmin.
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
@@ -10,7 +10,7 @@ import { errorHandler } from "../src/middlewares/errorHandler.js";
 
 const VAZIO = { clientes: [], contratos: [], empresas: [], parcelas: [{ id: "p", situacao: "BOLETO PAGO", valor: 1, vencimento: "2026-12-10" }], despesas: [], conferencias: [], importacoes: [] };
 
-function bancoFalso(permissoes = {}) {
+function bancoFalso(permissoes = {}, { painelInativo = [] } = {}) {
   const rpcs = [];
   return {
     rpcs,
@@ -21,6 +21,7 @@ function bancoFalso(permissoes = {}) {
         upsert() { return b; },
         maybeSingle: async () => {
           if (tabela === "gc_permissoes") return { data: permissoes[f.usuario_id] ? { permissoes: permissoes[f.usuario_id] } : null, error: null };
+          if (tabela === "painel_administrativo_usuarios" && painelInativo.includes(f.usuario_id)) return { data: null, error: null };
           return { data: { usuario_id: f.usuario_id }, error: null };
         },
         then: (ok) => Promise.resolve({ data: tabela === "gc_historico" ? [] : [], error: null }).then(ok),
@@ -64,33 +65,55 @@ describe("Gestão Crescer — permissões efetivas no backend", () => {
     }
   });
 
-  test("Painel sem permissão gestao.*: 403 nos dados, escrita, importação e permissões", async () => {
-    const db = bancoFalso();
+  test("2.0: Painel DESATIVADO (registro inativo) → 403 nos dados, escrita, importação e permissões", async () => {
+    const db = bancoFalso({}, { painelInativo: [ID] });
     const chamar = servidor(u(ID), db);
     assert.deepEqual((await chamar("GET", "/adm/gestao-crescer/eu")).json.data.permissoes, []);
     for (const [m, p, c] of [["GET", "/adm/gestao-crescer/dados"], ["GET", `/adm/gestao-crescer/historico/parcela/${ID}`], ...ROTAS_ESCRITA,
       ["POST", "/adm/gestao-crescer/importacoes/previa", { arquivoNome: "a.xlsx", conteudoBase64: "UEs=" }], ["GET", "/adm/gestao-crescer/permissoes"],
-      ["GET", "/adm/gestao-crescer/exportacao?mes=2026-12"]]) {
+      ["GET", "/adm/gestao-crescer/exportacao?mes=2026-12"], ["POST", "/adm/gestao-crescer/exportacao/tabela", { nome: "x", abas: [{ nome: "A", linhas: [[1]] }] }]]) {
       const r = await chamar(m, p, c);
       assert.equal(r.status, 403, `${m} ${p}`);
     }
     assert.equal(db.rpcs.length, 0, "nenhuma função do banco foi chamada");
   });
 
-  test("gestao.ver lê, mas não escreve nem importa", async () => {
-    const db = bancoFalso({ [ID]: ["gestao.ver"] });
+  test("2.0: Painel ATIVO → ver e editar automáticos; importar e permissões NÃO", async () => {
+    const db = bancoFalso();
     const chamar = servidor(u(ID), db);
+    assert.deepEqual((await chamar("GET", "/adm/gestao-crescer/eu")).json.data.permissoes.sort(), ["gestao.editar", "gestao.ver"]);
     const r = await chamar("GET", "/adm/gestao-crescer/dados");
     assert.equal(r.status, 200);
     assert.equal(r.json.data.parcelas[0].categoria, "pago");
-    for (const [m, p, c] of ROTAS_ESCRITA) assert.equal((await chamar(m, p, c)).status, 403, `${m} ${p}`);
+    for (const [m, p, c] of ROTAS_ESCRITA) assert.ok([200, 201].includes((await chamar(m, p, c)).status), `${m} ${p}`);
     assert.equal((await chamar("POST", "/adm/gestao-crescer/importacoes", { arquivoNome: "a.xlsx", conteudoBase64: "UEs=" })).status, 403);
+    assert.equal((await chamar("GET", "/adm/gestao-crescer/permissoes")).status, 403);
     const x = await chamar("GET", "/adm/gestao-crescer/exportacao?mes=2026-12");
     assert.equal(x.status, 200, "quem vê pode exportar o mês (auditado)");
     assert.equal(x.json.data.arquivoNome, "gestao-crescer-2026-12.xlsx");
     assert.equal((await chamar("GET", "/adm/gestao-crescer/exportacao?mes=dezembro")).status, 400);
   });
 
+  test("2.0: exportação de tabela montada na tela — limites e sanitização", async () => {
+    const chamar = servidor(u(ID), bancoFalso());
+    const ok = await chamar("POST", "/adm/gestao-crescer/exportacao/tabela", { nome: "dre dez/26", abas: [{ nome: "DRE:[1]", linhas: [["Receita", 10.5], ["x", { a: 1 }]], larguras: [30, 12] }] });
+    assert.equal(ok.status, 200); assert.equal(ok.json.data.arquivoNome, "dre-dez-26.xlsx"); assert.equal(ok.json.data.linhas, 2);
+    assert.equal((await chamar("POST", "/adm/gestao-crescer/exportacao/tabela", { nome: "x", abas: [] })).status, 400);
+    assert.equal((await chamar("POST", "/adm/gestao-crescer/exportacao/tabela", { nome: "x", abas: [{ nome: "A", linhas: Array.from({ length: 5001 }, () => [1]) }] })).status, 400);
+  });
+
+  test("2.0: despesa com campos novos é validada; categoria não é excluída", async () => {
+    const db = bancoFalso();
+    const chamar = servidor(u(ID), db);
+    assert.equal((await chamar("POST", "/adm/gestao-crescer/registros/despesa", { campos: { mes: "2026-12", descricao: "X", valor_estimado: "10,00", tipo: "outra" } })).status, 400);
+    assert.equal((await chamar("PUT", `/adm/gestao-crescer/registros/despesa/${ID}`, { campos: { cancelada_em: "2026-12-05" }, versao: 1 })).status, 400, "cancelar exige motivo");
+    const r = await chamar("POST", "/adm/gestao-crescer/registros/despesa", { campos: { mes: "2026-12", descricao: "X", valor_estimado: "10,00", tipo: "administrativa", categoria: "tecnologia", recorrencia: "mensal", vencimento: "10/12/2026" } });
+    assert.equal(r.status, 201);
+    const [, params] = db.rpcs.at(-1);
+    assert.deepEqual(params.p_campos, { mes: "2026-12-01", descricao: "X", valor_estimado: 10, tipo: "administrativa", categoria: "tecnologia", recorrencia: "mensal", vencimento: "2026-12-10" });
+    assert.equal((await chamar("PUT", `/adm/gestao-crescer/registros/parcela/${ID}`, { campos: { valor_pago: "-1" }, versao: 1 })).status, 400);
+    assert.equal((await chamar("DELETE", `/adm/gestao-crescer/registros/categoria/${ID}?versao=1`)).status, 400);
+  });
   test("gestao.editar escreve (e passa autor e versão ao banco)", async () => {
     const db = bancoFalso({ [ID]: ["gestao.editar"] });
     const chamar = servidor(u(ID), db);

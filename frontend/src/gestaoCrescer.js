@@ -6,20 +6,46 @@ import {
   CATEGORIAS, categoriaDe, indexar, arvore, cobrancasDoMes, despesasDoMes, visaoGeral, pendencias, situacoesUsadas,
   totaisContrato, subtotalEmpresa, fmtBRL, fmtNum, fmtData, fmtCnpj, fmtMes, MESES, deslocarMes, parseDinheiro,
 } from "./gestaoCrescerModelo.js";
+import {
+  estadoParcela, saldoDe, saldoEmpresa, saldoContrato, saldoCliente, carteira, indicadoresComerciais, resultadoPeriodo,
+  serieMensal, centralAtencao, ESTADOS_PARCELA, TIPOS_DESPESA, RECORRENCIAS, ESTADOS_DESPESA, estadoDespesa,
+  despesasFiltradas, sugerirCategoria, GRUPOS_DRE, MODOS_DRE, periodo, periodoAnterior, dre, compararDre,
+} from "./gestaoCrescerFinanceiro.js";
 
 let host = null, api = null, revogado = null, vivo = false;
 const hojeIso = () => new Date(Date.now() - 3 * 3600_000).toISOString().slice(0, 10);
+const filtroDesp = () => ({ ym: "", de: "", ate: "", categoria: "", estado: "", busca: "" });
 const st = {
   eu: null, dados: null, idx: null, aba: "visao", ym: hojeIso().slice(0, 7), erro: null,
-  filtros: { contratos: { busca: "", categoria: "", de: "", ate: "" }, mes: { cliente: "", empresa: "", categoria: "", diaDe: "", diaAte: "" } },
+  filtros: {
+    contratos: { busca: "", categoria: "", de: "", ate: "", estado: "", divergentes: "" },
+    mes: { cliente: "", empresa: "", categoria: "", diaDe: "", diaAte: "" },
+    "desp-fixa": filtroDesp(), "desp-administrativa": filtroDesp(),
+  },
+  dre: { tipo: "mes", de: "", ate: "", modo: "projetado", comparar: "" },
   abertos: new Set(),
 };
 const ABAS = [
   { id: "visao", rotulo: "Visão Geral" },
   { id: "contratos", rotulo: "Contratos e Parcelas" },
   { id: "mes", rotulo: "Cobranças do Mês" },
-  { id: "despesas", rotulo: "Despesas" },
+  { id: "desp-fixa", rotulo: "Despesas Fixas", tipo: "fixa" },
+  { id: "desp-administrativa", rotulo: "Despesas Administrativas", tipo: "administrativa" },
+  { id: "dre", rotulo: "DRE" },
 ];
+const tipoDaAba = (aba) => ABAS.find((a) => a.id === aba)?.tipo ?? null;
+
+// Valor monetário que NUNCA transborda nem é cortado: "R$" e o número são blocos separados que podem quebrar de linha
+// entre si quando o espaço acaba; o tamanho da fonte acompanha a largura do cartão (container query no CSS).
+const nf2 = new Intl.NumberFormat("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const moeda = (v, { sinal = false } = {}) => {
+  if (v == null || v === "") return `<span class="gc-valor">—</span>`;
+  const n = Number(v);
+  const s = n < 0 ? "−" : sinal && n > 0 ? "+" : "";
+  return `<span class="gc-valor${n < 0 ? " gc-valor--neg" : ""}"><span class="gc-rs">${s}R$</span> <span class="gc-n">${nf2.format(Math.abs(n))}</span></span>`;
+};
+const fmtPct = (v) => (v == null ? "—" : `${String(v).replace(".", ",").replace("-", "−")}%`);
+const barraProgresso = (pctV, rot) => `<span class="gc-prog" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(pctV ?? 0)}" aria-label="${esc(rot)}"><span style="width:${Math.min(100, Math.max(0, pctV ?? 0))}%"></span></span>`;
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const pode = (p) => !!st.eu?.permissoes?.includes(p);
 const podeEditar = () => pode("gestao.editar");
@@ -62,7 +88,7 @@ async function recarregar(msg) {
 
 function desenharSemPermissao() {
   host.innerHTML = `<div class="gc">${cabecalho(false)}
-    <div class="gc-aviso">Você tem acesso ao Painel Administrativo, mas não à Gestão Crescer. Os contratos e valores da Crescer só aparecem para quem recebeu a permissão de um SuperAdmin.</div></div>`;
+    <div class="gc-aviso">Sua conta não tem acesso à Gestão Crescer. O acesso é automático para contas com o Painel Administrativo ativo; se o seu foi desativado, fale com um SuperAdmin.</div></div>`;
   ligarCabecalho();
 }
 
@@ -104,10 +130,13 @@ function ligarCabecalho() {
 function desenharCorpo() {
   const corpo = host?.querySelector("#gc-corpo");
   if (!corpo) return;
-  const fn = { visao: htmlVisao, contratos: htmlContratos, mes: htmlMes, despesas: htmlDespesas }[st.aba];
-  corpo.innerHTML = fn();
+  const tipo = tipoDaAba(st.aba);
+  const fn = tipo ? htmlDespesas : { visao: htmlVisao, contratos: htmlContratos, mes: htmlMes, dre: htmlDre }[st.aba];
+  corpo.innerHTML = fn(tipo);
   if (st.aba === "contratos") { desenharListaContratos(); ligarFiltros(corpo, "contratos", desenharListaContratos); }
   if (st.aba === "mes") { desenharTabelaMes(); ligarFiltros(corpo, "mes", desenharTabelaMes); }
+  if (tipo) { desenharTabelaDespesas(); ligarFiltros(corpo, st.aba, desenharTabelaDespesas); }
+  if (st.aba === "dre") { desenharDre(); ligarFiltrosDre(corpo); }
   const bolinha = host.querySelector('[data-aba="mes"] .gc-bolinha');
   const n = pendencias(st.dados, st.ym).length;
   if (bolinha) { if (n) bolinha.textContent = n; else bolinha.remove(); }
@@ -116,10 +145,10 @@ function desenharCorpo() {
 function ligarFiltros(corpo, grupo, redesenhar) {
   let t = null;
   corpo.querySelectorAll(`[data-filtro]`).forEach((inp) => {
-    const ev = inp.tagName === "SELECT" || inp.type === "month" || inp.type === "number" ? "change" : "input";
+    const ev = inp.tagName === "SELECT" || inp.type === "month" || inp.type === "number" || inp.type === "checkbox" ? "change" : "input";
     inp.addEventListener(ev, (e) => {
       e.stopPropagation();
-      st.filtros[grupo][inp.dataset.filtro] = inp.value;
+      st.filtros[grupo][inp.dataset.filtro] = inp.type === "checkbox" ? (inp.checked ? "1" : "") : inp.value;
       clearTimeout(t); t = setTimeout(redesenhar, ev === "input" ? 120 : 0);
     });
   });
@@ -146,47 +175,143 @@ function irMes(ym) { st.ym = ym; desenharCorpo(); }
 // VISÃO GERAL
 // ---------------------------------------------------------------------------------------------------------------------
 function htmlVisao() {
-  const v = visaoGeral(st.dados, st.ym, hojeIso(), st.idx);
-  const kpi = (rot, val, sub = "", tom = "") => `<div class="gc-kpi ${tom ? `gc-kpi--${tom}` : ""}"><span class="gc-kpi-rot">${rot}</span><strong class="gc-kpi-val">${val}</strong>${sub ? `<span class="gc-kpi-sub">${sub}</span>` : ""}</div>`;
+  const hoje = hojeIso();
   const vazio = !st.dados.parcelas.length && !st.dados.despesas.length;
-  const cats = ["pago", "enviado", "atrasado", "nao_informado", "outro"].filter((k) => v.porCategoria[k].qtd);
-  const totCat = v.recebimentosPrevistos || 1;
-  const maxBarra = Math.max(v.recebimentosPrevistos, v.pagamentosInformados, v.despesasEstimadas, v.despesasPagas, 1);
-  const barra = (rot, val, cls) => `<div class="gc-barra-linha" title="${esc(rot)}: ${fmtBRL(val)}"><span class="gc-barra-rot">${rot}</span>
-    <span class="gc-barra-trilho"><span class="gc-barra ${cls}" style="width:${Math.max(val > 0 ? 1 : 0, (val / maxBarra) * 100).toFixed(2)}%"></span></span><span class="gc-barra-val">${fmtBRL(val)}</span></div>`;
-  const linhaParcela = (x, extra = "") => `<tr><td>${fmtData(x.parcela.vencimento)}</td><td>${esc(x.cliente.nome)}</td><td>${esc(x.empresa.razao_social)}</td><td class="gc-num">${fmtBRL(x.parcela.valor)}</td><td>${chip(x.parcela)}</td>${extra}</tr>`;
-  return `<div class="gc-barra-topo">${seletorMes()}<span class="gc-muted">Indicadores de ${fmtMes(st.ym)}</span><span class="gc-espaco"></span>${botoesRelatorio()}</div>
+  const k = carteira(st.dados, hoje, st.idx);
+  const ind = indicadoresComerciais(st.dados, st.ym, hoje, st.idx);
+  const res = resultadoPeriodo(st.dados, st.ym, hoje);
+  const atencao = centralAtencao(st.dados, st.ym, hoje, st.idx);
+  const kpi = (rot, val, sub = "", tom = "", destino = null) => `<div class="gc-kpi ${tom ? `gc-kpi--${tom}` : ""}${destino ? " gc-kpi--link" : ""}" ${destino ? `role="button" tabindex="0" data-acao="ir" data-destino='${esc(JSON.stringify(destino))}' title="Ver detalhes"` : ""}>
+    <span class="gc-kpi-rot">${rot}</span><strong class="gc-kpi-val">${val}</strong>${sub ? `<span class="gc-kpi-sub">${sub}</span>` : ""}</div>`;
+  const nomeMes = fmtMes(st.ym);
+  return `<div class="gc-barra-topo">${seletorMes()}<span class="gc-espaco"></span>${botoesRelatorio()}</div>
   ${vazio ? `<div class="gc-aviso gc-aviso--info">Nenhum registro ainda. ${pode("gestao.importar") ? "Use <b>Importar planilha</b> para trazer o relatório atual, ou cadastre os contratos em <b>Contratos e Parcelas</b>." : ""}</div>` : ""}
-  <div class="gc-kpis">
-    ${kpi("Recebimentos previstos no mês", fmtBRL(v.recebimentosPrevistos), `${v.cobrancasMes} cobrança(s) dos cronogramas`)}
-    ${kpi("Pagamentos informados no mês", fmtBRL(v.pagamentosInformados), `${v.qtdPagamentosInformados} parcela(s) informadas como pagas`, "ok")}
-    ${kpi("Parcelas com atraso identificado", String(v.atrasoQtd), `${fmtBRL(v.atrasoValor)} · situação "atrasado" (todas as datas)`, v.atrasoQtd ? "bad" : "")}
-    ${kpi("Cobranças do mês", String(v.cobrancasMes), fmtMes(st.ym))}
-    ${kpi("Despesas estimadas", fmtBRL(v.despesasEstimadas), fmtMes(st.ym))}
-    ${kpi("Despesas informadas como pagas", fmtBRL(v.despesasPagas), "valor pago preenchido")}
-    ${kpi("Diferença projetada", fmtBRL(v.diferencaProjetada), "recebimentos previstos − despesas estimadas. Não é lucro nem saldo bancário.", v.diferencaProjetada < 0 ? "bad" : "destaque")}
-  </div>
-  <div class="gc-grade2">
-    <section class="gc-bloco"><h2>Composição financeira do mês</h2>
-      ${barra("Recebimentos previstos", v.recebimentosPrevistos, "gc-barra--receb")}
-      ${barra("Pagamentos informados", v.pagamentosInformados, "gc-barra--ok")}
-      ${barra("Despesas estimadas", v.despesasEstimadas, "gc-barra--desp")}
-      ${barra("Despesas pagas (informadas)", v.despesasPagas, "gc-barra--desp-pg")}
-      <h3 class="gc-h3">Cobranças do mês por situação informada</h3>
-      ${cats.length ? `<div class="gc-empilhada" role="img" aria-label="Distribuição das cobranças do mês por situação">${cats.map((k) => `<span class="gc-seg gc-cat--${k}" style="flex-grow:${v.porCategoria[k].valor || 0.0001}" title="${CATEGORIAS[k]}: ${v.porCategoria[k].qtd} · ${fmtBRL(v.porCategoria[k].valor)}"></span>`).join("")}</div>
-      <ul class="gc-legenda">${cats.map((k) => `<li><span class="gc-ponto gc-cat--${k}"></span>${CATEGORIAS[k]} <b>${v.porCategoria[k].qtd}</b> · ${fmtBRL(v.porCategoria[k].valor)} <span class="gc-muted">(${Math.round((v.porCategoria[k].valor / totCat) * 100)}%)</span></li>`).join("")}</ul>` : `<p class="gc-muted">Nenhuma cobrança neste mês.</p>`}
-    </section>
-    <section class="gc-bloco"><h2>Próximas cobranças</h2><p class="gc-sub">A partir de hoje, ainda não informadas como pagas.</p>
-      ${v.proximas.length ? `<div class="gc-rolagem"><table class="gc-tab gc-tab--leitura"><thead><tr><th>Vencimento</th><th>Cliente</th><th>Empresa</th><th class="gc-num">Valor</th><th>Situação</th></tr></thead><tbody>${v.proximas.map((x) => linhaParcela(x)).join("")}</tbody></table></div>` : `<p class="gc-muted">Nada a vencer.</p>`}
-    </section>
-  </div>
-  <section class="gc-bloco"><h2>Parcelas com atraso identificado <span class="gc-muted">(${v.atrasoQtd} · ${fmtBRL(v.atrasoValor)})</span></h2>
-    ${v.atrasadas.length ? `<div class="gc-rolagem"><table class="gc-tab gc-tab--leitura"><thead><tr><th>Vencimento</th><th>Cliente</th><th>Empresa</th><th class="gc-num">Valor</th><th>Situação</th><th>Parcela</th></tr></thead><tbody>${v.atrasadas.map((x) => linhaParcela(x, `<td>${x.parcela.numero ?? "—"}/${x.parcela.total ?? "—"}</td>`)).join("")}</tbody></table></div>` : `<p class="gc-muted">Nenhuma parcela informada como atrasada.</p>`}
+
+  <section class="gc-secao" aria-labelledby="gc-a"><header class="gc-secao-cab"><h2 id="gc-a">Carteira</h2><span class="gc-etiqueta gc-etiqueta--acum">Acumulado · todas as datas</span></header>
+    <div class="gc-kpis">
+      ${kpi("Valor contratado", moeda(k.valorContratado), `${k.contratosSemValor ? `${k.contratosSemValor} contrato(s) sem valor informado` : "todos os contratos com valor"}`)}
+      ${kpi("Soma das parcelas", moeda(k.somaParcelas), `${k.qtd} parcela(s) · ${k.diferencaContratadoParcelas ? `diferença de ${fmtBRL(Math.abs(k.diferencaContratadoParcelas))} × contratado` : "igual ao contratado"}`, "", { aba: "contratos", filtros: { divergentes: k.diferencaContratadoParcelas ? "1" : "" } })}
+      ${kpi("Pago informado", moeda(k.pago), `${fmtPct(k.pctRecebido)} recebido · ${k.qtdPagas} paga(s)${k.qtdParciais ? ` · ${k.qtdParciais} parcial(is)` : ""}`, "ok", { aba: "contratos", filtros: { estado: "pago" } })}
+      ${kpi("Saldo pendente", moeda(k.pendente), `${k.qtdPendentes} parcela(s) em aberto`, "destaque", { aba: "contratos", filtros: { estado: "pendente" } })}
+      ${kpi("Vencido", moeda(k.vencido), `${fmtPct(k.pctVencido)} da carteira · ${k.qtdVencidas} parcela(s)`, k.vencido ? "bad" : "", { aba: "contratos", filtros: { estado: "vencido" } })}
+      ${kpi("A vencer", moeda(k.aVencer), `${k.qtdAVencer} parcela(s)`, "", { aba: "contratos", filtros: { estado: "a_vencer" } })}
+      ${kpi("Situação desconhecida", moeda(k.desconhecido), `${k.qtdDesconhecidas} vencida(s) sem situação informada — não é inadimplência confirmada`, k.desconhecido ? "warn" : "", { aba: "contratos", filtros: { estado: "desconhecido" } })}
+    </div>
+    <div class="gc-prog-linha">${barraProgresso(k.pctRecebido, "Percentual recebido da carteira")}<span>${fmtPct(k.pctRecebido)} recebido · ${fmtPct(k.pctVencido)} vencido</span></div>
   </section>
-  <section class="gc-bloco"><h2>Resumo por cliente</h2>
-    <div class="gc-rolagem"><table class="gc-tab gc-tab--leitura"><thead><tr><th>Cliente</th><th class="gc-num">Contratos</th><th class="gc-num">Valor contratado</th><th class="gc-num">Parcelas (total)</th><th class="gc-num">Pago (informado)</th><th class="gc-num">Atrasado</th><th class="gc-num">Previsto em ${MESES[Number(st.ym.slice(5, 7)) - 1].toLowerCase()}</th></tr></thead>
-    <tbody>${v.resumoClientes.map((x) => `<tr><td>${esc(x.cliente.nome)}</td><td class="gc-num">${x.contratos}</td><td class="gc-num">${fmtBRL(x.contratado)}</td><td class="gc-num">${fmtBRL(x.parcelas)}</td><td class="gc-num">${fmtBRL(x.pagoInformado)}</td><td class="gc-num">${x.atrasado ? fmtBRL(x.atrasado) : "—"}</td><td class="gc-num">${x.previstoMes ? fmtBRL(x.previstoMes) : "—"}</td></tr>`).join("") || `<tr><td colspan="7" class="gc-muted">Sem clientes.</td></tr>`}</tbody></table></div>
+
+  <section class="gc-secao" aria-labelledby="gc-b"><header class="gc-secao-cab"><h2 id="gc-b">Indicadores comerciais</h2><span class="gc-etiqueta gc-etiqueta--acum">Acumulado</span></header>
+    <div class="gc-kpis gc-kpis--compactos">
+      ${kpi("Clientes", String(ind.clientes), `${ind.clientesComSaldo} com saldo em aberto`)}
+      ${kpi("Contratos", String(ind.contratos), `${ind.contratosAtivosNoMes} com cobrança em ${nomeMes.toLowerCase()}`)}
+      ${kpi("Empresas atendidas", String(ind.empresas), `${ind.parcelas} parcelas`)}
+      ${kpi("Ticket médio por contrato", moeda(ind.ticketMedioContrato), "soma das parcelas ÷ contratos")}
+      ${kpi("Ticket médio por parcela", moeda(ind.ticketMedioParcela))}
+      ${kpi(`Novos contratos em ${MESES[Number(st.ym.slice(5, 7)) - 1].toLowerCase()}`, String(ind.novosContratos), ind.novosContratos ? `${fmtBRL(ind.novosContratosValor)} contratados` : "pela data do contrato")}
+      ${kpi("Contratos encerrando", String(ind.contratosEncerrando), "última parcela nos próximos 2 meses")}
+      ${kpi("Parcelas × contratado", String(ind.contratosDivergentes), "contratos com soma diferente", ind.contratosDivergentes ? "warn" : "", { aba: "contratos", filtros: { divergentes: "1" } })}
+    </div>
+  </section>
+
+  <section class="gc-secao" aria-labelledby="gc-c"><header class="gc-secao-cab"><h2 id="gc-c">Resultado de ${nomeMes}</h2><span class="gc-etiqueta gc-etiqueta--mes">Mês</span></header>
+    <div class="gc-grade-res">
+      <div class="gc-res-col"><h3 class="gc-h3">Competência <small class="gc-muted">(vencimento das parcelas · mês das despesas)</small></h3>
+        <dl class="gc-dl">
+          <dt>Receita prevista</dt><dd>${moeda(res.receitaPrevista)}</dd>
+          <dt>(−) Despesas fixas</dt><dd>${moeda(-res.despesasFixas)}</dd>
+          <dt>(−) Despesas administrativas</dt><dd>${moeda(-res.despesasAdministrativas)}</dd>
+          <dt class="gc-dl-total">Resultado projetado</dt><dd class="gc-dl-total">${moeda(res.resultadoProjetado)}</dd>
+          <dt>Margem projetada</dt><dd>${fmtPct(res.margemProjetada)}</dd>
+          <dt>Já recebido das parcelas do mês</dt><dd>${moeda(res.recebidoDoMes)}</dd>
+        </dl></div>
+      <div class="gc-res-col"><h3 class="gc-h3">Caixa <small class="gc-muted">(data de pagamento informada)</small></h3>
+        <dl class="gc-dl">
+          <dt>Recebido no mês</dt><dd>${moeda(res.recebidoCaixa)}</dd>
+          <dt>(−) Despesas pagas no mês</dt><dd>${moeda(-res.despesasPagasCaixa)}</dd>
+          <dt class="gc-dl-total">Resultado realizado em caixa</dt><dd class="gc-dl-total">${moeda(res.resultadoCaixa)}</dd>
+          <dt>Margem de caixa</dt><dd>${fmtPct(res.margemCaixa)}</dd>
+        </dl>
+        ${res.caixaIncompleto ? `<p class="gc-aviso gc-aviso--info gc-aviso--mini">Caixa incompleto: ${res.parcelasPagasSemData ? `${res.parcelasPagasSemData} parcela(s) do mês informadas como pagas sem data (${fmtBRL(res.valorPagoSemData)})` : ""}${res.parcelasPagasSemData && res.despesasPagasSemData ? " e " : ""}${res.despesasPagasSemData ? `${res.despesasPagasSemData} despesa(s) paga(s) sem data` : ""} ficam fora até a data ser informada.</p>` : ""}
+      </div>
+    </div>
+    <p class="gc-sub">Projeção gerencial: não é saldo bancário nem lucro contábil. A receita por competência usa o mês do vencimento (regra provisória).</p>
+  </section>
+
+  <section class="gc-secao" aria-labelledby="gc-d"><header class="gc-secao-cab"><h2 id="gc-d">Gráficos</h2><span class="gc-etiqueta gc-etiqueta--mes">12 meses até ${nomeMes.toLowerCase()}</span></header>
+    <div class="gc-grade2">
+      <div class="gc-bloco gc-bloco--plano"><h3 class="gc-h3">Receita, despesas e resultado por mês</h3>${graficoMensal(serieMensal(st.dados, st.ym, 12, hoje))}</div>
+      <div class="gc-bloco gc-bloco--plano"><h3 class="gc-h3">Composição da carteira</h3>${graficoCarteira(k)}</div>
+    </div>
+  </section>
+
+  <section class="gc-secao" aria-labelledby="gc-e"><header class="gc-secao-cab"><h2 id="gc-e">Central de atenção</h2><span class="gc-muted">${atencao.length ? `${atencao.length} ponto(s)` : "nada pendente"}</span></header>
+    ${atencao.length ? `<ul class="gc-atencao">${atencao.map((x) => `<li><button class="gc-atencao-item gc-atencao--${x.nivel}" data-acao="ir" data-destino='${esc(JSON.stringify(x.destino))}'>
+      <span class="gc-atencao-tit">${esc(x.titulo)}</span><span class="gc-atencao-num">${x.qtd}</span>${x.valor != null ? `<span class="gc-atencao-val">${moeda(x.valor)}</span>` : ""}
+      ${x.dica ? `<span class="gc-atencao-dica">${esc(x.dica)}</span>` : ""}<span class="gc-atencao-ir" aria-hidden="true">→</span></button></li>`).join("")}</ul>` : `<p class="gc-muted">Nenhum ponto de atenção.</p>`}
   </section>`;
+}
+
+/** Barras agrupadas por mês (receita prevista × despesas previstas) + linha do resultado. Clique no mês = vai para o mês. */
+function graficoMensal(serie) {
+  const W = 640, H = 240, ml = 8, mr = 8, mt = 14, mb = 30;
+  const max = Math.max(1, ...serie.flatMap((s) => [s.receita, s.despesas, Math.abs(s.resultado)]));
+  const min = Math.min(0, ...serie.map((s) => s.resultado));
+  const esc2 = (v) => mt + ((max - v) / (max - min)) * (H - mt - mb);
+  const larg = (W - ml - mr) / serie.length;
+  const bw = Math.max(4, larg * 0.32);
+  const y0 = esc2(0);
+  const barras = serie.map((s, i) => {
+    const x = ml + i * larg + larg / 2;
+    const sel = s.ym === st.ym;
+    const dica = `${fmtMes(s.ym)} — receita prevista ${fmtBRL(s.receita)} · recebido ${fmtBRL(s.recebido)} · despesas ${fmtBRL(s.despesas)} · resultado ${fmtBRL(s.resultado)}`;
+    return `<g class="gc-g-mes${sel ? " gc-g-mes--sel" : ""}" data-acao="mes-ir" data-ym="${s.ym}" tabindex="0" role="button" aria-label="${esc(dica)}"><title>${esc(dica)}</title>
+      <rect class="gc-g-fundo" x="${x - larg / 2}" y="${mt}" width="${larg}" height="${H - mt - mb}"></rect>
+      <rect class="gc-g-receita" x="${x - bw - 1}" y="${esc2(s.receita)}" width="${bw}" height="${Math.max(0, y0 - esc2(s.receita))}" rx="2"></rect>
+      <rect class="gc-g-recebido" x="${x - bw - 1}" y="${esc2(s.recebido)}" width="${bw}" height="${Math.max(0, y0 - esc2(s.recebido))}" rx="2"></rect>
+      <rect class="gc-g-despesa" x="${x + 1}" y="${esc2(s.despesas)}" width="${bw}" height="${Math.max(0, y0 - esc2(s.despesas))}" rx="2"></rect>
+      <text class="gc-g-rot" x="${x}" y="${H - 10}" text-anchor="middle">${MESES[Number(s.ym.slice(5, 7)) - 1].slice(0, 3)}${s.ym.slice(5, 7) === "01" ? `/${s.ym.slice(2, 4)}` : ""}</text></g>`;
+  }).join("");
+  const pts = serie.map((s, i) => `${ml + i * larg + larg / 2},${esc2(s.resultado)}`).join(" ");
+  return `<div class="gc-grafico"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Receita prevista, recebido, despesas e resultado projetado por mês">
+    <line class="gc-g-eixo" x1="${ml}" x2="${W - mr}" y1="${y0}" y2="${y0}"></line>${barras}
+    <polyline class="gc-g-linha" points="${pts}"></polyline>
+    ${serie.map((s, i) => `<circle class="gc-g-ponto${s.resultado < 0 ? " gc-g-ponto--neg" : ""}" cx="${ml + i * larg + larg / 2}" cy="${esc2(s.resultado)}" r="3"><title>${esc(`${fmtMes(s.ym)}: resultado projetado ${fmtBRL(s.resultado)}`)}</title></circle>`).join("")}
+  </svg>
+  <ul class="gc-legenda gc-legenda--linha"><li><span class="gc-ponto gc-g-receita-bg"></span>Receita prevista</li><li><span class="gc-ponto gc-g-recebido-bg"></span>Recebido (parcelas do mês)</li><li><span class="gc-ponto gc-g-despesa-bg"></span>Despesas previstas</li><li><span class="gc-ponto gc-g-linha-bg"></span>Resultado projetado</li></ul>
+  <p class="gc-sub">Clique em um mês para abrir os indicadores dele.</p></div>`;
+}
+
+/** Composição da carteira (pago / vencido / a vencer / desconhecido) — cada fatia leva à lista filtrada. */
+function graficoCarteira(k) {
+  const partes = [["pago", "Pago informado", k.pago - k.excedente, "ok"], ["vencido", "Vencido", k.vencido, "bad"], ["a_vencer", "A vencer", k.aVencer, "info"], ["desconhecido", "Situação desconhecida", k.desconhecido, "warn"]];
+  const tot = partes.reduce((s, p) => s + Math.max(0, p[2]), 0) || 1;
+  let ac = 0;
+  const R = 70, C = 2 * Math.PI * R;
+  const fatias = partes.filter((p) => p[2] > 0).map(([chave, rot, v, cor]) => {
+    const len = (v / tot) * C; const off = C - ac; ac += len;
+    return `<circle class="gc-fatia gc-fatia--${cor}" r="${R}" cx="90" cy="90" stroke-dasharray="${len} ${C - len}" stroke-dashoffset="${off}" data-acao="ir" data-destino='${esc(JSON.stringify({ aba: "contratos", filtros: { estado: chave } }))}' tabindex="0" role="button" aria-label="${esc(`${rot}: ${fmtBRL(v)}`)}"><title>${esc(`${rot}: ${fmtBRL(v)} (${Math.round((v / tot) * 100)}%)`)}</title></circle>`;
+  }).join("");
+  return `<div class="gc-rosca"><svg viewBox="0 0 180 180" role="img" aria-label="Composição da carteira"><g transform="rotate(-90 90 90)">${fatias}</g></svg>
+    <ul class="gc-legenda">${partes.map(([chave, rot, v, cor]) => `<li><button class="gc-link gc-link--leg" data-acao="ir" data-destino='${esc(JSON.stringify({ aba: "contratos", filtros: { estado: chave } }))}'><span class="gc-ponto gc-fatia-bg--${cor}"></span>${rot}</button> ${moeda(v)} <span class="gc-muted">(${Math.round((Math.max(0, v) / tot) * 100)}%)</span></li>`).join("")}</ul></div>`;
+}
+
+/** Drill-down: abre a aba de destino com os filtros dados (limpando os demais filtros daquela aba). */
+function irPara(destino) {
+  if (!destino?.aba) return;
+  // Pontos de atenção de despesas: abre a aba (fixas/administrativas) que de fato tem itens.
+  if (destino.abaAlt) {
+    const t = tipoDaAba(destino.aba);
+    const vazio = !despesasFiltradas(st.dados, t, { ...destino.filtros }, hojeIso()).linhas.length;
+    if (vazio) destino = { ...destino, aba: destino.abaAlt };
+    destino = { ...destino, filtros: { ym: "todos", ...destino.filtros } };
+  }
+  st.aba = destino.aba;
+  if (st.filtros[destino.aba]) {
+    const vazio = Object.fromEntries(Object.keys(st.filtros[destino.aba]).map((k) => [k, ""]));
+    st.filtros[destino.aba] = { ...vazio, ...(destino.filtros ?? {}) };
+  }
+  desenhar();
+  host.querySelector("#gc-corpo")?.scrollIntoView({ block: "start", behavior: "smooth" });
 }
 const chip = (p) => { const k = categoriaDe(p); return `<span class="gc-chip gc-cat--${k}" title="${CATEGORIAS[k]}">${esc(p.situacao?.trim() || "Não informado")}</span>`; };
 
@@ -198,11 +323,14 @@ function htmlContratos() {
   return `<div class="gc-filtros">
     <input type="search" data-filtro="busca" value="${esc(f.busca)}" placeholder="Buscar cliente, empresa ou CNPJ" aria-label="Buscar cliente, empresa ou CNPJ" class="gc-busca">
     <select data-filtro="categoria" aria-label="Situação"><option value="">Todas as situações</option>${Object.entries(CATEGORIAS).map(([k, r]) => `<option value="${k}" ${f.categoria === k ? "selected" : ""}>${r}</option>`).join("")}<option value="deduzida" ${f.categoria === "deduzida" ? "selected" : ""}>Data de pagamento com ano deduzido</option></select>
+    <select data-filtro="estado" aria-label="Saldo"><option value="">Todos os saldos</option>${[["pendente", "Com saldo pendente"], ...Object.entries(ESTADOS_PARCELA), ["parcial", "Pagamento parcial"]].map(([k, r]) => `<option value="${k}" ${f.estado === k ? "selected" : ""}>${r}</option>`).join("")}</select>
     <label class="gc-rot-inline">Vencimento de <input type="month" data-filtro="de" value="${esc(f.de)}"></label>
     <label class="gc-rot-inline">até <input type="month" data-filtro="ate" value="${esc(f.ate)}"></label>
+    <label class="gc-check"><input type="checkbox" data-filtro="divergentes" ${f.divergentes ? "checked" : ""}> Parcelas ≠ contratado</label>
     <span class="gc-espaco"></span>
     <button class="gc-btn gc-btn--sm gc-btn--quieto" data-acao="expandir">Expandir tudo</button>
     <button class="gc-btn gc-btn--sm gc-btn--quieto" data-acao="recolher">Recolher tudo</button>
+    <button class="gc-btn gc-btn--sm" data-acao="exportar-saldos">Exportar Excel</button>
     ${podeEditar() ? `<button class="gc-btn gc-btn--sm" data-acao="novo-cliente">+ Cliente</button><button class="gc-btn gc-btn--sm gc-btn--primario" data-acao="novo-contrato">+ Contrato</button>` : ""}
   </div>
   <p class="gc-contagem" id="gc-contagem"></p>
@@ -210,14 +338,27 @@ function htmlContratos() {
   <div id="gc-lista"></div>`;
 }
 
+/** Árvore com os filtros desta aba (situação, período, saldo, divergência). */
+function arvoreContratos() {
+  const f = st.filtros.contratos; const hoje = hojeIso();
+  const predicado = f.estado ? (p) => {
+    const e = estadoParcela(p, hoje);
+    return f.estado === "pendente" ? e.estado !== "pago" : f.estado === "parcial" ? e.parcial : e.estado === f.estado;
+  } : null;
+  const contratoPredicado = f.divergentes ? (k) => { const t = totaisContrato(st.idx, k); return t.diferenca != null && t.diferenca !== 0; } : null;
+  return arvore(st.dados, { ...f, predicado, contratoPredicado }, st.idx);
+}
+const filtrosContratosAtivos = () => { const f = st.filtros.contratos; return !!(f.busca || f.categoria || f.de || f.ate || f.estado || f.divergentes); };
+
 function desenharListaContratos() {
   const alvo = host.querySelector("#gc-lista"); if (!alvo) return;
-  const f = st.filtros.contratos;
-  const auto = !!(f.busca || f.categoria || f.de || f.ate);
-  const grupos = arvore(st.dados, f, st.idx);
-  let nCtr = 0, nEmp = 0, nPar = 0, soma = 0;
-  for (const g of grupos) for (const k of g.contratos) { nCtr++; for (const e of k.empresas) { nEmp++; nPar += e.parcelas.length; soma += Math.round(e.subtotalFiltrado * 100); } }
-  host.querySelector("#gc-contagem").textContent = `${grupos.length} cliente(s) · ${nCtr} contrato(s) · ${nEmp} empresa(s) · ${nPar} parcela(s) exibidas · ${fmtBRL(soma / 100)}`;
+  const auto = filtrosContratosAtivos();
+  const grupos = arvoreContratos();
+  let nCtr = 0, nEmp = 0;
+  const exibidas = [];
+  for (const g of grupos) for (const k of g.contratos) { nCtr++; for (const e of k.empresas) { nEmp++; exibidas.push(...e.parcelas); } }
+  const sf = saldoDe(exibidas, hojeIso());
+  host.querySelector("#gc-contagem").innerHTML = `${grupos.length} cliente(s) · ${nCtr} contrato(s) · ${nEmp} empresa(s) · ${sf.qtd} parcela(s) ${auto ? "<b>filtradas</b>" : "exibidas"} · total ${fmtBRL(sf.total)} · pago ${fmtBRL(sf.pago)} · saldo ${fmtBRL(sf.pendente)}${auto ? ` <span class="gc-muted">— nos cabeçalhos, os valores são sempre do contrato/empresa INTEIRO; o “filtrado” aparece no rodapé de cada tabela.</span>` : ""}`;
   if (!grupos.length) { alvo.innerHTML = `<div class="gc-vazio">${st.dados.contratos.length ? "Nada encontrado com estes filtros." : "Nenhum contrato cadastrado ainda."}</div>`; return; }
   const ed = podeEditar();
   alvo.innerHTML = grupos.map((g) => `<section class="gc-cli">
@@ -225,8 +366,23 @@ function desenharListaContratos() {
       ${g.cliente.observacao ? `<span class="gc-obs">${esc(g.cliente.observacao)}</span>` : ""}
       <span class="gc-espaco"></span>${ed ? `<button class="gc-link" data-acao="editar-cliente" data-id="${g.cliente.id}">Editar cliente</button>` : ""}
       <button class="gc-link" data-acao="historico" data-ent="cliente" data-id="${g.cliente.id}">Histórico</button></div>
+    <div class="gc-saldo-linha" data-tot="saldo-cli:${g.cliente.id}">${htmlSaldoLinha(saldoCliente(st.idx, g.cliente.id, hojeIso()), "do cliente")}</div>
     ${g.contratos.map((k) => htmlContrato(k, auto, ed)).join("") || `<p class="gc-muted gc-pad">Sem contratos.</p>`}
   </section>`).join("");
+}
+
+/** Linha-resumo de saldo (cliente, contrato, empresa): subtotal, pago, saldo e barra de progresso. */
+function htmlSaldoLinha(s, de) {
+  return `<span class="gc-saldo-it"><small>Subtotal</small>${moeda(s.total)}</span>
+  <span class="gc-saldo-it gc-saldo-it--ok"><small>Pago informado</small>${moeda(s.pago)}</span>
+  <span class="gc-saldo-it gc-saldo-it--destaque"><small>Saldo pendente</small>${moeda(s.pendente)}</span>
+  <span class="gc-saldo-prog">${barraProgresso(s.pctRecebido, `Percentual recebido ${de}`)}<small>${fmtPct(s.pctRecebido)} recebido</small></span>`;
+}
+/** Detalhe visível ao expandir: vencido, a vencer, desconhecido e contagens. */
+function htmlSaldoDetalhe(s) {
+  return `<span><small>Saldo vencido</small>${moeda(s.vencido)}</span><span><small>A vencer</small>${moeda(s.aVencer)}</span>
+  <span><small>Situação desconhecida</small>${moeda(s.desconhecido)}</span>
+  <span class="gc-saldo-cont"><b>${s.qtdPagas}</b> paga(s) · <b>${s.qtdPendentes}</b> pendente(s) · <b>${s.qtdVencidas}</b> vencida(s)${s.qtdDesconhecidas ? ` · <b>${s.qtdDesconhecidas}</b> vencida(s) sem situação` : ""}${s.qtdParciais ? ` · <b>${s.qtdParciais}</b> com pagamento parcial` : ""}${s.excedente ? ` · <span class="gc-chip gc-chip--warn">pago a mais ${fmtBRL(s.excedente)}</span>` : ""}</span>`;
 }
 
 function badgesContrato(k, t) {
@@ -240,15 +396,18 @@ function badgesContrato(k, t) {
 
 function htmlContrato({ contrato: k, empresas, totais: t }, auto, ed) {
   const key = `k:${k.id}`;
+  const s = saldoContrato(st.idx, k, hojeIso());
   return `<details class="gc-ctr" data-key="${key}" ${auto || st.abertos.has(key) ? "open" : ""}>
     <summary><span class="gc-seta-exp" aria-hidden="true"></span>
       <div class="gc-ctr-tit"><strong>${esc(k.descricao)}</strong>
         <span class="gc-ctr-meta">${k.data_contrato ? `${fmtData(k.data_contrato)} · ` : ""}${k.qtd_lojas != null ? `${k.qtd_lojas} loja(s) · ` : ""}contratado <b>${fmtBRL(k.valor_contratado)}</b> · parcelas <b data-tot="ctr-soma:${k.id}">${fmtBRL(t.somaParcelas)}</b> · ${t.empresas} empresa(s)</span>
-        <span class="gc-badges" data-tot="ctr-badges:${k.id}">${badgesContrato(k, t)}</span></div>
+        <span class="gc-badges" data-tot="ctr-badges:${k.id}">${badgesContrato(k, t)}</span>
+        <span class="gc-saldo-linha gc-saldo-linha--ctr" data-tot="saldo-ctr:${k.id}">${htmlSaldoLinha(s, "do contrato")}</span></div>
       <span class="gc-acoes-linha">${ed ? `<button class="gc-link" data-acao="editar-contrato" data-id="${k.id}">Editar</button><button class="gc-link" data-acao="nova-empresa" data-id="${k.id}">+ Empresa</button>` : ""}
         <button class="gc-link" data-acao="historico" data-ent="contrato" data-id="${k.id}">Histórico</button>
         ${ed ? `<button class="gc-link gc-link--perigo" data-acao="excluir" data-ent="contrato" data-id="${k.id}">Excluir</button>` : ""}</span>
     </summary>
+    <div class="gc-saldo-det" data-tot="saldo-ctr-det:${k.id}">${htmlSaldoDetalhe(s)}</div>
     ${k.observacao ? `<p class="gc-obs gc-pad">${esc(k.observacao)}</p>` : ""}
     ${empresas.map((e) => htmlEmpresa(e, auto, ed)).join("") || `<p class="gc-muted gc-pad">Nenhuma empresa vinculada.${ed ? " Use “+ Empresa”." : ""}</p>`}
   </details>`;
@@ -256,37 +415,64 @@ function htmlContrato({ contrato: k, empresas, totais: t }, auto, ed) {
 
 function htmlEmpresa({ empresa: e, parcelas, subtotal }, auto, ed) {
   const key = `e:${e.id}`;
+  const s = saldoEmpresa(st.idx, e.id, hojeIso());
+  const filtrou = filtrosContratosAtivos() && parcelas.length !== (st.idx.parcelasPorEmpresa.get(e.id) ?? []).length;
+  const sf = filtrou ? saldoDe(parcelas, hojeIso()) : null;
   return `<details class="gc-emp" data-key="${key}" ${auto || st.abertos.has(key) ? "open" : ""}>
     <summary><span class="gc-seta-exp" aria-hidden="true"></span>
       <div class="gc-emp-tit"><strong>${esc(e.razao_social)}</strong>
         <span class="gc-ctr-meta">${e.cnpj ? `CNPJ ${fmtCnpj(e.cnpj)}` : `<span class="gc-chip gc-chip--muted">sem CNPJ</span>`} · ${(st.idx.parcelasPorEmpresa.get(e.id) ?? []).length} parcela(s) · subtotal <b data-tot="emp:${e.id}">${fmtBRL(subtotal)}</b></span>
+        <span class="gc-saldo-linha gc-saldo-linha--emp" data-tot="saldo-emp:${e.id}">${htmlSaldoLinha(s, "da empresa")}</span>
         ${e.observacao ? `<span class="gc-obs">${esc(e.observacao)}</span>` : ""}</div>
       <span class="gc-acoes-linha">${ed ? `<button class="gc-link" data-acao="editar-empresa" data-id="${e.id}">Editar</button><button class="gc-link" data-acao="cronograma" data-id="${e.id}">Gerar cronograma</button><button class="gc-link" data-acao="nova-parcela" data-id="${e.id}">+ Parcela</button>` : ""}
         <button class="gc-link" data-acao="historico" data-ent="empresa" data-id="${e.id}">Histórico</button>
         ${ed ? `<button class="gc-link gc-link--perigo" data-acao="excluir" data-ent="empresa" data-id="${e.id}">Excluir</button>` : ""}</span>
     </summary>
+    <div class="gc-saldo-det" data-tot="saldo-emp-det:${e.id}">${htmlSaldoDetalhe(s)}</div>
     ${parcelas.length ? `<div class="gc-rolagem"><table class="gc-tab gc-tab--edit"><thead><tr>
-      <th>Parcela</th><th>Vencimento</th><th class="gc-num">Valor</th><th title="Informada pela equipe — não é conciliação bancária">Situação informada</th><th>Data de pagamento</th><th>Observação</th><th aria-label="Ações"></th></tr></thead>
+      <th>Parcela</th><th>Vencimento</th><th class="gc-num">Valor</th><th title="Informada pela equipe — não é conciliação bancária">Situação informada</th><th class="gc-num" title="Preencha só quando o valor pago for diferente do valor da parcela (pagamento parcial)">Valor pago</th><th class="gc-num">Saldo</th><th>Data de pagamento</th><th>Observação</th><th aria-label="Ações"></th></tr></thead>
       <tbody>${parcelas.map((p) => linhaParcelaEdit(p, ed)).join("")}</tbody>
-      <tfoot><tr><td colspan="2">Subtotal da empresa</td><td class="gc-num" data-tot="emp:${e.id}">${fmtBRL(subtotal)}</td><td colspan="4"></td></tr></tfoot></table></div>`
-    : `<p class="gc-muted gc-pad">Nenhuma parcela${st.filtros.contratos.categoria || st.filtros.contratos.de || st.filtros.contratos.ate ? " com estes filtros" : ""}.${ed ? " Use “Gerar cronograma” ou “+ Parcela”." : ""}</p>`}
+      <tfoot><tr><td colspan="2">Subtotal da empresa</td><td class="gc-num" data-tot="emp:${e.id}">${fmtBRL(subtotal)}</td><td></td><td class="gc-num" data-tot="emp-pago:${e.id}">${fmtBRL(s.pago)}</td><td class="gc-num" data-tot="emp-saldo:${e.id}">${fmtBRL(s.pendente)}</td><td colspan="3"></td></tr>
+      ${sf ? `<tr class="gc-tfoot-filtro"><td colspan="2">Filtrado (${sf.qtd} parcela(s))</td><td class="gc-num">${fmtBRL(sf.total)}</td><td></td><td class="gc-num">${fmtBRL(sf.pago)}</td><td class="gc-num">${fmtBRL(sf.pendente)}</td><td colspan="3"></td></tr>` : ""}</tfoot></table></div>`
+    : `<p class="gc-muted gc-pad">Nenhuma parcela${filtrosContratosAtivos() ? " com estes filtros" : ""}.${ed ? " Use “Gerar cronograma” ou “+ Parcela”." : ""}</p>`}
   </details>`;
 }
 
-const campo = (ent, reg, nome, valor, { tipo = "text", cls = "", attrs = "", ed = true } = {}) =>
-  `<input class="gc-cel ${cls}" type="${tipo}" data-ent="${ent}" data-id="${reg.id}" data-campo="${nome}" value="${esc(valor ?? "")}" ${ed ? "" : "readonly"} ${attrs} aria-label="${nome}">`;
+const campo = (ent, reg, nome, valor, { tipo = "text", cls = "", attrs = "", ed = true, rotulo = nome } = {}) =>
+  `<input class="gc-cel ${cls}" type="${tipo}" data-ent="${ent}" data-id="${reg.id}" data-campo="${nome}" value="${esc(valor ?? "")}" ${ed ? "" : "readonly"} ${attrs} aria-label="${esc(rotulo)}">`;
+
+const celSaldo = (p) => { const e = estadoParcela(p, hojeIso()); return `<span class="gc-est gc-est--${e.estado}" title="${ESTADOS_PARCELA[e.estado]}">${e.pendente ? fmtBRL(e.pendente / 100) : "—"}</span>`; };
 
 function linhaParcelaEdit(p, ed) {
   const origem = p.origem?.celula ? `Importado da planilha (célula ${p.origem.celula})` : "Cadastrado no sistema";
   return `<tr data-cat="${categoriaDe(p)}" data-linha="${p.id}">
-    <td class="gc-parc" title="${esc(origem)}"><span class="gc-parc-num">${campo("parcela", p, "numero", p.numero, { tipo: "number", cls: "gc-cel--n", ed, attrs: 'min="0"' })}/${campo("parcela", p, "total", p.total, { tipo: "number", cls: "gc-cel--n", ed, attrs: 'min="0"' })}</span></td>
-    <td>${campo("parcela", p, "vencimento", p.vencimento, { tipo: "date", ed })}${p.vencimento_texto ? `<span class="gc-orig" title="Texto original do vencimento">${esc(p.vencimento_texto)}</span>` : ""}</td>
-    <td class="gc-num">${campo("parcela", p, "valor", fmtNum(p.valor), { cls: "gc-cel--valor", ed, attrs: 'inputmode="decimal"' })}</td>
-    <td class="gc-sit">${campo("parcela", p, "situacao", p.situacao, { cls: "gc-cel--sit", ed, attrs: 'list="gc-situacoes" maxlength="200"' })}</td>
-    <td>${campo("parcela", p, "data_pagamento", p.data_pagamento, { tipo: "date", ed, cls: p.data_pagamento_deduzida ? "gc-cel--deduzida" : "" })}${p.data_pagamento_deduzida ? `<span class="gc-deduzida" title="A situação dizia só dia/mês; o ANO foi deduzido do vencimento. Não é dado comprovado.">ano deduzido${ed ? ` · <button class="gc-link" data-acao="confirmar-data" data-id="${p.id}">Confirmar</button>` : ""}</span>` : ""}</td>
-    <td>${campo("parcela", p, "observacao", p.observacao, { ed, attrs: 'maxlength="2000"' })}</td>
+    <td class="gc-parc" title="${esc(origem)}"><span class="gc-parc-num">${campo("parcela", p, "numero", p.numero, { tipo: "number", cls: "gc-cel--n", ed, attrs: 'min="0"', rotulo: "Número da parcela" })}/${campo("parcela", p, "total", p.total, { tipo: "number", cls: "gc-cel--n", ed, attrs: 'min="0"', rotulo: "Total de parcelas" })}</span></td>
+    <td>${campo("parcela", p, "vencimento", p.vencimento, { tipo: "date", ed, rotulo: "Vencimento" })}${p.vencimento_texto ? `<span class="gc-orig" title="Texto original do vencimento">${esc(p.vencimento_texto)}</span>` : ""}</td>
+    <td class="gc-num">${campo("parcela", p, "valor", fmtNum(p.valor), { cls: "gc-cel--valor", ed, attrs: 'inputmode="decimal"', rotulo: "Valor" })}</td>
+    <td class="gc-sit">${campo("parcela", p, "situacao", p.situacao, { cls: "gc-cel--sit", ed, attrs: 'list="gc-situacoes" maxlength="200"', rotulo: "Situação informada" })}</td>
+    <td class="gc-num">${campo("parcela", p, "valor_pago", fmtNum(p.valor_pago), { cls: "gc-cel--valor", ed, attrs: `inputmode="decimal" placeholder="${categoriaDe(p) === "pago" ? "integral" : "—"}"`, rotulo: "Valor pago (parcial)" })}</td>
+    <td class="gc-num" data-tot="parc-saldo:${p.id}">${celSaldo(p)}</td>
+    <td>${campo("parcela", p, "data_pagamento", p.data_pagamento, { tipo: "date", ed, cls: p.data_pagamento_deduzida ? "gc-cel--deduzida" : "", rotulo: "Data de pagamento" })}${p.data_pagamento_deduzida ? `<span class="gc-deduzida" title="A situação dizia só dia/mês; o ANO foi deduzido do vencimento. Não é dado comprovado.">ano deduzido${ed ? ` · <button class="gc-link" data-acao="confirmar-data" data-id="${p.id}">Confirmar</button>` : ""}</span>` : ""}</td>
+    <td>${campo("parcela", p, "observacao", p.observacao, { ed, attrs: 'maxlength="2000"', rotulo: "Observação" })}</td>
     <td class="gc-acoes-cel"><button class="gc-ic" data-acao="historico" data-ent="parcela" data-id="${p.id}" title="Histórico" aria-label="Histórico da parcela">⟲</button>${ed ? `<button class="gc-ic gc-ic--perigo" data-acao="excluir" data-ent="parcela" data-id="${p.id}" title="Excluir parcela" aria-label="Excluir parcela">✕</button>` : ""}</td>
   </tr>`;
+}
+
+/** Excel do que está na tela: uma linha por parcela, com o saldo e os totais (contrato inteiro × filtrado). */
+async function exportarSaldos(botao) {
+  const hoje = hojeIso();
+  const grupos = arvoreContratos();
+  const linhas = [["Cliente", "Contrato", "Empresa", "CNPJ", "Parcela", "Vencimento", "Valor", "Situação informada", "Valor pago", "Saldo", "Estado", "Data de pagamento"]];
+  const todas = [];
+  for (const g of grupos) for (const k of g.contratos) for (const e of k.empresas) for (const p of e.parcelas) {
+    const x = estadoParcela(p, hoje); todas.push(p);
+    linhas.push([g.cliente.nome, k.contrato.descricao, e.empresa.razao_social, fmtCnpj(e.empresa.cnpj), `${p.numero ?? ""}/${p.total ?? ""}`, fmtData(p.vencimento), Number(p.valor), p.situacao ?? "", x.pago / 100, x.pendente / 100, ESTADOS_PARCELA[x.estado], p.data_pagamento ? fmtData(p.data_pagamento) + (p.data_pagamento_deduzida ? " (ano deduzido)" : "") : ""]);
+  }
+  const s = saldoDe(todas, hoje);
+  linhas.push([], [filtrosContratosAtivos() ? "TOTAL FILTRADO" : "TOTAL", "", "", "", s.qtd, "", s.total, "", s.pago, s.pendente], ["Vencido", s.vencido], ["A vencer", s.aVencer], ["Situação desconhecida", s.desconhecido], ["Data-base", fmtData(hoje)], ["Observação", "Situações informadas pela equipe; não há conciliação bancária."]);
+  const resumo = [["Contrato", "Cliente", "Contratado", "Soma das parcelas", "Pago informado", "Saldo pendente", "Vencido", "A vencer", "Desconhecido"]];
+  for (const g of grupos) for (const k of g.contratos) { const sc = saldoContrato(st.idx, k.contrato, hoje); resumo.push([k.contrato.descricao, g.cliente.nome, k.contrato.valor_contratado == null ? "" : Number(k.contrato.valor_contratado), sc.total, sc.pago, sc.pendente, sc.vencido, sc.aVencer, sc.desconhecido]); }
+  await baixarTabela(botao, `gestao-crescer-saldos-${hoje}`, [{ nome: "Parcelas", linhas, larguras: [22, 40, 40, 20, 8, 12, 14, 24, 14, 14, 20, 18] }, { nome: "Contratos (inteiros)", linhas: resumo, larguras: [44, 24, 14, 16, 16, 16, 14, 14, 14] }]);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -335,36 +521,339 @@ function desenharPendencias() {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// DESPESAS
+// DESPESAS FIXAS e DESPESAS ADMINISTRATIVAS — a mesma tabela (gc_despesas.tipo): cada despesa conta uma única vez
 // ---------------------------------------------------------------------------------------------------------------------
-function htmlDespesas() {
-  const d = despesasDoMes(st.dados, st.ym);
+const categoriasAtivas = () => (st.dados.categorias ?? []).filter((k) => k.ativo !== false);
+const rotuloCategoria = (chave) => (st.dados.categorias ?? []).find((k) => k.chave === chave)?.rotulo ?? chave;
+/** Filtros efetivos: sem período escolhido = o mês do seletor (competência). */
+function filtrosDespesaEfetivos(tipo) {
+  const f = st.filtros[`desp-${tipo}`];
+  const escopo = f.ym || "mes";
+  return { ...f, ym: escopo === "mes" ? st.ym : "", de: escopo === "intervalo" ? f.de : "", ate: escopo === "intervalo" ? f.ate : "" };
+}
+const sugestoesPendentes = () => (st.dados.despesas ?? []).filter((d) => !d.categoria && !d.cancelada_em).map((d) => ({ d, sug: sugerirCategoria(d.descricao) })).filter((x) => x.sug && categoriasAtivas().some((k) => k.chave === x.sug));
+
+function htmlDespesas(tipo) {
+  const f = st.filtros[`desp-${tipo}`];
   const ed = podeEditar();
-  return `<div class="gc-barra-topo">${seletorMes()}
-    <span class="gc-espaco"></span>${botoesRelatorio()}
-    ${ed ? `<button class="gc-btn gc-btn--sm" data-acao="copiar-despesas">Copiar de outro mês</button><button class="gc-btn gc-btn--sm gc-btn--primario" data-acao="nova-despesa">+ Despesa</button>` : ""}</div>
-  <p class="gc-sub">Despesas estimadas da Crescer em ${fmtMes(st.ym)}. Nenhuma despesa é tratada como recorrente: para repetir, use “Copiar de outro mês” e ajuste os valores.</p>
-  <div class="gc-rolagem gc-rolagem--alta"><table class="gc-tab gc-tab--edit"><thead><tr>
-    <th>Descrição</th><th class="gc-num">Valor estimado</th><th>Mês de referência</th><th class="gc-num">Valor pago (informado)</th><th>Situação</th><th>Observação</th><th aria-label="Ações"></th></tr></thead>
-    <tbody>${d.linhas.map((x) => `<tr data-linha="${x.id}">
-      <td>${campo("despesa", x, "descricao", x.descricao, { ed, attrs: 'maxlength="300"' })}</td>
-      <td class="gc-num">${campo("despesa", x, "valor_estimado", fmtNum(x.valor_estimado), { cls: "gc-cel--valor", ed, attrs: 'inputmode="decimal"' })}</td>
-      <td>${campo("despesa", x, "mes", String(x.mes).slice(0, 7), { tipo: "month", ed })}</td>
-      <td class="gc-num">${campo("despesa", x, "valor_pago", fmtNum(x.valor_pago), { cls: "gc-cel--valor", ed, attrs: 'inputmode="decimal" placeholder="—"' })}</td>
-      <td>${campo("despesa", x, "situacao", x.situacao, { ed, attrs: 'maxlength="200" list="gc-sit-desp"' })}</td>
-      <td>${campo("despesa", x, "observacao", x.observacao, { ed, attrs: 'maxlength="2000"' })}</td>
-      <td class="gc-acoes-cel"><button class="gc-ic" data-acao="historico" data-ent="despesa" data-id="${x.id}" title="Histórico" aria-label="Histórico da despesa">⟲</button>${ed ? `<button class="gc-ic gc-ic--perigo" data-acao="excluir" data-ent="despesa" data-id="${x.id}" title="Excluir despesa" aria-label="Excluir despesa">✕</button>` : ""}</td></tr>`).join("") || `<tr><td colspan="7" class="gc-muted">Nenhuma despesa em ${fmtMes(st.ym)}.</td></tr>`}</tbody>
-    <tfoot><tr><td>Total</td><td class="gc-num" data-tot="desp-est">${fmtBRL(d.estimado)}</td><td></td><td class="gc-num" data-tot="desp-pg">${fmtBRL(d.pago)}</td><td colspan="3"></td></tr></tfoot></table></div>
-  <datalist id="gc-sit-desp"><option value="PAGO"><option value="A PAGAR"><option value="AGENDADO"></datalist>`;
+  const escopo = f.ym || "mes";
+  const nSug = sugestoesPendentes().length;
+  return `<div class="gc-barra-topo">${seletorMes()}<span class="gc-espaco"></span>
+    <button class="gc-btn gc-btn--sm gc-btn--quieto" data-acao="imprimir-despesas">Imprimir</button><button class="gc-btn gc-btn--sm" data-acao="exportar-despesas">Exportar Excel</button>
+    ${ed ? `<button class="gc-btn gc-btn--sm gc-btn--quieto" data-acao="categorias">Categorias</button>
+      ${nSug ? `<button class="gc-btn gc-btn--sm" data-acao="sugestoes">Sugestões de categoria <span class="gc-bolinha gc-bolinha--info">${nSug}</span></button>` : ""}
+      <button class="gc-btn gc-btn--sm" data-acao="copiar-despesas">Copiar de outro mês</button><button class="gc-btn gc-btn--sm gc-btn--primario" data-acao="nova-despesa">+ Despesa ${tipo === "fixa" ? "fixa" : "administrativa"}</button>` : ""}</div>
+  <p class="gc-sub">${tipo === "fixa" ? "Despesas fixas da Crescer (as 10 da planilha original estão aqui)." : "Despesas administrativas da Crescer."} Competência = mês de referência da despesa. Uma despesa pode ser movida entre as abas Fixas e Administrativas: ela continua sendo UMA só (no DRE entra uma vez, pela categoria).</p>
+  <div class="gc-kpis gc-kpis--compactos" id="gc-desp-cards"></div>
+  <div class="gc-filtros">
+    <select data-filtro="ym" aria-label="Período"><option value="mes" ${escopo === "mes" ? "selected" : ""}>Competência: ${esc(fmtMes(st.ym))}</option><option value="todos" ${escopo === "todos" ? "selected" : ""}>Todas as competências</option><option value="intervalo" ${escopo === "intervalo" ? "selected" : ""}>Intervalo de competência…</option></select>
+    ${escopo === "intervalo" ? `<label class="gc-rot-inline">de <input type="month" data-filtro="de" value="${esc(f.de)}"></label><label class="gc-rot-inline">até <input type="month" data-filtro="ate" value="${esc(f.ate)}"></label>` : ""}
+    <select data-filtro="categoria" aria-label="Categoria"><option value="">Todas as categorias</option><option value="__sem" ${f.categoria === "__sem" ? "selected" : ""}>Sem categoria (pendente)</option>${(st.dados.categorias ?? []).map((k) => `<option value="${esc(k.chave)}" ${f.categoria === k.chave ? "selected" : ""}>${esc(k.rotulo)}${k.ativo === false ? " (inativa)" : ""}</option>`).join("")}</select>
+    <select data-filtro="estado" aria-label="Situação"><option value="">Todas as situações</option>${Object.entries(ESTADOS_DESPESA).map(([k, r]) => `<option value="${k}" ${f.estado === k ? "selected" : ""}>${r}</option>`).join("")}</select>
+    <input type="search" data-filtro="busca" value="${esc(f.busca)}" placeholder="Buscar descrição, fornecedor, observação" aria-label="Buscar despesas" class="gc-busca">
+  </div>
+  <div id="gc-tabela-desp"></div>
+  <datalist id="gc-fornecedores">${[...new Set((st.dados.despesas ?? []).map((d) => d.fornecedor).filter(Boolean))].sort().map((x) => `<option value="${esc(x)}">`).join("")}</datalist>`;
+}
+
+function htmlCardsDespesas(t) {
+  const k = (rot, val, sub = "", tom = "") => `<div class="gc-kpi ${tom ? `gc-kpi--${tom}` : ""}"><span class="gc-kpi-rot">${rot}</span><strong class="gc-kpi-val">${val}</strong>${sub ? `<span class="gc-kpi-sub">${sub}</span>` : ""}</div>`;
+  return `${k("Previsto", moeda(t.previsto), `${t.qtd} despesa(s)`)}
+    ${k("Pago informado", moeda(t.pago), `${t.qtdPagas} paga(s)${t.qtdPagasSemValor ? ` · ${t.qtdPagasSemValor} sem valor` : ""}`, "ok")}
+    ${k("Saldo a pagar", moeda(t.saldo), "previsto − pago", "destaque")}
+    ${k("Vencido", moeda(t.vencido), `${t.qtdVencidas} despesa(s)`, t.vencido ? "bad" : "")}
+    ${k("Sem categoria", String(t.qtdSemCategoria), "entram como “não classificadas” no DRE", t.qtdSemCategoria ? "warn" : "")}
+    ${k("Canceladas", String(t.qtdCanceladas), t.qtdCanceladas ? `${fmtBRL(t.canceladoPrevisto)} fora dos totais` : "nenhuma")}`;
+}
+
+function desenharTabelaDespesas() {
+  const tipo = tipoDaAba(st.aba); if (!tipo) return;
+  const alvo = host.querySelector("#gc-tabela-desp"); if (!alvo) return;
+  const hoje = hojeIso();
+  const q = despesasFiltradas(st.dados, tipo, filtrosDespesaEfetivos(tipo), hoje);
+  host.querySelector("#gc-desp-cards").innerHTML = htmlCardsDespesas(q);
+  const ed = podeEditar();
+  const cats = st.dados.categorias ?? [];
+  const outra = tipo === "fixa" ? "administrativa" : "fixa";
+  const linhas = [...q.linhas].sort((a, b) => String(a.mes).localeCompare(String(b.mes)) || !!a.cancelada_em - !!b.cancelada_em || String(a.created_at).localeCompare(String(b.created_at)));
+  alvo.innerHTML = `<div class="gc-rolagem gc-rolagem--alta"><table class="gc-tab gc-tab--edit gc-tab--desp"><thead><tr>
+    <th>Descrição</th><th>Categoria</th><th>Fornecedor</th><th>Competência</th><th>Vencimento</th><th class="gc-num">Previsto</th><th class="gc-num">Pago</th><th>Data pgto.</th><th>Situação</th><th>Recorrência</th><th>Comprovante</th><th>Observação</th><th aria-label="Ações"></th></tr></thead>
+    <tbody>${linhas.map((x) => {
+      const e = estadoDespesa(x, hoje); const can = e.estado === "cancelada"; const edx = ed && !can;
+      const sug = !x.categoria ? sugerirCategoria(x.descricao) : null;
+      return `<tr data-linha="${x.id}" class="${can ? "gc-linha--cancelada" : ""}">
+      <td>${campo("despesa", x, "descricao", x.descricao, { ed: edx, attrs: 'maxlength="300"', rotulo: "Descrição" })}</td>
+      <td><select class="gc-cel gc-cel--sel" data-ent="despesa" data-id="${x.id}" data-campo="categoria" ${edx ? "" : "disabled"} aria-label="Categoria"><option value="">— pendente —</option>${cats.filter((k) => k.ativo !== false || k.chave === x.categoria).map((k) => `<option value="${esc(k.chave)}" ${x.categoria === k.chave ? "selected" : ""}>${esc(k.rotulo)}</option>`).join("")}</select>
+        ${sug && edx ? `<button class="gc-link gc-sug" data-acao="aplicar-sugestao" data-id="${x.id}" data-sug="${esc(sug)}" title="Sugestão pela descrição — confirme">sugestão: ${esc(rotuloCategoria(sug))}</button>` : ""}</td>
+      <td>${campo("despesa", x, "fornecedor", x.fornecedor, { ed: edx, attrs: 'maxlength="200" list="gc-fornecedores"', rotulo: "Fornecedor" })}</td>
+      <td>${campo("despesa", x, "mes", String(x.mes).slice(0, 7), { tipo: "month", ed: edx, rotulo: "Competência" })}</td>
+      <td>${campo("despesa", x, "vencimento", x.vencimento, { tipo: "date", ed: edx, rotulo: "Vencimento" })}</td>
+      <td class="gc-num">${campo("despesa", x, "valor_estimado", fmtNum(x.valor_estimado), { cls: "gc-cel--valor", ed: edx, attrs: 'inputmode="decimal"', rotulo: "Valor previsto" })}</td>
+      <td class="gc-num">${campo("despesa", x, "valor_pago", fmtNum(x.valor_pago), { cls: "gc-cel--valor", ed: edx, attrs: 'inputmode="decimal" placeholder="—"', rotulo: "Valor pago" })}</td>
+      <td>${campo("despesa", x, "data_pagamento", x.data_pagamento, { tipo: "date", ed: edx, rotulo: "Data de pagamento" })}</td>
+      <td data-tot="desp-estado:${x.id}">${chipDespesa(x, e)}</td>
+      <td><select class="gc-cel gc-cel--sel" data-ent="despesa" data-id="${x.id}" data-campo="recorrencia" ${edx ? "" : "disabled"} aria-label="Recorrência">${Object.entries(RECORRENCIAS).map(([k, r]) => `<option value="${k}" ${(x.recorrencia ?? "unica") === k ? "selected" : ""}>${r}</option>`).join("")}</select></td>
+      <td>${campo("despesa", x, "comprovante", x.comprovante, { ed: edx, attrs: 'maxlength="500" placeholder="link ou nº do documento"', rotulo: "Comprovante" })}${/^https:\/\//i.test(x.comprovante ?? "") ? `<a class="gc-link" href="${esc(x.comprovante)}" target="_blank" rel="noopener noreferrer">abrir</a>` : ""}</td>
+      <td>${campo("despesa", x, "observacao", x.observacao, { ed: edx, attrs: 'maxlength="2000"', rotulo: "Observação" })}</td>
+      <td class="gc-acoes-cel">
+        ${edx ? `<button class="gc-btn gc-btn--sm" data-acao="pagar-despesa" data-id="${x.id}" ${e.saldo === 0 && e.estado !== "paga_sem_valor" ? "disabled" : ""}>Pagar</button>
+          <button class="gc-ic" data-acao="mover-despesa" data-id="${x.id}" data-para="${outra}" title="Mover para ${TIPOS_DESPESA[outra]}" aria-label="Mover para ${TIPOS_DESPESA[outra]}">⇄</button>
+          <button class="gc-ic" data-acao="cancelar-despesa" data-id="${x.id}" title="Cancelar despesa" aria-label="Cancelar despesa">⊘</button>` : ""}
+        ${ed && can ? `<button class="gc-link" data-acao="reativar-despesa" data-id="${x.id}">Reativar</button>` : ""}
+        <button class="gc-ic" data-acao="historico" data-ent="despesa" data-id="${x.id}" title="Histórico" aria-label="Histórico da despesa">⟲</button>
+        ${ed ? `<button class="gc-ic gc-ic--perigo" data-acao="excluir" data-ent="despesa" data-id="${x.id}" title="Excluir despesa" aria-label="Excluir despesa">✕</button>` : ""}</td></tr>`;
+    }).join("") || `<tr><td colspan="13" class="gc-muted">Nenhuma despesa ${tipo === "fixa" ? "fixa" : "administrativa"} com estes filtros.</td></tr>`}</tbody>
+    <tfoot><tr><td colspan="5">Total (sem canceladas) · ${q.qtd} despesa(s)</td><td class="gc-num">${fmtBRL(q.previsto)}</td><td class="gc-num">${fmtBRL(q.pago)}</td><td colspan="6">saldo a pagar ${fmtBRL(q.saldo)}</td></tr></tfoot></table></div>`;
+}
+function chipDespesa(x, e = estadoDespesa(x, hojeIso())) {
+  const tom = { paga: "ok", parcial: "info", paga_sem_valor: "warn", vencida: "bad", a_pagar: "muted", cancelada: "muted" }[e.estado];
+  return `<span class="gc-chip gc-chip--${tom}" title="${esc(x.situacao ? `Situação informada: ${x.situacao}` : "")}">${ESTADOS_DESPESA[e.estado]}</span>${e.estado === "cancelada" ? `<small class="gc-orig">${fmtData(x.cancelada_em)} · ${esc(x.motivo_cancelamento ?? "")}</small>` : x.situacao ? `<small class="gc-orig">${esc(x.situacao)}</small>` : ""}`;
+}
+
+function formDespesa(tipo = tipoDaAba(st.aba) ?? "fixa") {
+  const cats = categoriasAtivas();
+  dialogo({ titulo: `Nova despesa ${tipo === "fixa" ? "fixa" : "administrativa"}`, largo: true, html: `
+    ${cmp("Descrição", "descricao", "", { req: true, attrs: 'maxlength="300"' })}
+    <div class="gc-grade-campos">
+      <label class="gc-campo"><span>Tipo</span><select name="tipo">${Object.entries(TIPOS_DESPESA).map(([k, r]) => `<option value="${k}" ${k === tipo ? "selected" : ""}>${r}</option>`).join("")}</select></label>
+      <label class="gc-campo"><span>Categoria</span><select name="categoria"><option value="">— pendente —</option>${cats.map((k) => `<option value="${esc(k.chave)}">${esc(k.rotulo)}</option>`).join("")}</select></label>
+      ${cmp("Fornecedor", "fornecedor", "", { attrs: 'maxlength="200" list="gc-fornecedores"' })}
+      ${cmp("Competência", "mes", st.ym, { tipo: "month", req: true })}
+      ${cmp("Vencimento", "vencimento", "", { tipo: "date" })}
+      ${cmp("Valor previsto", "valor_estimado", "", { req: true, attrs: 'inputmode="decimal"' })}
+      ${cmp("Valor pago (se já pago)", "valor_pago", "", { attrs: 'inputmode="decimal"' })}
+      ${cmp("Data do pagamento", "data_pagamento", "", { tipo: "date" })}
+      <label class="gc-campo"><span>Recorrência</span><select name="recorrencia">${Object.entries(RECORRENCIAS).map(([k, r]) => `<option value="${k}">${r}</option>`).join("")}</select></label>
+    </div>
+    ${cmp("Comprovante", "comprovante", "", { attrs: 'maxlength="500" placeholder="link (https://…) ou número do documento"', dica: "O arquivo fica onde a equipe já guarda (Drive, e-mail); aqui vai o link ou a referência." })}
+    ${area("Observação", "observacao")}
+    <p class="gc-sub">A recorrência é só informativa: nada é lançado automaticamente nos meses seguintes. Para repetir, use “Copiar de outro mês”.</p>`,
+    aoAbrir: (d) => { const desc = d.querySelector('[name="descricao"]'); const sel = d.querySelector('[name="categoria"]'); desc.addEventListener("change", () => { if (!sel.value) { const s = sugerirCategoria(desc.value); if (s && cats.some((k) => k.chave === s)) sel.value = s; } }); },
+    aoConfirmar: async (f) => {
+      const v = fd(f);
+      if (v.valor_pago && !v.data_pagamento) throw new Error("Informe a data do pagamento (sem ela o valor não entra no caixa).");
+      await criarOuEditar("despesa", null, { descricao: v.descricao, tipo: v.tipo, categoria: v.categoria || null, fornecedor: v.fornecedor || null, mes: v.mes, vencimento: v.vencimento || null,
+        valor_estimado: v.valor_estimado, valor_pago: v.valor_pago || null, data_pagamento: v.data_pagamento || null, recorrencia: v.recorrencia, comprovante: v.comprovante || null, observacao: v.observacao || null });
+      if (v.tipo !== tipo) avisar(`Despesa criada em ${TIPOS_DESPESA[v.tipo]}.`); else avisar("Despesa adicionada.");
+      desenharCorpo();
+    } });
+}
+
+/** Pagamento total ou parcial: SOMA ao valor já pago (nunca substitui sem mostrar); a situação original não é tocada. */
+function formPagarDespesa(id) {
+  const x = achar("despesa", id); if (!x) return;
+  const e = estadoDespesa(x, hojeIso());
+  const saldo = e.estado === "paga_sem_valor" ? e.previsto : e.saldo;
+  dialogo({ titulo: `Registrar pagamento — ${x.descricao}`, confirmar: "Registrar pagamento", html: `
+    <dl class="gc-dl"><dt>Previsto</dt><dd>${moeda(x.valor_estimado)}</dd><dt>Já pago (informado)</dt><dd>${moeda(x.valor_pago ?? 0)}</dd><dt class="gc-dl-total">Saldo</dt><dd class="gc-dl-total">${moeda(saldo / 100)}</dd></dl>
+    ${e.estado === "paga_sem_valor" ? `<p class="gc-aviso gc-aviso--mini">A situação diz “${esc(x.situacao)}”, mas o valor pago nunca foi informado. Informe-o para a despesa entrar no caixa.</p>` : ""}
+    <div class="gc-grade-campos">
+      <label class="gc-campo"><span>Pagamento</span><select name="modo"><option value="total">Total do saldo (${fmtBRL(saldo / 100)})</option><option value="parcial">Parcial</option></select></label>
+      ${cmp("Valor pago agora", "valor", fmtNum(saldo / 100), { req: true, attrs: 'inputmode="decimal"' })}
+      ${cmp("Data do pagamento", "data", hojeIso(), { tipo: "date", req: true })}
+    </div>
+    ${cmp("Comprovante", "comprovante", x.comprovante ?? "", { attrs: 'maxlength="500" placeholder="link ou número do documento"' })}`,
+    aoAbrir: (d) => { const m = d.querySelector('[name="modo"]'); const val = d.querySelector('[name="valor"]'); m.addEventListener("change", () => { if (m.value === "total") val.value = fmtNum(saldo / 100); else { val.value = ""; val.focus(); } }); },
+    aoConfirmar: (f) => tentar(async () => {
+      const v = fd(f);
+      const valor = parseDinheiro(v.valor);
+      if (!(valor > 0)) throw new Error("Informe um valor maior que zero.");
+      if (Math.round(valor * 100) > saldo && !confirm(`O valor informado é maior que o saldo (${fmtBRL(saldo / 100)}). Registrar mesmo assim?`)) return false;
+      const novoPago = Math.round((Number(x.valor_pago ?? 0) * 100) + Math.round(valor * 100)) / 100;
+      await criarOuEditar("despesa", x, { valor_pago: novoPago, data_pagamento: v.data, comprovante: v.comprovante || null });
+      desenharCorpo(); avisar(`Pagamento de ${fmtBRL(valor)} registrado. Total pago: ${fmtBRL(novoPago)}.`);
+    }) });
+}
+
+function formCancelarDespesa(id) {
+  const x = achar("despesa", id); if (!x) return;
+  dialogo({ titulo: "Cancelar despesa", perigo: true, confirmar: "Cancelar despesa", html: `<p>Cancelar “${esc(x.descricao)}” (${fmtBRL(x.valor_estimado)}, competência ${fmtMes(String(x.mes).slice(0, 7))})?</p>
+    ${cmp("Motivo", "motivo", "", { req: true, attrs: 'maxlength="500"' })}
+    <p class="gc-sub">A despesa sai dos totais e do DRE, mas continua visível (riscada), com o histórico de quem cancelou e quando. Pode ser reativada.</p>`,
+    aoConfirmar: (f) => tentar(async () => {
+      const motivo = fd(f).motivo?.trim(); if (!motivo) throw new Error("Informe o motivo.");
+      await criarOuEditar("despesa", x, { cancelada_em: hojeIso(), motivo_cancelamento: motivo });
+      desenharCorpo(); avisar("Despesa cancelada. O histórico foi mantido.");
+    }) });
+}
+
+async function moverDespesa(id, para) {
+  const x = achar("despesa", id); if (!x) return;
+  dialogo({ titulo: `Mover para ${TIPOS_DESPESA[para]}`, confirmar: "Mover", html: `<p>Mover “${esc(x.descricao)}” (${fmtBRL(x.valor_estimado)}) para <b>${TIPOS_DESPESA[para]}</b>?</p><p class="gc-sub">É a mesma despesa: valores, pagamentos e histórico continuam; ela só muda de aba. Nos totais e no DRE ela continua contando uma única vez.</p>`,
+    aoConfirmar: () => tentar(async () => { await criarOuEditar("despesa", x, { tipo: para }); desenharCorpo(); avisar(`Despesa movida para ${TIPOS_DESPESA[para]}.`); }) });
+}
+
+function formSugestoes() {
+  const lista = sugestoesPendentes();
+  if (!lista.length) { avisar("Nenhuma sugestão pendente.", "info"); return; }
+  dialogo({ titulo: "Sugestões de categoria", largo: true, confirmar: "Aplicar as marcadas", html: `<p class="gc-sub">Sugeridas pela descrição. Só as que você marcar são gravadas (com histórico). As despesas sem sugestão segura continuam pendentes.</p>
+    <div class="gc-rolagem"><table class="gc-tab gc-tab--leitura"><thead><tr><th><input type="checkbox" data-todas checked aria-label="Marcar todas"></th><th>Despesa</th><th>Tipo</th><th>Competência</th><th class="gc-num">Previsto</th><th>Categoria sugerida</th></tr></thead>
+    <tbody>${lista.map(({ d, sug }) => `<tr><td><input type="checkbox" name="s" value="${d.id}" checked aria-label="Aplicar"></td><td>${esc(d.descricao)}</td><td>${d.tipo === "administrativa" ? "Administrativa" : "Fixa"}</td><td>${fmtMes(String(d.mes).slice(0, 7))}</td><td class="gc-num">${fmtBRL(d.valor_estimado)}</td>
+      <td><select name="c_${d.id}" aria-label="Categoria">${categoriasAtivas().map((k) => `<option value="${esc(k.chave)}" ${k.chave === sug ? "selected" : ""}>${esc(k.rotulo)}</option>`).join("")}</select></td></tr>`).join("")}</tbody></table></div>`,
+    aoAbrir: (dlg) => dlg.querySelector("[data-todas]").addEventListener("change", (ev) => dlg.querySelectorAll('input[name="s"]').forEach((c) => { c.checked = ev.target.checked; })),
+    aoConfirmar: async (f) => {
+      const ids = [...f.querySelectorAll('input[name="s"]:checked')].map((c) => c.value);
+      let n = 0;
+      for (const id of ids) {
+        const x = achar("despesa", id); const cat = f.querySelector(`[name="c_${id}"]`).value;
+        try { await criarOuEditar("despesa", x, { categoria: cat }); n++; } catch (err) { if (err.status === 409) continue; throw err; }
+      }
+      desenharCorpo(); avisar(`${n} categoria(s) aplicada(s).`);
+    } });
+}
+
+function abrirCategorias() {
+  const desenharLista = () => `<table class="gc-tab gc-tab--leitura"><thead><tr><th>Categoria</th><th>Linha do DRE</th><th class="gc-num">Despesas</th><th>Ativa</th><th></th></tr></thead><tbody>
+    ${(st.dados.categorias ?? []).map((k) => `<tr data-cat="${k.id}"><td>${esc(k.rotulo)}<br><small class="gc-muted">${esc(k.chave)}</small></td><td>${esc(GRUPOS_DRE[k.grupo_dre] ?? k.grupo_dre)}</td><td class="gc-num">${(st.dados.despesas ?? []).filter((d) => d.categoria === k.chave).length}</td>
+      <td><input type="checkbox" data-ativo="${k.id}" ${k.ativo !== false ? "checked" : ""} aria-label="Categoria ativa"></td><td><button type="button" class="gc-link" data-editar-cat="${k.id}">Editar</button></td></tr>`).join("")}</tbody></table>`;
+  const d = dialogo({ titulo: "Categorias gerenciais", largo: true, semRodape: true, html: `<p class="gc-sub">A linha do DRE define onde as despesas da categoria entram. Categorias não são excluídas — desative as que não usa mais (o histórico continua apontando para elas).</p>
+    <div data-lista>${desenharLista()}</div>
+    <h3 class="gc-h3">Nova categoria</h3>
+    <div class="gc-grade-campos" data-nova>${cmp("Nome", "rotulo", "", { attrs: 'maxlength="80"' })}${cmp("Código", "chave", "", { attrs: 'maxlength="40" placeholder="ex.: seguros"', dica: "minúsculas, números e _" })}
+      <label class="gc-campo"><span>Linha do DRE</span><select name="grupo_dre">${Object.entries(GRUPOS_DRE).filter(([g]) => g !== "sem_categoria").map(([g, r]) => `<option value="${g}">${esc(r)}</option>`).join("")}</select></label></div>
+    <button type="button" class="gc-btn gc-btn--sm gc-btn--primario" data-criar>Adicionar categoria</button>` });
+  const lista = d.querySelector("[data-lista]");
+  const refazer = () => { lista.innerHTML = desenharLista(); };
+  d.querySelector('[name="rotulo"]').addEventListener("input", (ev) => { const ch = d.querySelector('[name="chave"]'); if (!ch.dataset.mexeu) ch.value = String(ev.target.value).normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "").slice(0, 40); });
+  d.querySelector('[name="chave"]').addEventListener("input", (ev) => { ev.target.dataset.mexeu = "1"; });
+  d.querySelector("[data-criar]").addEventListener("click", async () => {
+    const v = Object.fromEntries([...d.querySelectorAll("[data-nova] [name]")].map((i) => [i.name, i.value]));
+    try { await criarOuEditar("categoria", null, { rotulo: v.rotulo, chave: v.chave, grupo_dre: v.grupo_dre, ordem: (st.dados.categorias?.length ?? 0) * 10 + 10 }); refazer(); avisar("Categoria criada."); d.querySelectorAll("[data-nova] input").forEach((i) => { i.value = ""; delete i.dataset.mexeu; }); }
+    catch (err) { avisar(err.message, "erro"); }
+  });
+  lista.addEventListener("change", async (ev) => {
+    const id = ev.target.dataset.ativo; if (!id) return;
+    const k = achar("categoria", id);
+    try { await criarOuEditar("categoria", k, { ativo: ev.target.checked }); avisar(ev.target.checked ? "Categoria ativada." : "Categoria desativada."); }
+    catch (err) { ev.target.checked = !ev.target.checked; avisar(err.message, "erro"); }
+  });
+  lista.addEventListener("click", async (ev) => {
+    const id = ev.target.dataset?.editarCat; if (!id) return;
+    const k = achar("categoria", id);
+    const nome = prompt("Nome da categoria", k.rotulo); if (nome == null) return;
+    const grupo = prompt(`Linha do DRE (${Object.keys(GRUPOS_DRE).filter((g) => g !== "sem_categoria").join(", ")})`, k.grupo_dre); if (grupo == null) return;
+    try { await criarOuEditar("categoria", k, { rotulo: nome, grupo_dre: grupo.trim() }); refazer(); avisar("Categoria atualizada."); }
+    catch (err) { avisar(err.message, "erro"); }
+  });
+  const fechar = () => { if (["desp-fixa", "desp-administrativa", "dre"].includes(st.aba)) desenharCorpo(); };
+  d.addEventListener("close", fechar);
+}
+
+async function exportarDespesas(botao) {
+  const tipo = tipoDaAba(st.aba); const hoje = hojeIso();
+  const q = despesasFiltradas(st.dados, tipo, filtrosDespesaEfetivos(tipo), hoje);
+  const linhas = [["Descrição", "Tipo", "Categoria", "Fornecedor", "Competência", "Vencimento", "Previsto", "Pago", "Saldo", "Data pgto.", "Situação", "Situação informada", "Recorrência", "Comprovante", "Observação", "Cancelada em", "Motivo"]];
+  for (const x of q.linhas) {
+    const e = estadoDespesa(x, hoje);
+    linhas.push([x.descricao, TIPOS_DESPESA[x.tipo ?? "fixa"], x.categoria ? rotuloCategoria(x.categoria) : "(pendente)", x.fornecedor ?? "", fmtMes(String(x.mes).slice(0, 7)), x.vencimento ? fmtData(x.vencimento) : "", Number(x.valor_estimado), x.valor_pago == null ? "" : Number(x.valor_pago), e.saldo / 100,
+      x.data_pagamento ? fmtData(x.data_pagamento) : "", ESTADOS_DESPESA[e.estado], x.situacao ?? "", RECORRENCIAS[x.recorrencia ?? "unica"], x.comprovante ?? "", x.observacao ?? "", x.cancelada_em ? fmtData(x.cancelada_em) : "", x.motivo_cancelamento ?? ""]);
+  }
+  linhas.push([], ["TOTAL (sem canceladas)", "", "", "", "", "", q.previsto, q.pago, q.saldo], ["Vencido", q.vencido], ["Canceladas", q.qtdCanceladas, "", "", "", "", q.canceladoPrevisto]);
+  await baixarTabela(botao, `gestao-crescer-despesas-${tipo}-${filtrosDespesaEfetivos(tipo).ym || "periodo"}`, [{ nome: tipo === "fixa" ? "Despesas fixas" : "Despesas administrativas", linhas, larguras: [36, 16, 22, 22, 16, 12, 14, 14, 14, 12, 18, 20, 12, 30, 30, 12, 30] }]);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// DRE GERENCIAL
+// ---------------------------------------------------------------------------------------------------------------------
+function periodoDre() {
+  const c2 = st.dre;
+  return periodo(c2.tipo, st.ym, c2.de || st.ym, c2.ate || st.ym);
+}
+const fmtPeriodo = ({ de, ate }) => (de === ate ? fmtMes(de) : `${fmtMes(de)} a ${fmtMes(ate)}`);
+function calcularDre() {
+  const p = periodoDre(); const hoje = hojeIso();
+  const atual = dre(st.dados, { ...p, modo: st.dre.modo }, hoje, st.idx);
+  let comp = null, rotComp = "";
+  if (st.dre.comparar === "anterior") { const pa = periodoAnterior(p); comp = dre(st.dados, { ...pa, modo: st.dre.modo }, hoje, st.idx); rotComp = fmtPeriodo(pa); }
+  else if (st.dre.comparar === "projetado" && st.dre.modo !== "projetado") { comp = dre(st.dados, { ...p, modo: "projetado" }, hoje, st.idx); rotComp = "Projetado"; }
+  else if (st.dre.comparar === "realizado" && st.dre.modo !== "realizado") { comp = dre(st.dados, { ...p, modo: "realizado" }, hoje, st.idx); rotComp = "Realizado"; }
+  return { p, atual, comp, rotComp };
+}
+
+function htmlDre() {
+  const c2 = st.dre;
+  return `<div class="gc-barra-topo">${seletorMes()}<span class="gc-espaco"></span>
+    <button class="gc-btn gc-btn--sm gc-btn--quieto" data-acao="imprimir-dre">Imprimir</button><button class="gc-btn gc-btn--sm" data-acao="exportar-dre">Exportar Excel</button></div>
+  <div class="gc-filtros gc-filtros--dre">
+    <label class="gc-rot-inline">Período <select data-dre="tipo">${[["mes", "Mês"], ["trimestre", "Trimestre"], ["semestre", "Semestre"], ["ano", "Ano"], ["personalizado", "Personalizado"]].map(([k, r]) => `<option value="${k}" ${c2.tipo === k ? "selected" : ""}>${r}</option>`).join("")}</select></label>
+    ${c2.tipo === "personalizado" ? `<label class="gc-rot-inline">de <input type="month" data-dre="de" value="${esc(c2.de || st.ym)}"></label><label class="gc-rot-inline">até <input type="month" data-dre="ate" value="${esc(c2.ate || st.ym)}"></label>` : ""}
+    <label class="gc-rot-inline">Visão <select data-dre="modo">${Object.entries(MODOS_DRE).map(([k, r]) => `<option value="${k}" ${c2.modo === k ? "selected" : ""}>${r}</option>`).join("")}</select></label>
+    <label class="gc-rot-inline">Comparar com <select data-dre="comparar"><option value="">—</option><option value="anterior" ${c2.comparar === "anterior" ? "selected" : ""}>Período anterior</option>${c2.modo !== "projetado" ? `<option value="projetado" ${c2.comparar === "projetado" ? "selected" : ""}>Projetado</option>` : ""}${c2.modo !== "realizado" ? `<option value="realizado" ${c2.comparar === "realizado" ? "selected" : ""}>Realizado</option>` : ""}</select></label>
+  </div>
+  <div id="gc-dre"></div>`;
+}
+function ligarFiltrosDre(corpo) {
+  corpo.querySelectorAll("[data-dre]").forEach((el) => el.addEventListener("change", (e) => {
+    e.stopPropagation();
+    st.dre[el.dataset.dre] = el.value;
+    if (el.dataset.dre === "modo" && st.dre.comparar === el.value) st.dre.comparar = "";
+    desenharCorpo();
+  }));
+}
+
+function desenharDre() {
+  const alvo = host.querySelector("#gc-dre"); if (!alvo) return;
+  const { p, atual: a, comp, rotComp } = calcularDre();
+  const linhasCmp = comp ? compararDre(a, comp) : null;
+  const k = (rot, val, sub = "", tom = "") => `<div class="gc-kpi ${tom ? `gc-kpi--${tom}` : ""}"><span class="gc-kpi-rot">${rot}</span><strong class="gc-kpi-val">${val}</strong>${sub ? `<span class="gc-kpi-sub">${sub}</span>` : ""}</div>`;
+  const caixa = st.dre.modo === "caixa";
+  alvo.innerHTML = `<h2 class="gc-dre-tit">${caixa ? "Visão de caixa" : "DRE gerencial"} · ${esc(fmtPeriodo(p))} <span class="gc-etiqueta ${caixa ? "gc-etiqueta--caixa" : "gc-etiqueta--mes"}">${MODOS_DRE[st.dre.modo]}</span></h2>
+  ${caixa ? `<p class="gc-sub">Entradas e saídas pela DATA DE PAGAMENTO informada. Não é DRE por competência nem saldo bancário.</p>` : ""}
+  ${a.insuficiente ? `<div class="gc-aviso">Dados realizados insuficientes neste período: nenhum pagamento informado${caixa ? " com data" : ""}. O resultado abaixo NÃO representa o período.</div>` : ""}
+  ${a.avisos.length ? `<ul class="gc-avisos-dre">${a.avisos.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}
+  <div class="gc-kpis gc-kpis--compactos">
+    ${k(caixa ? "Entradas" : "Receita bruta", moeda(a.receita))}${k(caixa ? "Saídas" : "Despesas", moeda(-a.despesas), `${a.qtdDespesas} lançamento(s)`)}
+    ${k("Resultado gerencial", moeda(a.resultado), "", a.resultado < 0 ? "bad" : "destaque")}
+    ${k("Margem bruta", fmtPct(a.margens.bruta))}${k("Margem operacional", fmtPct(a.margens.operacional))}${k("Margem gerencial", fmtPct(a.margens.gerencial), "", a.margens.gerencial != null && a.margens.gerencial < 0 ? "bad" : "")}
+  </div>
+  <div class="gc-rolagem"><table class="gc-tab gc-tab--dre"><thead><tr><th>Linha</th><th class="gc-num">${esc(fmtPeriodo(p))}</th><th class="gc-num">% receita</th>${comp ? `<th class="gc-num">${esc(rotComp)}</th><th class="gc-num">Diferença</th><th class="gc-num">Variação</th>` : ""}</tr></thead>
+  <tbody>${a.linhas.map((l, i) => {
+    const cm = linhasCmp?.[i];
+    const exp = l.itens?.length;
+    return `<tr class="gc-dre-${l.tipo}${l.nivel ? " gc-dre-sub" : ""}">
+      <td>${exp ? `<button class="gc-dre-exp" data-acao="dre-exp" data-chave="${l.chave}" aria-expanded="false">${esc(l.rotulo)} <small class="gc-muted">(${l.itens.length})</small></button>` : esc(l.rotulo)}</td>
+      <td class="gc-num">${moeda(l.valor)}</td><td class="gc-num">${fmtPct(l.pct)}</td>
+      ${cm ? `<td class="gc-num">${moeda(cm.b)}</td><td class="gc-num">${moeda(cm.diferenca, { sinal: true })}</td><td class="gc-num">${cm.variacao == null ? "—" : fmtPct(cm.variacao)}</td>` : ""}</tr>
+      ${exp ? `<tr class="gc-dre-itens" data-itens="${l.chave}" hidden><td colspan="${comp ? 6 : 3}"><table class="gc-tab gc-tab--leitura"><thead><tr><th>Origem</th><th>${caixa ? "Pago em" : "Competência"}</th><th class="gc-num">Valor</th></tr></thead><tbody>
+        ${l.itens.slice(0, 300).map((x) => `<tr><td>${esc(x.rotulo)}</td><td>${x.data ? (String(x.data).length === 10 && !/-01$/.test(x.data) || caixa ? fmtData(String(x.data)) : fmtMes(String(x.data).slice(0, 7))) : "—"}</td><td class="gc-num">${moeda(x.valor)}</td></tr>`).join("")}
+        ${l.itens.length > 300 ? `<tr><td colspan="3" class="gc-muted">… e mais ${l.itens.length - 300} (todas no Excel)</td></tr>` : ""}</tbody></table></td></tr>` : ""}`;
+  }).join("")}</tbody></table></div>
+  <p class="gc-sub">Cada despesa entra uma única vez, pela categoria (fixa ou administrativa não muda a linha). Despesas canceladas ficam fora. Situações e pagamentos são os informados pela equipe — não há conciliação bancária.</p>`;
+}
+
+async function exportarDre(botao) {
+  const { p, atual: a, comp, rotComp } = calcularDre();
+  const cmp2 = comp ? compararDre(a, comp) : null;
+  const cab = ["Linha", fmtPeriodo(p), "% receita", ...(comp ? [rotComp, "Diferença", "Variação %"] : [])];
+  const linhas = [[`${st.dre.modo === "caixa" ? "Visão de caixa" : "DRE gerencial"} — ${fmtPeriodo(p)} — ${MODOS_DRE[st.dre.modo]}`], [], cab,
+    ...a.linhas.map((l, i) => [l.rotulo, l.valor, l.pct ?? "", ...(cmp2 ? [cmp2[i].b, cmp2[i].diferenca, cmp2[i].variacao ?? ""] : [])]),
+    [], ["Margem bruta %", a.margens.bruta ?? ""], ["Margem operacional %", a.margens.operacional ?? ""], ["Margem gerencial %", a.margens.gerencial ?? ""], [], ...a.avisos.map((x) => ["Aviso", x])];
+  const origem = [["Linha", "Origem", "Data/competência", "Valor"]];
+  for (const l of a.linhas) for (const x of l.itens ?? []) origem.push([l.rotulo, x.rotulo, x.data ?? "", x.valor]);
+  await baixarTabela(botao, `gestao-crescer-dre-${st.dre.modo}-${p.de}${p.ate !== p.de ? `-a-${p.ate}` : ""}`, [{ nome: "DRE", linhas, larguras: [44, 18, 12, 18, 16, 12] }, { nome: "Origem", linhas: origem, larguras: [40, 70, 16, 16] }]);
+}
+
+/** Excel montado na tela e formatado no servidor (com permissão e auditoria, sem valores no log). */
+async function baixarTabela(botao, nome, abas) {
+  if (botao) botao.disabled = true;
+  try {
+    const r = await chamar("/exportacao/tabela", { method: "POST", json: { nome, abas } });
+    const bytes = Uint8Array.from(atob(r.conteudoBase64), (ch) => ch.charCodeAt(0));
+    const url = URL.createObjectURL(new Blob([bytes], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }));
+    const a2 = document.createElement("a"); a2.href = url; a2.download = r.arquivoNome; document.body.appendChild(a2); a2.click(); a2.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    avisar(`Excel gerado: ${r.arquivoNome}.`);
+  } catch (err) { avisar(err.message, "erro"); }
+  finally { if (botao) botao.disabled = false; }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Edição inline: salva ao sair do campo; versão por registro; totais refeitos sem redesenhar a tabela
 // ---------------------------------------------------------------------------------------------------------------------
-const COLECAO = { cliente: "clientes", contrato: "contratos", empresa: "empresas", parcela: "parcelas", despesa: "despesas", conferencia: "conferencias" };
-const achar = (ent, id) => st.dados[COLECAO[ent]].find((x) => x.id === id);
+const COLECAO = { cliente: "clientes", contrato: "contratos", empresa: "empresas", parcela: "parcelas", despesa: "despesas", conferencia: "conferencias", categoria: "categorias" };
+const achar = (ent, id) => (st.dados[COLECAO[ent]] ?? []).find((x) => x.id === id);
 function substituir(ent, novo) {
-  const lista = st.dados[COLECAO[ent]];
+  const lista = (st.dados[COLECAO[ent]] ??= []);
   const i = lista.findIndex((x) => x.id === novo.id);
   if (i >= 0) lista[i] = novo; else lista.push(novo);
   st.idx = indexar(st.dados);
@@ -393,8 +882,8 @@ async function aoMudarCampo(e) {
     const sel = (k) => host.querySelector(`[data-mes="${k}"]`).value;
     return irMes(`${sel("a")}-${String(sel("m")).padStart(2, "0")}`);
   }
-  const inp = e.target.closest?.("input.gc-cel");
-  if (!inp || inp.readOnly) return;
+  const inp = e.target.closest?.("input.gc-cel, select.gc-cel");
+  if (!inp || inp.readOnly || inp.disabled) return;
   const { ent, id, campo } = inp.dataset;
   const reg = achar(ent, id); if (!reg) return;
   const novo = valorDoInput(inp);
@@ -415,7 +904,9 @@ async function aoMudarCampo(e) {
     if (tr && ent === "parcela") tr.dataset.cat = categoriaDe(salvo);
     if (ent === "parcela" && campo === "data_pagamento" && reg.data_pagamento_deduzida) { inp.classList.remove("gc-cel--deduzida"); inp.parentElement.querySelector(".gc-deduzida")?.remove(); }
     atualizarTotais();
-    if (ent === "despesa" && campo === "mes") desenharCorpo();
+    // Despesa que muda de competência (sai do filtro) ou cujos valores/datas mudam o estado: redesenha a tabela da aba.
+    if (ent === "despesa" && ["mes", "categoria"].includes(campo)) desenharCorpo();
+    else if (ent === "despesa") atualizarDespesa(salvo);
   } catch (err) {
     if (err.status === 409 || err.status === 404) { await recarregar(err.message); return; }
     marcar(inp, "erro", err.message);
@@ -430,6 +921,9 @@ function marcar(inp, estado, msg = "") {
   if (estado === "salvo") setTimeout(() => inp.classList.remove("gc-cel--salvo"), 1400);
 }
 function aoTeclar(e) {
+  // Cartões, fatias e meses do gráfico (role=button sem ser <button>): Enter/Espaço = clique.
+  const alvoBotao = e.target.closest?.('[role="button"][data-acao]');
+  if (alvoBotao && alvoBotao.tagName !== "BUTTON" && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); alvoBotao.dispatchEvent(new MouseEvent("click", { bubbles: true })); return; }
   const inp = e.target.closest?.("input.gc-cel");
   if (!inp) return;
   if (e.key === "Enter") {   // Enter desce para a mesma coluna da próxima linha, como na planilha
@@ -456,11 +950,30 @@ function atualizarTotais() {
     } else if (tipo === "mes-total" || tipo === "mes-qtd") {
       const q = cobrancasDoMes(st.dados, st.ym, st.filtros.mes, st.idx);
       el.textContent = tipo === "mes-total" ? fmtBRL(q.total) : String(q.qtd);
-    } else if (tipo === "desp-est" || tipo === "desp-pg") {
-      const d = despesasDoMes(st.dados, st.ym);
-      el.textContent = fmtBRL(tipo === "desp-est" ? d.estimado : d.pago);
+    } else if (["saldo-cli", "saldo-ctr", "saldo-emp", "saldo-ctr-det", "saldo-emp-det", "emp-pago", "emp-saldo", "parc-saldo"].includes(tipo)) {
+      const hoje = hojeIso();
+      if (tipo === "parc-saldo") { const p = achar("parcela", id); if (p) el.innerHTML = celSaldo(p); return; }
+      const s = tipo === "saldo-cli" ? saldoCliente(st.idx, id, hoje)
+        : tipo.startsWith("saldo-ctr") ? (st.idx.contratos.get(id) ? saldoContrato(st.idx, st.idx.contratos.get(id), hoje) : null)
+          : saldoEmpresa(st.idx, id, hoje);
+      if (!s) return;
+      if (tipo === "emp-pago") el.textContent = fmtBRL(s.pago);
+      else if (tipo === "emp-saldo") el.textContent = fmtBRL(s.pendente);
+      else if (tipo.endsWith("-det")) el.innerHTML = htmlSaldoDetalhe(s);
+      else el.innerHTML = htmlSaldoLinha(s, "");
     }
   });
+}
+/** Depois de editar uma despesa na linha: refaz o chip de estado e os cartões/rodapé sem perder o foco. */
+function atualizarDespesa(salvo) {
+  const chipEl = host.querySelector(`[data-tot="desp-estado:${salvo.id}"]`);
+  if (chipEl) chipEl.innerHTML = chipDespesa(salvo);
+  const tipo = tipoDaAba(st.aba); if (!tipo) return;
+  const q = despesasFiltradas(st.dados, tipo, filtrosDespesaEfetivos(tipo), hojeIso());
+  const cards = host.querySelector("#gc-desp-cards"); if (cards) cards.innerHTML = htmlCardsDespesas(q);
+  const pe = host.querySelector(".gc-tab--desp tfoot tr");
+  if (pe) pe.innerHTML = `<td colspan="5">Total (sem canceladas) · ${q.qtd} despesa(s)</td><td class="gc-num">${fmtBRL(q.previsto)}</td><td class="gc-num">${fmtBRL(q.pago)}</td><td colspan="6">saldo a pagar ${fmtBRL(q.saldo)}</td>`;
+  if ((salvo.tipo ?? "fixa") !== tipo) desenharCorpo();
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -503,6 +1016,30 @@ async function aoClicar(e) {
   }
   if (acao === "imprimir") return imprimirMes();
   if (acao === "exportar") return exportarMes(b);
+  if (acao === "ir") { try { return irPara(JSON.parse(b.dataset.destino)); } catch { return; } }
+  if (acao === "mes-ir") { st.ym = b.dataset.ym; return desenharCorpo(); }
+  if (acao === "exportar-saldos") return exportarSaldos(b);
+  if (acao === "exportar-despesas") return exportarDespesas(b);
+  if (acao === "imprimir-despesas") return imprimirDespesas();
+  if (acao === "exportar-dre") return exportarDre(b);
+  if (acao === "imprimir-dre") return imprimirDre();
+  if (acao === "pagar-despesa") return formPagarDespesa(id);
+  if (acao === "cancelar-despesa") return formCancelarDespesa(id);
+  if (acao === "mover-despesa") return moverDespesa(id, b.dataset.para);
+  if (acao === "categorias") return abrirCategorias();
+  if (acao === "sugestoes") return formSugestoes();
+  if (acao === "reativar-despesa" || acao === "aplicar-sugestao") {
+    const reg = achar("despesa", id);
+    const campos = acao === "reativar-despesa" ? { cancelada_em: null, motivo_cancelamento: null } : { categoria: b.dataset.sug };
+    try { await criarOuEditar("despesa", reg, campos); desenharCorpo(); avisar(acao === "reativar-despesa" ? "Despesa reativada." : "Categoria aplicada."); }
+    catch (err) { if (err.status === 409) await recarregar(err.message); else avisar(err.message, "erro"); }
+    return;
+  }
+  if (acao === "dre-exp") {
+    const linha = host.querySelector(`[data-itens="${b.dataset.chave}"]`); if (!linha) return;
+    linha.hidden = !linha.hidden; b.setAttribute("aria-expanded", String(!linha.hidden));
+    return;
+  }
   if (acao === "conferir") {
     const reg = achar("conferencia", id);
     try { substituir("conferencia", await chamar(`/registros/conferencia/${id}`, { method: "PUT", json: { campos: { status: "conferida" }, versao: reg.versao } })); desenharPendencias(); desenharCorpoBolinha(); avisar("Pendência marcada como conferida."); }
@@ -647,18 +1184,6 @@ function cronogramaDoForm(f) {
 }
 const tabelaCron = (ps) => `<table class="gc-tab gc-tab--leitura"><thead><tr><th>Parcela</th><th>Vencimento</th><th class="gc-num">Valor</th></tr></thead><tbody>${ps.map((p) => `<tr><td>${p.numero}/${p.total}</td><td>${fmtData(p.vencimento)}</td><td class="gc-num">${fmtBRL(p.valor)}</td></tr>`).join("")}</tbody><tfoot><tr><td colspan="2">Total</td><td class="gc-num">${fmtBRL(ps.reduce((s, p) => s + Math.round(p.valor * 100), 0) / 100)}</td></tr></tfoot></table>`;
 
-function formDespesa() {
-  dialogo({ titulo: "Nova despesa", html: `
-    ${cmp("Descrição", "descricao", "", { req: true, attrs: 'maxlength="300"' })}
-    <div class="gc-grade-campos">${cmp("Valor estimado", "valor_estimado", "", { req: true, attrs: 'inputmode="decimal"' })}${cmp("Mês de referência", "mes", st.ym, { tipo: "month", req: true })}${cmp("Valor pago (se informado)", "valor_pago", "", { attrs: 'inputmode="decimal"' })}</div>
-    ${cmp("Situação", "situacao", "", { attrs: 'maxlength="200"' })}${cmp("Observação", "observacao", "", { attrs: 'maxlength="2000"' })}`,
-    aoConfirmar: async (f) => {
-      const v = fd(f);
-      await criarOuEditar("despesa", null, { descricao: v.descricao, valor_estimado: v.valor_estimado, mes: v.mes, valor_pago: v.valor_pago || null, situacao: v.situacao || null, observacao: v.observacao || null });
-      desenharCorpo(); avisar("Despesa adicionada.");
-    } });
-}
-
 function formCopiarDespesas() {
   const meses = [...new Set(st.dados.despesas.map((d) => String(d.mes).slice(0, 7)))].filter((m) => m !== st.ym).sort().reverse();
   if (!meses.length) { avisar("Não há despesas em outros meses para copiar.", "erro"); return; }
@@ -687,7 +1212,8 @@ function confirmarExclusao(ent, id) {
 }
 
 const ROTULO_CAMPO = { nome: "Nome", observacao: "Observação", descricao: "Descrição", data_contrato: "Data do contrato", qtd_lojas: "Lojas", valor_contratado: "Valor contratado", razao_social: "Razão social", cnpj: "CNPJ", ordem: "Ordem", numero: "Nº", total: "De", vencimento: "Vencimento", vencimento_texto: "Vencimento (texto)", valor: "Valor", situacao: "Situação", data_pagamento: "Data de pagamento", data_pagamento_deduzida: "Ano da data de pagamento deduzido", mes: "Mês", valor_estimado: "Valor estimado", valor_pago: "Valor pago", status: "Status", cliente_id: "Cliente", contrato_id: "Contrato", empresa_id: "Empresa" };
-const fmtV = (k, v) => v == null || v === "" ? "—" : k === "data_pagamento_deduzida" ? (v ? "sim" : "não (confirmada)") : ["valor", "valor_contratado", "valor_estimado", "valor_pago"].includes(k) ? fmtBRL(v) : ["vencimento", "data_pagamento", "data_contrato"].includes(k) ? fmtData(String(v)) : k === "mes" ? fmtMes(String(v).slice(0, 7)) : k === "cnpj" ? fmtCnpj(v) : String(v);
+Object.assign(ROTULO_CAMPO, { tipo: "Aba (tipo)", categoria: "Categoria", fornecedor: "Fornecedor", recorrencia: "Recorrência", comprovante: "Comprovante", cancelada_em: "Cancelada em", motivo_cancelamento: "Motivo do cancelamento", rotulo: "Nome", grupo_dre: "Linha do DRE", ativo: "Ativa", chave: "Código" });
+const fmtV = (k, v) => v == null || v === "" ? "—" : k === "tipo" ? (TIPOS_DESPESA[v] ?? v) : k === "categoria" ? rotuloCategoria(v) : k === "recorrencia" ? (RECORRENCIAS[v] ?? v) : k === "cancelada_em" ? fmtData(String(v)) : k === "data_pagamento_deduzida" ? (v ? "sim" : "não (confirmada)") : ["valor", "valor_contratado", "valor_estimado", "valor_pago"].includes(k) ? fmtBRL(v) : ["vencimento", "data_pagamento", "data_contrato"].includes(k) ? fmtData(String(v)) : k === "mes" ? fmtMes(String(v).slice(0, 7)) : k === "cnpj" ? fmtCnpj(v) : String(v);
 async function abrirHistorico(ent, id) {
   const d = dialogo({ titulo: "Histórico de alterações", largo: true, semRodape: true, html: `<p class="gc-muted">Carregando…</p>` });
   try {
@@ -792,7 +1318,7 @@ async function abrirPermissoes() {
   try {
     const r = await chamar("/permissoes");
     const corpo = d.querySelector(".gc-dlg-corpo");
-    corpo.innerHTML = `<p class="gc-sub">Somente contas com acesso ativo ao Painel Administrativo. Ter o Painel não dá acesso à Gestão Crescer.</p>
+    corpo.innerHTML = `<p class="gc-sub">Toda conta com acesso ativo ao Painel Administrativo já consulta e edita a Gestão Crescer automaticamente. Aqui se concede o que vai além disso (importar a planilha).</p>
       <table class="gc-tab gc-tab--leitura"><thead><tr><th>Conta</th>${Object.values(r.catalogo).map((x) => `<th>${esc(x)}</th>`).join("")}</tr></thead><tbody>
       ${r.usuarios.map((u) => `<tr data-u="${u.id}"><td>${esc(u.nome ?? "—")}<br><small class="gc-muted">${esc(u.email ?? "")}</small></td>${Object.keys(r.catalogo).map((p) => `<td><input type="checkbox" data-p="${p}" ${u.permissoes.includes(p) ? "checked" : ""} aria-label="${esc(r.catalogo[p])}"></td>`).join("")}</tr>`).join("") || `<tr><td colspan="4" class="gc-muted">Nenhuma conta com Painel Administrativo.</td></tr>`}</tbody></table>`;
     corpo.addEventListener("change", async (ev) => {
@@ -825,10 +1351,35 @@ function imprimirMes() {
     <table><thead><tr><th>Vencimento</th><th>Cliente</th><th>Razão social</th><th>CNPJ</th><th>Valor</th><th>Situação informada</th></tr></thead>
       <tbody>${q.linhas.map(({ parcela: p, empresa: e, cliente: c }) => `<tr><td>${fmtData(p.vencimento)}</td><td>${esc(c.nome)}</td><td>${esc(e.razao_social)}</td><td>${esc(fmtCnpj(e.cnpj)) || "—"}</td><td class="gc-num">${fmtBRL(p.valor)}</td><td>${esc(p.situacao ?? "—")}</td></tr>`).join("")}</tbody>
       <tfoot><tr><td colspan="4">Total</td><td class="gc-num">${fmtBRL(q.total)}</td><td></td></tr></tfoot></table>
-    <h2>Despesas estimadas (${d.linhas.length})</h2>
-    <table><thead><tr><th>Descrição</th><th>Valor estimado</th><th>Valor pago (informado)</th><th>Situação</th></tr></thead>
-      <tbody>${d.linhas.map((x) => `<tr><td>${esc(x.descricao)}</td><td class="gc-num">${fmtBRL(x.valor_estimado)}</td><td class="gc-num">${x.valor_pago == null ? "—" : fmtBRL(x.valor_pago)}</td><td>${esc(x.situacao ?? "")}</td></tr>`).join("")}</tbody>
-      <tfoot><tr><td>Total</td><td class="gc-num">${fmtBRL(d.estimado)}</td><td class="gc-num">${fmtBRL(d.pago)}</td><td></td></tr></tfoot></table>`;
+    <h2>Despesas estimadas (${d.linhas.length}) — fixas e administrativas, sem as canceladas</h2>
+    <table><thead><tr><th>Tipo</th><th>Descrição</th><th>Valor estimado</th><th>Valor pago (informado)</th><th>Situação</th></tr></thead>
+      <tbody>${d.linhas.map((x) => `<tr><td>${x.tipo === "administrativa" ? "Administrativa" : "Fixa"}</td><td>${esc(x.descricao)}</td><td class="gc-num">${fmtBRL(x.valor_estimado)}</td><td class="gc-num">${x.valor_pago == null ? "—" : fmtBRL(x.valor_pago)}</td><td>${esc(x.situacao ?? "")}</td></tr>`).join("")}</tbody>
+      <tfoot><tr><td colspan="2">Total</td><td class="gc-num">${fmtBRL(d.estimado)}</td><td class="gc-num">${fmtBRL(d.pago)}</td><td></td></tr></tfoot></table>`;
+  imprimirFolha(folha);
+}
+function imprimirDespesas() {
+  const tipo = tipoDaAba(st.aba); const hoje = hojeIso(); const f = filtrosDespesaEfetivos(tipo);
+  const q = despesasFiltradas(st.dados, tipo, f, hoje);
+  const folha = document.createElement("section"); folha.id = "gc-impressao";
+  folha.innerHTML = `<h1>Gestão Crescer — ${TIPOS_DESPESA[tipo]} · ${f.ym ? fmtMes(f.ym) : f.de ? `${fmtMes(f.de)} a ${fmtMes(f.ate || f.de)}` : "todas as competências"}</h1>
+    <p class="gc-imp-sub">Emitido em ${new Date().toLocaleString("pt-BR")}. Previsto ${fmtBRL(q.previsto)} · pago ${fmtBRL(q.pago)} · saldo ${fmtBRL(q.saldo)} · vencido ${fmtBRL(q.vencido)}. Canceladas: ${q.qtdCanceladas} (fora dos totais).</p>
+    <table><thead><tr><th>Descrição</th><th>Categoria</th><th>Fornecedor</th><th>Competência</th><th>Vencimento</th><th>Previsto</th><th>Pago</th><th>Situação</th></tr></thead>
+    <tbody>${q.linhas.map((x) => { const e = estadoDespesa(x, hoje); return `<tr${e.estado === "cancelada" ? ' style="text-decoration:line-through;color:#777"' : ""}><td>${esc(x.descricao)}</td><td>${x.categoria ? esc(rotuloCategoria(x.categoria)) : "(pendente)"}</td><td>${esc(x.fornecedor ?? "")}</td><td>${fmtMes(String(x.mes).slice(0, 7))}</td><td>${x.vencimento ? fmtData(x.vencimento) : "—"}</td><td class="gc-num">${fmtBRL(x.valor_estimado)}</td><td class="gc-num">${x.valor_pago == null ? "—" : fmtBRL(x.valor_pago)}</td><td>${ESTADOS_DESPESA[e.estado]}</td></tr>`; }).join("")}</tbody>
+    <tfoot><tr><td colspan="5">Total (sem canceladas)</td><td class="gc-num">${fmtBRL(q.previsto)}</td><td class="gc-num">${fmtBRL(q.pago)}</td><td></td></tr></tfoot></table>`;
+  imprimirFolha(folha);
+}
+function imprimirDre() {
+  const { p, atual: a, comp, rotComp } = calcularDre();
+  const cm = comp ? compararDre(a, comp) : null;
+  const folha = document.createElement("section"); folha.id = "gc-impressao";
+  folha.innerHTML = `<h1>Gestão Crescer — ${st.dre.modo === "caixa" ? "Visão de caixa" : "DRE gerencial"} · ${fmtPeriodo(p)}</h1>
+    <p class="gc-imp-sub">${MODOS_DRE[st.dre.modo]}. Emitido em ${new Date().toLocaleString("pt-BR")}. ${a.avisos.map(esc).join(" ")}</p>
+    <table><thead><tr><th>Linha</th><th>${esc(fmtPeriodo(p))}</th><th>% receita</th>${comp ? `<th>${esc(rotComp)}</th><th>Diferença</th>` : ""}</tr></thead>
+    <tbody>${a.linhas.map((l, i) => `<tr${l.tipo !== "conta" ? ' style="font-weight:700"' : ""}><td>${esc(l.rotulo)}</td><td class="gc-num">${fmtBRL(l.valor)}</td><td class="gc-num">${fmtPct(l.pct)}</td>${cm ? `<td class="gc-num">${fmtBRL(cm[i].b)}</td><td class="gc-num">${fmtBRL(cm[i].diferenca)}</td>` : ""}</tr>`).join("")}</tbody></table>
+    <p class="gc-imp-sub">Margem bruta ${fmtPct(a.margens.bruta)} · operacional ${fmtPct(a.margens.operacional)} · gerencial ${fmtPct(a.margens.gerencial)}.</p>`;
+  imprimirFolha(folha);
+}
+function imprimirFolha(folha) {
   document.body.appendChild(folha);
   document.body.classList.add("gc-imprimindo");
   const fim = () => { document.body.classList.remove("gc-imprimindo"); folha.remove(); window.removeEventListener("afterprint", fim); };

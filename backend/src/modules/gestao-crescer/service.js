@@ -11,7 +11,10 @@ const RE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const RE_DATA = /^\d{4}-\d{2}-\d{2}$/;
 const MAX_ARQUIVO = 5 * 1024 * 1024;
 
-export const ENTIDADES = Object.freeze(["cliente", "contrato", "empresa", "parcela", "despesa", "conferencia"]);
+export const ENTIDADES = Object.freeze(["cliente", "contrato", "empresa", "parcela", "despesa", "conferencia", "categoria"]);
+export const TIPOS_DESPESA = Object.freeze(["fixa", "administrativa"]);
+export const RECORRENCIAS = Object.freeze(["unica", "mensal", "trimestral", "semestral", "anual"]);
+export const GRUPOS_DRE = Object.freeze(["deducoes", "custos", "pessoal", "administrativas", "comerciais", "financeiras", "outras"]);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Erros do banco → mensagens para a equipe
@@ -108,18 +111,38 @@ const CAMPOS = {
     valor: (v) => dinheiro(v, "Valor", { obrigatorio: true, negativo: true }), situacao: (v) => texto(v, "Situação", 200, { preservar: true }),
     data_pagamento: (v) => data(v, "Data de pagamento"), observacao: (v) => texto(v, "Observação", 2000),
     data_pagamento_deduzida: (v) => { if (typeof v !== "boolean") throw ApiError.badRequest("Indicação de data deduzida inválida."); return v; },
+    valor_pago: (v) => dinheiro(v, "Valor pago"),
   },
   despesa: {
-    mes: (v) => mes(v), descricao: (v) => texto(v, "Descrição", 300, { obrigatorio: true }),
-    valor_estimado: (v) => dinheiro(v, "Valor estimado", { obrigatorio: true }), valor_pago: (v) => dinheiro(v, "Valor pago"),
+    mes: (v) => mes(v, "Competência"), descricao: (v) => texto(v, "Descrição", 300, { obrigatorio: true }),
+    valor_estimado: (v) => dinheiro(v, "Valor previsto", { obrigatorio: true }), valor_pago: (v) => dinheiro(v, "Valor pago"),
     situacao: (v) => texto(v, "Situação", 200, { preservar: true }), observacao: (v) => texto(v, "Observação", 2000),
+    tipo: (v) => { if (!TIPOS_DESPESA.includes(v)) throw ApiError.badRequest("Tipo de despesa inválido."); return v; },
+    categoria: (v) => { if (vazio(v)) return null; if (!/^[a-z0-9_]{2,40}$/.test(String(v))) throw ApiError.badRequest("Categoria inválida."); return String(v); },
+    vencimento: (v) => data(v, "Vencimento"), data_pagamento: (v) => data(v, "Data de pagamento"),
+    fornecedor: (v) => texto(v, "Fornecedor", 200), comprovante: (v) => texto(v, "Comprovante", 500),
+    recorrencia: (v) => { if (!RECORRENCIAS.includes(v)) throw ApiError.badRequest("Recorrência inválida."); return v; },
+    cancelada_em: (v) => data(v, "Data do cancelamento"), motivo_cancelamento: (v) => texto(v, "Motivo do cancelamento", 500),
+  },
+  categoria: {
+    chave: (v) => { const s = String(v ?? "").trim(); if (!/^[a-z0-9_]{2,40}$/.test(s)) throw ApiError.badRequest("Código da categoria: 2 a 40 letras minúsculas, números ou _."); return s; },
+    rotulo: (v) => texto(v, "Nome da categoria", 80, { obrigatorio: true }),
+    grupo_dre: (v) => { if (!GRUPOS_DRE.includes(v)) throw ApiError.badRequest("Linha do DRE inválida."); return v; },
+    ordem: (v) => inteiro(v, "Ordem", 0, 10000) ?? 0,
+    ativo: (v) => { if (typeof v !== "boolean") throw ApiError.badRequest("Ativo inválido."); return v; },
   },
   conferencia: {
     status: (v) => { if (!["pendente", "conferida"].includes(v)) throw ApiError.badRequest("Status inválido."); return v; },
     observacao: (v) => texto(v, "Observação", 2000),
   },
 };
-const OBRIGATORIOS_CRIACAO = { cliente: ["nome"], contrato: ["cliente_id", "descricao"], empresa: ["contrato_id", "razao_social"], parcela: ["empresa_id", "valor"], despesa: ["mes", "descricao", "valor_estimado"] };
+const OBRIGATORIOS_CRIACAO = { cliente: ["nome"], contrato: ["cliente_id", "descricao"], empresa: ["contrato_id", "razao_social"], parcela: ["empresa_id", "valor"], despesa: ["mes", "descricao", "valor_estimado"], categoria: ["chave", "rotulo", "grupo_dre"] };
+
+/** Regras que dependem de mais de um campo (o banco confere de novo: cancelamento exige motivo). */
+function conferirDespesa(campos) {
+  if (campos.cancelada_em && !campos.motivo_cancelamento) throw ApiError.badRequest("Informe o motivo do cancelamento.");
+  return campos;
+}
 
 export function validarCampos(entidade, corpo, { criacao = false } = {}) {
   const regras = CAMPOS[entidade];
@@ -150,6 +173,7 @@ export async function salvar({ entidade, id = null, corpo, autor }, deps) {
   if (entidade === "conferencia" && !id) throw ApiError.badRequest("Conferências nascem da importação.");
   const criacao = !id;
   const campos = validarCampos(entidade, corpo, { criacao });
+  if (entidade === "despesa" && "cancelada_em" in campos) conferirDespesa(campos);
   const versao = criacao ? null : inteiro(corpo?.versao, "Versão", 1, 1e9);
   if (!criacao && versao == null) throw ApiError.badRequest("Versão obrigatória para editar.");
   const linha = await rpc(deps, "gc_salvar", { p_entidade: entidade, p_id: criacao ? null : uuid(id, "id"), p_campos: campos, p_versao: versao, p_ator: autor?.id ?? null, p_ator_nome: autor?.nome ?? autor?.email ?? null });
@@ -157,6 +181,7 @@ export async function salvar({ entidade, id = null, corpo, autor }, deps) {
 }
 
 export async function excluir({ entidade, id, versao, autor }, deps) {
+  if (entidade === "categoria") throw ApiError.badRequest("Categorias não são excluídas: desative a categoria (o histórico das despesas continua apontando para ela).");
   if (!ENTIDADES.includes(entidade) || entidade === "conferencia") throw ApiError.notFound("Tipo de registro desconhecido.");
   const v = inteiro(versao, "Versão", 1, 1e9);
   if (v == null) throw ApiError.badRequest("Versão obrigatória para excluir.");
@@ -293,7 +318,8 @@ export async function exportarMes({ mes: ym }, deps) {
     const e = emp.get(p.empresa_id); const k = e && ctr.get(e.contrato_id); const c = k && cli.get(k.cliente_id);
     return e && k && c ? { p, e, k, c } : null;
   }).filter(Boolean).sort((a, b) => a.p.vencimento.localeCompare(b.p.vencimento) || a.c.nome.localeCompare(b.c.nome, "pt-BR"));
-  const desp = d.despesas.filter((x) => String(x.mes).slice(0, 7) === m);
+  // Canceladas ficam fora (continuam no histórico); fixas e administrativas entram uma vez cada, com o tipo visível.
+  const desp = d.despesas.filter((x) => String(x.mes).slice(0, 7) === m && !x.cancelada_em);
   const XLSX = (await import("xlsx")).default;
   const soma = (l, f) => Math.round(l.reduce((s2, x) => s2 + Math.round(Number(f(x) ?? 0) * 100), 0)) / 100;
   const linhasC = cobr.map(({ p, e, k, c }) => ({
@@ -302,7 +328,7 @@ export async function exportarMes({ mes: ym }, deps) {
     Parcela: `${p.numero ?? ""}/${p.total ?? ""}`, Contrato: k.descricao, Observação: p.observacao ?? "",
   }));
   linhasC.push({ Vencimento: "TOTAL", Valor: soma(cobr, (x) => x.p.valor) });
-  const linhasD = desp.map((x) => ({ Descrição: x.descricao, "Valor estimado": Number(x.valor_estimado), "Valor pago (informado)": x.valor_pago == null ? "" : Number(x.valor_pago), Situação: x.situacao ?? "", Observação: x.observacao ?? "" }));
+  const linhasD = desp.map((x) => ({ Tipo: x.tipo === "administrativa" ? "Administrativa" : "Fixa", Descrição: x.descricao, "Valor estimado": Number(x.valor_estimado), "Valor pago (informado)": x.valor_pago == null ? "" : Number(x.valor_pago), Situação: x.situacao ?? "", Observação: x.observacao ?? "" }));
   linhasD.push({ Descrição: "TOTAL", "Valor estimado": soma(desp, (x) => x.valor_estimado), "Valor pago (informado)": soma(desp, (x) => x.valor_pago) });
   const previstos = soma(cobr, (x) => x.p.valor); const estimadas = soma(desp, (x) => x.valor_estimado);
   const resumo = [
@@ -319,7 +345,32 @@ export async function exportarMes({ mes: ym }, deps) {
   const folha = (linhas, larguras) => { const ws = XLSX.utils.json_to_sheet(linhas); ws["!cols"] = larguras.map((w) => ({ wch: w })); return ws; };
   XLSX.utils.book_append_sheet(wb, folha(resumo, [52, 22]), "Resumo");
   XLSX.utils.book_append_sheet(wb, folha(linhasC, [12, 20, 46, 20, 12, 24, 22, 9, 50, 30]), "Cobranças");
-  XLSX.utils.book_append_sheet(wb, folha(linhasD, [40, 16, 20, 20, 30]), "Despesas");
+  XLSX.utils.book_append_sheet(wb, folha(linhasD, [16, 40, 16, 20, 20, 30]), "Despesas");
   const buf = XLSX.write(wb, { type: "buffer", bookType: "xlsx" });
   return { arquivoNome: `gestao-crescer-${m}.xlsx`, conteudoBase64: Buffer.from(buf).toString("base64"), cobrancas: cobr.length, despesas: desp.length };
+}
+
+/**
+ * Exportação de uma tabela montada na tela (DRE, despesas filtradas, saldo de contratos): o servidor só formata o .xlsx
+ * — os números vêm do mesmo modelo que desenha a tela. Limites rígidos de tamanho; só textos e números.
+ */
+export async function exportarTabela({ corpo }) {
+  const nome = texto(corpo?.nome, "Nome do arquivo", 80, { obrigatorio: true }).replace(/[^\w.-]+/g, "-");
+  const abas = Array.isArray(corpo?.abas) ? corpo.abas : [];
+  if (!abas.length || abas.length > 6) throw ApiError.badRequest("Entre 1 e 6 abas.");
+  const XLSX = (await import("xlsx")).default;
+  const wb = XLSX.utils.book_new();
+  let total = 0;
+  for (const a of abas) {
+    const titulo = texto(a?.nome, "Nome da aba", 31, { obrigatorio: true }).replace(/[[\]*?/\\:]/g, " ");
+    const linhas = Array.isArray(a?.linhas) ? a.linhas : [];
+    if (linhas.length > 5000) throw ApiError.badRequest("No máximo 5.000 linhas por aba.");
+    total += linhas.length;
+    const limpas = linhas.map((l) => Array.isArray(l) ? l.slice(0, 40).map((c) => (typeof c === "number" && Number.isFinite(c) ? c : c == null ? "" : String(c).slice(0, 500))) : []);
+    const ws = XLSX.utils.aoa_to_sheet(limpas);
+    if (Array.isArray(a.larguras)) ws["!cols"] = a.larguras.slice(0, 40).map((w) => ({ wch: Math.min(80, Math.max(4, Number(w) || 12)) }));
+    XLSX.utils.book_append_sheet(wb, ws, titulo);
+  }
+  const buf = XLSX.write(wb, { type: "buffer", bookType: "xlsx" });
+  return { arquivoNome: `${nome}.xlsx`, conteudoBase64: Buffer.from(buf).toString("base64"), linhas: total };
 }

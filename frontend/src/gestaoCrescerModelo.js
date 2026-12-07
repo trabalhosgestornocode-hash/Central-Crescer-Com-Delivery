@@ -99,8 +99,9 @@ export const subtotalEmpresa = (idx, empresaId) => soma(idx.parcelasPorEmpresa.g
 export function arvore(dados, filtros = {}, idx = indexar(dados)) {
   const termo = norm(filtros.busca);
   const digitos = String(filtros.busca ?? "").replace(/\D/g, "");
-  const filtraParcela = !!(filtros.categoria || filtros.de || filtros.ate);
+  const filtraParcela = !!(filtros.categoria || filtros.de || filtros.ate || filtros.predicado);
   const passaParcela = (p) => {
+    if (filtros.predicado && !filtros.predicado(p)) return false;
     if (filtros.categoria === "deduzida") { if (!p.data_pagamento_deduzida) return false; }
     else if (filtros.categoria && cat(p) !== filtros.categoria) return false;
     const ym = p.vencimento ? p.vencimento.slice(0, 7) : null;
@@ -115,6 +116,7 @@ export function arvore(dados, filtros = {}, idx = indexar(dados)) {
   for (const cli of clientes) {
     const contratos = [];
     for (const k of idx.contratosPorCliente.get(cli.id) ?? []) {
+      if (filtros.contratoPredicado && !filtros.contratoPredicado(k)) continue;
       const ctxCasa = casa(cli.nome, k.descricao);
       const empresas = [];
       for (const e of idx.empresasPorContrato.get(k.id) ?? []) {
@@ -156,8 +158,9 @@ export function cobrancasDoMes(dados, ym, filtros = {}, idx = indexar(dados)) {
   return { linhas, total: soma(linhas, (l) => l.parcela.valor), qtd: linhas.length };
 }
 
-export function despesasDoMes(dados, ym) {
-  const linhas = (dados?.despesas ?? []).filter((d) => String(d.mes).slice(0, 7) === ym);
+/** Despesas do mês (competência), sem as canceladas. tipo: "fixa" | "administrativa" | null (todas, cada uma uma vez). */
+export function despesasDoMes(dados, ym, tipo = null) {
+  const linhas = (dados?.despesas ?? []).filter((d) => String(d.mes).slice(0, 7) === ym && !d.cancelada_em && (!tipo || (d.tipo ?? "fixa") === tipo));
   return { linhas, estimado: soma(linhas, (d) => d.valor_estimado), pago: soma(linhas, (d) => d.valor_pago ?? 0), qtdPagas: linhas.filter((d) => d.valor_pago != null).length };
 }
 
