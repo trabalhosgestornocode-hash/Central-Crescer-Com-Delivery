@@ -13,6 +13,7 @@ import * as s from "../src/modules/gestao-crescer/service.js";
 
 const RAIZ = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const MIGRACAO = path.join(RAIZ, "database/migrations/176_gestao_crescer.sql");
+const MIGRACAO_177 = path.join(RAIZ, "database/migrations/177_gestao_crescer_2.sql");
 const ROLLBACK = path.join(RAIZ, "database/migrations/176_rollback.sql");
 const U1 = "11111111-1111-4111-8111-111111111111";
 const autor = { id: U1, nome: "Equipe Adm", email: "adm@exemplo.test" };
@@ -38,6 +39,7 @@ describe("Gestão Crescer (Postgres local + migration 176)", { skip: motivoPular
       alter default privileges in schema public grant execute on functions to anon, authenticated, service_role;
       grant usage on schema public to anon, authenticated, service_role;`);
     sql(banco.url, null, { arquivo: MIGRACAO });
+    sql(banco.url, null, { arquivo: MIGRACAO_177 });
     auditoria = [];
     deps = { supabase: criarClientePg(banco.url), auditar: async (e) => { auditoria.push(e); } };
   });
@@ -159,10 +161,14 @@ describe("Gestão Crescer (Postgres local + migration 176)", { skip: motivoPular
     assert.equal(desp.at(-1).Descrição, "TOTAL");
   });
 
-  test("rollback remove só o que a 176 criou e a migration reaplica", () => {
+  test("rollback (177 e depois 176) remove só o que as migrations criaram e elas reaplicam", () => {
+    sql(banco.url, null, { arquivo: path.join(RAIZ, "database/migrations/177_rollback.sql") });
+    assert.equal(sql(banco.url, "select count(*) from pg_class where relname = 'gc_categorias'"), "0");
+    assert.equal(sql(banco.url, "select count(*) from information_schema.columns where table_name = 'gc_despesas' and column_name = 'tipo'"), "0");
     sql(banco.url, null, { arquivo: ROLLBACK });
     assert.equal(sql(banco.url, "select count(*) from pg_class where relname like 'gc\\_%' and relkind = 'r'"), "0");
     assert.equal(sql(banco.url, "select count(*) from perfis"), "1");
     sql(banco.url, null, { arquivo: MIGRACAO });
+    sql(banco.url, null, { arquivo: MIGRACAO_177 });
   });
 });

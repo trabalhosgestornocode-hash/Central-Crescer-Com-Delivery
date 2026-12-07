@@ -50,6 +50,12 @@ gestaoCrescerRouter.get("/exportacao", ver, limiteExportacao, d(async (req, res,
   await deps.auditar?.({ acao: "gestao_crescer.exportacao_mes", atorId: a.id, atorEmail: a.email, perfilId: a.perfilId, entidade: "gc_parcelas", detalhes: { mes: String(req.query.mes ?? ""), cobrancas: r.cobrancas, despesas: r.despesas }, ip: req.ip });
   ok(res, r);
 }));
+gestaoCrescerRouter.post("/exportacao/tabela", ver, limiteExportacao, d(async (req, res, deps) => {
+  const r = await s.exportarTabela({ corpo: req.body });
+  const a = autor(req);
+  await deps.auditar?.({ acao: "gestao_crescer.exportacao_tabela", atorId: a.id, atorEmail: a.email, perfilId: a.perfilId, entidade: "gc_parcelas", detalhes: { arquivo: r.arquivoNome, linhas: r.linhas }, ip: req.ip });
+  ok(res, r);
+}));
 gestaoCrescerRouter.get("/historico/:entidade/:id", ver, d(async (req, res, deps) => ok(res, await s.historico({ entidade: req.params.entidade, id: req.params.id }, deps))));
 
 gestaoCrescerRouter.post("/registros/:entidade", editar, limiteEscrita, d(async (req, res, deps) =>

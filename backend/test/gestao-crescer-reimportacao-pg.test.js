@@ -15,6 +15,7 @@ import * as s from "../src/modules/gestao-crescer/service.js";
 
 const RAIZ = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const MIGRACAO = path.join(RAIZ, "database/migrations/176_gestao_crescer.sql");
+const MIGRACAO_177 = path.join(RAIZ, "database/migrations/177_gestao_crescer_2.sql");
 const U1 = "11111111-1111-4111-8111-111111111111";
 const autor = { id: U1, nome: "Equipe Adm", email: "adm@exemplo.test" };
 let banco, deps;
@@ -54,6 +55,7 @@ describe("Gestão Crescer — reimportação (Postgres local + 176)", { skip: mo
       create function set_updated_at() returns trigger language plpgsql as $f$ begin new.updated_at = now(); return new; end $f$;
       insert into perfis values ('${U1}', 'Equipe Adm', 'adm@exemplo.test');`);
     sql(banco.url, null, { arquivo: MIGRACAO });
+    sql(banco.url, null, { arquivo: MIGRACAO_177 });
     deps = { supabase: criarClientePg(banco.url), auditar: async () => {} };
   });
   after(() => banco?.derrubar());
