@@ -1,5 +1,5 @@
 // Detecta quando esta aba está rodando uma versão antiga da Central (já existe um deploy mais novo no ar) e
-// recarrega sozinha — sem isto, uma aba aberta antes de um deploy continua rodando o JS velho indefinidamente
+// mostra um aviso fixo com botão "Atualizar agora" (NÃO recarrega sozinha) — sem isto, uma aba aberta antes de um deploy continua rodando o JS velho indefinidamente
 // (ver app.js criarApp(): `.js`/`.html` nunca ficam em cache, mas isso só ajuda em quem RECARREGA; uma aba já
 // carregada mantém os módulos antigos em memória até alguém dar refresh).
 //
@@ -7,7 +7,6 @@
 // em GET /health. Fora do Render (local, PR Preview sem a env) o backend não informa versão — aqui a verificação
 // fica inerte: sem um "antes" confiável do servidor, qualquer diferença seria ruído.
 export const INTERVALO_MS = 5 * 60_000;  // deploy não é tão frequente a ponto de precisar verificar com mais pressa
-export const ESPERA_RECARGA_MS = 5_000;
 
 /** Decisão pura: a versão que o servidor devolveu agora mostra que esta aba ficou para trás? */
 export function ehVersaoNova(versaoDestaAba, versaoRecebida) {
@@ -29,7 +28,9 @@ async function versaoDoServidor() {
   }
 }
 
-function mostrarAvisoEAtualizar() {
+// Só AVISA — nunca recarrega sozinha (decisão do dono, 06/12: recarga automática podia derrubar um formulário
+// no meio do preenchimento). A pessoa atualiza quando quiser, pelo botão ou pelo F5.
+function mostrarAviso() {
   if (detectada) return;
   detectada = true;
   if (timer !== null) { clearInterval(timer); timer = null; }
@@ -37,9 +38,15 @@ function mostrarAvisoEAtualizar() {
   aviso.id = "versao-antiga-aviso";
   aviso.className = "versao-antiga-aviso";
   aviso.setAttribute("role", "status");
-  aviso.textContent = "Versão antiga identificada. Atualizando automaticamente…";
+  const texto = document.createElement("span");
+  texto.textContent = "Você está numa versão antiga do sistema. Salve o que estiver fazendo e atualize a página.";
+  const botao = document.createElement("button");
+  botao.type = "button";
+  botao.className = "versao-antiga-botao";
+  botao.textContent = "Atualizar agora";
+  botao.addEventListener("click", () => location.reload());
+  aviso.append(texto, botao);
   document.body.prepend(aviso);
-  setTimeout(() => location.reload(), ESPERA_RECARGA_MS);
 }
 
 async function verificar() {
@@ -47,7 +54,7 @@ async function verificar() {
   const v = await versaoDoServidor();
   if (!v) return;                                 // local/preview sem RENDER_GIT_COMMIT: nada para comparar
   if (versaoDestaAba === null) { versaoDestaAba = v; return; } // 1ª resposta desta aba: fixa a referência, não compara com ela mesma
-  if (ehVersaoNova(versaoDestaAba, v)) mostrarAvisoEAtualizar();
+  if (ehVersaoNova(versaoDestaAba, v)) mostrarAviso();
 }
 
 /** Liga a verificação periódica de versão. Idempotente. Chamado uma vez, no boot (app.js). */
