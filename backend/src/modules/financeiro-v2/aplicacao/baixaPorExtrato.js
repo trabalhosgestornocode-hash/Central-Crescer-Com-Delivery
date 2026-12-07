@@ -28,6 +28,7 @@ import { fichaSemArquivo } from "./baixaPorComprovante.js";
 import { operacoesEconomicas } from "./economico.js";
 import { validarPreviaDeVinculo, validarVinculoDeExtrato } from "../contratos/comandos.js";
 import { exigirSemComprovantePendente } from "./baixaPorComprovante.js";
+import { exigirReservaDaCobranca } from "./despesasCompartilhadas.js";
 
 /** Por que uma saída não pode receber baixa de conta (null = pode). */
 export function motivoDeSaidaInelegivel(m) {
@@ -212,6 +213,8 @@ export async function baixarSaidaNaTransacao(b, tx, cx, c, opcoes = {}) {
   const disponivel = subtrair(mov.valorCentavos, mov.alocadoCentavos ?? 0);
   const total = somarLista(c.alocacoes, (a) => a.valorCentavos);
   if (total > disponivel) falhar(CODIGO.LIQUIDACAO_EXCEDE_MOVIMENTACAO, "O total vinculado supera o saldo ainda não vinculado da saída.", { disponivelCentavos: disponivel, totalCentavos: total });
+  // 0039: saída integral de uma cobrança compartilhada só paga a parte própria (o resto é das outras empresas/residual).
+  await exigirReservaDaCobranca(b, tx, cx, mov.id, c.alocacoes.map((a) => a.obrigacaoId));
   // Contas: travadas em ordem (sem impasse), carregadas no escopo (outra unidade simplesmente não existe aqui).
   for (const id of c.alocacoes.map((a) => a.obrigacaoId).sort()) await tx.travar(cx, `obrigacao:${id}`, "EXCLUSIVA");
   // Juros/multa vira ajuste da conta ANTES de carregá-la: a baixa abaixo já enxerga o saldo com os juros.

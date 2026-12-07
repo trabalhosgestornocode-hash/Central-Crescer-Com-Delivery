@@ -6,6 +6,7 @@
 //   - envio e abertura de arquivos (cofre sem antimalware efetivo) → 503;
 //   - homologar: além do segundo fator, exige FV2_HOMOLOGACAO_HABILITADA=1 (matriz 24a ainda não aprovada).
 // Conceder, revogar, homologar e reabrir exigem prova de segundo fator RECENTE (adaptador + verificador do provedor).
+import { ESCRITAS_DESPESAS_COMPARTILHADAS } from "./despesasCompartilhadasHttp.js";
 import { ACAO, CODIGO, ErroFinanceiro, tempo } from "../financeiro-v2/index.js";
 import { taxasDoTexto } from "../financeiro-v2/dominio/taxasContratadas.js";
 
@@ -550,4 +551,6 @@ export const ESCRITAS = Object.freeze({
   "/configuracoes/conta": { campos: ["conta", "nome", "ativa", "justificativa"], fazer: (n, c, b) => n.alterarContaFinanceira(c, { contaId: id(b.conta), ...(b.nome ? { nome: b.nome } : {}), ...(b.ativa === "true" || b.ativa === "false" ? { ativa: b.ativa === "true" } : {}), justificativa: b.justificativa }) },
   "/configuracoes/categoria": { campos: ["codigo", "nome", "ativa", "justificativa"], fazer: (n, c, b) => n.alterarCategoria(c, { codigo: b.codigo, mudancas: { ...(b.nome ? { nome: b.nome } : {}), ...(b.ativa === "true" || b.ativa === "false" ? { ativa: b.ativa === "true" } : {}) }, justificativa: b.justificativa }) },
   ...escritasDaAbertura(),
+  // 06/12 (0039): despesas compartilhadas — configurar/registrar nas duas empresas (autorização vinculada); conciliar na da sessão.
+  ...ESCRITAS_DESPESAS_COMPARTILHADAS,
 });

@@ -9,6 +9,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { reversaoDa0038 } from "../../scripts/fv2/reversao0038.mjs";
+import { reversaoDa0039 } from "../../scripts/fv2/reversao0039.mjs";
 import { motivoParaPular, repositorioPostgresDeTeste } from "./helpers/postgres.js";
 import { ESCOPOS_PADRAO } from "./helpers/cenario.js";
 import { ACAO_0036, atualizarAte0036, gerarKit, hashDa0036, PRODUCAO } from "../../scripts/fv2/kitCorrecao0036.mjs";
@@ -56,6 +57,9 @@ test("KIT-0036 ensaio completo: backup, reversão exata para a 0035, ida e volta
     const conferir = async (kit) => (await q(kit["03-conferencia.sql"])).rows[0];
 
     // 0038 (caixa físico) por cima: revertida primeiro, pela reversão gerada dela
+    await comoMigrador(`begin;
+${reversaoDa0039()}
+commit;`); // 0039 (despesas compartilhadas) por cima: revertida primeiro
     await comoMigrador(reversaoDa0038());
     // a 0037 está por cima no banco de teste: o ensaio da 0036 começa revertendo a 0037 pelo PRÓPRIO kit dela
     await comoMigrador(parte(gerarKit0037({ ...PRODUCAO_0037, identidade: MOVA, proprietario: DONO, unidades: [], data: "20990102" })["05-reversao.sql"], "B"));
@@ -116,6 +120,6 @@ test("KIT-0036 ensaio completo: backup, reversão exata para a 0035, ida e volta
     assert.equal((await retrato()).n, 35);
     await comoMigrador(atualizarAte0036());
     assert.deepEqual(await retrato(), comA0036);
-    await comoMigrador(atualizar("0036")); // devolve a 0037 e a 0038
-    assert.equal((await retrato()).n, 38);
+    await comoMigrador(atualizar("0036")); // devolve a 0037, a 0038 e a 0039
+    assert.equal((await retrato()).n, 39);
   });

@@ -9,6 +9,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { reversaoDa0038 } from "../../scripts/fv2/reversao0038.mjs";
+import { reversaoDa0039 } from "../../scripts/fv2/reversao0039.mjs";
 import { motivoParaPular, repositorioPostgresDeTeste } from "./helpers/postgres.js";
 import { ESCOPOS_PADRAO } from "./helpers/cenario.js";
 import { ACOES_0037, gerarKit, hashDa0037, PRODUCAO } from "../../scripts/fv2/kitOperacoes0037.mjs";
@@ -54,6 +55,9 @@ test("KIT-0037 ensaio completo: backup, reversão exata para a 0036, ida e volta
     const conferir = async (kit) => (await q(kit["03-conferencia.sql"])).rows[0];
 
     // 0038 (caixa físico) por cima: revertida primeiro, pela reversão gerada dela
+    await comoMigrador(`begin;
+${reversaoDa0039()}
+commit;`); // 0039 (despesas compartilhadas) por cima: revertida primeiro
     await comoMigrador(reversaoDa0038());
     const comA0036 = await retrato();
     assert.equal(comA0036.n, 37, "banco de teste com a 0037");

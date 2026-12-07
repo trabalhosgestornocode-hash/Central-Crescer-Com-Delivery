@@ -15,6 +15,7 @@ import {
 } from "../contratos/comandos.js";
 import { exigirPagamentoLiberado } from "./guardaEntregadores.js";
 import { exigirSemComprovantePendente } from "./baixaPorComprovante.js";
+import { exigirReservaDaCobranca } from "./despesasCompartilhadas.js";
 
 const tipoDoAlvo = (alvoTipo) => (alvoTipo === ALVO_LIQUIDACAO.OBRIGACAO ? TIPO.OBRIGACAO : TIPO.RECEBIVEL);
 
@@ -85,6 +86,7 @@ export function operacoesDeCaixa(b) {
         if (somar(mov.alocadoCentavos, total) > mov.valorCentavos) {
           falhar(CODIGO.LIQUIDACAO_EXCEDE_MOVIMENTACAO, "O total alocado supera o valor da movimentação.", { disponivelCentavos: subtrair(mov.valorCentavos, mov.alocadoCentavos) });
         }
+        if (mov.sentido === SENTIDO.SAIDA) await exigirReservaDaCobranca(b, tx, cx, mov.id, c.alocacoes.map((a) => a.alvoId)); // 0039
         const esperado = mov.sentido === SENTIDO.SAIDA ? ALVO_LIQUIDACAO.OBRIGACAO : ALVO_LIQUIDACAO.RECEBIVEL;
         const liquidacoes = [];
         const titulos = [];

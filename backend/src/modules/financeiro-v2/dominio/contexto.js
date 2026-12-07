@@ -71,6 +71,10 @@ export const ACAO = Object.freeze({
   // Financeiro 3.0 (0038) — CONFERIR O DINHEIRO FÍSICO: conferência do envelope pela gerência, depósito, comprovante e pagamento em
   // espécie a partir do cofre (patrimonial; nunca receita/despesa). Nenhuma concessão anterior a recebe.
   CONFERIR_CAIXA_FISICO: "financeiro_v2.conferir_caixa_fisico",
+  // Financeiro 3.0 (0039) — DESPESAS COMPARTILHADAS entre empresas do grupo: configurar a regra (participantes, divisão, vigência,
+  // evidências) e registrar/conciliar a cobrança dividida. Nenhuma concessão anterior as recebe.
+  CONFIGURAR_DESPESA_COMPARTILHADA: "financeiro_v2.configurar_despesa_compartilhada",
+  REGISTRAR_DESPESA_COMPARTILHADA: "financeiro_v2.registrar_despesa_compartilhada",
 });
 const ACOES = Object.freeze(Object.values(ACAO));
 

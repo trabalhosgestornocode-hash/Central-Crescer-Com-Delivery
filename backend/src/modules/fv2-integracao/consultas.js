@@ -9,6 +9,8 @@ import { complementarSaipos, resumirFormasSaipos } from "../financeiro-v2/aplica
 import { comAnaliseHorizontal, comEscalaDoGrafico, mesesAte } from "../financeiro-v2/dominio/evolucao.js";
 import { resumoExecutivo } from "../financeiro-v2/dominio/resumoExecutivo.js";
 import { deducoesIfoodPorLoja } from "../financeiro-v2/dominio/deducoesCanais.js";
+import { CONSULTAS_DESPESAS_COMPARTILHADAS } from "./despesasCompartilhadasHttp.js";
+import { despesasCompartilhadasLigadas } from "./chaveDespesasCompartilhadas.js";
 
 const INDICADORES = new Set(["FATURAMENTO_BRUTO_PROPRIO", "FATURAMENTO_LIQUIDO_GERENCIAL", "DEDUCOES_COMERCIAIS", "RECEITA_LIQUIDA_COMERCIAL", "CUSTOS_OPERACIONAIS", "RESULTADO_APOS_CUSTOS", "DESPESAS_OPERACIONAIS", "RESULTADO_FINANCEIRO", "DEMAIS_EFEITOS_GERENCIAIS", "RESULTADO_GERENCIAL"]);
 const NUMERO = /^\d{1,9}$/;
@@ -86,6 +88,8 @@ async function resumoDoCaixaFisico(n, c, periodoInicio, periodoFim) {
   })).catch(() => null);
 }
 export const CONSULTAS = Object.freeze({
+  // 06/12 (0039): despesas compartilhadas entre empresas do grupo (unidade da sessão).
+  ...CONSULTAS_DESPESAS_COMPARTILHADAS,
   "/visao-geral": async (n, c, p) => {
     const vg = await n.apurarVisaoGeral(c, competencia(p));
     const situacao = await n.consultarCompetencia(c, competencia(p));
@@ -160,6 +164,8 @@ export const CONSULTAS = Object.freeze({
     entregadorProprio: await n.resumoDoEntregadorDaConta(c, { obrigacaoId: id(p) }),
     contasParaPagar: (await n.consultarRegistros(c, { tipo: "CONTA" })).filter((x) => x.ativa).map((x) => ({ id: x.id, nome: x.nome, tipo: x.tipo })),
     vinculoExtrato: await n.previaDoVinculoDoExtrato(c, { obrigacaoId: id(p) }),
+    // 0039: a conta é a parte de uma despesa compartilhada? (só com a chave ligada: a tabela não existe antes da migração)
+    despesaCompartilhada: despesasCompartilhadasLigadas() ? await n.consultarCobrancaCompartilhada(c, { obrigacaoId: id(p) }) : null,
     fornecedores: (await n.consultarRegistros(c, { tipo: "CONTRAPARTE" })).map((x) => ({ id: x.id, nome: x.nome })).sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR")),
   }),
   // Entregadores Próprios: painel único da área, prévia sem efeito, demonstrativo da semana e histórico do entregador.

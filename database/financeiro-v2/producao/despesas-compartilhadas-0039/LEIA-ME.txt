@@ -1,0 +1,17 @@
+KIT DA MIGRAÇÃO 0039 — DESPESAS COMPARTILHADAS ENTRE EMPRESAS (gerado; não editar à mão)
+Hash da 0039: 3882ed58c896c60ed258fef117f015bdf670275db76fef9f903d071ad7948fd0 (aplicado: 473293e6be42ec1b3a36cce6ec73ea8043c3218464a72e949e0473996be920bb)
+Base instalada esperada: 0038 (o 02 = ../atualizar.sql confere nome+hash de cada migração instalada e RECUSA se não bater).
+
+Ordem (cada passo só com autorização do proprietário):
+  00-previa.sql        somente leitura (38 migrações; 0039 ausente)
+  01-backup.sql        backup verificado (schema backup_0039_20261206)
+  02 ../atualizar.sql  aplica SÓ a 0039, numa transação
+  03-conferencia.sql   somente leitura
+  deploy do código com FV2_DESPESAS_COMPARTILHADAS=0 (a tela avisa "ainda não ativa"; nada consulta as tabelas novas)
+  concessão PELA TELA (Configurações → Permissões, com 2º fator) à pessoa que vai operar, nas DUAS unidades
+    (Subway Saci e Açaí no Grau Saci): financeiro_v2.configurar_despesa_compartilhada, financeiro_v2.registrar_despesa_compartilhada.
+    Para substituir pagamento manual duplicado também são exigidas as ações já existentes vincular_pagamento e cancelar.
+    Nenhum SQL de concessão neste kit; nenhuma identidade técnica recebe as ações.
+  FV2_DESPESAS_COMPARTILHADAS=1 no serviço da API (Render) e reinício
+  03-conferencia.sql de novo
+Reversão: FV2_DESPESAS_COMPARTILHADAS=0 → revogar as ações pela tela → 05-reversao.sql (recusa se houver dado gravado).

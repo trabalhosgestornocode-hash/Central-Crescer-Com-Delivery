@@ -24,6 +24,7 @@ import { criarCofreNotasSupabase } from "./cofreNotasSupabase.js";
 import { criarArmazenamentoDuravelDeImportacoes } from "./cofreImportacoes.js";
 import { criarAgendadorEntregadores, executarCiclo, lerConfiguracaoDoAgendador } from "./agendadorEntregadores.js";
 import { lerConfiguracaoMova, movaDaPlataforma, registrarDependenciasFv2 } from "./mova.js";
+import { despesasCompartilhadasLigadas } from "./chaveDespesasCompartilhadas.js";
 export { iniciarMovaEmbutido, pararMovaEmbutido } from "./mova.js";
 
 /** Marca o trecho executado pelo agendador: só ele recebe sessão de banco da identidade de automação. */
@@ -135,7 +136,7 @@ export async function iniciarEntregadoresEmbutido({ env = process.env, log = () 
   agendadorEntregadores = criarAgendadorEntregadores({ executar: () => executarCiclo({
     unidades: cfg.unidades, registrar: (e) => log("info", "fv2.entregadores_ciclo", e), comAutomacao: (fn) => automacao.run(true, fn),
     unidadeLiberada: async (u) => (await obter().liberacoes.consultar(u)).escrita === true,
-    criarNucleo: (u) => criarNucleoFinanceiro({ repositorio: obter().repositorio, exigirConcessaoPersistida: true, entregadores: obter().entregadores, escoposAutorizados: [{ organizacaoId: u.organizacaoId, unidadeId: u.unidadeId }] }),
+    criarNucleo: (u) => criarNucleoFinanceiro({ despesasCompartilhadas: despesasCompartilhadasLigadas(), repositorio: obter().repositorio, exigirConcessaoPersistida: true, entregadores: obter().entregadores, escoposAutorizados: [{ organizacaoId: u.organizacaoId, unidadeId: u.unidadeId }] }),
   }) });
   agendadorEntregadores.iniciar();
   return { habilitado: true };

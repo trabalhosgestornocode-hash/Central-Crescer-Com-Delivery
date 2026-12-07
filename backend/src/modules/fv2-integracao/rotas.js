@@ -20,6 +20,7 @@ import { criarCofreDeImportacoes } from "./cofreImportacoes.js";
 import { ACOES_PESADAS, CONSULTAS_PESADAS, criarLimiteDePesados } from "./limiteDePesados.js";
 import { lerPayloadSemConfiar } from "./mfaPeloProvedor.js";
 import { ACOES_MOVA, CONSULTAS_MOVA, executarAcaoMova } from "./movaRotas.js";
+import { despesasCompartilhadasLigadas } from "./chaveDespesasCompartilhadas.js";
 
 const STATUS_POR_CODIGO = Object.freeze({
   [CODIGO.SESSAO_AUSENTE]: 401, [CODIGO.SESSAO_INVALIDA]: 401, [CODIGO.ESCOPO_NAO_AUTORIZADO]: 403, [CODIGO.PERMISSAO_INSUFICIENTE]: 403,
@@ -103,7 +104,7 @@ export function criarRotasFinanceiroV2({ habilitado, escritaHabilitada = false, 
   async function preparar(sessao, opcoes = {}) {
     const { adaptador, repositorio, relogio, entregadores } = obter();
     const c = await adaptador.contexto(sessao, opcoes);
-    const nucleo = criarNucleoFinanceiro({
+    const nucleo = criarNucleoFinanceiro({ despesasCompartilhadas: despesasCompartilhadasLigadas(),
       repositorio, ...(relogio ? { relogio } : {}), exigirConcessaoPersistida: true, cofre: cofre(), entregadores,
       escoposAutorizados: [{ organizacaoId: c.contexto.organizacaoId, unidadeId: c.contexto.unidadeId }],
     });
@@ -117,16 +118,16 @@ export function criarRotasFinanceiroV2({ habilitado, escritaHabilitada = false, 
    * (emitirSessaoVinculada), presa à chave da operação, com ações restritas e auditoria no banco. A sessão da unidade ativa não muda.
    */
   function autorizacaoVinculada(sessao, token, c) {
-    return async ({ organizacaoId, unidadeId, chave, propostaId }) => {
+    return async ({ organizacaoId, unidadeId, chave, propostaId, finalidade = "INTERCOMPANY" }) => {
       const { adaptador, repositorio, relogio, entregadores } = obter();
       if (typeof adaptador.contextoDaContraparte !== "function") throw Object.assign(new Error("Sem autorização vinculada neste ambiente."), { codigo: CODIGO.PERMISSAO_INSUFICIENTE, detalhes: { motivo: "SEM_AUTORIZACAO_VINCULADA" } });
       const cC = await adaptador.contextoDaContraparte(sessao, { organizacaoId, unidadeId, tokenDeAcesso: token });
-      const nucleo = criarNucleoFinanceiro({
+      const nucleo = criarNucleoFinanceiro({ despesasCompartilhadas: despesasCompartilhadasLigadas(),
         repositorio, ...(relogio ? { relogio } : {}), exigirConcessaoPersistida: true, cofre: cofre(), entregadores,
         escoposAutorizados: [{ organizacaoId: c.contexto.organizacaoId, unidadeId: c.contexto.unidadeId }, { organizacaoId: cC.contexto.organizacaoId, unidadeId: cC.contexto.unidadeId }],
       });
       const identidade = identidadeDaRequisicao();
-      const vinculo = Object.freeze({ organizacaoId: cC.contexto.organizacaoId, unidadeId: cC.contexto.unidadeId, chave: String(chave ?? ""), propostaId: propostaId ?? null });
+      const vinculo = Object.freeze({ organizacaoId: cC.contexto.organizacaoId, unidadeId: cC.contexto.unidadeId, chave: String(chave ?? ""), propostaId: propostaId ?? null, finalidade: finalidade === "DESPESA_COMPARTILHADA" ? "DESPESA_COMPARTILHADA" : "INTERCOMPANY" });
       registrar({ tipo: "AUTORIZACAO_VINCULADA_PEDIDA", unidadeId: c.contexto.unidadeId, contraparte: cC.contexto.unidadeId, pessoa: c.contexto.usuarioId, proposta: propostaId ?? null });
       return { ctx: cC.contexto, nucleo, executar: (fn) => comIdentidadeDaRequisicao({ ...identidade, vinculo }, fn) };
     };
@@ -208,7 +209,7 @@ export function criarRotasFinanceiroV2({ habilitado, escritaHabilitada = false, 
           const { c, nucleo } = await preparar(sessao, acaoSensivel ? { acao: acaoSensivel, tokenDeAcesso: token } : {});
           // Liberação operacional INDIVIDUAL: a chave geral não basta; a unidade precisa estar com a escrita ligada.
           if (c.escritaDaUnidade !== true) throw recusa(403, "ESCRITA_DA_UNIDADE_DESLIGADA", "Esta unidade ainda não foi liberada para lançamentos. Peça ao administrador financeiro da empresa.");
-          const resultado = await comLimite(ACOES_PESADAS[caminho] ?? null, res, () => escrita.fazer(nucleo, c.contexto, b));
+          const resultado = await comLimite(ACOES_PESADAS[caminho] ?? null, res, () => escrita.fazer(nucleo, c.contexto, b, escrita.entreEmpresas ? { vinculada: autorizacaoVinculada(sessao, token, c) } : undefined));
           registrar({ tipo: "ACAO_FINANCEIRA", acao: caminho, unidadeId: c.contexto.unidadeId, pessoa: c.contexto.usuarioId, segundoFator: Boolean(acaoSensivel) });
           return resultado ?? { ok: true };
         }, finalidade);
@@ -303,7 +304,7 @@ export function criarRotasFinanceiroV2({ habilitado, escritaHabilitada = false, 
       const corpo = await comIdentidade(req, async (sessao, token) => {
         const s = await exigirAdministradorDaEmpresa(sessao);
         const { repositorio, administracao, vinculos, mfa } = obter();
-        const nucleo = criarNucleoFinanceiro({
+        const nucleo = criarNucleoFinanceiro({ despesasCompartilhadas: despesasCompartilhadasLigadas(),
           repositorio, exigirConcessaoPersistida: true, escoposAutorizados: [{ organizacaoId: s.organizacaoId, unidadeId: s.unidadeId }],
           autoridadeDeProvisionamento: criarAutoridadeDaPlataforma({ administracao, vinculos, mfa }),
         });

@@ -55,7 +55,7 @@ test("SD-4 menu (04/12): quatro grupos na ordem do dia a dia; Calendário logo a
   assert.ok(ordem.indexOf("Calendário Financeiro") === ordem.indexOf("Contas a Pagar") + 1, "Calendário imediatamente abaixo de Contas a Pagar");
   const caixa = nav.split('data-pai="caixa-e-bancos"')[1].split("</details>")[0];
   const sub = [...caixa.matchAll(/<a [^>]*>([^<]+)</g)].map((m) => m[1]);
-  assert.deepEqual(sub, ["Visão de Saldos", "Caixa Físico", "Envelopes e Cofre", "Extratos Bancários", "Conciliação Bancária", "Fluxo de Caixa", "Contas entre Empresas"]);
+  assert.deepEqual(sub, ["Visão de Saldos", "Caixa Físico", "Envelopes e Cofre", "Extratos Bancários", "Conciliação Bancária", "Fluxo de Caixa", "Contas entre Empresas", "Despesas compartilhadas"]);
   for (const r of ["tesouraria", "caixa-fisico", "caixa-e-bancos", "conciliacao-bancaria", "fluxo-de-caixa", "contas-entre-empresas"]) assert.match(caixa, new RegExp(`data-rota="${r}"`));
   // Todas as rotas da aplicação continuam com um caminho no menu (links antigos seguem valendo).
   const app = readFileSync(new URL("../financeiro-v2/app.js", import.meta.url), "utf8");

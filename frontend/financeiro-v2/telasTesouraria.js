@@ -46,7 +46,7 @@ export function paginacao(p, alvo) {
   <button type="button" class="botao" data-pagina="${p.pagina + 1}" data-alvo="${esc(alvo)}"${p.pagina >= p.paginas ? " disabled" : ""}>Próxima</button></nav>`;
 }
 
-const abas = (atual) => `<nav class="abas" aria-label="Contas a pagar">${[["contas-a-pagar", "Lista"], ["calendario", "Calendário"], ["contas-entre-empresas", "Entre empresas"]].map(([r, t]) => `<a href="#/${r}"${r === atual ? ' aria-current="page"' : ""}>${t}</a>`).join("")}</nav>`;
+const abas = (atual) => `<nav class="abas" aria-label="Contas a pagar">${[["contas-a-pagar", "Lista"], ["calendario", "Calendário"], ["contas-entre-empresas", "Entre empresas"], ["despesas-compartilhadas", "Compartilhadas"]].map(([r, t]) => `<a href="#/${r}"${r === atual ? ' aria-current="page"' : ""}>${t}</a>`).join("")}</nav>`;
 const historico = (lista = []) => (lista.length ? `<ol class="historico">${lista.map((h) => `<li><strong>${esc(EVENTOS[h.evento] ?? h.evento)}</strong> · ${esc(dataBR(h.em))}${h.saldoAntesCentavos !== null && h.saldoDepoisCentavos !== null && h.saldoAntesCentavos !== h.saldoDepoisCentavos ? ` · saldo ${esc(moeda(h.saldoAntesCentavos))} → ${esc(moeda(h.saldoDepoisCentavos))}` : ""}${h.situacaoDepois && h.situacaoAntes !== h.situacaoDepois && h.situacaoAntes ? ` · ${esc(h.situacaoAntes.toLowerCase())} → ${esc(h.situacaoDepois.toLowerCase())}` : ""}${h.vencimentoDepois ? ` · vencimento ${esc(dataBR(h.vencimentoAntes))} → ${esc(dataBR(h.vencimentoDepois))}` : ""}${h.justificativa ? ` — ${esc(h.justificativa)}` : ""}</li>`).join("")}</ol>` : nenhum("Sem histórico."));
 const fechar = (titulo) => `<div class="painel-cabeca"><h2 id="painel-titulo">${esc(titulo)}</h2><button type="button" class="botao-fechar" data-fechar-painel aria-label="Fechar detalhe">×</button></div>`;
 
@@ -331,6 +331,7 @@ ${d.lancamento ? formAcao({ url: "/api/fv2/acoes/obrigacoes/corrigir-valor", tit
   return `${fechar("Conta a pagar")}
 ${blocoNaConta(d.entregadorProprio)}
 ${heroDaConta(t)}
+${d.despesaCompartilhada ? `<p class="aviso"><span class="selo selo--info">Despesa compartilhada</span> Esta conta é a parte desta empresa (${esc(moeda(d.despesaCompartilhada.minhaParte.valorCentavos))}) de uma cobrança de ${esc(moeda(d.despesaCompartilhada.valorIntegralCentavos))} — ${esc(d.despesaCompartilhada.descricao)}. <a href="#/despesas-compartilhadas">Ver a divisão</a></p>` : ""}
 ${comoDarBaixa(d, ctx)}
 <h3>Pagamentos</h3>
 ${t.pagamentos.length ? `<ul class="lista-simples">${t.pagamentos.map((g, i) => `<li><span>${esc(dataBR(g.data))} · ${esc(g.conta ?? "conta não identificada")}${g.titulosNaMesmaMovimentacao > 1 ? ` · saída agrupada com ${g.titulosNaMesmaMovimentacao - 1} outra(s) conta(s) <button type="button" class="botao-link" data-detalhe="pagamento:${esc(g.movimentacaoId)}">Ver o pagamento</button>` : ""}${d.vinculoExtrato?.obrigacao?.pagamentos?.[i]?.viaExtrato ? ' · <span class="selo selo--info">vinculado do extrato</span>' : ""}</span><span>${valor(g.valorCentavos)}</span></li>`).join("")}</ul>` : nenhum("Nenhum pagamento vinculado.")}
