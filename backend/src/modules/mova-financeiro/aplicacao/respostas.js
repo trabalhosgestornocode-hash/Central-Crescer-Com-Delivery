@@ -101,6 +101,8 @@ export const RESPOSTA = Object.freeze({
   qualProposta: (lista) => `Tenho ${lista.length} propostas aguardando confirmação. Responda citando a mensagem da proposta que você quer confirmar:\n${lista.map((p) => `• ${p.idCurto} — ${p.unidade} — ${reais(p.valorCentavos)}${p.favorecido ? ` — ${p.favorecido}` : ""}`).join("\n")}`,
   // 27/11 — confirmação ("sim", "confirmado") citando uma mensagem do MOVA sem nada pendente: diz que não há operação, sem consultar outra unidade.
   semOperacaoPendente: (unidade = null) => `Não encontrei nenhuma proposta ou pergunta minha aguardando confirmação ligada a essa mensagem${unidade ? ` (${unidade})` : ""}. Nada foi registrado. Se quiser registrar ou consultar algo, me diga o que precisa.`,
+  // MOVA 3.0 (Frente E) — resposta CURTA citando uma pergunta minha que JÁ foi respondida: não é uma consulta nova e não refaz nada.
+  perguntaJaRespondida: (situacao) => `Essa pergunta já foi respondida e eu já continuei a solicitação. Situação: ${situacao}. Nada novo foi registrado com essa mensagem. Se quiser mudar alguma coisa, diga o que precisa (ou cite a mensagem da proposta).`,
   qualEmpresa: (nomes) => `Essa mensagem envolve mais de uma empresa (${nomes.join(" e ")}). Diga a qual delas você se refere, citando a mensagem da operação. Nada foi registrado.`,
   // 27/11 — a pessoa disse um VALOR em reais diferente do comprovante: divergência real, a proposta segue protegida.
   valorDivergenteNoEsclarecimento: (informado, comprovado) => `O valor que você informou (${reais(informado)}) é diferente do que o comprovante mostra (${reais(comprovado)}). Mantive a proposta em revisão, sem registrar nada. Confirme qual é o valor correto.`,

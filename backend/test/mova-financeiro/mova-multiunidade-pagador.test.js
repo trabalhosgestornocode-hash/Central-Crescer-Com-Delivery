@@ -906,7 +906,9 @@ t("FZ-4 resposta sem entrega a nenhum aparelho (aviso do Gateway): UMA cópia vo
   assert.deepEqual(await s.mova.receptor.reenviarSemEntrega({ providerMessageId: "3EB0DESCONHECIDO" }), { status: "IGNORADO", motivo: "MENSAGEM_NAO_ENCONTRADA" });
   assert.deepEqual(await s.mova.receptor.reenviarSemEntrega({ providerMessageId: "x'; drop" }), { status: "RECUSADO", motivo: "ID_INVALIDO" });
   // a resposta citando a CÓPIA continua a mesma conversa (o evento de origem é achado pelo id da cópia)
-  assert.deepEqual(await s.mova.armazenamento.saida.origemDaResposta({ providerMessageId: "3EB0SINTETICO0002", grupoId: FIN }), { eventoId: orig.evento_id, respostaA: orig.resposta_a });
+  const achada = await s.mova.armazenamento.saida.origemDaResposta({ providerMessageId: "3EB0SINTETICO0002", grupoId: FIN });
+  assert.deepEqual({ eventoId: achada.eventoId, respostaA: achada.respostaA }, { eventoId: orig.evento_id, respostaA: orig.resposta_a });
+  assert.ok(achada.criadaEm, "MOVA 3.0: a hora da pergunta também vem (distingue pergunta de esclarecimento de mensagem da proposta)");
   const aud = (await s.banco.pool.query("select dados from mova.auditoria where acao = 'RESPOSTA_REENVIADA'")).rows;
   assert.equal(aud.length, 1);
 });

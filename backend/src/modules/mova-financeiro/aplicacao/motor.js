@@ -336,17 +336,39 @@ export function criarMotor({ cfg, porta, extrator, armazenamento: a, relogio = (
           }
         }
         if (pend?.pendente) return retomarPendencia(evento, pend, motivoRelacao);
+        // MOVA 3.0 (Frente F, ES-2): o esclarecimento de uma dúvida da leitura ("o valor certo foi R$ 18.000") vem ANTES do pedido de correção de conta:
+        // só vale com proposta em revisão COM incerteza aberta (esclarecerProposta devolve null nos demais casos), então não captura correções legítimas.
+        // 5a0. 27/11 — ESCLARECIMENTO de uma dúvida da leitura ("o 18.000 são os BTUs; o pagamento foi de R$ 260,00") citando a proposta:
+        // resolve ESSA dúvida (a original fica na auditoria) e reavalia a proposta pela política vigente. Mesma proposta, sem outra despesa.
+        if (origemCitada?.eventoId && evento.texto && !confirmacaoDeProposta(evento.texto)) {
+          const esc = await esclarecerProposta(evento, origemCitada.eventoId, { grupo, participante, daPessoa, podeConfirmar, recusarOutro });
+          if (esc) return esc;
+        }
         // 28/11: PEDIDO DE CORREÇÃO citando uma mensagem do MOVA ("adicione uma observação nessa conta: …"): a conta é a da mensagem citada
         const correcaoCitada = evento.texto ? correcoes.interpretar(evento.texto) : null;
         if (correcaoCitada) {
           const doOrigem = origemCitada?.eventoId ? await unidadesDoEvento(origemCitada.eventoId, daPessoa) : [];
           return correcoes.iniciar({ evento, grupo, participante, daPessoa, pedido: correcaoCitada, unidadeContexto: doOrigem.length === 1 ? doOrigem[0].unidadeId : null, origemCitada });
         }
-        // 5a0. 27/11 — ESCLARECIMENTO de uma dúvida da leitura ("o 18.000 são os BTUs; o pagamento foi de R$ 260,00") citando a proposta:
-        // resolve ESSA dúvida (a original fica na auditoria) e reavalia a proposta pela política vigente. Mesma proposta, sem outra despesa.
-        if (origemCitada?.eventoId && evento.texto && !confirmacaoDeProposta(evento.texto)) {
-          const esc = await esclarecerProposta(evento, origemCitada.eventoId, { grupo, participante, daPessoa, podeConfirmar, recusarOutro });
-          if (esc) return esc;
+        // MOVA 3.0 (Frente E, caso 4A2502FB): resposta CURTA ("Subway Saci", "Novembro/2026", "Outra compra", "sim") citando uma PERGUNTA minha
+        // (feita ANTES de existir proposta) cuja pendência JÁ foi resolvida por outra resposta da mesma solicitação. Não é consulta nova, não
+        // vai ao CORE e NÃO reclassifica a proposta que já nasceu (antes, "Outra compra" virava categoria; "Subway Saci" virava consulta).
+        // Diz a situação da solicitação e não registra nada. Texto longo (pedido novo completo) segue o fluxo normal.
+        if (origemCitada?.eventoId && evento.texto && typeof a.mensagens.pendenciaResolvidaDoEvento === "function") {
+          const curta = evento.texto.trim().length <= 40 || ehEsclarecimentoDeUnidade(evento.texto, daPessoa) || parecerRespostaDeDivergencia(evento.texto) || confirmacaoDeProposta(evento.texto);
+          if (curta && await a.mensagens.pendenciaResolvidaDoEvento({ eventoId: origemCitada.eventoId, grupoId: evento.grupoId })) {
+            const propostasDoEvento = typeof a.propostas.porEvento === "function" ? await a.propostas.porEvento(origemCitada.eventoId) : [];
+            // pergunta da fase de esclarecimento = feita ANTES da primeira proposta do evento (ou sem proposta alguma)
+            const primeira = propostasDoEvento.map((p) => p.criadaEm).filter(Boolean).sort()[0] ?? null;
+            const eraPerguntaDeEsclarecimento = !primeira || (origemCitada.criadaEm && origemCitada.criadaEm < primeira);
+            if (eraPerguntaDeEsclarecimento) {
+              const doOrigem = await unidadesDoEvento(origemCitada.eventoId, daPessoa);
+              const situacao = propostasDoEvento.length
+                ? propostasDoEvento.map((p) => (p.estado === "APLICADA" ? "já registrada" : p.estado === "AGUARDANDO_REVISAO" ? "proposta aguardando aprovação no Centro Financeiro" : `proposta ${String(p.estado).toLowerCase().replace(/_/g, " ")}`)).join("; ")
+                : "ainda sem proposta; se faltar alguma informação eu pergunto de novo";
+              return concluir(evento, { decisao: DECISAO.ORIENTACAO, motivo: "PERGUNTA_JA_RESPONDIDA", escopo: doOrigem[0] ? escopoDe(doOrigem[0]) : undefined, resposta: RESPOSTA.perguntaJaRespondida(situacao), extra: { retomou: null } });
+            }
+          }
         }
         // 5a. 25/11 — RETOMADA pela citação da resposta do MOVA sobre uma PROPOSTA (sem pergunta pendente): "registrar", "tenta de novo".
         // Nada novo é exigido (nem novo comprovante); a execução automática é refeita com TUDO revalidado (política, chaves, concessão,
@@ -409,6 +431,12 @@ export function criarMotor({ cfg, porta, extrator, armazenamento: a, relogio = (
       const ehUnidade = !evento.respostaA && evento.tipo === "TEXTO" && ehEsclarecimentoDeUnidade(evento.texto, daPessoa);
       const ehRespostaCurta = !evento.respostaA && evento.tipo === "TEXTO" && parecerRespostaDeDivergencia(evento.texto);
       if ((ehUnidade || ehRespostaCurta) && typeof a.mensagens.tomarPendenteRecente === "function") {
+        // MOVA 3.0 (Frente E): resposta livre com MAIS DE UMA pergunta aberta da mesma pessoa não pode ser associada por adivinhação (antes valia a
+        // mais recente, que podia executar a operação errada): pergunta QUAL (citando a pergunta) e não consome nenhuma.
+        if (typeof a.mensagens.pendentesDoGrupo === "function") {
+          const proprias = (await a.mensagens.pendentesDoGrupo({ grupoId: evento.grupoId, validadeMs: MEMORIA_CURTA_MS })).filter((x) => x.pendente?.evento?.participanteId === evento.participanteId);
+          if (proprias.length > 1) return concluir(evento, { decisao: DECISAO.PEDIR_INFORMACAO, motivo: "VARIAS_PENDENCIAS_ABERTAS", resposta: RESPOSTA.qualPendencia(proprias.length), extra: { retomou: null } });
+        }
         const pend = await a.mensagens.tomarPendenteRecente({ grupoId: evento.grupoId, participanteId: evento.participanteId, validadeMs: MEMORIA_CURTA_MS });
         if (pend?.pendente && !pend.pendente.divergencia && !ehUnidade) {
           // era a pergunta de unidade e a resposta curta não é uma unidade: devolve a pendência e segue o fluxo normal da mensagem
