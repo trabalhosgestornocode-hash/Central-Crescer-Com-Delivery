@@ -131,6 +131,11 @@ export function lerConfiguracaoMova(env) {
   const entregadores = sim(env.MOVA_ENTREGADORES);
   const rotinaEntregadores = sim(env.MOVA_ENTREGADORES_ROTINA);
   if (entregadores && !operacao) contradicoes.push("ENTREGADORES_FORA_DA_OPERACAO");
+  // MOVA 3.0 · Frente D: HABILITAÇÃO da gravação da confirmação administrativa do CNPJ (identidade empresarial). Nasce DESLIGADA; só na OPERACAO
+  // (onde há cadastro real e responsável). Não é chave de escrita financeira: grava só em mova.identidade_fiscal_tomador, com permissão,
+  // evidência, justificativa, digitação dupla e auditoria (identidadeEmpresarialAdmin). Fora da OPERACAO a configuração é contraditória.
+  const identidadeGravar = sim(env.MOVA_IDENTIDADE_EMPRESARIAL_GRAVAR);
+  if (identidadeGravar && !operacao) contradicoes.push("IDENTIDADE_GRAVACAO_FORA_DA_OPERACAO");
   if (rotinaEntregadores && !entregadores) contradicoes.push("ROTINA_SEM_ENTREGADORES");
   if (processamento && !recebimento) contradicoes.push("PROCESSAMENTO_SEM_RECEBIMENTO");
   if (ia && !processamento) contradicoes.push("IA_SEM_PROCESSAMENTO");
@@ -178,6 +183,7 @@ export function lerConfiguracaoMova(env) {
       iaSomenteDocumentos: env.MOVA_IA_SOMENTE_DOCUMENTOS === undefined || env.MOVA_IA_SOMENTE_DOCUMENTOS === "" ? true : sim(env.MOVA_IA_SOMENTE_DOCUMENTOS), entregadores, rotinaEntregadores,
       // 24/11: com a IA só de documentos, permite ler a RESPOSTA em texto a uma pergunta pendente do MOVA (padrão DESLIGADA).
       iaRespostasPendentes: sim(env.MOVA_IA_RESPOSTAS_PENDENTES),
+      identidadeGravar,
       identidadeOperacional: escrita ? env.MOVA_IDENTIDADE_OPERACIONAL.toLowerCase() : null } : {}), escritaRecusada, teto, modeloIa, envioNaoAntesDe: envio ? envioNaoAntesDe : null, transporteEnvio: envio ? (env.MOVA_RELE_DATABASE_URL ? "RELE" : "DIRETO") : null,
     // 15I: teto de respostas por processo (teste controlado). Vazio = sem teto; inválido = 0 (nada sai).
     envioMaximo: env.MOVA_ENVIO_MAXIMO ? (/^[0-9]{1,4}$/.test(env.MOVA_ENVIO_MAXIMO) ? Number(env.MOVA_ENVIO_MAXIMO) : 0) : null,
@@ -368,7 +374,7 @@ export async function montarMova({ cfg: cfgRecebida, pool, repositorio, verifica
       cfg = { ...cfg, autonomia: false, escrita: false, pagamentoPorComprovante: false, criarDespesas: false, registrarJuros: false, criarContas: false, corrigirContas: false, operarContas: false };
     }
   }
-  mova = criarMova({ configuracao, nucleo: nucleoServico, autonomia: cfg.autonomia === true, operacional, entregadores: cfg.entregadores === true, pagamentoPorComprovante: cfg.pagamentoPorComprovante === true, criarDespesas: cfg.criarDespesas === true, registrarJuros: cfg.registrarJuros === true, criarContas: cfg.criarContas === true, corrigirContas: cfg.corrigirContas === true, operarContas: cfg.operarContas === true, avisosNoGrupo: cfg.avisosNoGrupo ?? {}, avisosDiarios: cfg.modo === "OPERACAO" && cfg.envio ? cfg.avisosDiarios ?? null : null, concessoes: { listar: async () => [] }, financeiro: CONTRATO_FINANCEIRO, extrator, pool, relogio, registrar, controle, redator, somenteConsultas: cfg.somenteConsultas === true, comandosDeterministicos: cfg.comandosDeterministicos === true, leitorDeNota: leitorDeNotaPdf, recebimentoDocumental: cfg.recebimentoDocumental === true, conversaNova, titularDaFila });
+  mova = criarMova({ configuracao, nucleo: nucleoServico, autonomia: cfg.autonomia === true, operacional, entregadores: cfg.entregadores === true, pagamentoPorComprovante: cfg.pagamentoPorComprovante === true, criarDespesas: cfg.criarDespesas === true, registrarJuros: cfg.registrarJuros === true, criarContas: cfg.criarContas === true, corrigirContas: cfg.corrigirContas === true, operarContas: cfg.operarContas === true, identidadeEmpresarialGravar: cfg.identidadeGravar === true, avisosNoGrupo: cfg.avisosNoGrupo ?? {}, avisosDiarios: cfg.modo === "OPERACAO" && cfg.envio ? cfg.avisosDiarios ?? null : null, concessoes: { listar: async () => [] }, financeiro: CONTRATO_FINANCEIRO, extrator, pool, relogio, registrar, controle, redator, somenteConsultas: cfg.somenteConsultas === true, comandosDeterministicos: cfg.comandosDeterministicos === true, leitorDeNota: leitorDeNotaPdf, recebimentoDocumental: cfg.recebimentoDocumental === true, conversaNova, titularDaFila });
   if (conversaCore) {
     try {
       // 25/11: operações pela conversa só com MOVA_CORE_OPERACOES e a migração 0020 (propostas) aplicada; sem ela, só consulta
