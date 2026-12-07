@@ -40,6 +40,7 @@ import express from "express";
 import pg from "pg";
 import { ACAO, ErroFinanceiro, comandos, criarNucleoFinanceiro, planoDeContas } from "../financeiro-v2/index.js";
 import { criarPortaOperacional } from "../mova-financeiro/index.js";
+import { criarLeitorNotaImagemAnthropic } from "../mova-financeiro/ia/notaFiscalImagem.js";
 import {
   MODELOS_PERMITIDOS, carregarConfiguracao, criarRedator, criarSaidaPeloRele, ehConversaPrivada, clienteComOrcamento, criarConsumidorRele, criarControle, criarEnviadorDeRespostas, criarExtratorAnthropic, criarMova, criarOrcamentoIa, criarOrcamentoRenovavel, regimeDeOrcamento, criarTitularPorGeracao, NOME_DA_CONEXAO_DO_WORKER, criarWorker, validarConfiguracao, configuracaoViva,
 } from "../mova-financeiro/index.js";
@@ -343,6 +344,8 @@ export async function montarMova({ cfg: cfgRecebida, pool, repositorio, verifica
     ? criarExtratorAnthropic({ cliente: clienteComOrcamento(criarClienteIa(), { orcamento, controle, teto: cfg.teto ?? null }), obterEvidencia, relogio, ...(cfg.modeloIa ? { modelo: cfg.modeloIa } : {}) })
     : EXTRATOR_DESLIGADO;
   const extrator = extratorIa !== EXTRATOR_DESLIGADO && cfg.iaSomenteDocumentos === true ? extratorSoDeDocumentos(extratorIa, { respostasPendentes: cfg.iaRespostasPendentes === true }) : extratorIa;
+  // 07/12: leitura da NFS-e em foto/impressão (entregadores) — mesmo cliente, orçamento e teto do extrator; sem IA ligada, nada.
+  const leitorNotaIa = cfg.ia && criarClienteIa ? criarLeitorNotaImagemAnthropic({ cliente: clienteComOrcamento(criarClienteIa(), { orcamento, controle, teto: cfg.teto ?? null }), obterEvidencia, ...(cfg.modeloIa ? { modelo: cfg.modeloIa } : {}) }) : null;
   // 15A: respostas naturais — desligadas por padrão; exigem IA ligada e passam pelo MESMO orçamento/teto do extrator.
   const redator = cfg.ia && cfg.respostasNaturais && cfg.iaSomenteDocumentos !== true && criarClienteIa
     ? criarRedator({ cliente: clienteComOrcamento(criarClienteIa(), { orcamento, controle, teto: cfg.teto ?? null }), registrar })
@@ -368,7 +371,7 @@ export async function montarMova({ cfg: cfgRecebida, pool, repositorio, verifica
       cfg = { ...cfg, autonomia: false, escrita: false, pagamentoPorComprovante: false, criarDespesas: false, registrarJuros: false, criarContas: false, corrigirContas: false, operarContas: false };
     }
   }
-  mova = criarMova({ configuracao, nucleo: nucleoServico, autonomia: cfg.autonomia === true, operacional, entregadores: cfg.entregadores === true, pagamentoPorComprovante: cfg.pagamentoPorComprovante === true, criarDespesas: cfg.criarDespesas === true, registrarJuros: cfg.registrarJuros === true, criarContas: cfg.criarContas === true, corrigirContas: cfg.corrigirContas === true, operarContas: cfg.operarContas === true, avisosNoGrupo: cfg.avisosNoGrupo ?? {}, avisosDiarios: cfg.modo === "OPERACAO" && cfg.envio ? cfg.avisosDiarios ?? null : null, concessoes: { listar: async () => [] }, financeiro: CONTRATO_FINANCEIRO, extrator, pool, relogio, registrar, controle, redator, somenteConsultas: cfg.somenteConsultas === true, comandosDeterministicos: cfg.comandosDeterministicos === true, leitorDeNota: leitorDeNotaPdf, recebimentoDocumental: cfg.recebimentoDocumental === true, conversaNova, titularDaFila });
+  mova = criarMova({ configuracao, nucleo: nucleoServico, leitorNotaIa, autonomia: cfg.autonomia === true, operacional, entregadores: cfg.entregadores === true, pagamentoPorComprovante: cfg.pagamentoPorComprovante === true, criarDespesas: cfg.criarDespesas === true, registrarJuros: cfg.registrarJuros === true, criarContas: cfg.criarContas === true, corrigirContas: cfg.corrigirContas === true, operarContas: cfg.operarContas === true, avisosNoGrupo: cfg.avisosNoGrupo ?? {}, avisosDiarios: cfg.modo === "OPERACAO" && cfg.envio ? cfg.avisosDiarios ?? null : null, concessoes: { listar: async () => [] }, financeiro: CONTRATO_FINANCEIRO, extrator, pool, relogio, registrar, controle, redator, somenteConsultas: cfg.somenteConsultas === true, comandosDeterministicos: cfg.comandosDeterministicos === true, leitorDeNota: leitorDeNotaPdf, recebimentoDocumental: cfg.recebimentoDocumental === true, conversaNova, titularDaFila });
   if (conversaCore) {
     try {
       // 25/11: operações pela conversa só com MOVA_CORE_OPERACOES e a migração 0020 (propostas) aplicada; sem ela, só consulta

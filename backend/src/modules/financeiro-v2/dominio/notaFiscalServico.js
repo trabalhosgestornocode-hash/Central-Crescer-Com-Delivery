@@ -133,3 +133,49 @@ export function lerNotaDeXml(bytes) {
     descricao: xmlTag(xml, "xDescServ"),
   };
 }
+
+/**
+ * 07/12 — CHAVE DE ACESSO da NFS-e nacional (50 dígitos): município IBGE (7) · ambiente (1) · tipo de inscrição (1: CPF, 2: CNPJ) ·
+ * inscrição do PRESTADOR (14) · número da NFS-e (13) · AAMM da emissão (4) · código numérico (9) · DV (1, módulo 11, pesos 2..9).
+ * Conferida com as chaves de notas reais já aprovadas. Serve para pegar erro de leitura (foto/impressão): a chave tem de ser válida e
+ * bater com o emitente, o número e o mês de emissão lidos — um dígito errado em qualquer um deles derruba a liberação automática.
+ */
+export function conferirChaveDeAcesso(chave, { prestadorDocumento = null, numero = null, emissao = null } = {}) {
+  const k = somenteDigitos(chave);
+  if (k.length !== 50) return { ok: false, motivo: "CHAVE_AUSENTE_OU_INCOMPLETA" };
+  let p = 2, soma = 0;
+  for (let i = 48; i >= 0; i--) { soma += Number(k[i]) * p; p = p === 9 ? 2 : p + 1; }
+  const r = soma % 11, dv = r < 2 ? 0 : 11 - r;
+  if (dv !== Number(k[49])) return { ok: false, motivo: "CHAVE_COM_DIGITO_INVALIDO" };
+  const doc = somenteDigitos(prestadorDocumento);
+  if (!doc || k.slice(9, 23) !== doc.padStart(14, "0")) return { ok: false, motivo: "CHAVE_NAO_BATE_COM_O_EMITENTE" };
+  if (!numero || Number(k.slice(23, 36)) !== Number(somenteDigitos(numero))) return { ok: false, motivo: "CHAVE_NAO_BATE_COM_O_NUMERO" };
+  if (!emissao || k.slice(36, 40) !== `${String(emissao).slice(2, 4)}${String(emissao).slice(5, 7)}`) return { ok: false, motivo: "CHAVE_NAO_BATE_COM_A_EMISSAO" };
+  return { ok: true };
+}
+
+/**
+ * 07/12 — Leitura da NFS-e feita por IA (foto ou PDF de impressão), entregue pelo MOVA no anexo. Só é aceita no formato estrito do
+ * leitor determinístico; qualquer campo fora do formato vira null (e a nota fica para conferência humana). Marca `modelo: "IA_IMAGEM"`.
+ */
+export function leituraAssistidaDaNota(x) {
+  if (!x || typeof x !== "object") return null;
+  const iso = (d) => (/^\d{4}-\d{2}-\d{2}$/.test(String(d ?? "")) ? String(d) : null);
+  const doc = (d) => { const s = somenteDigitos(d); return s.length === 14 || s.length === 11 ? formatarCnpj(s) : null; };
+  const texto = (t, max) => (typeof t === "string" && t.trim() ? t.trim().slice(0, max) : null);
+  const chave = somenteDigitos(x.chaveAcesso);
+  const per = x.periodo && iso(x.periodo.inicio) && iso(x.periodo.fim) ? { inicio: x.periodo.inicio, fim: x.periodo.fim } : null;
+  return {
+    modelo: "IA_IMAGEM",
+    chaveAcesso: chave.length === 50 ? chave : null,
+    numero: /^\d{1,15}$/.test(somenteDigitos(x.numero)) ? String(Number(somenteDigitos(x.numero))) : null,
+    competencia: iso(x.competencia),
+    emissao: iso(x.emissao),
+    prestador: { documento: doc(x.prestador?.documento), nome: texto(x.prestador?.nome, 120) },
+    tomador: x.tomador?.naoIdentificado ? { documento: null, nome: null, naoIdentificado: true } : { documento: doc(x.tomador?.documento), nome: texto(x.tomador?.nome, 120) },
+    valorCentavos: Number.isSafeInteger(x.valorCentavos) && x.valorCentavos > 0 ? x.valorCentavos : null,
+    valorLiquidoCentavos: Number.isSafeInteger(x.valorLiquidoCentavos) && x.valorLiquidoCentavos > 0 ? x.valorLiquidoCentavos : null,
+    periodo: per,
+    descricao: texto(x.descricao, 300),
+  };
+}
