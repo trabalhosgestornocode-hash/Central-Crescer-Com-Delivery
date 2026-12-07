@@ -144,7 +144,7 @@ t("A2-E4 sem concessão operacional: nota fica PENDENTE para o Centro Financeiro
   const audio = gw({ texto: null, de: RAFAEL, grupo: RAFAEL, doc: "audio sintetico" });
   audio.midia.mime = "audio/ogg";
   await s.enviar(audio);
-  assert.equal((await s.ultima()).motivo, "NOTA_PRECISA_SER_PDF");
+  assert.equal((await s.ultima()).motivo, "AUDIO_NAO_SUPORTADO"); // 07/12: áudio recebe resposta própria (não "envie o PDF")
   assert.equal(s.escritas().length, 0);
 });
 

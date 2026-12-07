@@ -11,7 +11,7 @@ import { mensagemSemanal } from "./entregadores.js";
 
 export const INTENCAO = Object.freeze({
   VALOR: "VALOR", ENTREGAS: "ENTREGAS", PREVISAO: "PREVISAO", NOTA: "NOTA", PAGAMENTOS: "PAGAMENTOS", PENDENTE: "PENDENTE", COMPROVANTE: "COMPROVANTE",
-  DIVERGENCIA: "DIVERGENCIA", AJUDA: "AJUDA", TERCEIRO: "TERCEIRO", ACAO_ADMINISTRATIVA: "ACAO_ADMINISTRATIVA", DESCONHECIDA: "DESCONHECIDA",
+  DIVERGENCIA: "DIVERGENCIA", AJUDA: "AJUDA", CORTESIA: "CORTESIA", TERCEIRO: "TERCEIRO", ACAO_ADMINISTRATIVA: "ACAO_ADMINISTRATIVA", DESCONHECIDA: "DESCONHECIDA",
 });
 /** O que um intérprete de IA (se existir) pode devolver: só consultas de leitura. Nunca recusas nem ações. */
 export const INTENCOES_PARA_IA = Object.freeze([INTENCAO.VALOR, INTENCAO.ENTREGAS, INTENCAO.PREVISAO, INTENCAO.NOTA, INTENCAO.PAGAMENTOS, INTENCAO.PENDENTE, INTENCAO.COMPROVANTE, INTENCAO.DIVERGENCIA, INTENCAO.AJUDA]);
@@ -82,6 +82,8 @@ export function interpretarPergunta(texto, { hoje, vinculos, outrosNomes = [], a
   if (tem(t, /entregas?|corridas?|pedidos?|viagens?/)) return com(INTENCAO.ENTREGAS);
   if (tem(t, /quanto|valor|fechamento|semana|total|ganh|receb/)) return com(INTENCAO.VALOR);
   if (/^(oi|ola|bom dia|boa tarde|boa noite|e ai|opa|ajuda|menu|opcoes|\?)\b/.test(t) || tem(t, /o que (voce|vc) (faz|pode)|como funciona/)) return sai(INTENCAO.AJUDA);
+  // 07/12: agradecimento/confirmação curta ("Agradeço", "Por favor", "Confere", "ok") NÃO repete o fechamento inteiro.
+  if (t.split(" ").length <= 4 && /^(muito )?(obrigad[oa]|agradec[a-z]*|valeu|vlw|por favor|pf|ok|okay|certo|beleza|blz|confere|conferido|show|perfeito|entendi|tmj|top|combinado|ta bom|ta certo|tudo certo|joia)( |$)/.test(t)) return sai(INTENCAO.CORTESIA);
   // Continuidade: "e na semana passada?", "e da subway?", "e agora?" — herda a intenção da última consulta desta conversa.
   if (anterior && INTENCOES_PARA_IA.includes(anterior.intencao) && t.split(" ").length <= 6) {
     return sai(anterior.intencao, { periodo: periodo ?? anterior.periodo ?? null, empresa: empresa ?? anterior.empresa ?? null, continuidade: true });
@@ -189,6 +191,7 @@ function secaoDivergencia({ fechamentos, notas }) {
 }
 
 export const TEXTO_FIXO = Object.freeze({
+  CORTESIA: "Combinado! Se algum valor não bater, me diga qual (entregas, valor ou semana) que o financeiro confere.",
   AJUDA: "Oi! Eu sou o MOVA, da Crescer com Delivery. Por aqui você pode perguntar sobre os seus dados, por exemplo:\n• quanto deu minha semana\n• quantas entregas fiz\n• quando vou receber\n• como está minha nota\n• meus pagamentos\n• o que está pendente\nA nota fiscal pode ser enviada aqui em PDF ou foto.",
   TERCEIRO: "Por aqui eu só falo dos seus próprios dados. Informações de outras pessoas ou da empresa não são compartilhadas.",
   ACAO_ADMINISTRATIVA: "Por aqui eu só informo. Pagamentos, correções de valor e liberações são feitos pelo financeiro da empresa. Se algo estiver errado, me diga qual semana e eu aviso o financeiro.",

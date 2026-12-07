@@ -40,6 +40,7 @@ export const RESPOSTA_ENTREGADOR = Object.freeze({
   notaJaRecebida: () => "Essa nota já tinha sido recebida. Se precisar trocar, envie o PDF novo.",
   notaRecusadaNoFinanceiro: () => "Recebi o arquivo, mas ele não pôde ser anexado automaticamente. O financeiro vai conferir e te retorna por aqui.",
   notaRecusada: (motivo) => ({
+    AUDIO_NAO_SUPORTADO: "Ainda não consigo ouvir áudios. Escreva sua dúvida em texto (ex.: \"quanto deu minha semana da Subway\") ou envie a nota em PDF ou foto.",
     NOTA_PRECISA_SER_PDF: "Para a nota fiscal, envie o PDF da NFS-e, o arquivo XML ou uma foto/print legível da nota.",
     NOTA_XML_INVALIDA: "Não consegui aceitar esse XML (ele não é uma NFS-e íntegra e segura). Envie o PDF da nota ou o XML original da prefeitura.",
     PAGAMENTO_JA_LIBERADO: "O pagamento dessa semana já foi liberado; não é preciso enviar nota de novo.",
@@ -55,6 +56,11 @@ function local(agora) {
   return { dia: d.toISOString().slice(0, 10), hora: d.toISOString().slice(11, 16), semana: d.getUTCDay() };
 }
 const somarDias = (d, n) => new Date(Date.parse(`${d}T12:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
+/** 07/12: a semana encerrada mais recente ainda não foi fechada nesta empresa — avisar, sem mostrar valores de semana anterior. */
+export function mensagemSemanaEmApuracao(inicio, { empresa = null, unidade = null } = {}) {
+  const nome = empresa ?? unidade;
+  return `O fechamento da semana ${dataBr(inicio)} a ${dataBr(somarDias(inicio, 6))}${nome ? ` da ${nome}` : ""} ainda está em apuração. Assim que sair, eu envio os valores por aqui.`;
+}
 
 /**
  * @param {{cfg:object, porta:object, armazenamento:object, operacional?:object|null, obterEvidencia:Function, relogio?:Function, registrar?:Function}} deps
@@ -78,6 +84,8 @@ export function criarEntregadoresMova({ cfg, porta, armazenamento: a, operaciona
       return { decisao: "CONSULTA", motivo: "FECHAMENTO_INDISPONIVEL", resposta: RESPOSTA_ENTREGADOR.indisponivel(), escopo: escopoDe(vinculos[0].unidadeId) };
     }
     if (!evento.midia) return (await retomarEscolhaDePeriodo(evento, grupo, porVinculo)) ?? consultar(evento, grupo, vinculos, porVinculo);
+    // 07/12: áudio não é nota nem pergunta legível — resposta clara, sem procurar semana nem pedir PDF.
+    if (String(evento.midia.mime ?? "").startsWith("audio/") || evento.tipo === "AUDIO") return { decisao: "BLOQUEADO", motivo: "AUDIO_NAO_SUPORTADO", resposta: RESPOSTA_ENTREGADOR.notaRecusada("AUDIO_NAO_SUPORTADO"), escopo: escopoDe(vinculos[0].unidadeId) };
     return notaRecebida(evento, grupo, vinculos, porVinculo);
   }
 
@@ -310,6 +318,10 @@ export function criarEntregadoresMova({ cfg, porta, armazenamento: a, operaciona
       await a.auditoria.registrar({ acao: it.intencao === INTENCAO.TERCEIRO ? "ENTREGADOR_PEDIU_DADO_DE_TERCEIRO" : "ENTREGADOR_PEDIU_ACAO_ADMINISTRATIVA", atorTipo: "SISTEMA", alvo: evento.eventoId ?? null, dados: { unidade: primeira } }).catch(() => {});
       return { decisao: "BLOQUEADO", motivo: it.intencao === INTENCAO.TERCEIRO ? "ENTREGADOR_PEDIU_DADO_DE_TERCEIRO" : "ENTREGADOR_PEDIU_ACAO_ADMINISTRATIVA", resposta: TEXTO_FIXO[it.intencao], escopo: escopoDe(primeira) };
     }
+    if (it.intencao === INTENCAO.CORTESIA) {
+      await registrarMetrica(primeira, via, it.intencao);
+      return { decisao: "CONSULTA", motivo: "ENTREGADOR_CORTESIA", resposta: TEXTO_FIXO.CORTESIA, escopo: escopoDe(primeira) };
+    }
     if (it.intencao === INTENCAO.AJUDA) {
       await registrarMetrica(primeira, via, it.intencao);
       return { decisao: "CONSULTA", motivo: "ENTREGADOR_AJUDA", resposta: TEXTO_FIXO.AJUDA, escopo: escopoDe(primeira) };
@@ -320,7 +332,24 @@ export function criarEntregadoresMova({ cfg, porta, armazenamento: a, operaciona
     try {
       if (legado) {
         // Comportamento anterior, preservado: uma seção por empresa, cada uma com o próprio fechamento (nunca somadas).
-        const secoes = escolhidos.map(({ ent, fechamentos }) => fechamentos[0] && mensagemSemanal(fechamentos[0], vinculos.length > 1 ? rotuloDe(ent.unidadeId) : {})).filter(Boolean);
+        // 07/12: NUNCA apresentar semana antiga como se fosse a atual. Se a semana encerrada mais recente ainda não tem fechamento
+        // nesta empresa (apuração pendente), a resposta diz isso — e não repete o fechamento de uma semana anterior.
+        const { dia: hojeLocal, semana: diaSemana } = local(relogio());
+        const ultimaEncerrada = somarDias(hojeLocal, -7 - ((diaSemana + 6) % 7));
+        // Se o último fechamento dele é anterior à semana encerrada mais recente, pergunta ao Financeiro se essa semana já foi
+        // CONSOLIDADA na empresa: se não foi (apuração pendente), avisa que está em apuração; se foi (ele não trabalhou), mostra o último.
+        const semanaConsolidada = async (unidadeId) => {
+          try { const r = await porta.ler("consultarEntregadoresProprios", escopoDe(unidadeId), { semana: ultimaEncerrada }); return r?.semana?.inicio === ultimaEncerrada && r.semana.situacao === "CONSOLIDADA"; }
+          catch (e) { if (e instanceof ErroTransitorio) throw e; return false; }
+        };
+        const secoes = [];
+        for (const { ent, fechamentos } of escolhidos) {
+          const f = fechamentos[0];
+          if (!f) continue;
+          if (f.semanaInicio < ultimaEncerrada && !(await semanaConsolidada(ent.unidadeId))) { secoes.push(mensagemSemanaEmApuracao(ultimaEncerrada, rotuloDe(ent.unidadeId))); continue; }
+          const m = mensagemSemanal(f, vinculos.length > 1 ? rotuloDe(ent.unidadeId) : {});
+          if (m) secoes.push(m);
+        }
         respostaTexto = secoes.join("\n\n— — —\n\n") || null;
       } else {
         const precisaBaixas = [INTENCAO.PAGAMENTOS, INTENCAO.PREVISAO, INTENCAO.COMPROVANTE].includes(it.intencao);
