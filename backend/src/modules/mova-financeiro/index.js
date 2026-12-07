@@ -58,7 +58,9 @@ export function criarMova({ configuracao, nucleo, concessoes, financeiro, extrat
   const filaUsada = fila ?? (pool ? criarFilaPostgres({ pool, relogio: () => relogio().getTime(), titular: titularDaFila }) : criarFilaMemoria({ relogio: () => relogio().getTime() }));
   const porta = criarPortaFinanceira({ nucleo, concessoes, financeiro });
   // Agente 2 — Frente C: conferência com o extrato + política de autonomia (só com `autonomia`); escrita só com a porta OPERACIONAL.
-  const execucao = autonomia ? criarExecucao({ armazenamento, porta, identidadeLeitura: cfg.identidadeServico.usuarioId, operacional, pagamentoPorComprovante, criarDespesas, registrarJuros, criarContas, corrigirContas, operarContas, obterEvidencia: (r) => evidencias.obter(r), descartarEvidencia: (r) => evidencias.descartar?.(r), relogio, registrar, cfg }) : null;
+  // MOVA 3.0 (PR A): CNPJ confirmado na Central → identificação da empresa nos documentos. Inerte sem confirmação; falha fechada.
+  const identidadeConfirmada = criarIdentidadeConfirmada({ cfg, armazenamento, relogio, registrar });
+  const execucao = autonomia ? criarExecucao({ armazenamento, porta, identidadeLeitura: cfg.identidadeServico.usuarioId, operacional, pagamentoPorComprovante, criarDespesas, registrarJuros, criarContas, corrigirContas, operarContas, obterEvidencia: (r) => evidencias.obter(r), descartarEvidencia: (r) => evidencias.descartar?.(r), relogio, registrar, cfg, identidadeConfirmada }) : null;
   // Agente 2 — Frente D: entregadores no privado + rotina semanal (só com `entregadores`; escrita só pela porta OPERACIONAL).
   const fluxoEntregadores = entregadores ? criarEntregadoresMova({ cfg, porta, armazenamento, operacional, extrator, interpretador: interpretadorEntregador, leitorDeNota, obterEvidencia: (r) => evidencias.obter(r), relogio, registrar, avisosNoGrupo }) : null;
   // 27/11: notificacao de pagamento ao entregador (so leitura do Financeiro; a automacao ENTREGADORES_PAGAMENTO liga por unidade).
@@ -69,7 +71,7 @@ export function criarMova({ configuracao, nucleo, concessoes, financeiro, extrat
   const rotinaFechamento = fechamentoSaipos ? criarRotinaFechamentoSaipos({ cfg, relogio, registrar, membros: armazenamento.membros,
     ...(pool && !fechamentoSaipos.armazenamento ? { armazenamento: criarLeiturasFechamentoPostgres({ pool, modo: fechamentoSaipos.envio ?? "OBSERVACAO" }) } : {}),
     ...Object.fromEntries(Object.entries(fechamentoSaipos).filter(([k]) => k !== "envio")) }) : null;
-  const motor = criarMotor({ cfg, porta, extrator, armazenamento, relogio, registrar, redator, somenteConsultas, comandosDeterministicos, execucao, entregadores: fluxoEntregadores, fechamentoSaipos: rotinaFechamento,
+  const motor = criarMotor({ identidadeConfirmada, cfg, porta, extrator, armazenamento, relogio, registrar, redator, somenteConsultas, comandosDeterministicos, execucao, entregadores: fluxoEntregadores, fechamentoSaipos: rotinaFechamento,
     recebimentoDocumental, obterEvidencia: (r) => evidencias.obter(r), conversaNova });
   const receptor = criarReceptor({ cfg, motor, fila: filaUsada, evidencias, armazenamento, obterMidia, relogio, registrar, controle, recebimentoDocumental, rotinaFechamentoSaipos: Boolean(rotinaFechamento) });
   const aprovador = criarAprovador({ cfg, armazenamento, nucleo, financeiro, fila: filaUsada, execucao });
@@ -96,6 +98,7 @@ export { MOTIVO as MOTIVO_PENDENCIA, MOTIVO_SAIDA, ROTULO_MOTIVO, ROTULO_SAIDA, 
 export { ESTADO_CONFERENCIA, MIMES_SEM_LEITURA, RESPOSTA_DOCUMENTO, TIPOS_INFORMADOS, conferirArquivo } from "./aplicacao/recebimentoDocumental.js";
 import { criarEntregadoresMova } from "./aplicacao/entregadoresMova.js";
 import { criarIdentidadeEmpresarialAdmin } from "./aplicacao/identidadeEmpresarialAdmin.js";
+import { criarIdentidadeConfirmada } from "./aplicacao/identidadeConfirmadaMova.js";
 import { criarNotificacoesPagamento } from "./aplicacao/notificacoesPagamento.js";
 export { AUTOMACAO_PAGAMENTO, criarNotificacoesPagamento } from "./aplicacao/notificacoesPagamento.js";
 export { ASSINATURA, ESTADO_NOTIFICACAO, LIMITE_DE_REENVIOS, TIPO_NOTIFICACAO, mensagemDePagamento } from "./dominio/notificacaoPagamento.js";

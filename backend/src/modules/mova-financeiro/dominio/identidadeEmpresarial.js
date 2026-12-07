@@ -36,6 +36,31 @@ export function documentosDaUnidade(unidade) {
 /** Só os CNPJs (14 dígitos): o documento do tomador de uma NFS-e de empresa. */
 export const cnpjsDaUnidade = (unidade) => Object.freeze(documentosDaUnidade(unidade).map((x) => x.documento).filter((d) => d.length === 14));
 
+/**
+ * MOVA 3.0 (PR A) — devolve as unidades com o CNPJ CONFIRMADO na Central acrescentado ao cadastro da PRÓPRIA unidade (nunca de outra).
+ * `confirmados` = Map(unidadeId → CNPJ de 14 dígitos), vindo do cadastro existente (`mova.identidade_fiscal_tomador`, situação CONFIGURADO).
+ * Regras: só CNPJ completo com dígitos verificadores válidos; cópia imutável (nunca altera a entrada); o documento entra em `documentos` (empresa
+ * como destinatário/recebedora) e em `pagadores.documentos` (empresa como pagadora) — NUNCA como emitente/fornecedor (esses campos não identificam
+ * unidade). O mesmo CNPJ confirmado em duas unidades (ou já cadastrado em outra) deixa ambas AMBÍGUAS: a identificação existente recusa escolher.
+ * Matriz × filial: a comparação é do CNPJ inteiro (14 dígitos), então o CNPJ de uma filial nunca casa com o da matriz.
+ */
+export function comIdentidadeConfirmada(unidades, confirmados) {
+  if (!confirmados || typeof confirmados.get !== "function" || confirmados.size === 0) return unidades;
+  return Object.freeze(unidades.map((u) => {
+    const doc = confirmados.get(u.unidadeId);
+    const d = doc ? documentoUtil(String(doc)) : "";
+    if (!d || d.length !== 14 || !cnpjValido(d)) return u;
+    const jaTem = documentosDaUnidade(u).some((x) => x.documento === d);
+    if (jaTem) return u;
+    return Object.freeze({
+      ...u,
+      documentos: Object.freeze([...(u.documentos ?? []), d]),
+      pagadores: Object.freeze({ ...(u.pagadores ?? { nomes: [] }), nomes: u.pagadores?.nomes ?? [], documentos: Object.freeze([...(u.pagadores?.documentos ?? []), d]) }),
+      identidadeConfirmadaNaCentral: true,
+    });
+  }));
+}
+
 /** Nomes que a unidade pode ter como RAZÃO SOCIAL / TITULAR (não inclui apelido nem marca genérica). */
 export function razoesSociaisDaUnidade(unidade) {
   const nomes = new Set();
