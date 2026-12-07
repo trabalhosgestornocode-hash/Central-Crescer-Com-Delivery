@@ -124,6 +124,7 @@ export function mensagemLiberacaoAoEntregador(f, { empresa = null, unidade = nul
  * Só PDF; só para o fechamento do PRÓPRIO entregador que ainda aceite nota.
  */
 export function pendenciaDeNota({ entregador, fechamento, midia, recebidoEm = null }) {
+  if (String(midia?.mime ?? "").startsWith("audio/")) return { ok: false, motivo: "AUDIO_NAO_SUPORTADO" }; // 07/12: áudio não é nota nem pergunta legível
   if (!entregador || !fechamento) return { ok: false, motivo: "ENTREGADOR_OU_SEMANA_DESCONHECIDOS" };
   if (fechamento.entregador?.chave !== entregador.chave) return { ok: false, motivo: "FECHAMENTO_DE_OUTRO_ENTREGADOR" };
   if (!midia || !MIMES_DA_NOTA.includes(midia.mime)) return { ok: false, motivo: "NOTA_PRECISA_SER_PDF" };
