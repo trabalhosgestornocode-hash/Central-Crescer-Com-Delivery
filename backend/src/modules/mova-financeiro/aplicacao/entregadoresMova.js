@@ -12,6 +12,7 @@
 //     Cada envio tem chave única (nunca repete); automação ausente ou pausada não envia nada. A saída passa pelo enviador de
 //     sempre (mova.controle, marco de envio, destinos permitidos).
 import { reais, dataBr } from "./respostas.js";
+import { respostaDeImagemNaoFiscal } from "../dominio/entregadores.js";
 import { relatorioSemanalNoGrupo, avisoDeDemonstrativo, avisoDeLiberacao, avisoDeNotaNoGrupo, mensagemNotaConferida, mensagemCompetenciaDivergente, notaRecusadaPorCompetencia, substituivelPorCompetencia, conferirNotaDoEntregador, escolherSemanaDaNota, perguntaDePeriodoDaNota, interpretarEscolhaDePeriodo, repeticaoDaPerguntaDePeriodo, EXTENSAO_DA_NOTA, MIMES_DA_NOTA, mensagemCobrancaNota, mensagemLiberacaoAoEntregador, mensagemSemanal, pendenciaDeNota, perguntaDeEmpresaDaNota, precisaCobrarNota, relatorioDeQuarta, respostaDaConferencia } from "../dominio/entregadores.js";
 import { ErroTransitorio } from "../gateway/fila.js";
 import { referenciaDoConteudo } from "../gateway/evidencias.js";
@@ -41,6 +42,7 @@ export const RESPOSTA_ENTREGADOR = Object.freeze({
   notaRecusadaNoFinanceiro: () => "Recebi o arquivo, mas ele não pôde ser anexado automaticamente. O financeiro vai conferir e te retorna por aqui.",
   notaRecusada: (motivo) => ({
     AUDIO_NAO_SUPORTADO: "Ainda não consigo ouvir áudios. Escreva sua dúvida em texto (ex.: \"quanto deu minha semana da Subway\") ou envie a nota em PDF ou foto.",
+    NAO_E_NOTA_FISCAL: "Esse arquivo não é uma nota fiscal (parece um print ou relatório de valores), então não foi anexado. Para receber, envie a NFS-e em PDF, o XML ou uma foto legível da nota.",
     NOTA_PRECISA_SER_PDF: "Para a nota fiscal, envie o PDF da NFS-e, o arquivo XML ou uma foto/print legível da nota.",
     NOTA_XML_INVALIDA: "Não consegui aceitar esse XML (ele não é uma NFS-e íntegra e segura). Envie o PDF da nota ou o XML original da prefeitura.",
     PAGAMENTO_JA_LIBERADO: "O pagamento dessa semana já foi liberado; não é preciso enviar nota de novo.",
@@ -245,6 +247,17 @@ export function criarEntregadoresMova({ cfg, porta, armazenamento: a, operaciona
       registrar({ tipo: "MOVA_NOTA_COMPETENCIA_DIVERGENTE" });
       return { decisao: "BLOQUEADO", motivo: "COMPETENCIA_DIVERGENTE", escopo,
         resposta: mensagemCompetenciaDivergente(alvo, { lida, esperada, empresa: rotuloDe(ent.unidadeId).empresa ?? rotuloDe(ent.unidadeId).unidade }) };
+    }
+    // 07/12 (produção): um print de valores lido como "relatório de vendas" foi ANEXADO como nota e o grupo foi avisado. Documento que a leitura
+    // diz NÃO ser nota fiscal (ou ilegível) nunca é anexado nem anunciado: fica RECUSADO e a semana continua aguardando a nota de verdade.
+    if (motivosLidos.includes("NAO_E_NOTA_FISCAL_LEGIVEL")) {
+      await a.notasEntregador.concluir(nota.id, { estado: "RECUSADA", motivo: "NAO_E_NOTA_FISCAL" });
+      await a.auditoria.registrar({ acao: "NOTA_ENTREGADOR_NAO_E_NOTA_FISCAL", atorTipo: "SISTEMA", alvo: nota.id, dados: { semana: alvo.semanaInicio, tipoLido: conferencia?.leitura?.tipoDocumento ?? nota.leitura?.tipoDocumento ?? null } }).catch(() => {});
+      registrar({ tipo: "MOVA_NOTA_NAO_E_NOTA_FISCAL" });
+      // 07/12: quem manda um print de valores quer TIRAR DÚVIDA — compara o valor da imagem com os fechamentos dele (por empresa e a soma).
+      const valorLido = conferencia?.leituraLida?.valorCentavos ?? leituraPronta?.leitura?.valorCentavos ?? null;
+      const secoes = porVinculo.map(({ ent: v, fechamentos }) => ({ empresa: rotuloDe(v.unidadeId).empresa ?? rotuloDe(v.unidadeId).unidade ?? "Empresa", f: fechamentos[0] ?? null }));
+      return { decisao: "BLOQUEADO", motivo: "NAO_E_NOTA_FISCAL", resposta: respostaDeImagemNaoFiscal({ valorLido: Number.isSafeInteger(valorLido) ? valorLido : null, secoes }), escopo };
     }
     // 30/11: a nota nova é SUBSTITUTIVA (a semana não estava aguardando nota): só é anexada se CONFERE; senão nada muda e a anterior segue.
     const substitutiva = !AGUARDANDO.includes(alvo.situacaoDocumental);
@@ -491,7 +504,7 @@ export function criarEntregadoresMova({ cfg, porta, armazenamento: a, operaciona
       const via = lida.fonte === FONTE.IA ? "IA" : "DETERMINISTICA";
       await a.metricas.registrar({ dia: local(relogio()).dia, unidadeId: nota.unidadeId, via, intencao: lida.reaproveitada ? "NOTA_REAPROVEITADA" : "NOTA_LEITURA", ...(via === "IA" && !lida.reaproveitada ? { chamadasIa: 1 } : {}) }).catch(() => {});
     }
-    return conferencia;
+    return leitura ? { ...conferencia, leituraLida: leitura } : conferencia;
   }
 
   /**

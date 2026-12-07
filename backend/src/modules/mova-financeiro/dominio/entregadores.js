@@ -556,3 +556,30 @@ export function relatorioSemanalNoGrupo(secoes, { semanaInicio, semanaFim }) {
   linhas.push("", `✅ Todos os pagamentos já estão lançados no calendário do sistema${venc.length ? `, com vencimento em *${venc.map(dataBr).join(", ")}*` : ""}. Cada demonstrativo foi enviado ao entregador, e os pagamentos aguardam a nota fiscal de cada um.`);
   return linhas.join("\n");
 }
+
+/**
+ * 07/12 — O entregador mandou uma imagem que NÃO é nota fiscal (print de valores, relatório): normalmente é uma DÚVIDA. A resposta compara o valor
+ * lido com os fechamentos dele (por empresa e a soma) e explica, sem anexar nada. Só dados do próprio entregador; nunca afirma o que não confere.
+ * @param {{ valorLido:number|null, secoes:Array<{empresa:string, f:object}> }} p  secoes = fechamento mais recente de cada empresa dele
+ */
+export function respostaDeImagemNaoFiscal({ valorLido, secoes }) {
+  const lista = secoes.filter((s) => s.f && Number.isSafeInteger(s.f.valorCentavos));
+  const linha = (s) => `• ${s.empresa}: ${reais(s.f.valorCentavos)} (${s.f.entregas} entrega(s), semana ${dataBr(s.f.semanaInicio)} a ${dataBr(s.f.semanaFim)})`;
+  const abertura = "Recebi sua imagem. Ela não é uma nota fiscal, então não anexei nada.";
+  if (!lista.length) return `${abertura} Ainda não há fechamento seu para comparar. Me diga qual é a sua dúvida que eu te ajudo.`;
+  const soma = lista.reduce((t, s) => t + s.f.valorCentavos, 0);
+  const igual = Number.isSafeInteger(valorLido) ? lista.find((s) => s.f.valorCentavos === valorLido) : null;
+  const partes = [abertura];
+  if (Number.isSafeInteger(valorLido) && lista.length > 1 && soma === valorLido) {
+    partes.push(`O valor que aparece nela (${reais(valorLido)}) é a SOMA dos seus fechamentos nas duas empresas:`, ...lista.map(linha),
+      "Cada empresa paga a sua parte separadamente, e cada uma precisa da sua própria nota fiscal, com o valor dela.");
+  } else if (igual) {
+    partes.push(`O valor que aparece nela (${reais(valorLido)}) confere com o seu fechamento:`, linha(igual));
+  } else {
+    if (Number.isSafeInteger(valorLido)) partes.push(`Ela mostra ${reais(valorLido)}. Pelo sistema, seus fechamentos mais recentes são:`); else partes.push("Pelo sistema, seus fechamentos mais recentes são:");
+    partes.push(...lista.map(linha));
+    if (Number.isSafeInteger(valorLido)) partes.push("Esses valores não batem com o da imagem. Me diga o que você está comparando (qual semana ou quais dias) que eu confiro com você e, se for o caso, passo para o financeiro.");
+  }
+  partes.push("Ficou alguma dúvida sobre esses valores?");
+  return partes.join("\n");
+}
