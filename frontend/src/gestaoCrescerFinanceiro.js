@@ -20,7 +20,12 @@ const r = (cent) => cent / 100;
 const somaC = (l, f) => l.reduce((s, x) => s + f(x), 0);
 const catP = (p) => p.categoria ?? categoriaSituacao(p.situacao);
 const ymDe = (iso) => (iso ? String(iso).slice(0, 7) : null);
-const pct = (parte, todo) => (todo ? Math.round((parte / todo) * 1000) / 10 : null);
+/**
+ * Percentual com DUAS casas (análise vertical). Base zero, negativa ou indisponível → null (a tela mostra "—" com a
+ * explicação; nunca NaN, Infinity ou percentual fictício). Parte negativa (ajuste/estorno) mantém o sinal.
+ */
+export const pct2 = (parte, base) => (Number.isFinite(parte) && Number.isFinite(base) && base > 0 ? Math.round((parte / base) * 10000) / 100 : null);
+const pct = pct2;
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Parcelas
@@ -313,21 +318,8 @@ export function dre(dados, { de, ate, modo = "projetado" }, hojeIso, idx = index
   const dentro = (ym) => ym && ym >= de && ym <= ate;
   const catMap = new Map((dados?.categorias ?? []).map((k) => [k.chave, k]));
   const avisos = [];
-  // Receita
-  const receitaItens = [];
-  let semData = 0; let semDataValor = 0;
-  for (const p of dados?.parcelas ?? []) {
-    const e = estadoParcela(p, hojeIso);
-    let v = 0;
-    if (modo === "projetado") { if (dentro(ymDe(p.vencimento))) v = e.valor; }
-    else if (modo === "realizado") { if (dentro(ymDe(p.vencimento))) v = Math.min(e.pago, e.valor); }
-    else if (dentro(ymDe(p.data_pagamento))) v = e.pago;
-    else if (e.pago > 0 && !p.data_pagamento && dentro(ymDe(p.vencimento))) { semData++; semDataValor += e.pago; }
-    if (v) {
-      const emp = idx.empresas.get(p.empresa_id); const k = emp && idx.contratos.get(emp.contrato_id); const cli = k && idx.clientes.get(k.cliente_id);
-      receitaItens.push({ rotulo: `${cli?.nome ?? "—"} · ${emp?.razao_social ?? "—"} · parcela ${p.numero ?? "—"}/${p.total ?? "—"}`, data: modo === "caixa" ? p.data_pagamento : p.vencimento, valor: v, ref: { entidade: "parcela", id: p.id } });
-    }
-  }
+  // Receita (a MESMA função que dá a base da análise vertical das despesas)
+  const { itens: receitaItens, semData, semDataValor } = receitaDoPeriodo(dados, { de, ate, modo }, hojeIso, idx);
   if (modo === "caixa" && semData) avisos.push(`${semData} parcela(s) informadas como pagas sem data de pagamento (${fmt(semDataValor)}) ficaram FORA do caixa. Informe a data para entrarem.`);
   if (modo !== "caixa") avisos.push("Receita por competência usa o mês do VENCIMENTO da parcela (regra provisória, ainda não validada pela direção).");
   if (modo === "realizado") avisos.push("Realizado = parte já informada como paga das parcelas e das despesas da competência; sem conciliação bancária.");
@@ -357,7 +349,7 @@ export function dre(dados, { de, ate, modo = "projetado" }, hojeIso, idx = index
   const tot = (l) => somaC(l, (x) => x.valor);
   const receita = tot(receitaItens);
   const linhas = [];
-  const linha = (chave, rotulo, valor, { itens = null, tipo = "conta", nivel = 0 } = {}) => linhas.push({ chave, rotulo, valor: r(valor), pct: pct(valor, receita), itens: itens?.map((x) => ({ ...x, valor: r(x.valor) })) ?? null, tipo, nivel });
+  const linha = (chave, rotulo, valor, { itens = null, tipo = "conta", nivel = 0 } = {}) => linhas.push({ chave, rotulo, valor: r(valor), pct: pct2(valor, receita), itens: itens?.map((x) => ({ ...x, valor: r(x.valor) })) ?? null, tipo, nivel });
   const g = (k) => tot(grupos[k]);
   linha("receita_bruta", "Receita bruta", receita, { itens: receitaItens });
   linha("deducoes", `(−) ${GRUPOS_DRE.deducoes}`, g("deducoes"), { itens: grupos.deducoes, nivel: 1 });
@@ -375,7 +367,7 @@ export function dre(dados, { de, ate, modo = "projetado" }, hojeIso, idx = index
   const despesasTotal = Object.keys(grupos).reduce((s, k) => s + g(k), 0);
   return {
     de, ate, modo, linhas, avisos, mesesSemDespesa: semDespesa,
-    margens: { bruta: pct(bruto, receita), operacional: pct(operacional, receita), gerencial: pct(gerencial, receita) },
+    margens: { bruta: pct2(bruto, receita), operacional: pct2(operacional, receita), gerencial: pct2(gerencial, receita) },
     receita: r(receita), despesas: r(-despesasTotal), resultado: r(gerencial),
     qtdDespesas: Object.values(grupos).reduce((s, l) => s + l.length, 0),
     insuficiente: modo !== "projetado" && receita === 0 && despesasTotal === 0,
@@ -391,4 +383,124 @@ export function compararDre(a, b) {
     const dif = Math.round((l.valor - o) * 100) / 100;
     return { chave: l.chave, rotulo: l.rotulo, tipo: l.tipo, nivel: l.nivel, a: l.valor, b: o, diferenca: dif, variacao: o ? Math.round((dif / Math.abs(o)) * 1000) / 10 : null };
   });
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// ANÁLISE VERTICAL — base única de faturamento bruto para Visão Geral, Despesas Fixas, Despesas Administrativas e DRE
+// ---------------------------------------------------------------------------------------------------------------------
+/**
+ * Receita do período, item a item, pela mesma regra do DRE. modo: projetado | realizado | caixa.
+ * Valores em CENTAVOS. Nunca usa a soma histórica dos contratos nem troca faturamento por recebido.
+ */
+export function receitaDoPeriodo(dados, { de, ate, modo = "projetado" }, hojeIso, idx = indexar(dados)) {
+  const dentro = (ym) => ym && ym >= de && ym <= ate;
+  const itens = [];
+  let semData = 0; let semDataValor = 0;
+  for (const p of dados?.parcelas ?? []) {
+    const e = estadoParcela(p, hojeIso);
+    let v = 0;
+    if (modo === "projetado") { if (dentro(ymDe(p.vencimento))) v = e.valor; }
+    else if (modo === "realizado") { if (dentro(ymDe(p.vencimento))) v = Math.min(e.pago, e.valor); }
+    else if (dentro(ymDe(p.data_pagamento))) v = e.pago;
+    else if (e.pago > 0 && !p.data_pagamento && dentro(ymDe(p.vencimento))) { semData++; semDataValor += e.pago; }
+    if (v) {
+      const emp = idx.empresas.get(p.empresa_id); const k = emp && idx.contratos.get(emp.contrato_id); const cli = k && idx.clientes.get(k.cliente_id);
+      itens.push({ rotulo: `${cli?.nome ?? "—"} · ${emp?.razao_social ?? "—"} · parcela ${p.numero ?? "—"}/${p.total ?? "—"}`, data: modo === "caixa" ? p.data_pagamento : p.vencimento, valor: v, ref: { entidade: "parcela", id: p.id } });
+    }
+  }
+  return { itens, total: somaC(itens, (x) => x.valor), semData, semDataValor };
+}
+
+export const PERSPECTIVAS = Object.freeze({
+  projetado: { rotulo: "Projetado (competência)", base: "faturamento bruto previsto", despesa: "despesa prevista" },
+  realizado: { rotulo: "Realizado (competência)", base: "faturamento bruto realizado", despesa: "despesa paga informada" },
+});
+const mesCurto = (ym) => `${ym.slice(5, 7)}/${ym.slice(0, 4)}`;
+const rotPeriodo = ({ de, ate }) => (de === ate ? mesCurto(de) : `${mesCurto(de)} a ${mesCurto(ate)}`);
+
+/** Base de faturamento bruto de um período numa perspectiva (projetado | realizado), com rótulo e explicação. */
+export function baseFaturamento(dados, { de, ate, perspectiva = "projetado" }, hojeIso, idx = indexar(dados)) {
+  const p = PERSPECTIVAS[perspectiva] ? perspectiva : "projetado";
+  const rec = receitaDoPeriodo(dados, { de, ate, modo: p }, hojeIso, idx);
+  const disponivel = rec.total > 0;
+  return {
+    perspectiva: p, de, ate, cent: rec.total, valor: r(rec.total), disponivel,
+    rotulo: `${p === "projetado" ? "Faturamento bruto previsto" : "Faturamento bruto realizado"} · ${rotPeriodo({ de, ate })}`,
+    regra: p === "projetado"
+      ? "Mesma base do DRE projetado: parcelas com vencimento no período (competência = vencimento, regra provisória)."
+      : "Mesma base do DRE realizado: parte já informada como paga das parcelas com vencimento no período.",
+    motivo: disponivel ? null : p === "projetado"
+      ? `Sem faturamento bruto previsto em ${rotPeriodo({ de, ate })} (nenhuma parcela vence no período) — percentual indisponível.`
+      : `Nenhuma parcela de ${rotPeriodo({ de, ate })} foi informada como paga ainda — percentual realizado indisponível.`,
+  };
+}
+
+/** Valor da despesa na perspectiva, em centavos: projetado = previsto; realizado = pago informado (como no DRE). */
+export const valorNaPerspectiva = (d, perspectiva) => (d.cancelada_em ? 0 : perspectiva === "realizado" ? c(d.valor_pago) : c(d.valor_estimado));
+
+/** Período das despesas conforme o filtro de competência (mes | intervalo | todos). */
+export function periodoDespesas(escopo, ym, { de = "", ate = "" } = {}, despesas = []) {
+  if (escopo === "intervalo" && de && ate) return de <= ate ? { de, ate } : { de: ate, ate: de };
+  if (escopo === "intervalo" && (de || ate)) return { de: de || ate, ate: ate || de };
+  if (escopo === "todos") {
+    const ms = despesas.filter((d) => !d.cancelada_em && d.mes).map((d) => ymDe(d.mes)).sort();
+    return ms.length ? { de: ms[0], ate: ms[ms.length - 1] } : { de: ym, ate: ym };
+  }
+  return { de: ym, ate: ym };
+}
+
+/**
+ * Análise vertical das despesas de um período. `linhas` = despesas já filtradas da tela (tabela); o consolidado
+ * (fixas × administrativas × total) usa TODAS as despesas do período, cada uma uma única vez (por id).
+ * Percentuais sempre sobre a base da perspectiva; o pago em "projetado" é identificado como "% da receita prevista".
+ */
+export function analiseVertical(dados, { de, ate, perspectiva = "projetado", linhas = null }, hojeIso, idx = indexar(dados)) {
+  const base = baseFaturamento(dados, { de, ate, perspectiva }, hojeIso, idx);
+  const P = (v) => pct2(v, base.cent);
+  const dentro = (d) => { const m = ymDe(d.mes); return m && m >= de && m <= ate; };
+  const catMap = new Map((dados?.categorias ?? []).map((k) => [k.chave, k]));
+  const vivas = (l) => [...new Map(l.filter((d) => !d.cancelada_em).map((d) => [d.id, d])).values()];
+  const daTela = vivas(linhas ?? (dados?.despesas ?? []).filter(dentro));
+  const item = (d) => {
+    const e = estadoDespesa(d, hojeIso);
+    const valor = valorNaPerspectiva(d, base.perspectiva);
+    return { id: d.id, descricao: d.descricao, tipo: d.tipo ?? "fixa", categoria: d.categoria ?? null, rotuloCategoria: d.categoria ? (catMap.get(d.categoria)?.rotulo ?? d.categoria) : "Sem categoria",
+      valor: r(valor), previsto: r(e.previsto), pago: r(e.pago), saldo: r(e.saldo), pct: P(valor), pctPrevisto: P(e.previsto), pctPago: P(e.pago), pctSaldo: P(e.saldo) };
+  };
+  const itens = daTela.map(item);
+  const por = new Map(itens.map((x) => [x.id, x]));
+  const t = totaisDespesas(daTela, hojeIso);
+  const tc = { previsto: c(t.previsto), pago: c(t.pago), saldo: c(t.saldo), vencido: c(t.vencido) };
+  const valorTela = somaC(daTela, (d) => valorNaPerspectiva(d, base.perspectiva));
+  const cats = new Map();
+  for (const x of itens) { const k = x.categoria ?? "__sem"; const a = cats.get(k) ?? { chave: k, rotulo: x.rotuloCategoria, cent: 0, qtd: 0 }; a.cent += c(x.valor); a.qtd++; cats.set(k, a); }
+  const doPeriodo = vivas((dados?.despesas ?? []).filter(dentro));
+  const somaTipo = (tp) => somaC(doPeriodo.filter((d) => (tp ? (d.tipo ?? "fixa") === tp : true)), (d) => valorNaPerspectiva(d, base.perspectiva));
+  const fx = somaTipo("fixa"); const ad = somaTipo("administrativa"); const tot = fx + ad;
+  return {
+    base, perspectiva: base.perspectiva, de, ate,
+    itens, pctDe: (id) => por.get(id)?.pct ?? null,
+    totais: {
+      valor: r(valorTela), pct: P(valorTela),
+      previsto: t.previsto, pctPrevisto: P(tc.previsto), pago: t.pago, pctPago: P(tc.pago), saldo: t.saldo, pctSaldo: P(tc.saldo),
+      vencido: t.vencido, pctVencido: P(tc.vencido), qtd: t.qtd, qtdVencidas: t.qtdVencidas,
+    },
+    ranking: [...itens].sort((a, b) => b.valor - a.valor || String(a.descricao).localeCompare(String(b.descricao))),
+    porCategoria: [...cats.values()].map((a) => ({ chave: a.chave, rotulo: a.rotulo, qtd: a.qtd, valor: r(a.cent), pct: P(a.cent), participacao: valorTela > 0 ? pct2(a.cent, valorTela) : null })).sort((a, b) => b.valor - a.valor),
+    consolidado: { fixas: { valor: r(fx), pct: P(fx) }, administrativas: { valor: r(ad), pct: P(ad) }, total: { valor: r(tot), pct: P(tot), qtd: doPeriodo.length } },
+  };
+}
+
+/** Ordena as linhas da tabela de despesas. chave: padrao | valor | pct | vencimento | descricao; dir: asc | desc. */
+export function ordenarDespesas(linhas, chave = "padrao", dir = "desc", pctDe = () => null) {
+  const s = dir === "asc" ? 1 : -1;
+  const nulo = (v) => v == null;
+  const cmp = {
+    valor: (a, b) => s * (c(a.valor_estimado) - c(b.valor_estimado)),
+    pct: (a, b) => { const x = pctDe(a.id), y = pctDe(b.id); if (nulo(x) || nulo(y)) return nulo(x) - nulo(y); return s * (x - y); },
+    vencimento: (a, b) => { if (!a.vencimento || !b.vencimento) return !a.vencimento - !b.vencimento; return s * String(a.vencimento).localeCompare(String(b.vencimento)); },
+    descricao: (a, b) => s * String(a.descricao ?? "").localeCompare(String(b.descricao ?? ""), "pt-BR"),
+  }[chave];
+  const padrao = (a, b) => String(a.mes).localeCompare(String(b.mes)) || !!a.cancelada_em - !!b.cancelada_em || String(a.created_at).localeCompare(String(b.created_at));
+  return [...linhas].sort((a, b) => (cmp ? cmp(a, b) : 0) || padrao(a, b));
 }
