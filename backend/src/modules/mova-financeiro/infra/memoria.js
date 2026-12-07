@@ -35,7 +35,18 @@ export function criarArmazenamentoMemoria({ gerarId = randomUUID, relogio = () =
   const automacoes = new Map();
   const cadastrados = [];
 
+  const cadeias = new Map();
   return Object.freeze({
+    trava: Object.freeze({
+      /** Serializa as operações com a MESMA chave (em processo) — o equivalente em memória do advisory lock do PostgreSQL. */
+      async comChave(chave, fn) {
+        const antes = cadeias.get(chave) ?? Promise.resolve();
+        let soltar; const minha = new Promise((r) => { soltar = r; });
+        cadeias.set(chave, antes.then(() => minha));
+        await antes;
+        try { return await fn(); } finally { soltar(); }
+      },
+    }),
     eventos: Object.freeze({
       async registrar(e) { if (eventos.has(e.eventoId)) return { novo: false }; eventos.set(e.eventoId, e); return { novo: true }; },
       /** Por eventoId; com grupoId, pela mensagemId DENTRO do grupo (mensagem respondida). */

@@ -23,6 +23,7 @@ import { CANAIS_SO_PELA_PLATAFORMA, fontesOficiais } from "../dominio/fontesDeRe
 import { ehSaudacaoOuAjuda, mascararDadosSensiveis, pedidoForaDoEscopo, pedidoRestrito } from "../dominio/privacidade.js";
 import { INTENCOES_BLOQUEADAS, INTENCOES_DE_REVISAO, SAIDA_VAZIA, avisosParaPersistir, sinaisDeInjecao, validarSaidaDaIa } from "../ia/contratos.js";
 import { RESPOSTA, reais } from "./respostas.js";
+import { CLASSE as CLASSE_DUP, avaliarDuplicidade, enriquecerComIdentificadores, obrigacaoQuitada } from "../dominio/duplicidade.js";
 import { TIPO_CORRECAO, criarCorrecaoNaConversa, ehPendenciaDeCorrecao } from "./correcaoNaConversa.js";
 import { criarFerramentas, periodoDaConsulta } from "./ferramentas.js";
 import { ErroTransitorio } from "../gateway/fila.js";
@@ -685,24 +686,39 @@ export function criarMotor({ cfg, porta, extrator, armazenamento: a, relogio = (
     const escopo = escopoDe(unidade);
     // Agente 2 — Frente B: a MESMA transação (ID/E2E) já recebida nesta empresa, em outro arquivo (foto × PDF, print × encaminhado):
     // não cria segunda proposta. O sha256 só pega o mesmo arquivo; o identificador da transação pega o mesmo pagamento.
-    if (evento.midia && idTransacaoConfiavel(saida.idTransacao) && typeof a.documentos.porTransacao === "function") {
-      const mesma = await a.documentos.porTransacao({ organizacaoId: escopo.organizacaoId, idTransacao: saida.idTransacao });
-      if (mesma && mesma.eventoId !== evento.eventoId) {
-        await marcarDocumento(evento, escopo, null, saida);
-        return concluir(evento, { decisao: DECISAO.DUPLICADO, motivo: "TRANSACAO_JA_RECEBIDA", escopo, propostaId: mesma.propostaId ?? null, resposta: RESPOSTA.duplicado(mesma.propostaId), injecao });
+    // 01/12 (Frente A): conferido ANTES e de novo DENTRO da trava por operação (ctx.barrarSeJaRecebido), para duas instâncias com o mesmo
+    // pagamento em formatos diferentes (PDF/foto/print) não passarem juntas. Pagamento JÁ aplicado numa obrigação + identificador
+    // inequívoco ⇒ o novo arquivo é VINCULADO à obrigação (sem despesa/liquidação/saída); senão, só informa o registro existente.
+    const barrarSeJaRecebido = async () => {
+      if (evento.midia && idTransacaoConfiavel(saida.idTransacao) && typeof a.documentos.porTransacao === "function") {
+        const mesma = await a.documentos.porTransacao({ organizacaoId: escopo.organizacaoId, idTransacao: saida.idTransacao });
+        if (mesma && mesma.eventoId !== evento.eventoId) {
+          const aplicada = mesma.propostaId ? await a.propostas.obter(escopo, mesma.propostaId).catch(() => null) : null;
+          const obrigacaoId = aplicada?.estado === "APLICADA" ? aplicada.resultado?.obrigacaoId ?? null : null;
+          const conta = obrigacaoId ? (await porta.contasAPagarTodas(escopo)).find((t) => t.id === obrigacaoId) ?? null : null;
+          // o vínculo só roda com a automação de contas/documentos LIGADA (criarContas); desligada, o contrato anterior se mantém (informa o registro)
+          if (execucao?.criarContas && conta && obrigacaoQuitada(conta)) {
+            return reagirADuplicidade({ evento, escopo, unidade, saida, injecao, esclarecimento, grupo, participante, interpretacao, evidenciaUnidade: u.evidencia }, { classe: CLASSE_DUP.DUPLICIDADE_CONFIRMADA, contas: [conta], propostas: [], motivos: ["IDENTIFICADOR_DE_TRANSACAO"] }, saida.valorCentavos);
+          }
+          await marcarDocumento(evento, escopo, null, saida);
+          return concluir(evento, { decisao: DECISAO.DUPLICADO, motivo: "TRANSACAO_JA_RECEBIDA", escopo, propostaId: mesma.propostaId ?? null, resposta: RESPOSTA.duplicado(mesma.propostaId), injecao });
+        }
       }
-    }
-    // Agente 2 — o MESMO boleto (linha digitável × código de barras) ou a MESMA nota (chave de acesso) em outro formato:
-    // chave canônica só com dígitos verificadores válidos; sem ela, vale só o sha256 (nunca um palpite).
-    const chaveDoc = evento.midia ? chaveDoDocumento(saida) : null;
-    if (chaveDoc && typeof a.documentos.porChave === "function") {
-      const mesmo = await a.documentos.porChave({ organizacaoId: escopo.organizacaoId, chave: chaveDoc });
-      if (mesmo && mesmo.eventoId !== evento.eventoId) {
-        await marcarDocumento(evento, escopo, null, saida);
-        return concluir(evento, { decisao: DECISAO.DUPLICADO, motivo: "DOCUMENTO_JA_RECEBIDO", escopo, propostaId: mesmo.propostaId ?? null, resposta: RESPOSTA.duplicado(mesmo.propostaId), injecao });
+      // Agente 2 — o MESMO boleto (linha digitável × código de barras) ou a MESMA nota (chave de acesso) em outro formato:
+      // chave canônica só com dígitos verificadores válidos; sem ela, vale só o sha256 (nunca um palpite).
+      const chaveDoc = evento.midia ? chaveDoDocumento(saida) : null;
+      if (chaveDoc && typeof a.documentos.porChave === "function") {
+        const mesmo = await a.documentos.porChave({ organizacaoId: escopo.organizacaoId, chave: chaveDoc });
+        if (mesmo && mesmo.eventoId !== evento.eventoId) {
+          await marcarDocumento(evento, escopo, null, saida);
+          return concluir(evento, { decisao: DECISAO.DUPLICADO, motivo: "DOCUMENTO_JA_RECEBIDO", escopo, propostaId: mesmo.propostaId ?? null, resposta: RESPOSTA.duplicado(mesmo.propostaId), injecao });
+        }
       }
-    }
-    const ctx = { evento, escopo, unidade, saida, injecao, esclarecimento, grupo, participante, interpretacao, evidenciaUnidade: u.evidencia };
+      return null;
+    };
+    const jaRecebido = await barrarSeJaRecebido();
+    if (jaRecebido) return jaRecebido;
+    const ctx = { evento, escopo, unidade, saida, injecao, esclarecimento, grupo, participante, interpretacao, evidenciaUnidade: u.evidencia, barrarSeJaRecebido };
 
     if (consulta) {
       if (!perfilPodeConsultar(perfilNa(participante, unidade.unidadeId), consulta)) return concluir(evento, { decisao: DECISAO.BLOQUEADO, motivo: "PERFIL_SEM_CONSULTA", escopo, resposta: RESPOSTA.perfilSemConsulta(), injecao });
@@ -760,9 +776,19 @@ export function criarMotor({ cfg, porta, extrator, armazenamento: a, relogio = (
     // Execução 04B (achado com a IA real): cupom/nota fiscal JÁ PAGO ("paguei…") é pagamento, não conta a vencer. Sem data de
     // pagamento, tratarPagamento pergunta — nunca presume a data pela emissão.
     const notaJaPaga = saida.tipoDocumento === "NOTA_FISCAL" && saida.intencao === "INFORMAR_PAGAMENTO" && !saida.vencimento;
-    if (relatoPagamento) return tratarPagamento(ctx);
-    if (relatoConta) return tratarConta(ctx);
-    return PAGAMENTOS.includes(saida.tipoDocumento) || notaJaPaga ? tratarPagamento(ctx) : tratarConta(ctx);
+    // 01/12 (Frente A) — TRAVA POR OPERAÇÃO: a consulta de duplicidade e a criação/execução rodam DENTRO da mesma trava (advisory lock no
+    // PostgreSQL, entre instâncias), restrita a empresa + unidade + valor. O mesmo pagamento chegando ao mesmo tempo como PDF, foto ou print
+    // (hashes diferentes) é serializado: o segundo vê o que o primeiro criou. Valores/unidades diferentes nunca esperam entre si, e a trava
+    // não rejeita nada — duas despesas legítimas iguais continuam possíveis (a segunda só passa pela pergunta objetiva).
+    const chaveDaOperacao = `${escopo.organizacaoId}:${escopo.unidadeId}:${saida.valorCentavos}`;
+    const tratar = async () => {
+      const barrado = ctx.barrarSeJaRecebido ? await ctx.barrarSeJaRecebido() : null; // reconferido DENTRO da trava
+      if (barrado) return barrado;
+      return tratarDentro();
+    };
+    const tratarDentro = () => (relatoPagamento ? tratarPagamento(ctx) : relatoConta ? tratarConta(ctx)
+      : PAGAMENTOS.includes(saida.tipoDocumento) || notaJaPaga ? tratarPagamento(ctx) : tratarConta(ctx));
+    return typeof a.trava?.comChave === "function" ? a.trava.comChave(chaveDaOperacao, tratar) : tratar();
   }
 
   async function marcarDocumento(evento, escopo, propostaId, leitura) {
@@ -770,6 +796,65 @@ export function criarMotor({ cfg, porta, extrator, armazenamento: a, relogio = (
     const avisosDeLeitura = avisosParaPersistir(leitura, { documentoSha256: evento.midia?.sha256 ?? null, extrator: extrator?.versao ?? extrator?.modelo ?? null });
     if (evento.midia) await a.documentos.marcar(evento.midia.sha256, { organizacaoId: escopo.organizacaoId, unidadeId: escopo.unidadeId, propostaId, eventoId: evento.eventoId,
       leitura: leitura ? { ...leitura, chaveDocumento: chaveDoDocumento(leitura), ...(avisosDeLeitura.length ? { avisosDeLeitura } : {}) } : leitura });
+  }
+
+  /** 01/12 (Frente A): consulta ÚNICA de duplicidade (obrigações de qualquer situação + propostas pendentes de OUTRO evento). */
+  async function consultarDuplicidade({ escopo, evento, saida, valor, competencia, vencimento, descricao }) {
+    const daUnidade = await a.propostas.listar(escopo);
+    const todas = enriquecerComIdentificadores((await porta.contasAPagarTodas(escopo)).filter((t) => t.situacao !== "CANCELADO"), daUnidade);
+    const pendentes = daUnidade.filter((p) => p.estado === "AGUARDANDO_REVISAO" && p.eventoId !== evento.eventoId && ["DESPESA_PAGA", "NOVA_OBRIGACAO"].includes(p.tipo));
+    return avaliarDuplicidade({
+      candidato: { valorCentavos: valor, favorecido: saida.favorecido, competencia, vencimento, descricao, dataPagamento: saida.dataPagamento ?? null, idTransacao: idTransacaoDaLeitura(saida) ?? null,
+        codigoBarras: saida.codigoBarras ?? saida.linhaDigitavel ?? null, numeroDocumento: saida.numeroDocumento ?? null, hashDocumento: evento.midia?.sha256 ?? null },
+      todas, propostasPendentes: pendentes, compativel: (t) => Boolean(saida.favorecido) && fornecedorCompativel(saida.favorecido, t),
+    });
+  }
+
+  /**
+   * 01/12 (Frente A): o que o MOTOR faz com cada classe do veredito. Só DUPLICIDADE_CONFIRMADA (identificador documental inequívoco +
+   * obrigação paga) é definitiva: o comprovante é VINCULADO à obrigação existente (sem despesa, liquidação ou saída). Coincidência
+   * combinada sem identificador (POSSIVEL_DUPLICIDADE) nunca rejeita: pergunta objetiva. Devolve null quando nada a fazer.
+   */
+  async function reagirADuplicidade(ctx, dup, valor) {
+    const { evento, escopo, saida, injecao } = ctx;
+    const [conta] = dup.contas;
+    switch (dup.classe) {
+      case CLASSE_DUP.DUPLICIDADE_CONFIRMADA: {
+        await a.auditoria.registrar({ acao: "DUPLICIDADE_CONFIRMADA", atorTipo: "SISTEMA", atorRef: "mova", alvo: conta.id, dados: { evidencias: dup.motivos, eventoId: evento.eventoId } });
+        if (!evento.midia) {
+          await marcarDocumento(evento, escopo, null, saida);
+          return concluir(evento, { decisao: DECISAO.DUPLICADO, motivo: "DUPLICIDADE_OBRIGACAO_JA_PAGA", escopo, resposta: RESPOSTA.pagamentoJaRegistrado(conta), injecao, extra: { obrigacaoId: conta.id, evidencias: dup.motivos } });
+        }
+        return criarProposta(ctx, {
+          tipo: TIPO_PROPOSTA.VINCULO_DE_DOCUMENTO, valorCentavos: valor, parcial: false,
+          datas: { competencia: conta.competencia ?? null, caixa: null, vencimento: conta.vencimento ?? null },
+          comando: { operacao: "vincularDocumento", entrada: { obrigacaoId: conta.id } },
+        }, (p) => RESPOSTA.comprovanteParaVincular(p, conta), {
+          posCriacao: execucao?.criarContas ? async (p) => {
+            const r = await execucao.aposVinculoDeDocumento(p, escopo);
+            if (r.situacao === "DOCUMENTO_VINCULADO") return { ...r, texto: RESPOSTA.comprovanteVinculado(conta) };
+            return r.motivo ? { ...r, texto: RESPOSTA.comprovanteNaoVinculado(conta, r.motivo) } : r; // o motivo REAL; nunca "anexado" sem ter anexado
+          } : null,
+        });
+      }
+      case CLASSE_DUP.CONFLITO_DE_IDENTIDADE:
+        return criarProposta(ctx, { tipo: TIPO_PROPOSTA.SOLICITACAO_DE_REVISAO, valorCentavos: valor, parcial: false, datas: {}, comando: null }, RESPOSTA.conflitoDeIdentidade);
+      case CLASSE_DUP.POSSIVEL_DUPLICIDADE:
+        if (dup.contas.length > 1) {
+          const proximas = dup.contas.slice(0, MAX_CANDIDATAS_NA_PERGUNTA);
+          return perguntar(ctx, { tipo: TIPO_DIVERGENCIA.VARIAS, valorCentavos: valor, candidatas: proximas.map((t) => ({ id: t.id, saldoCentavos: t.saldoCentavos, versao: versaoDaConta(t, escopo.unidadeId) })) }, RESPOSTA.perguntaVariasContas(proximas), "POSSIVEL_DUPLICIDADE_VARIAS_CONTAS", proximas);
+        }
+        return perguntar(ctx, { tipo: TIPO_DIVERGENCIA.SEMELHANTE, valorCentavos: valor, candidatas: [{ id: conta.id, situacao: "PAGA" }] }, RESPOSTA.perguntaSemelhantePaga(conta), "POSSIVEL_COMPRA_JA_REGISTRADA");
+      case CLASSE_DUP.PROPOSTA_EXISTENTE:
+        return concluir(evento, { decisao: DECISAO.DUPLICADO, motivo: "PROPOSTA_PENDENTE_EQUIVALENTE", escopo, propostaId: dup.propostas[0].id, resposta: RESPOSTA.duplicado(dup.propostas[0].id), injecao });
+      case CLASSE_DUP.CONTA_EXISTENTE_ABERTA: {
+        const proximas = dup.contas.slice(0, MAX_CANDIDATAS_NA_PERGUNTA);
+        const tipo = proximas.length > 1 ? TIPO_DIVERGENCIA.VARIAS : TIPO_DIVERGENCIA.SEMELHANTE;
+        return perguntar(ctx, { tipo, valorCentavos: valor, candidatas: proximas.map((t) => ({ id: t.id, situacao: "ABERTA", saldoCentavos: t.saldoCentavos, versao: versaoDaConta(t, escopo.unidadeId) })) },
+          proximas.length > 1 ? RESPOSTA.perguntaVariasContas(proximas) : RESPOSTA.perguntaSemelhanteAberta(proximas[0]), "DUPLICIDADE_CONTA_EQUIVALENTE_ABERTA", proximas);
+      }
+      default: return null;
+    }
   }
 
   async function competenciaAberta({ evento, escopo, injecao }, competencia) {
@@ -1310,7 +1395,15 @@ O identificador da transação está cortado na imagem: envie o comprovante comp
       // O saldo pode ter mudado entre a pergunta e a resposta: a conta é relida pelo id, nunca usada do que foi guardado.
       const porId = (id) => abertas.find((t) => t.id === id) ?? null;
       if (desf.desfecho === DESFECHO.NAO_ENTENDI) return perguntar(ctx, pend, RESPOSTA.naoEntendiDivergencia(), "RESPOSTA_NAO_ENTENDIDA");
-      if (desf.desfecho === DESFECHO.NOVA) forcarNova = true;
+      if (desf.desfecho === DESFECHO.NOVA) {
+        forcarNova = true;
+        // 01/12 (Frente A): a confirmação de "operação nova legítima" fica RASTREÁVEL e não desliga as demais proteções (hash do documento,
+        // identificador da transação, reserva idempotente e chave da fonte continuam valendo).
+        if ([TIPO_DIVERGENCIA.SEMELHANTE, TIPO_DIVERGENCIA.VARIAS, TIPO_DIVERGENCIA.NOVA_OU_CONTA].includes(pend.tipo)) {
+          await a.auditoria.registrar({ acao: "NOVA_OPERACAO_LEGITIMA_CONFIRMADA", atorTipo: "PARTICIPANTE", atorRef: esclarecimento.participanteId ?? evento.participanteId, alvo: evento.eventoId,
+            dados: { candidatas: (pend.candidatas ?? []).map((c) => c.id), tipoPergunta: pend.tipo, valorCentavos: valor } });
+        }
+      }
       else if (pend.tipo === TIPO_DIVERGENCIA.SEMELHANTE && pend.candidatas[0]?.situacao === "PAGA") {
         // "É o mesmo pagamento?" — sim: nada novo; o registro existente é informado (nunca segunda despesa, baixa ou saída).
         const existente = (await porta.contasAPagarTodas(escopo)).find((t) => t.id === pend.candidatas[0].id) ?? null;
@@ -1382,6 +1475,15 @@ O identificador da transação está cortado na imagem: envie o comprovante comp
     // sozinha, prova de compra nova: antes, procura o mesmo pagamento já registrado e conta aberta de outro fornecedor com o mesmo valor.
     // 24/11: com "compra nova" DECLARADA, ainda se confere o pagamento IGUAL já registrado (mesmo favorecido, mesmo valor, data
     // próxima — possível reenvio do mesmo comprovante); conta aberta de outro fornecedor com o mesmo valor não é perguntada.
+    // 01/12 (Frente A): evidência FORTE de que a obrigação JÁ EXISTE E ESTÁ PAGA (identificador, código de barras, documento, ou
+    // favorecido+valor+competência+vencimento) vale mais que a pergunta "é o mesmo pagamento?": nada novo, nem com "compra nova" na legenda.
+    // Só a resposta explícita da PESSOA a uma pergunta de divergência (semelhante/várias/maior/menor) pode afastar a consulta.
+    const respondeuDivergencia = Boolean(esclarecimento?.divergencia) && ![TIPO_DIVERGENCIA.DESCRICAO, TIPO_DIVERGENCIA.COMPETENCIA].includes(esclarecimento.divergencia.tipo);
+    if (!respondeuDivergencia) {
+      const dup0 = await consultarDuplicidade({ escopo, evento, saida, valor: composicao ? composicao.principalCentavos : valor, vencimento: saida.vencimento ?? null,
+        competencia: competenciaInformada ?? periodo?.competencia ?? saida.competencia ?? mes(saida.dataEmissao) ?? null });
+      if ([CLASSE_DUP.DUPLICIDADE_CONFIRMADA, CLASSE_DUP.CONFLITO_DE_IDENTIDADE, CLASSE_DUP.POSSIVEL_DUPLICIDADE, CLASSE_DUP.PROPOSTA_EXISTENTE].includes(dup0.classe)) return reagirADuplicidade(ctx, dup0, valor);
+    }
     if (!esclarecimento?.divergencia && (!forcarNova || novaDeclarada)) {
       const achados = buscarSemelhantes({ todas: (await porta.contasAPagarTodas(escopo)).filter(noPeriodo), valorCentavos: valor, favorecido: saida.favorecido, legenda, dataPagamento: saida.dataPagamento, compativel: (t) => fornecedorCompativel(saida.favorecido, t) });
       const semelhantes = novaDeclarada ? achados.filter((x) => x.situacao === "PAGA") : achados;
@@ -1440,6 +1542,14 @@ O identificador da transação está cortado na imagem: envie o comprovante comp
     const vencimentoDaConta = composicao && saida.vencimento ? saida.vencimento : saida.dataPagamento;
     const comando = comandoDeObrigacao(composicao ? { ...saida, valorCentavos: composicao.principalCentavos } : saida, { competencia, vencimento: vencimentoDaConta, descricao: descricao ? mascararDadosSensiveis(descricao).slice(0, 120) : null, categoria, observacao: observacaoDoPagamento });
     if (!comando.ok) return concluir(evento, { decisao: DECISAO.PEDIR_INFORMACAO, motivo: `COMANDO_INVALIDO:${comando.campo}`, escopo, resposta: RESPOSTA.faltaInformacao([comando.campo]), injecao });
+    // 01/12 (Frente A) — MOTOR CENTRAL DE DUPLICIDADE, ANTES de criar a despesa: obrigação equivalente (identificador de transação,
+    // código de barras, documento, ou favorecido+valor+competência/vencimento) já paga ⇒ nada novo; aberta/várias/proposta pendente
+    // ⇒ pergunta ou nada novo. Valor isolado não prova nada (segue o fluxo de "semelhantes"). Respostas já dadas à pergunta valem.
+    if (!respondeuDivergencia) {
+      const dup = await consultarDuplicidade({ escopo, evento, saida, valor: composicao ? composicao.principalCentavos : valor, competencia, vencimento: saida.vencimento ?? null, descricao });
+      const reacao = await reagirADuplicidade(ctx, dup, valor);
+      if (reacao) return reacao;
+    }
     // 28/11 (0035, revisão): pagamento de EMPRÉSTIMO — composição "só principal" comprovada no documento ou declarada na conversa
     const composicaoEmprestimo = patrimonialDoPagamento === "EMPRESTIMOS_E_FINANCIAMENTOS" && !composicao
       ? composicaoSoPrincipal(saida, [legenda, esclarecimento?.texto, ...(esclarecimento?.observacoes ?? [])].filter(Boolean).join(". ")) : null;
