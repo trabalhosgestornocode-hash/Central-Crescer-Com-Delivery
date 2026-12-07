@@ -39,7 +39,7 @@ export const OPERACAO_CORRECAO_DE_CONTA = "CORRECAO_DE_CONTA";
 /** Operações do núcleo que o Operador Financeiro executa sobre conta a pagar existente (fase 1 + fase 2). */
 export const OPERACOES_DE_CONTA = Object.freeze(["corrigirContaAPagar", "reclassificarContaAPagar", "ajustarValorDeContaAPagar", "moverCompetenciaDeContaAPagar", "cancelarContaAPagar"]);
 
-export function criarExecucao({ armazenamento: a, porta, identidadeLeitura, operacional = null, pagamentoPorComprovante = false, criarDespesas = false, registrarJuros = false, criarContas = false, corrigirContas = false, operarContas = false, obterEvidencia, descartarEvidencia = null, relogio = () => new Date(), registrar = () => {}, cfg = null }) {
+export function criarExecucao({ armazenamento: a, porta, identidadeLeitura, operacional = null, pagamentoPorComprovante = false, criarDespesas = false, registrarJuros = false, criarContas = false, corrigirContas = false, operarContas = false, obterEvidencia, descartarEvidencia = null, relogio = () => new Date(), registrar = () => {}, cfg = null, identidadeConfirmada = null }) {
   /**
    * 27/11: a unidade da proposta é REVALIDADA com a configuração ATUAL (cadastro de lojas, regras de marca) antes de qualquer
    * execução — automática, retomada ou confirmada pelo participante. Sem confirmação: nada é gravado; fica como proposta.
@@ -50,11 +50,12 @@ export function criarExecucao({ armazenamento: a, porta, identidadeLeitura, oper
    * Só vale quando há cadastro de pagadores (sem cadastro, nada muda) e quando o pagador foi lido.
    */
   function pagadorForaDoCadastro(proposta) {
-    if (!cfg?.unidades?.length) return false;
+    const cadastro = identidadeConfirmada?.cfg() ?? cfg; // MOVA 3.0 (PR A): inclui o CNPJ confirmado na Central (sem confirmação = o cfg original)
+    if (!cadastro?.unidades?.length) return false;
     const l = proposta.leitura ?? {};
     if (!l.pagador && !l.documentoPagador) return false;
-    if (!cfg.unidades.some((u) => (u.pagadores?.nomes?.length ?? 0) + (u.pagadores?.documentos?.length ?? 0) > 0)) return false;
-    return unidadePeloPagador({ unidades: cfg.unidades, pagador: l.pagador ?? null, documentoPagador: l.documentoPagador ?? null }).resultado === RESULTADO_PAGADOR.SEM_EVIDENCIA;
+    if (!cadastro.unidades.some((u) => (u.pagadores?.nomes?.length ?? 0) + (u.pagadores?.documentos?.length ?? 0) > 0)) return false;
+    return unidadePeloPagador({ unidades: cadastro.unidades, pagador: l.pagador ?? null, documentoPagador: l.documentoPagador ?? null }).resultado === RESULTADO_PAGADOR.SEM_EVIDENCIA;
   }
 
   async function unidadeConfirmada(proposta) {

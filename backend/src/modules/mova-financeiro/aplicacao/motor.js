@@ -93,10 +93,12 @@ export function respostaDaFalhaDeLeitura(lida, evento) {
   if (lida.motivo === "DOCUMENTO_ILEGIVEL") return RESPOSTA.falhaLeitura(); // único caso em que o MODELO leu e declarou ilegível
   return RESPOSTA.falhaTecnicaDeLeitura();
 }
-export function criarMotor({ cfg, porta, extrator, armazenamento: a, relogio = () => new Date(), registrar = () => {}, redator = null, somenteConsultas = false, comandosDeterministicos = false, execucao = null, entregadores = null, fechamentoSaipos = null, recebimentoDocumental = false, obterEvidencia = null, conversaNova = null }) {
+export function criarMotor({ cfg, porta, extrator, armazenamento: a, relogio = () => new Date(), registrar = () => {}, redator = null, somenteConsultas = false, comandosDeterministicos = false, execucao = null, entregadores = null, fechamentoSaipos = null, recebimentoDocumental = false, obterEvidencia = null, conversaNova = null, identidadeConfirmada = null }) {
   const hoje = () => relogio().toISOString().slice(0, 10);
   const ACAO = porta.acoes;
   const servico = cfg.identidadeServico.usuarioId;
+  // MOVA 3.0 (PR A): o CNPJ confirmado na Central também identifica a empresa nos documentos lidos (comprovante/boleto/nota). Sem o leitor, é o `cfg` de sempre.
+  const idConf = identidadeConfirmada ?? { atualizar: async () => cfg, cfg: () => cfg };
   const escopoDe = (u) => ({ organizacaoId: u.organizacaoId, unidadeId: u.unidadeId, usuarioId: servico });
   const ferramentas = criarFerramentas({ porta, armazenamento: a });
   // 28/11 (Operador Financeiro, fase 1): correção cadastral de conta a pagar pela conversa (operação oficial do núcleo; sem IA)
@@ -632,7 +634,8 @@ export function criarMotor({ cfg, porta, extrator, armazenamento: a, relogio = (
     // 24/11: o PAGADOR lido do DOCUMENTO (comprovante: titular da conta de origem; boleto: sacado; nota: tomador) identifica a
     // unidade pelo cadastro `pagadores`. Relato só por texto não tem documento: o pagador dito no texto não conta.
     const doDocumento = Boolean(evento.midia) && [...PAGAMENTOS, ...CONTAS].includes(saida.tipoDocumento);
-    let u = resolverUnidade({ cfg, grupo: daPessoa, textos, documentoDestinatario: saida.documentoDestinatario, sugestaoIa: saida.unidadeSugerida,
+    await idConf.atualizar();
+    let u = resolverUnidade({ cfg: idConf.cfg(), grupo: daPessoa, textos, documentoDestinatario: saida.documentoDestinatario, sugestaoIa: saida.unidadeSugerida,
       pagador: doDocumento ? saida.pagador ?? null : null, documentoPagador: doDocumento ? saida.documentoPagador ?? null : null,
       // 27/11: a MARCA sozinha só basta na resposta a "de qual unidade?" (se não houver outra loja da marca) e em consulta (só leitura).
       marcaBasta: Boolean(esclarecimento && !esclarecimento.divergencia), somenteLeitura: Boolean(consulta) && !evento.midia });
@@ -1792,8 +1795,8 @@ O identificador da transação está cortado na imagem: envie o comprovante comp
    */
   function contextoDaPergunta(evento, saida, u) {
     const pagador = saida?.pagador ?? null;
-    const pagadorDeFora = Boolean((pagador || saida?.documentoPagador) && cfg.unidades.some((x) => (x.pagadores?.nomes?.length ?? 0) + (x.pagadores?.documentos?.length ?? 0) > 0)
-      && unidadePeloPagador({ unidades: cfg.unidades, pagador, documentoPagador: saida?.documentoPagador ?? null }).resultado === RESULTADO_PAGADOR.SEM_EVIDENCIA);
+    const pagadorDeFora = Boolean((pagador || saida?.documentoPagador) && idConf.cfg().unidades.some((x) => (x.pagadores?.nomes?.length ?? 0) + (x.pagadores?.documentos?.length ?? 0) > 0)
+      && unidadePeloPagador({ unidades: idConf.cfg().unidades, pagador, documentoPagador: saida?.documentoPagador ?? null }).resultado === RESULTADO_PAGADOR.SEM_EVIDENCIA);
     return {
       valorCentavos: Number.isSafeInteger(saida?.valorCentavos) && saida.valorCentavos > 0 ? saida.valorCentavos : null,
       favorecido: saida?.favorecido ?? null, pagador, pagadorDeFora,
