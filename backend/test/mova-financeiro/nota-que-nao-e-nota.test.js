@@ -84,3 +84,40 @@ test("NN-3 o print de dúvida é respondido: a soma das duas empresas é explica
   assert.match(nao, /não batem com o da imagem/);
   assert.doesNotMatch(nao, /confere/);
 });
+
+test("NN-4 caso real 07/12: o print foi anexado e o Financeiro REJEITOU — a nota verdadeira enviada depois é anexada (não fica 'já tem nota')", async () => {
+  const s = montar([async () => NOTA()], { situacaoDocumental: "NF_REJEITADA" });
+  const { nota } = await s.a.notasEntregador.registrar({ organizacaoId: ORG, unidadeId: ALFA, entregador: ENT.chave, semanaInicio: F.semanaInicio, sha256: "e".repeat(64), eventoId: "ev-print" });
+  await s.a.notasEntregador.concluir(nota.id, { estado: "ANEXADA", documentoId: "doc-print", situacaoDocumental: "NF_RECEBIDA" });
+  const r = await s.e.atender(evento("f"), grupo);
+  assert.equal(r.motivo, "NOTA_ANEXADA");
+  assert.equal(s.anexos.length, 1);
+});
+// Mesmo entregador em DUAS empresas (o caso real): a semana rejeitada da Alfa tem que voltar a aceitar nota pelo WhatsApp.
+const BETA = "eeeeeeee-0000-4000-8000-0000000000b2";
+const CFG2 = Object.freeze({ ...CFG,
+  unidades: [...CFG.unidades, { organizacaoId: ORG, unidadeId: BETA, nome: "Loja Beta Sintética", empresa: "Empresa Beta Sintética", documentos: ["44555666000199"] }],
+  gruposAutorizados: [CFG.gruposAutorizados[0], { ...CFG.gruposAutorizados[1], unidades: [ALFA, BETA], entregadores: [{ chave: ENT.chave, unidadeId: ALFA, nome: ENT.nome }, { chave: ENT.chave, unidadeId: BETA, nome: ENT.nome }] }],
+  entregadores: [ENT, { ...ENT, unidadeId: BETA }] });
+function montarDuas(leitura, sitAlfa, sitBeta) {
+  const a = criarArmazenamentoMemoria({ relogio: () => new Date("2026-11-23T13:00:00Z") });
+  const fech = { [ALFA]: [{ ...F, situacaoDocumental: sitAlfa }], [BETA]: [{ ...F, valorCentavos: 80000, situacaoDocumental: sitBeta }] };
+  const porta = { async ler(nome, esc, args) {
+    const l = fech[esc.unidadeId];
+    if (nome === "detalharFechamentoDoEntregador") return l.find((x) => x.semanaInicio === args.inicio);
+    if (nome === "consultarEntregador" || nome === "consultarEntregadoresProprios") return { fechamentos: l };
+    throw new Error(`leitura inesperada ${nome}`);
+  } };
+  const anexos = [];
+  const operacional = { identidade: "svc", async pode() { return true; }, async chamar(acao, esc, args) { anexos.push({ unidadeId: esc.unidadeId, args }); return { documento: { id: "d" }, situacaoDocumental: "NF_RECEBIDA" }; } };
+  const e = criarEntregadoresMova({ cfg: CFG2, porta, armazenamento: a, extrator: { extrair: async () => leitura() }, operacional, obterEvidencia: async () => new Uint8Array([37, 80, 68, 70]), relogio: () => new Date("2026-11-23T13:00:00Z") });
+  return { e, a, anexos, grupo: CFG2.gruposAutorizados[1] };
+}
+test("NN-5 duas empresas: depois que o Financeiro REJEITA o print anexado na Alfa, a NFS-e da Alfa enviada pelo WhatsApp é anexada na Alfa", async () => {
+  const s = montarDuas(() => NOTA(), "NF_REJEITADA", "NF_APROVADA");
+  const { nota } = await s.a.notasEntregador.registrar({ organizacaoId: ORG, unidadeId: ALFA, entregador: ENT.chave, semanaInicio: F.semanaInicio, sha256: "e".repeat(64), eventoId: "ev-print" });
+  await s.a.notasEntregador.concluir(nota.id, { estado: "ANEXADA", documentoId: "doc-print", situacaoDocumental: "NF_RECEBIDA" });
+  const r = await s.e.atender(evento("f"), s.grupo);
+  assert.equal(r.motivo, "NOTA_ANEXADA");
+  assert.deepEqual(s.anexos.map((x) => x.unidadeId), [ALFA]);
+});
