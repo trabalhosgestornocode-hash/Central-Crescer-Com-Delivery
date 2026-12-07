@@ -134,7 +134,8 @@ export function criarAdaptadorDaPlataforma({ liberacoes, vinculos, concessoes, m
     return { empresa: l?.empresa === true, unidade: l?.empresa === true && l?.unidade === true, escrita: l?.empresa === true && l?.unidade === true && l?.escrita === true };
   };
   const unidadesDaPessoa = async (s) => new Set(((await lerComFalhaFechada(() => vinculos.unidadesDoPerfil({ perfilId: s.perfilId, organizacaoId: s.organizacaoId }))) ?? []).filter(ehUuid).map(minusc));
-  const concedidas = async (s) => ((await lerComFalhaFechada(() => concessoes.listar({ organizacaoId: s.organizacaoId, usuarioId: s.perfilId }))) ?? [])
+  // 07/12: a unidade vai EXPLÍCITA (a da sessão ou a da contraparte) — nunca se mistura a organização de uma com a unidade da outra.
+  const concedidas = async (s) => ((await lerComFalhaFechada(() => concessoes.listar({ organizacaoId: s.organizacaoId, unidadeId: s.unidadeId, usuarioId: s.perfilId }))) ?? [])
     .filter((c) => ehUuid(c?.unidadeId) && Array.isArray(c.acoes))
     .map((c) => ({ unidadeId: minusc(c.unidadeId), acoes: [...new Set(c.acoes.filter((a) => Object.values(ACAO).includes(a)))] }))
     .filter((c) => c.acoes.length);
@@ -208,8 +209,8 @@ export function criarAdaptadorDaPlataforma({ liberacoes, vinculos, concessoes, m
     if (!l.escrita) recusar(CODIGO.ESCOPO_NAO_AUTORIZADO, MOTIVO.UNIDADE_NAO_LIBERADA, "A outra empresa ainda não foi liberada para lançamentos.");
     const alvo = { ...s, organizacaoId: org, unidadeId: uni };
     if (!(await unidadesDaPessoa(alvo)).has(uni)) recusar(CODIGO.ESCOPO_NAO_AUTORIZADO, MOTIVO.UNIDADE_NAO_AUTORIZADA, "Sem acesso à outra empresa na plataforma.");
-    const concessao = (await concedidas(alvo)).find((c) => c.unidadeId === uni);
-    if (!concessao) recusar(CODIGO.PERMISSAO_INSUFICIENTE, MOTIVO.SEM_CONCESSAO, "Sem concessão do Financeiro v2 na outra empresa.");
+    // 07/12: o 2º fator é conferido ANTES de qualquer leitura na outra empresa (a leitura das concessões de lá já usa a sessão
+    // vinculada, que também o exige) — sem prova recente, nada é pedido à autoridade e a recusa diz o motivo certo.
     if (!mfa || typeof mfa.provar !== "function") recusar(CODIGO.PERMISSAO_INSUFICIENTE, MOTIVO.MFA_INDISPONIVEL, "A verificação em duas etapas ainda não está disponível neste ambiente: a operação entre empresas fica bloqueada.");
     let prova;
     try { prova = await mfa.provar({ tokenDeAcesso, contaId: s.contaId }); } catch { prova = { ok: false, motivo: MOTIVO_PROVA.ASSINATURA_INVALIDA }; }
@@ -217,6 +218,10 @@ export function criarAdaptadorDaPlataforma({ liberacoes, vinculos, concessoes, m
       recusar(CODIGO.PERMISSAO_INSUFICIENTE, prova?.motivo ?? MOTIVO_PROVA.ASSINATURA_INVALIDA, prova?.motivo === MOTIVO_PROVA.ANTIGA
         ? "A operação entre empresas exige confirmar o segundo fator de novo (últimos 10 minutos)." : "A operação entre empresas exige verificação em duas etapas comprovada.");
     }
+    // Concessões da OUTRA empresa, lidas como a pessoa pela autorização vinculada da operação (empresa + unidade da contraparte).
+    // Sem concessão lá, o BANCO nem emite a sessão vinculada → falha fechada (nada é gravado).
+    const concessao = (await concedidas(alvo)).find((c) => c.unidadeId === uni);
+    if (!concessao) recusar(CODIGO.PERMISSAO_INSUFICIENTE, MOTIVO.SEM_CONCESSAO, "Sem concessão do Financeiro v2 na outra empresa.");
     return Object.freeze({
       contexto: exigirContexto({ organizacaoId: org, unidadeId: uni, usuarioId: s.perfilId, permissoes: concessao.acoes }),
       ator: Object.freeze({ perfilId: s.perfilId, contaId: s.contaId }),

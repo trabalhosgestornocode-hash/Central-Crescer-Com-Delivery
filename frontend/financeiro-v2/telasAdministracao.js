@@ -89,6 +89,21 @@ ${form}</section>
 <section class="card" aria-labelledby="t-fontes-hist"><h2 id="t-fontes-hist">Histórico das fontes</h2>${hist}</section>`;
 }
 
+const reaisFF = (cent) => esc((cent / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" }));
+const dataCurtaFF = (d) => (d ? esc(d.split("-").reverse().join("/")) : "");
+/** 07/12: valor VIGENTE na data consultada, a vigência e o histórico (a mesma regra do Caixa Físico; só exibição). */
+export function fundoFixoNaTela(u) {
+  const f = u?.fundoFixo;
+  if (!f) return Number.isInteger(u?.fundoFixoCaixaCentavos) ? reaisFF(u.fundoFixoCaixaCentavos) : "Não configurado";
+  const v = f.vigente;
+  const atual = Number.isInteger(v?.valorCentavos)
+    ? `<strong>${reaisFF(v.valorCentavos)}</strong> em ${dataCurtaFF(f.data)}${v.desde ? ` · vigente desde ${dataCurtaFF(v.desde)}` : " · configuração anterior (sem data de início)"}`
+    : `Sem fundo vigente em ${dataCurtaFF(f.data)}`;
+  const linhas = (f.historico ?? []).map((h) => `<li>${reaisFF(h.valorCentavos)} — ${h.desde ? `a partir de ${dataCurtaFF(h.desde)}` : "configuração anterior"}${h.ate ? ` até ${dataCurtaFF(h.ate)}` : h.desde ? " (em vigor)" : ""}</li>`);
+  const frentes = (f.porFrente ?? []).map((x) => `<li>Frente ${esc(x.caixa)}: ${reaisFF(x.valorCentavos)} a partir de ${dataCurtaFF(x.desde)}</li>`);
+  return `${atual}${linhas.length > 1 || frentes.length ? `<ul class="mini" aria-label="Histórico do fundo fixo">${[...linhas, ...frentes].join("")}</ul>` : ""}`;
+}
+
 function unidade(c) {
   const u = c.unidade;
   return `<section class="card" aria-labelledby="t-unidade"><h2 id="t-unidade">Organização e unidade</h2>
@@ -96,14 +111,14 @@ function unidade(c) {
   <dt>Nome de exibição</dt><dd>${esc(u?.nomeExibicao ?? "Ainda não configurado")}</dd>
   <dt>Identificação da empresa</dt><dd>${esc(u?.identificacaoEmpresa ?? "—")}</dd>
   <dt>Situação no Crescer Com Delivery Financeiro</dt><dd>${u ? selo(u.situacao === "ATIVA" ? "Ativa" : "Inativa", u.situacao === "ATIVA" ? "ok" : "neutro") : "—"}</dd>
-  <dt>Fundo fixo da frente de caixa</dt><dd>${Number.isInteger(u?.fundoFixoCaixaCentavos) ? esc((u.fundoFixoCaixaCentavos / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" })) : "Não configurado"}</dd>
+  <dt>Fundo fixo da frente de caixa</dt><dd>${fundoFixoNaTela(u)}</dd>
   <dt>Contas vinculadas</dt><dd>${c.contas.length ? c.contas.map((x) => esc(x.nome)).join(", ") : "Nenhuma"}</dd>
   <dt>Canais ativos</dt><dd>${c.canais.filter((x) => x.situacao === "ATIVO").map((x) => esc(x.nome)).join(", ") || "Nenhum cadastrado"}</dd>
 </dl>
 <p class="nota">A organização e a unidade desta tela são as da sua sessão; não podem ser trocadas por parâmetro.</p></section>
 ${c.voce.podeConfigurar ? `<section class="card" aria-labelledby="t-unidade-ed"><h2 id="t-unidade-ed">Alterar identificação</h2>${acao({ url: "/api/fv2/acoes/configuracoes/unidade", rotulo: "Salvar identificação", aviso: "Confirmo a alteração (fica no histórico).",
     campos: `<label>Nome de exibição <input name="nomeExibicao" required maxlength="120" value="${esc(u?.nomeExibicao ?? "")}"></label><label>Identificação da empresa (opcional, sem dados pessoais) <input name="identificacaoEmpresa" maxlength="120" value="${esc(u?.identificacaoEmpresa ?? "")}"></label>
-<label>Fundo fixo da frente de caixa (R$, fica no caixa para o próximo expediente; vazio mantém) <input name="fundoFixoCaixa" inputmode="decimal" maxlength="12" placeholder="106,00" value="${Number.isInteger(u?.fundoFixoCaixaCentavos) ? (u.fundoFixoCaixaCentavos / 100).toFixed(2).replace(".", ",") : ""}"></label>
+<label>Fundo fixo anterior às vigências (valor legado, sem data; vazio mantém — as vigências novas são registradas no Caixa Físico) <input name="fundoFixoCaixa" inputmode="decimal" maxlength="12" placeholder="106,00" value="${Number.isInteger(u?.fundoFixoCaixaCentavos) ? (u.fundoFixoCaixaCentavos / 100).toFixed(2).replace(".", ",") : ""}"></label>
 <label>Situação <select name="situacao"><option value="ATIVA"${u?.situacao !== "INATIVA" ? " selected" : ""}>Ativa</option><option value="INATIVA"${u?.situacao === "INATIVA" ? " selected" : ""}>Inativa</option></select></label>${justificativa()}` })}</section>` : exige("Alterar exige a permissão \"configurar\".")}`;
 }
 

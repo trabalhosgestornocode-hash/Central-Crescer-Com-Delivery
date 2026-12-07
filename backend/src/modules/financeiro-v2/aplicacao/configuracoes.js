@@ -13,6 +13,7 @@ import { CODIGO, falhar } from "../dominio/erros.js";
 import { CANAL, EVENTO_HISTORICO, NATUREZAS_DA_CLASSIFICACAO, PAPEL_COMERCIAL, PROCESSADOR, SITUACAO_CADASTRO, SITUACAO_SESSAO_CAIXA, TIPO } from "../dominio/catalogos.js";
 import { unidadeUsaSwf } from "./fontesDeFaturamento.js";
 import { fundoFixoDe } from "./movimentosDeCaixa.js";
+import { fundoFixoVigente } from "../dominio/caixaFisico.js";
 import { ACAO } from "../dominio/contexto.js";
 import { conciliacaoEfetiva } from "../dominio/tesouraria.js";
 import { METODOLOGIAS, identificadorDa, metodologiaVigente } from "../dominio/metodologias.js";
@@ -24,6 +25,24 @@ const NOMES_BASE = Object.freeze({
   CANAL: { BALCAO: "Presencial (balcão)", IFOOD: "iFood", ANOTA_AI: "Anota AI", NOVENTA_E_NOVE_FOOD: "99Food", OUTRO: "Outro canal" },
   PROCESSADOR: { STONE: "Stone", PAGBANK: "PagBank", MAQUININHA_IFOOD: "Maquininha do iFood (presencial)", IFOOD: "iFood (repasse do marketplace)", ANOTA_AI: "Anota AI (repasse)", NOVENTA_E_NOVE_FOOD: "99Food (repasse)", OPERADORA_BENEFICIOS: "Operadora de vale", MAQUINA_TERCEIROS: "Máquina de terceiros", OUTRO: "Outro processador" },
 });
+
+/**
+ * 07/12 — fundo fixo para EXIBIR na Configuração: o valor vigente na data consultada (mesma regra do Caixa Físico,
+ * fundoFixoVigente), a vigência e o histórico. Só leitura: não altera nada nem muda cálculo algum. O valor legado (sem data)
+ * vale até o dia anterior à primeira vigência da unidade (decisão do dono, 06/12/2026).
+ */
+function fundoFixoParaExibir(unidade, data) {
+  const fundos = (Array.isArray(unidade?.fundosFixos) ? unidade.fundosFixos : []).filter((x) => Number.isInteger(x?.valorCentavos) && /^\d{4}-\d{2}-\d{2}$/.test(x?.vigenteDesde ?? ""));
+  const legado = fundoFixoDe(unidade);
+  const vigente = fundoFixoVigente({ fundos, legado }, { caixa: null, data });
+  const daUnidade = fundos.filter((x) => x.caixa === null || x.caixa === undefined).sort((a, b) => a.vigenteDesde.localeCompare(b.vigenteDesde));
+  const diaAntes = (d) => { const t = new Date(`${d}T12:00:00Z`); t.setUTCDate(t.getUTCDate() - 1); return t.toISOString().slice(0, 10); };
+  const historico = [];
+  if (Number.isInteger(legado)) historico.push({ valorCentavos: legado, desde: null, ate: daUnidade.length ? diaAntes(daUnidade[0].vigenteDesde) : null, origem: "CONFIGURACAO_ANTERIOR" });
+  daUnidade.forEach((x, i) => historico.push({ valorCentavos: x.valorCentavos, desde: x.vigenteDesde, ate: daUnidade[i + 1] ? diaAntes(daUnidade[i + 1].vigenteDesde) : null, origem: "VIGENCIA" }));
+  const porFrente = fundos.filter((x) => x.caixa).map((x) => ({ caixa: x.caixa, valorCentavos: x.valorCentavos, desde: x.vigenteDesde })).sort((a, b) => a.desde.localeCompare(b.desde));
+  return { data, vigente: { valorCentavos: vigente.valorCentavos, desde: vigente.vigenteDesde, origem: vigente.origem }, historico, porFrente };
+}
 
 export function operacoesDeConfiguracao(b) {
   const chaveDoCadastro = (papel, codigo) => `cadastro:${papel}:${codigo}`;
@@ -51,7 +70,7 @@ export function operacoesDeConfiguracao(b) {
         const extras = cadastros.filter((x) => x.codigo !== x.codigoBase).map((c) => ({ papel: c.papel, codigo: c.codigo, codigoBase: c.codigoBase, nome: c.nome, situacao: c.situacao, doSistema: false, cadastrado: true, observacao: c.observacao ?? null }));
         return {
           dataBase: hoje,
-          unidade: unidade ? { nomeExibicao: unidade.nomeExibicao, identificacaoEmpresa: unidade.identificacaoEmpresa ?? null, situacao: unidade.situacao, observacao: unidade.observacao ?? null, fundoFixoCaixaCentavos: fundoFixoDe(unidade), atualizadoEm: unidade.atualizadoEm } : null,
+          unidade: unidade ? { nomeExibicao: unidade.nomeExibicao, identificacaoEmpresa: unidade.identificacaoEmpresa ?? null, situacao: unidade.situacao, observacao: unidade.observacao ?? null, fundoFixoCaixaCentavos: fundoFixoDe(unidade), fundoFixo: fundoFixoParaExibir(unidade, hoje), atualizadoEm: unidade.atualizadoEm } : null,
           contas: contas.map((c) => ({
             id: c.id, nome: c.nome, tipo: c.tipo, instituicao: c.instituicao ?? null, ativa: c.ativa,
             movimentacoes: movs.filter((m) => m.contaId === c.id).length, naoConciliadas: movs.filter((m) => m.contaId === c.id && conciliacaoEfetiva(m) === "NAO_CONCILIADA" && m.situacao !== "ESTORNADA").length,

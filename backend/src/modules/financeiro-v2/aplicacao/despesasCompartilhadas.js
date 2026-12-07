@@ -110,7 +110,12 @@ export function operacoesDeDespesasCompartilhadas(b) {
     if (parte.valorCentavos === 0) return null;
     if (parte.obrigacaoId) {
       await tx.travar(cx, `obrigacao:${parte.obrigacaoId}`, "EXCLUSIVA");
-      const o = await b.obterOuFalhar(tx, cx, TIPO.OBRIGACAO, parte.obrigacaoId, "Conta a pagar da parte");
+      // 07/12 (hotfix): a conta é só CONFERIDA aqui (nunca alterada). Leitura simples, sem `for update`: na outra empresa a sessão
+      // vinculada é restrita às ações da despesa compartilhada (não altera contas a pagar) e o PostgreSQL aplica as políticas de
+      // ALTERAÇÃO a `select ... for update` — a conta existente "sumia" e a cobrança acusava "não encontrada". A serialização vem da
+      // trava exclusiva acima, e o banco confere de novo no INSERT (gatilho: existe, não cancelada, do valor da parte).
+      const o = (await tx.listar(cx, TIPO.OBRIGACAO, { onde: { id: parte.obrigacaoId } }))[0];
+      if (!o) falhar(CODIGO.NAO_ENCONTRADO, "Conta a pagar da parte não encontrada nesta empresa.", { tipo: TIPO.OBRIGACAO, obrigacaoId: parte.obrigacaoId });
       if (o.situacao === SITUACAO_TITULO.CANCELADA) falhar(CODIGO.OPERACAO_INVALIDA, "A conta da parte está cancelada.", { obrigacaoId: o.id });
       if (o.valorBaseCentavos !== parte.valorCentavos) falhar(CODIGO.ENTRADA_INVALIDA, "A conta informada não tem o valor da parte desta empresa (nada é dividido de novo aqui).", { obrigacaoId: o.id, contaCentavos: o.valorBaseCentavos, parteCentavos: parte.valorCentavos });
       const ligada = (await tx.listar(cx, TIPO.COBRANCA_COMPARTILHADA, { onde: { obrigacaoId: o.id } }))[0];

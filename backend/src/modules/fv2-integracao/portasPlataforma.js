@@ -5,7 +5,7 @@
 // Qualquer erro de leitura LANÇA: o adaptador transforma em "falha fechada" (nada é liberado sem confirmação).
 // Vínculo de EMPRESA sem vínculo de UNIDADE não dá acesso ao v2 (o v2 opera por unidade explícita).
 import { criarConcessoesDoRepositorio } from "../financeiro-v2/index.js";
-import { identidadeDaRequisicao } from "./clienteGateway.js";
+import { identidadeDaRequisicao, vinculoDaRequisicao } from "./clienteGateway.js";
 
 const exigir = (r) => {
   if (r?.error) throw new Error("Financeiro v2: falha ao ler vínculos da plataforma.");
@@ -71,15 +71,25 @@ export function criarAdministracaoDaPlataforma(db) {
 }
 
 /**
- * Concessões do v2 lidas COMO a própria pessoa, só na unidade da SESSÃO corrente (o gateway só emite sessão de banco
- * para essa unidade). Sem concessão ativa o banco recusa a sessão → "nenhuma concessão".
+ * Concessões do v2 lidas COMO a própria pessoa (o banco recusa a sessão sem concessão ativa → "nenhuma concessão").
+ *   - Unidade da SESSÃO corrente: sessão comum (a autoridade só emite sessão para a empresa + unidade da sessão).
+ *   - OUTRA empresa (contraparte de uma operação entre empresas): SÓ com a autorização vinculada da operação em curso para
+ *     EXATAMENTE essa empresa + unidade (`vinculo` na identidade da requisição). A sessão sai por emitirSessaoVinculada: mesma
+ *     conta, 2º fator recente, chave da operação, concessão conferida pelo BANCO nas duas unidades, validade ≤ 120 s, auditoria.
+ *     Sem esse vínculo, nada é lido e nada é pedido (falha fechada).
+ * 07/12 (hotfix): antes, a contraparte era lida com a organização dela e a unidade da SESSÃO — par inexistente que a autoridade
+ * recusava (ESCOPO_DIFERENTE_DA_SESSAO), bloqueando toda operação entre empresas em produção.
  */
 export function criarConcessoesDaSessao({ repositorio }) {
+  const igual = (a, b) => String(a ?? "").toLowerCase() === String(b ?? "").toLowerCase();
   return Object.freeze({
-    async listar({ organizacaoId, usuarioId }) {
-      const unidadeId = identidadeDaRequisicao()?.sessao?.tenant?.unidadeId;
-      if (!unidadeId) return [];
-      return criarConcessoesDoRepositorio({ repositorio, escopos: [{ organizacaoId, unidadeId }] }).listar({ organizacaoId, usuarioId });
+    async listar({ organizacaoId, unidadeId = null, usuarioId }) {
+      const daSessao = identidadeDaRequisicao()?.sessao?.tenant;
+      if (!daSessao?.unidadeId || !daSessao?.organizacaoId) return [];
+      const alvo = { organizacaoId, unidadeId: unidadeId ?? daSessao.unidadeId };
+      const ehDaSessao = igual(alvo.organizacaoId, daSessao.organizacaoId) && igual(alvo.unidadeId, daSessao.unidadeId);
+      if (!ehDaSessao && !vinculoDaRequisicao(alvo)) throw new Error("Financeiro v2: concessões de outra empresa só pela autorização vinculada da operação.");
+      return criarConcessoesDoRepositorio({ repositorio, escopos: [alvo] }).listar({ organizacaoId, usuarioId });
     },
   });
 }

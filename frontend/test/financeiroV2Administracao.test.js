@@ -242,3 +242,14 @@ test("39, 40 — responsivo e acessível: abas por botão, quadro de PDF sem rol
   assert.match(index, /href="#\/documentos" data-rota="documentos"/);
   assert.ok(!/Configurações <small>em construção/.test(index));
 });
+
+test("07/12 — fundo fixo na Configuração: valor vigente, vigência e histórico (Subway 106 até 05/12 e 300 desde 06/12; Açaí 106)", () => {
+  const subway = adm.fundoFixoNaTela({ fundoFixoCaixaCentavos: 10600, fundoFixo: { data: "2026-12-07", vigente: { valorCentavos: 30000, desde: "2026-12-06", origem: "UNIDADE" },
+    historico: [{ valorCentavos: 10600, desde: null, ate: "2026-12-05" }, { valorCentavos: 30000, desde: "2026-12-06", ate: null }], porFrente: [] } }).replace(/\u00a0/g, " ");
+  assert.match(subway, /<strong>R\$ 300,00<\/strong> em 07\/12\/2026 · vigente desde 06\/12\/2026/);
+  assert.match(subway, /R\$ 106,00 — configuração anterior até 05\/12\/2026/);
+  assert.match(subway, /R\$ 300,00 — a partir de 06\/12\/2026 \(em vigor\)/);
+  const acai = adm.fundoFixoNaTela({ fundoFixoCaixaCentavos: 10600, fundoFixo: { data: "2026-12-07", vigente: { valorCentavos: 10600, desde: null, origem: "CONFIGURACAO_ANTERIOR" }, historico: [{ valorCentavos: 10600, desde: null, ate: null }], porFrente: [] } }).replace(/\u00a0/g, " ");
+  assert.match(acai, /<strong>R\$ 106,00<\/strong> em 07\/12\/2026/);
+  assert.doesNotMatch(acai, /<ul/, "um só valor: sem lista de histórico");
+});
