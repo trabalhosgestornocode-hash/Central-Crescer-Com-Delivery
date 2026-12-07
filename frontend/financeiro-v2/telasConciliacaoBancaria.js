@@ -2,6 +2,7 @@
 // Nenhuma conta aqui: saldos, situações, classes e diferenças chegam prontos do backend. A tela separa sempre:
 // registro bancário (a linha existe na conta) · conciliação (é o mesmo dinheiro de um pagamento) · classificação gerencial · DRE.
 import { dataBR, esc, moeda } from "./formatar.js";
+import { blocoNaLinha } from "./telasDespesasCompartilhadas.js";
 
 const valor = (c) => `<span class="${c === null || c === undefined ? "valor valor--desconhecido" : c < 0 ? "valor valor--negativo" : "valor"}">${esc(c === null || c === undefined ? "—" : moeda(c))}</span>`;
 const opcao = (v, rotulo, atual) => `<option value="${esc(v)}"${v === (atual ?? "") ? " selected" : ""}>${esc(rotulo)}</option>`;
@@ -171,6 +172,7 @@ ${l.parDeEstorno ? '<p class="aviso">Esta linha tem um par de pagamento e estorn
 ${l.divergenciaRegistrada ? `<p class="aviso aviso--alerta">Divergência registrada: ${esc(l.divergenciaRegistrada.motivo)}${l.divergenciaRegistrada.documentoFaltante ? ` · falta ${esc(l.divergenciaRegistrada.documentoFaltante)}` : ""}</p>` : ""}
 <div class="cb-lado-a-lado" role="group" aria-label="Extrato e pagamentos lado a lado">${lado}<span class="par-vinculo__liga" aria-hidden="true">⇄</span><div class="cb-candidatos"><span class="par-vinculo__rotulo">${esc(vinculados)}</span>${candidatos.length ? candidatos.map(cand).join("") : l.movimentacao ? cand(l.movimentacao) : '<p class="nota">Nenhum pagamento registrado corresponde a esta linha.</p>'}</div></div>
 ${l.acaoSugerida ? `<p class="cb-sugerida"><strong>Ação sugerida:</strong> ${esc(l.acaoSugerida)}</p>` : ""}
+${blocoNaLinha(d.despesaCompartilhada, l, ctx)}
 ${blocos.join("\n")}`;
 }
 

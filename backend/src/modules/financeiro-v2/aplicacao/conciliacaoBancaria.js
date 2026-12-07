@@ -12,6 +12,7 @@ import { CLASSES_COM_PAGAMENTO, CLASSE_EXTRATO, ROTULO_CLASSE_EXTRATO, classific
 import { competenciaDe, exigirData } from "../dominio/tempo.js";
 import { exigirLista, exigirTexto, exigirUuid, semCamposDesconhecidos } from "../dominio/validacao.js";
 import { pagamentosDaConta } from "./formacao.js";
+import { blocoDespesaCompartilhadaDaLinha } from "./despesasCompartilhadas.js";
 
 /** Classificação GERENCIAL de uma linha do extrato (não lança nada; só diz o que a linha é). */
 export const CLASSIFICACAO_BANCARIA = Object.freeze({
@@ -308,7 +309,9 @@ export function operacoesDaConciliacaoBancaria(b, formacao) {
           .sort((a, b) => Number(b.favorecidoCasa) - Number(a.favorecidoCasa) || Math.abs(a.diferencaCentavos) - Math.abs(b.diferencaCentavos)).slice(0, 15);
         sugeridos[linha.sentido === "SAIDA" ? "obrigacoes" : "recebiveis"] = ordenados;
         const docs = (await tx.listar(cx, TIPO.DOCUMENTO)).filter((x) => x.situacao === "VIGENTE").slice(-60).map((x) => ({ id: x.id, tipo: x.tipo, descricao: x.descricao ?? null }));
-        return { conta, linha, sugeridos, documentos: docs, classificacoes: CLASSIFICACAO_BANCARIA };
+        return { conta, linha, sugeridos, documentos: docs, classificacoes: CLASSIFICACAO_BANCARIA,
+          // 0039: despesa compartilhada entre empresas — explicação da saída integral/antecipação ou sugestão (somente leitura).
+          despesaCompartilhada: await blocoDespesaCompartilhadaDaLinha(b, tx, cx, linha) };
       });
     },
 

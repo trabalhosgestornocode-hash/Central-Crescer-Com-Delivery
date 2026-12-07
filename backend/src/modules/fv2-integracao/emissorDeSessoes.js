@@ -83,31 +83,33 @@ export function criarEmissorDeSessoes({ poolAutoridade, obterUsuario, mfa, relog
      * @param {{sessao:object, contaPessoal:boolean, token:string, escopo:{organizacaoId,unidadeId,usuarioId}, vinculo:{organizacaoId,unidadeId,chave,propostaId?}}} e
      */
     async emitirSessaoVinculada({ sessao, contaPessoal, token, escopo, vinculo }) {
+      // 06/12 (0039): a mesma regra vale para a DESPESA COMPARTILHADA (o banco restringe as ações a cada finalidade).
+      const fin = vinculo?.finalidade === "DESPESA_COMPARTILHADA" ? "DESPESA_COMPARTILHADA" : "INTERCOMPANY";
       const id = await conferirIdentidade(token, sessao);
       if (!id.ok) return recusa(401, id.motivo);
       const prova = await mfa.provar({ tokenDeAcesso: token, contaId: id.contaId }).catch(() => ({ ok: false }));
-      if (!prova?.ok || !Number.isFinite(prova.segundoFatorEm)) return recusa(403, prova?.motivo ?? "SEM_PROVA_DE_SEGUNDO_FATOR", { finalidade: "INTERCOMPANY" });
+      if (!prova?.ok || !Number.isFinite(prova.segundoFatorEm)) return recusa(403, prova?.motivo ?? "SEM_PROVA_DE_SEGUNDO_FATOR", { finalidade: fin });
       const d = decidirEmissao({ sessao, pedido: { finalidade: FINALIDADE.ACAO_SENSIVEL }, prova, contaPessoal: contaPessoal === true, acoesConcedidas: ["CONFERIDA_PELO_BANCO"], agoraMs: relogio().getTime() });
-      if (!d.emitir) return recusa(403, d.motivo, { finalidade: "INTERCOMPANY" });
+      if (!d.emitir) return recusa(403, d.motivo, { finalidade: fin });
       const min = (x) => String(x ?? "").toLowerCase();
       const chave = typeof vinculo?.chave === "string" ? vinculo.chave.trim() : "";
-      if (!chave || chave.length > 300) return recusa(400, "VINCULO_SEM_CHAVE", { finalidade: "INTERCOMPANY" });
+      if (!chave || chave.length > 300) return recusa(400, "VINCULO_SEM_CHAVE", { finalidade: fin });
       if (!escopo || min(escopo.usuarioId) !== d.escopo.usuarioId || min(escopo.organizacaoId) !== min(vinculo.organizacaoId) || min(escopo.unidadeId) !== min(vinculo.unidadeId)) {
-        return recusa(403, "ESCOPO_DIFERENTE_DO_VINCULO", { finalidade: "INTERCOMPANY" });
+        return recusa(403, "ESCOPO_DIFERENTE_DO_VINCULO", { finalidade: fin });
       }
-      if (min(escopo.organizacaoId) === d.escopo.organizacaoId && min(escopo.unidadeId) === d.escopo.unidadeId) return recusa(403, "VINCULO_PARA_A_PROPRIA_UNIDADE", { finalidade: "INTERCOMPANY" });
+      if (min(escopo.organizacaoId) === d.escopo.organizacaoId && min(escopo.unidadeId) === d.escopo.unidadeId) return recusa(403, "VINCULO_PARA_A_PROPRIA_UNIDADE", { finalidade: fin });
       const validadeSegundos = Math.min(120, d.validadeSegundos);
       try {
         const { rows } = await poolAutoridade.query(
-          "select fv2_abrir_sessao_vinculada($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, $6::integer, 'INTERCOMPANY', $7::text, $8::uuid, 'aal2', $9::timestamptz) as t",
+          "select fv2_abrir_sessao_vinculada($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, $6::integer, $10::text, $7::text, $8::uuid, 'aal2', $9::timestamptz) as t",
           [d.escopo.usuarioId, d.escopo.organizacaoId, d.escopo.unidadeId, min(escopo.organizacaoId), min(escopo.unidadeId), validadeSegundos, chave,
-            /^[0-9a-f-]{36}$/i.test(String(vinculo.propostaId ?? "")) ? vinculo.propostaId : null, new Date(prova.segundoFatorEm).toISOString()],
+            /^[0-9a-f-]{36}$/i.test(String(vinculo.propostaId ?? "")) ? vinculo.propostaId : null, new Date(prova.segundoFatorEm).toISOString(), fin],
         );
-        log({ tipo: "SESSAO_VINCULADA_EMITIDA", finalidade: "INTERCOMPANY", organizacaoId: min(escopo.organizacaoId), unidadeId: min(escopo.unidadeId),
+        log({ tipo: "SESSAO_VINCULADA_EMITIDA", finalidade: fin, organizacaoId: min(escopo.organizacaoId), unidadeId: min(escopo.unidadeId),
           principal: { organizacaoId: d.escopo.organizacaoId, unidadeId: d.escopo.unidadeId }, pessoa: d.escopo.usuarioId, operacao: chave, validadeSegundos });
         return { ok: true, token: rows[0].t, validadeSegundos };
       } catch (e) {
-        return recusa(403, "BANCO_RECUSOU", { codigoBanco: e?.code ?? null, finalidade: "INTERCOMPANY" });
+        return recusa(403, "BANCO_RECUSOU", { codigoBanco: e?.code ?? null, finalidade: fin });
       }
     },
     conferirIdentidade,

@@ -75,7 +75,7 @@ export function criarClienteDoGateway({ url, chave, fetch: buscar = globalThis.f
     emitir: (e) => {
       const escopo = { organizacaoId: e.organizacaoId, unidadeId: e.unidadeId, usuarioId: e.usuarioId };
       const v = vinculoDaRequisicao(e);
-      return v ? pedir("/v1/sessoes-vinculadas", { escopo, vinculo: { organizacaoId: v.organizacaoId, unidadeId: v.unidadeId, chave: v.chave, propostaId: v.propostaId ?? null } })
+      return v ? pedir("/v1/sessoes-vinculadas", { escopo, vinculo: { organizacaoId: v.organizacaoId, unidadeId: v.unidadeId, chave: v.chave, propostaId: v.propostaId ?? null, finalidade: v.finalidade ?? "INTERCOMPANY" } })
         : pedir("/v1/sessoes", { escopo, permissoes: e.permissoes ?? [] });
     },
     vinculoPara: (e) => vinculoDaRequisicao(e)?.chave ?? null,

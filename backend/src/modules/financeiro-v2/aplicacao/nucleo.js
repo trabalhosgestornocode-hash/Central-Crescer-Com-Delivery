@@ -13,6 +13,7 @@ import { operacoesDeMovimentosDeCaixa } from "./movimentosDeCaixa.js";
 import { operacoesDeSangriasComoDespesa } from "./sangriasComoDespesa.js";
 import { operacoesDePrestacaoDeSangria } from "./prestacaoDeSangria.js";
 import { operacoesEntreEmpresas } from "./intercompany.js";
+import { operacoesDeDespesasCompartilhadas } from "./despesasCompartilhadas.js";
 import { operacoesDoCanalPlataforma } from "./canalPlataforma.js";
 import { operacoesDaComparacaoDeFontes } from "./comparacaoFontes.js";
 import { operacoesDoResultadoDeImportacao } from "./resultadoImportacao.js";
@@ -80,11 +81,11 @@ export function criarNucleoFinanceiro({
   repositorio, escoposAutorizados, relogio = () => new Date(), gerarId = randomUUID, fuso = "America/Sao_Paulo",
   cofre = null, fontes = criarRegistroDeFontes(), estabelecimentosDaUnidade = null, acessosNegados = criarRegistroDeAcessosNegadosMemoria(),
   exigirConcessaoPersistida = false, autoridadeDeProvisionamento = null, cargaCompletaDeReferencia = false, conferirCargaDirigida = false,
-  entregadores = null,
+  entregadores = null, despesasCompartilhadas = false,
 }) {
   exigirRepositorio(repositorio);
   const politica = criarPoliticaDeEscopo(escoposAutorizados);
-  const base = criarBase({ repositorio, politica, relogio, gerarId, fuso, exigirConcessaoPersistida });
+  const base = criarBase({ repositorio, politica, relogio, gerarId, fuso, exigirConcessaoPersistida, despesasCompartilhadas });
   const operacoes = {
     ...operacoesDePlano(base),
     ...operacoesEconomicas(base),
@@ -118,6 +119,7 @@ export function criarNucleoFinanceiro({
     ...operacoesDeSangriasComoDespesa(base),
     ...operacoesDePrestacaoDeSangria(base),
     ...operacoesEntreEmpresas(base),
+    ...operacoesDeDespesasCompartilhadas(base), // 0039: despesas compartilhadas entre empresas do grupo
     ...operacoesDoCanalPlataforma(base),
     ...operacoesDaComparacaoDeFontes(base),
     ...operacoesDoResultadoDeImportacao(base),

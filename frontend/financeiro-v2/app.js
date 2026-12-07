@@ -10,6 +10,7 @@ import * as fdia from "./telasFaturamentoDiario.js";
 import * as tes from "./telasTesouraria.js";
 import * as fm from "./telasFechamentoMes.js";
 import * as cb from "./telasConciliacaoBancaria.js";
+import * as dc from "./telasDespesasCompartilhadas.js";
 import * as cimp from "./telasCentroUnificado.js";
 import { definirFontesDaUnidade, esc, sistemaDeLoja } from "./formatar.js";
 import { iniciarMenuRecolhivel } from "./menu.js";
@@ -103,7 +104,7 @@ function filtrosIniciais() {
 let focoAntesDoPainel = null;
 let recarregarAoFechar = false;
 let revisarAoCarregar = null;
-const ROTAS = ["mova", "centro-de-importacoes", "visao-geral", "dre", "fechamento-do-mes", "saipos", "swf", "ifood", "noventa-e-nove-food", "operadoras-taxas", "lancamentos", "contas-a-pagar", "calendario", "contas-entre-empresas", "contas-a-receber", "caixa-e-bancos", "caixa-fisico", "fluxo-de-caixa", "tesouraria", "conciliacao-bancaria", "vendas-e-recebimentos", "entregadores-proprios", "conferencias", "configuracoes", "documentos"];
+const ROTAS = ["mova", "centro-de-importacoes", "visao-geral", "dre", "fechamento-do-mes", "saipos", "swf", "ifood", "noventa-e-nove-food", "operadoras-taxas", "lancamentos", "contas-a-pagar", "calendario", "contas-entre-empresas", "despesas-compartilhadas", "contas-a-receber", "caixa-e-bancos", "caixa-fisico", "fluxo-de-caixa", "tesouraria", "conciliacao-bancaria", "vendas-e-recebimentos", "entregadores-proprios", "conferencias", "configuracoes", "documentos"];
 /** Filtros aceitos na URL da Central (ligações de outras telas). `revisar` abre o painel da pendência indicada. */
 const FILTROS_URL_CONFERENCIAS = ["secao", "grupo", "situacao", "estado"];
 const ENDPOINT_DA_SECAO = { resumo: "conferencias", pendencias: "conferencias/pendencias", documentos: "conferencias/documentos", propostas: "conferencias/propostas", conciliacoes: "conferencias/correspondencias", fechamento: "conferencias/fechamento" };
@@ -327,6 +328,7 @@ function consultaDaRota() {
     case "caixa-fisico": return `/api/fv2/caixa-fisico?${qs({ competencia: undefined, periodoInicio: inicioDoMes(estado.competencia), periodoFim: fimDoMes(estado.competencia) })}`;
     case "calendario": return `/api/fv2/calendario?${qs({ competencia: undefined, mes: estado.competencia })}`;
     case "contas-entre-empresas": return `/api/fv2/contas-entre-empresas?${qs({ competencia: undefined })}`;
+    case "despesas-compartilhadas": return `/api/fv2/despesas-compartilhadas?${qs({ competencia: undefined })}`;
     case "conferencias": {
       const secao = ENDPOINT_DA_SECAO[f.secao] ? f.secao : "resumo";
       const extra = { pendencias: { grupo: f.grupo, situacao: f.situacao, pagina, tamanho: 20 }, documentos: { estado: f.estado, pagina, tamanho: 20 }, propostas: { estado: f.estado, pagina, tamanho: 20 }, conciliacoes: { situacao: f.situacao, pagina, tamanho: 20 } }[secao] ?? {};
@@ -379,6 +381,7 @@ function desenhar(dados) {
     case "caixa-e-bancos": if (!f.contaId) f.contas = dados.contas.map((c) => ({ id: c.id, nome: c.nome })); return tes.caixaEBancos(dados, f, { permissoes: permissoesDaUnidade() });
     case "calendario": estado.calendario = dados; return tes.calendario(dados, { selecionado: estado.diaSelecionado?.startsWith(dados.mes) ? estado.diaSelecionado : null, ctx: ctxPainel() });
     case "contas-entre-empresas": return tes.contasEntreEmpresas(dados, { unidadeNome: nomeUnidade() });
+    case "despesas-compartilhadas": return dc.despesasCompartilhadas(dados, { unidadeNome: nomeUnidade(), permissoes: permissoesDaUnidade(), competencia: estado.competencia });
     case "fluxo-de-caixa": return tes.fluxoDeCaixa(dados, f);
     case "vendas-e-recebimentos": return ven.vendasERecebimentos(dados, f);
     case "conferencias": return conf.central(dados, f, { competencia: estado.competencia, unidadeNome: nomeUnidade(), permissoes: permissoesDaUnidade() });

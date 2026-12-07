@@ -203,6 +203,21 @@ export const ESQUEMA = Object.freeze({
     registroFonteId: c("registro_fonte_id", "uuid"), envelopeId: c("envelope_id", "uuid"), lancamentoId: c("lancamento_id", "uuid"),
     liquidacaoId: c("liquidacao_id", "uuid"), obrigacaoId: c("obrigacao_id", "uuid"), documentoIds: c("documento_ids", "uuids"), descricao: c("descricao"), dados: c("dados", "json"),
   }),
+  // 0039 (Financeiro 3.0): despesa compartilhada — regra versionada e cobrança dividida (um registro por empresa participante).
+  [TIPO.RELACAO_COMPARTILHADA]: tabela("fv2_relacao_compartilhada", {
+    relacaoId: c("relacao_id", "uuid"), versaoRegra: c("versao_regra", "inteiro"), regraAnteriorId: c("regra_anterior_id", "uuid"), participantes: c("participantes", "json"),
+    categoria: c("categoria"), fornecedorNome: c("fornecedor_nome"), fornecedorChave: c("fornecedor_chave"), tipoDivisao: c("tipo_divisao"), pagadora: c("pagadora", "json"),
+    formaPagamento: c("forma_pagamento"), formaAcerto: c("forma_acerto"), vigenciaInicio: c("vigencia_inicio", "data"), vigenciaFim: c("vigencia_fim", "data"),
+    situacao: c("situacao"), evidencias: c("evidencias", "json"), observacao: c("observacao"),
+  }),
+  [TIPO.COBRANCA_COMPARTILHADA]: tabela("fv2_cobranca_compartilhada", {
+    cobrancaId: c("cobranca_id", "uuid"), relacaoId: c("relacao_id", "uuid"), regraId: c("regra_id", "uuid"), descricao: c("descricao"), categoria: c("categoria"),
+    fornecedorNome: c("fornecedor_nome"), competencia: c("competencia"), dataEmissao: c("data_emissao", "data"), vencimento: c("vencimento", "data"),
+    valorIntegralCentavos: c("valor_integral_centavos", "centavos"), partes: c("partes", "json"), residualCentavos: c("residual_centavos", "centavos"), modalidade: c("modalidade"),
+    pagadora: c("pagadora", "json"), obrigacaoId: c("obrigacao_id", "uuid"), parteCentavos: c("parte_centavos", "centavos"), movimentacaoIntegralId: c("movimentacao_integral_id", "uuid"),
+    antecipacaoIds: c("antecipacao_ids", "uuids"), intercompanyVinculoIds: c("intercompany_vinculo_ids", "uuids"), situacao: c("situacao"), evidencias: c("evidencias", "json"),
+    divergencias: c("divergencias", "json"), conciliacoes: c("conciliacoes", "json"),
+  }),
   [TIPO.ABERTURA]: tabela("fv2_abertura", {
     competenciaInicio: c("competencia_inicio"), dataDeCorte: c("data_de_corte", "data"), situacao: c("situacao"), observacao: c("observacao"),
   }),
