@@ -173,10 +173,11 @@ export function criarEntregadoresMova({ cfg, porta, armazenamento: a, operaciona
       // que já têm outra nota recebida pelo MOVA. A semana é a que a nota comprova; ambígua ⇒ pergunta numerada (memória da conversa).
       // 30/11: NOTA SUBSTITUTIVA — semana que já recebeu (ou até aprovou) uma nota que o MOVA leu com divergência de competência/período,
       // ainda sem liberação nem pagamento, volta a ser candidata: a nota nova só entra se CONFERIR (ver abaixo); nunca depois de liberada/paga.
-      const temOutraNota = (unidadeId, semana) => notasDe.get(unidadeId).some((n) => n.semanaInicio === semana && n.sha256 !== evento.midia.sha256 && ["PENDENTE_ANEXO", "ANEXADA"].includes(n.estado));
+      // 07/12: nota que o Financeiro REJEITOU (fechamento NF_REJEITADA) não conta mais como "já tem nota": o entregador manda a nova e ela é anexada.
+      const temOutraNota = (unidadeId, semana, situacao) => notasDe.get(unidadeId).some((n) => n.semanaInicio === semana && n.sha256 !== evento.midia.sha256 && (n.estado === "PENDENTE_ANEXO" || (n.estado === "ANEXADA" && situacao !== "NF_REJEITADA")));
       const substituivel = (unidadeId, f) => substituivelPorCompetencia(f, notasDe.get(unidadeId).filter((n) => n.semanaInicio === f.semanaInicio), evento.midia.sha256);
       const candidatos = porVinculo.flatMap(({ ent: v, fechamentos }) => fechamentos
-        .filter((f) => !f.duplicidade && ((AGUARDANDO.includes(f.situacaoDocumental) && !temOutraNota(v.unidadeId, f.semanaInicio)) || substituivel(v.unidadeId, f)))
+        .filter((f) => !f.duplicidade && ((AGUARDANDO.includes(f.situacaoDocumental) && !temOutraNota(v.unidadeId, f.semanaInicio, f.situacaoDocumental)) || substituivel(v.unidadeId, f)))
         .map((f) => ({ ent: v, fechamento: f, unidade: { ...unidadeDe(v.unidadeId) }, cnpj: cnpjDe(v.unidadeId) })));
       if (forcar) {
         const c = candidatos.find((x) => x.ent.unidadeId === forcar.unidadeId && x.fechamento.semanaInicio === forcar.semanaInicio);
