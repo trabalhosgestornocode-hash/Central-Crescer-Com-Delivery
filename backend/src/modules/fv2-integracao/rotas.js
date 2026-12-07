@@ -51,6 +51,37 @@ function responderErro(res, e, registrar) {
 }
 
 /**
+ * 27/11 (PR #236) — AUTORIZAÇÃO VINCULADA à operação entre empresas, montada só quando a operação a pede (INTERCOMPANY ou
+ * DESPESA_COMPARTILHADA): contexto VERIFICADO da contraparte (mesma pessoa, acesso + liberação + concessão lá, 2º fator recente)
+ * e um núcleo com os DOIS escopos. A gravação roda com o vínculo na identidade da requisição: a sessão de banco da contraparte
+ * sai pela autoridade (emitirSessaoVinculada), presa à chave da operação, com ações restritas e auditoria no banco. A sessão da
+ * unidade ativa não muda. Exportada para os testes de ponta a ponta usarem exatamente o caminho de produção.
+ * @param {{obter:()=>object, cofre?:()=>object, registrar?:(e:object)=>void}} p
+ * @returns {(sessao:object, token:string|null, c:object) => (alvo:{organizacaoId:string, unidadeId:string, chave:string, propostaId?:string, finalidade?:string}) => Promise<{ctx:object, nucleo:object, executar:Function}>}
+ */
+export function criarAutorizacaoVinculada({ obter, cofre = () => undefined, registrar = () => {} }) {
+  return (sessao, token, c) => async ({ organizacaoId, unidadeId, chave, propostaId, finalidade = "INTERCOMPANY" }) => {
+    const { adaptador, repositorio, relogio, entregadores } = obter();
+    if (typeof adaptador.contextoDaContraparte !== "function") throw Object.assign(new Error("Sem autorização vinculada neste ambiente."), { codigo: CODIGO.PERMISSAO_INSUFICIENTE, detalhes: { motivo: "SEM_AUTORIZACAO_VINCULADA" } });
+    const identidade = identidadeDaRequisicao();
+    const min = (x) => String(x ?? "").toLowerCase();
+    // 07/12 (hotfix): o vínculo da operação existe ANTES da verificação da contraparte, para que a leitura das concessões de lá
+    // use a sessão VINCULADA (empresa + unidade da contraparte, presa a esta chave e finalidade), e não a da unidade ativa.
+    const vinculo = Object.freeze({ organizacaoId: min(organizacaoId), unidadeId: min(unidadeId), chave: String(chave ?? ""), propostaId: propostaId ?? null, finalidade: finalidade === "DESPESA_COMPARTILHADA" ? "DESPESA_COMPARTILHADA" : "INTERCOMPANY" });
+    const cC = await comIdentidadeDaRequisicao({ ...identidade, vinculo }, () => adaptador.contextoDaContraparte(sessao, { organizacaoId, unidadeId, tokenDeAcesso: token }));
+    if (cC.contexto.organizacaoId !== vinculo.organizacaoId || cC.contexto.unidadeId !== vinculo.unidadeId || cC.contexto.usuarioId !== c.contexto.usuarioId) {
+      throw Object.assign(new Error("Contraparte divergente da operação autorizada."), { codigo: CODIGO.PERMISSAO_INSUFICIENTE, detalhes: { motivo: "CONTRAPARTE_DIVERGENTE" } });
+    }
+    const nucleo = criarNucleoFinanceiro({ despesasCompartilhadas: despesasCompartilhadasLigadas(),
+      repositorio, ...(relogio ? { relogio } : {}), exigirConcessaoPersistida: true, cofre: cofre(), entregadores,
+      escoposAutorizados: [{ organizacaoId: c.contexto.organizacaoId, unidadeId: c.contexto.unidadeId }, { organizacaoId: cC.contexto.organizacaoId, unidadeId: cC.contexto.unidadeId }],
+    });
+    registrar({ tipo: "AUTORIZACAO_VINCULADA_PEDIDA", unidadeId: c.contexto.unidadeId, contraparte: cC.contexto.unidadeId, pessoa: c.contexto.usuarioId, proposta: propostaId ?? null });
+    return { ctx: cC.contexto, nucleo, executar: (fn) => comIdentidadeDaRequisicao({ ...identidade, vinculo }, fn) };
+  };
+}
+
+/**
  * @param {object} p
  * @param {boolean} p.habilitado chave geral (FV2_HABILITADO=1); desligado = nada responde
  * @param {boolean} [p.escritaHabilitada] FV2_ESCRITA_HABILITADA=1 (padrão: desligada)
@@ -111,27 +142,8 @@ export function criarRotasFinanceiroV2({ habilitado, escritaHabilitada = false, 
     return { c, nucleo };
   }
 
-  /**
-   * 27/11 (PR #236) — AUTORIZAÇÃO VINCULADA à operação entre empresas, montada só quando a operação a pede (proposta INTERCOMPANY):
-   * contexto VERIFICADO da contraparte (mesma pessoa, acesso + liberação + concessão lá, 2º fator recente) e um núcleo com os DOIS
-   * escopos. A gravação roda com o vínculo na identidade da requisição: a sessão de banco da contraparte sai pela autoridade
-   * (emitirSessaoVinculada), presa à chave da operação, com ações restritas e auditoria no banco. A sessão da unidade ativa não muda.
-   */
-  function autorizacaoVinculada(sessao, token, c) {
-    return async ({ organizacaoId, unidadeId, chave, propostaId, finalidade = "INTERCOMPANY" }) => {
-      const { adaptador, repositorio, relogio, entregadores } = obter();
-      if (typeof adaptador.contextoDaContraparte !== "function") throw Object.assign(new Error("Sem autorização vinculada neste ambiente."), { codigo: CODIGO.PERMISSAO_INSUFICIENTE, detalhes: { motivo: "SEM_AUTORIZACAO_VINCULADA" } });
-      const cC = await adaptador.contextoDaContraparte(sessao, { organizacaoId, unidadeId, tokenDeAcesso: token });
-      const nucleo = criarNucleoFinanceiro({ despesasCompartilhadas: despesasCompartilhadasLigadas(),
-        repositorio, ...(relogio ? { relogio } : {}), exigirConcessaoPersistida: true, cofre: cofre(), entregadores,
-        escoposAutorizados: [{ organizacaoId: c.contexto.organizacaoId, unidadeId: c.contexto.unidadeId }, { organizacaoId: cC.contexto.organizacaoId, unidadeId: cC.contexto.unidadeId }],
-      });
-      const identidade = identidadeDaRequisicao();
-      const vinculo = Object.freeze({ organizacaoId: cC.contexto.organizacaoId, unidadeId: cC.contexto.unidadeId, chave: String(chave ?? ""), propostaId: propostaId ?? null, finalidade: finalidade === "DESPESA_COMPARTILHADA" ? "DESPESA_COMPARTILHADA" : "INTERCOMPANY" });
-      registrar({ tipo: "AUTORIZACAO_VINCULADA_PEDIDA", unidadeId: c.contexto.unidadeId, contraparte: cC.contexto.unidadeId, pessoa: c.contexto.usuarioId, proposta: propostaId ?? null });
-      return { ctx: cC.contexto, nucleo, executar: (fn) => comIdentidadeDaRequisicao({ ...identidade, vinculo }, fn) };
-    };
-  }
+  /** Autorização vinculada à operação entre empresas (ver criarAutorizacaoVinculada). */
+  const autorizacaoVinculada = criarAutorizacaoVinculada({ obter: () => obter(), cofre: () => cofre(), registrar });
 
   r.get("/status", async (req, res) => {
     try {

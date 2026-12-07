@@ -379,3 +379,21 @@ test("CF-FF Subway (decisão de 06/12): legado R$ 106 continua nas datas anterio
   assert.deepEqual(fundoFixoVigente({ fundos: cfg.fundosFixos, legado: 10600 }, { caixa: null, data: "2026-11-30" }), { valorCentavos: 10600, origem: "CONFIGURACAO_ANTERIOR", vigenteDesde: null });
   assert.equal(fundoFixoVigente({ fundos: cfg.fundosFixos, legado: null }, { caixa: null, data: "2026-11-30" }).valorCentavos, null, "sem legado, nada é presumido");
 });
+
+test("CF-FF-TELA (07/12) Configurações mostram o fundo VIGENTE na data, a vigência e o histórico — só exibição, cálculo intacto", async () => {
+  const { nucleo: n } = montar({ relogio: () => new Date("2026-12-07T15:00:00.000Z") });
+  await n.configurarUnidade(c, { nomeExibicao: "Subway sintética", fundoFixoCaixaCentavos: 10600, justificativa: "Estado atual (legado)." });
+  await n.definirFundoFixo(c, { valorCentavos: 30000, vigenteDesde: "2026-12-06", justificativa: "Decisão do dono: R$ 300 a partir de 06/12/2026." });
+  const u = (await n.consultarConfiguracoes(c)).unidade;
+  assert.equal(u.fundoFixoCaixaCentavos, 10600, "o valor legado continua guardado como estava (nada alterado)");
+  assert.deepEqual(u.fundoFixo.vigente, { valorCentavos: 30000, desde: "2026-12-06", origem: "UNIDADE" });
+  assert.deepEqual(u.fundoFixo.historico, [
+    { valorCentavos: 10600, desde: null, ate: "2026-12-05", origem: "CONFIGURACAO_ANTERIOR" },
+    { valorCentavos: 30000, desde: "2026-12-06", ate: null, origem: "VIGENCIA" },
+  ]);
+  // Açaí: só o legado R$ 106 → vigente 106, sem data
+  const { nucleo: a } = montar({ relogio: () => new Date("2026-12-07T15:00:00.000Z") });
+  await a.configurarUnidade(c, { nomeExibicao: "Açaí sintético", fundoFixoCaixaCentavos: 10600, justificativa: "Estado atual (legado)." });
+  const ua = (await a.consultarConfiguracoes(c)).unidade;
+  assert.deepEqual([ua.fundoFixo.vigente.valorCentavos, ua.fundoFixo.vigente.desde, ua.fundoFixo.historico.length], [10600, null, 1]);
+});
