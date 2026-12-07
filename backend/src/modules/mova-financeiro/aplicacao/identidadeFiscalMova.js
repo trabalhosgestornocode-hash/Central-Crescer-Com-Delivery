@@ -52,6 +52,8 @@ export function criarIdentidadeFiscal({ cfg, porta, armazenamento: a, escopoDe, 
       const configurado = cnpjDe(u);
       const anterior = await fiscal.tomadorDaUnidade(u);
       const esc = escopoDe(u);
+      // MOVA 3.0: o documento CONFIRMADO por administrador na Central nunca é sobrescrito por aprendizado das notas.
+      if (!configurado && anterior?.situacao === "CONFIGURADO" && anterior.documento) { tomadores.set(u, anterior.documento); continue; }
       if (configurado) { tomadores.set(u, configurado); await fiscal.definirTomador({ organizacaoId: esc.organizacaoId, unidadeId: u, documento: configurado, situacao: "CONFIGURADO" }); continue; }
       const t = aprendidos.get(u);
       if (t?.documento) { tomadores.set(u, t.documento); await fiscal.definirTomador({ organizacaoId: esc.organizacaoId, unidadeId: u, documento: t.documento, situacao: "APRENDIDO", notas: t.notas, entregadores: t.entregadores }); }

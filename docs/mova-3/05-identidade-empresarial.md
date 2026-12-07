@@ -35,3 +35,13 @@ Os valores ficam fora do repositório (público); a confirmação é feita pela 
 
 ## Risco / rollback
 Baixo: só amplia a origem do CNPJ conhecido; sem migration. Rollback = reverter o PR.
+
+## Confirmação administrativa pela Central (PR de continuação)
+- Reaproveita `mova.identidade_fiscal_tomador` (migração 0029 já existente): a confirmação grava `situacao = CONFIGURADO`; **sem migração nova**, sem dado no repositório.
+- API (permissão de configurar; escopo sempre a unidade da sessão): `GET /mova/identidade-empresarial` (evidência), `POST /mova/identidade-empresarial-previa`, `-confirmar`, `-revogar`.
+- Evidência mostrada: razão social identificada, documento candidato **mascarado**, notas correspondentes, titular bancário relacionado, origem, divergências, unidade proposta.
+- **Gravação desligada por padrão** (`identidadeEmpresarialGravar`): `confirmar`/`revogar` respondem 409 `GRAVACAO_DESLIGADA` e não escrevem nada nem auditam.
+- Com a chave ligada: digitar o CNPJ duas vezes, DV válido, justificativa, auditoria só com documento mascarado, idempotente, reversível; documento já usado por outra unidade exige evidência adicional (duas unidades nunca viram uma).
+- O documento confirmado vale junto com os do cadastro na conferência das notas (matriz/filial) e **nunca é sobrescrito** pelo aprendizado das notas. Confirmar o tomador não aprova nenhuma nota.
+- Subway North Shopping: sem evidência ⇒ aparece como SEM_EVIDENCIA, não habilitada para operações automáticas; não bloqueia o restante.
+- Tela: cartão "Identidade da empresa" na aba Entregadores do MOVA no Financeiro (botões desabilitados enquanto a gravação estiver desligada). A API tem testes (IDA-1..IDA-8) e a tela foi **homologada em navegador real** (Chromium via Playwright, `frontend/test/identidadeEmpresarial.browser.test.js`, BR-1..BR-9, 9/9) contra as rotas reais com armazenamento em memória e dados sintéticos: evidência e documento mascarado (o CNPJ completo nunca está no HTML), gravação desabilitada por padrão e 409 no servidor, digitação dupla e justificativa obrigatórias, confirmar/revogar, permissões (403), isolamento entre unidades, documento de outra unidade (409), notas nunca aprovadas, celular/tablet/desktop sem rolagem horizontal, North sem evidência. Rodar: `FIN_PLAYWRIGHT_PATH=<playwright-core> FIN_CHROME_EXE=<chrome> node --test frontend/test/identidadeEmpresarial.browser.test.js` (sem Playwright é pulado).

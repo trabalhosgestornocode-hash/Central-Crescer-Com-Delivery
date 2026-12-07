@@ -178,7 +178,7 @@ export function montarMova(alvo, { secao, ler, enviar, sessao, aoContador = () =
   const ROTA = { estado: "/api/fv2/mova/estado", caixa: "/api/fv2/mova/caixa", contas: `/api/fv2/caixa-e-bancos?inicio=${hojeSp.slice(0, 8)}01&fim=${hojeSp}`,
     erros: "/api/fv2/mova/erros", "falhas-gerais": "/api/fv2/mova/falhas-gerais" };
   const urlDe = (k) => ROTA[k] ?? `/api/fv2/mova/${k}`;
-  const OPCIONAIS = new Set(["entregadores-oficiais", "contas", "erros", "falhas-gerais", "pagamentos-a-conciliar", "identidade-fiscal", "envio-painel"]);
+  const OPCIONAIS = new Set(["entregadores-oficiais", "contas", "erros", "falhas-gerais", "pagamentos-a-conciliar", "identidade-fiscal", "identidade-empresarial", "envio-painel"]);
   function obter(k) {
     const c = cache.get(k);
     if (c && !c.carregando) return Promise.resolve(c);
@@ -198,7 +198,7 @@ export function montarMova(alvo, { secao, ler, enviar, sessao, aoContador = () =
     conferencia: ["conferencia"],
     documentos: ["documentos-recebidos"],
     configuracoes: { funcionamento: ["estado", "erros", ...(perm.includes("financeiro_v2.configurar") ? ["falhas-gerais"] : [])], autonomia: ["politicas"], automacoes: ["automacoes"],
-      grupos: ["grupos"], entregadores: ["entregadores", "entregadores-oficiais", "identidade-fiscal"], envio: ["envio-painel"], privacidade: ["caixa"] },
+      grupos: ["grupos"], entregadores: ["entregadores", "entregadores-oficiais", "identidade-fiscal", "identidade-empresarial"], envio: ["envio-painel"], privacidade: ["caixa"] },
   };
   const chavesDaTela = () => (st.secao === "configuracoes" ? CHAVES.configuracoes[st.sub] : CHAVES[st.secao]);
   function recarregar(...chaves) { for (const k of chaves.length ? chaves : [...cache.keys()]) cache.delete(k); }
@@ -669,7 +669,20 @@ export function montarMova(alvo, { secao, ler, enviar, sessao, aoContador = () =
           el("span", { classe: "mova-selos" }, n.conferencia ? seloDe(CONFERENCIA_NOTA, n.conferencia) : null, selo(n.estado === "ANEXADA" ? ["Anexada", "ok"] : n.estado === "RECUSADA" ? ["Recusada", "erro"] : ["Pendente de anexo", "alerta"]))] })), "Notas") : vazio("Nenhuma nota recebida.")),
         cartao("Mensagens da rotina", {}, e.envios.length ? tabela(["Quando", "Entregador", "Tipo"], e.envios.map((x) => ({ id: `${x.chave}|${x.criadoEm}`, celulas: [relativo(x.criadoEm), texto(x.entregador), x.tipo === "SEMANAL" ? "Fechamento da semana" : x.tipo === "COBRANCA_NOTA" ? "Cobrança da nota" : texto(x.tipo)] })), "Envios") : vazio("Nenhuma mensagem enviada."))),
       identidadeFiscal(dado("identidade-fiscal")),
+      identidadeEmpresarialCartao(dado("identidade-empresarial")),
     ].filter(Boolean);
+  }
+  /** MOVA 3.0 — Confirmação do CNPJ da empresa (tomador das notas) pela Central: evidência + prévia + confirmação. O documento completo só é digitado por quem confirma. */
+  const SITUACAO_EMPRESARIAL = { CONFIRMADO: ["Confirmado", "ok"], SUGERIDO: ["Aguardando confirmação", "alerta"], JA_CADASTRADO: ["Já cadastrado", "ok"], EVIDENCIA_CONFLITANTE: ["Evidência conflitante", "erro"], EVIDENCIA_INSUFICIENTE: ["Evidência insuficiente", "neutro"], SEM_EVIDENCIA: ["Sem evidência", "neutro"] };
+  function identidadeEmpresarialCartao(v) {
+    if (!v?.unidadeId) return null;
+    const linhas = [["Empresa / unidade", v.unidadeProposta ?? "—"], ["Razão social identificada", v.razaoSocialIdentificada ?? "—"], ["Documento candidato", v.documentoCandidato ?? "—"],
+      ["Notas correspondentes", v.notasCorrespondentes ? `${v.notasCorrespondentes} de ${v.notasAnalisadas}` : "—"], ["Titular bancário relacionado", v.titularBancarioRelacionado ?? "—"],
+      ["Documento já confirmado", v.documentoConfirmado ?? "—"], ["Origem", (v.origemDasInformacoes ?? []).join("; ")], ["Divergências", (v.divergencias ?? []).length ? v.divergencias.join(", ") : "nenhuma"]];
+    return cartao("Identidade da empresa (CNPJ do tomador das notas)", { sub: "O MOVA não aprende o CNPJ sozinho: confirme aqui, olhando a evidência. Confirmar o tomador não aprova nenhuma nota.",
+      acoes: pode.configurar ? el("span", { classe: "mova-selos" }, botao("Ver prévia", { "data-mova": "identidade-emp-previa" }), botao(v.gravacaoLigada ? "Confirmar CNPJ" : "Confirmar (gravação desligada)", { "data-mova": "identidade-emp-confirmar", ...(v.gravacaoLigada ? {} : { disabled: "disabled" }) }, "primario")) : null },
+      el("div", { classe: "mova-selos" }, seloDe(SITUACAO_EMPRESARIAL, v.situacao)),
+      tabela(["Evidência", "Valor"], linhas.map(([k, x]) => ({ id: k, celulas: [texto(k), texto(String(x))] })), "Evidência"));
   }
   /** 28/11 — Identidade fiscal aprendida das notas do Financeiro (sem cadastro manual): só os casos excepcionais pedem atenção. Documento sempre mascarado pelo servidor. */
   function identidadeFiscal(v) {
@@ -910,6 +923,20 @@ export function montarMova(alvo, { secao, ler, enviar, sessao, aoContador = () =
           campos: [{ nome: "entregador", rotulo: "Entregador", tipo: "select", obrigatorio: true, opcoes: livres.map((x) => [x.chave, x.nome]) }, { nome: "telefone", rotulo: "WhatsApp", tipo: "tel", obrigatorio: true, dica: "(85) 9XXXX-XXXX" }], confirmar: "Cadastrar" });
         if (!v) return;
         return acaoNoServidor(b, () => enviar("/api/fv2/acoes/mova/entregador", { entregador: v.entregador, telefone: v.telefone }), { sucesso: "Entregador cadastrado.", recarregar: ["entregadores"] });
+      }
+      case "identidade-emp-previa": {
+        const v = await perguntar({ titulo: "Prévia do CNPJ da empresa", texto: "Mostra o efeito nas notas desta unidade. Não grava nada.", campos: [{ nome: "documento", rotulo: "CNPJ", obrigatorio: true, inputmode: "numeric" }], confirmar: "Ver prévia" });
+        if (!v) return;
+        const r = await enviar("/api/fv2/acoes/mova/identidade-empresarial-previa", { documento: v.documento });
+        const e = r?.dados?.efeitoNasNotas ?? r?.efeitoNasNotas;
+        return avisar(e ? `Passam a conferir no tomador: ${e.passamAConferirNoTomador}; continuam por outra divergência: ${e.continuamPorOutraDivergencia}; tomador diferente: ${e.tomadorDiferente}. Nenhuma nota é aprovada.` : "Prévia indisponível.", Boolean(e));
+      }
+      case "identidade-emp-confirmar": {
+        const v = await perguntar({ titulo: "Confirmar o CNPJ da empresa", texto: "Grava o CNPJ como tomador desta unidade (auditado e reversível). Digite-o duas vezes.",
+          campos: [{ nome: "documento", rotulo: "CNPJ", obrigatorio: true, inputmode: "numeric" }, { nome: "confirmacaoDigitada", rotulo: "Digite o CNPJ novamente", obrigatorio: true, inputmode: "numeric" },
+            { nome: "justificativa", rotulo: "Justificativa", tipo: "textarea", obrigatorio: true, min: 10 }], confirmar: "Confirmar CNPJ" });
+        if (!v) return;
+        return acaoNoServidor(b, () => enviar("/api/fv2/acoes/mova/identidade-empresarial-confirmar", { documento: v.documento, confirmacaoDigitada: v.confirmacaoDigitada, justificativa: v.justificativa.trim() }), { sucesso: "CNPJ confirmado.", recarregar: ["identidade-empresarial"] });
       }
       case "identidade-aprender":
         return acaoNoServidor(b, () => enviar("/api/fv2/acoes/mova/identidade-fiscal-aprender", {}), { sucesso: "Identidade fiscal reaprendida das notas do Financeiro.", recarregar: ["identidade-fiscal"] });
