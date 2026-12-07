@@ -167,15 +167,20 @@ body {
   .dev-credito { left: 50%; right: auto; transform: translateX(-50%); bottom: 16px; --dev-fs: 11px; --dev-op: .38; }
 }
 /* ===================== AVISO DE VERSÃO ANTIGA (ver versaoApp.js) =====================
-   Fixo no topo de TUDO (acima do menu/topbar, até de modais) — some sozinho ao recarregar,
-   então não precisa de botão de fechar nem empurrar o layout por uns segundos. */
+   Fixo no topo de TUDO (acima do menu/topbar, até de modais). Não recarrega sozinho: fica até a
+   pessoa clicar em "Atualizar agora" (ou dar F5). */
 .versao-antiga-aviso {
   position: fixed; top: 0; left: 0; right: 0; z-index: 10000;
-  display: flex; align-items: center; justify-content: center; gap: 8px;
-  padding: 11px 16px; font-size: 13.5px; font-weight: 700; text-align: center;
+  display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 8px 12px;
+  padding: 9px 16px; font-size: 13.5px; font-weight: 700; text-align: center;
   background: var(--warn-bg); color: var(--warn); border-bottom: 1px solid rgba(196,138,18,.35);
   box-shadow: var(--sombra-md); animation: fadeInUp .25s ease;
 }
+.versao-antiga-botao {
+  padding: 5px 12px; border-radius: 6px; border: 1px solid currentColor; cursor: pointer;
+  background: var(--warn); color: #fff; font: inherit; font-size: 12.5px;
+}
+.versao-antiga-botao:hover { filter: brightness(1.08); }
 
 /* ===================== APP SHELL ===================== */
 .app { display: flex; min-height: 100vh; }

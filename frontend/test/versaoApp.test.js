@@ -5,7 +5,7 @@ import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
-import { ehVersaoNova, INTERVALO_MS, ESPERA_RECARGA_MS } from "../src/versaoApp.js";
+import { ehVersaoNova, INTERVALO_MS } from "../src/versaoApp.js";
 
 const ler = (p) => readFileSync(new URL(p, import.meta.url), "utf8");
 
@@ -23,9 +23,16 @@ describe("ehVersaoNova", () => {
   });
 });
 
-test("intervalo de verificação e espera de recarga têm os valores documentados", () => {
+test("intervalo de verificação tem o valor documentado", () => {
   assert.equal(INTERVALO_MS, 5 * 60_000);
-  assert.equal(ESPERA_RECARGA_MS, 5_000);
+});
+
+test("aviso NÃO recarrega sozinho: reload só no clique do botão 'Atualizar agora'", () => {
+  const src = ler("../src/versaoApp.js");
+  assert.doesNotMatch(src, /setTimeout\([^)]*reload/);
+  assert.match(src, /addEventListener\("click", \(\) => location\.reload\(\)\)/);
+  assert.equal((src.match(/location\.reload\(/g) || []).length, 1);
+  assert.match(src, /Atualizar agora/);
 });
 
 describe("integração: boot liga a verificação uma vez", () => {
