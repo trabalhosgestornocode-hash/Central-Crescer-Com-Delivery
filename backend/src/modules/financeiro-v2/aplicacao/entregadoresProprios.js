@@ -21,7 +21,7 @@ import { exigirCentavos } from "../dominio/dinheiro.js";
 import { exigirFormatoDeEvidencia } from "../dominio/evidencias.js";
 import { baseNaTransacao } from "./base.js";
 import { lerPdf } from "../importacao/formatos/pdf.js";
-import { lerNotaDeServico, lerNotaDeXml, parteComoTexto } from "../dominio/notaFiscalServico.js";
+import { conferirChaveDeAcesso, leituraAssistidaDaNota, lerNotaDeServico, lerNotaDeXml, parteComoTexto } from "../dominio/notaFiscalServico.js";
 import { operacoesDeCofreDocumental } from "./cofreDocumental.js";
 import { operacoesEconomicas } from "./economico.js";
 import { resumoDaSemana, visaoDoExtra } from "./extrasEntregadores.js";
@@ -83,6 +83,15 @@ function avaliarLiberacaoAutomatica({ leitura, nota, f, outros, semana, permisso
   if (!emitenteOk) motivos.push("O emitente da nota não é o entregador (confira e aprove à mão; nas próximas semanas ele passa a ser reconhecido).");
   if (leitura.periodo && (leitura.periodo.inicio !== f.semanaInicio || leitura.periodo.fim !== f.semanaFim)) motivos.push("O período escrito na nota é diferente da semana.");
   if (leitura.competencia && leitura.competencia < f.semanaInicio) motivos.push("A competência da nota é anterior à semana.");
+  // 07/12: nota lida por IA (foto ou PDF de impressão). Mais rígida que o PDF original: a chave de acesso tem de ser válida e bater
+  // com o emitente, o número e o mês de emissão lidos; o emitente e o tomador têm de ser os de notas JÁ aprovadas (nunca pelo nome).
+  if (leitura.modelo === "IA_IMAGEM") {
+    const chave = conferirChaveDeAcesso(leitura.chaveAcesso, { prestadorDocumento: leitura.prestador?.documento, numero: leitura.numero, emissao: leitura.emissao });
+    if (!chave.ok) motivos.push(`Nota lida de foto/impressão: a chave de acesso não confere (${chave.motivo}).`);
+    if (!emitenteReconhecido && emitenteOk) motivos.push("Nota lida de foto/impressão: o CPF/CNPJ do emitente ainda não consta de nota aprovada deste entregador.");
+    if (!leitura.tomador?.documento || !tomadores.has(leitura.tomador.documento)) { if (!motivos.some((m) => m.includes("tomador"))) motivos.push("Nota lida de foto/impressão: o tomador não é o de uma nota já aprovada nesta unidade."); }
+    if (!leitura.competencia) motivos.push("Nota lida de foto/impressão: a competência não foi lida.");
+  }
   if ((semana?.dados?.divergencias ?? []).some((d) => d.situacao === "ABERTA" && d.entregadorChave === f.entregadorChave)) motivos.push("Há alteração operacional sem decisão nesta semana.");
   return { liberada: motivos.length === 0, motivos };
 }
@@ -458,12 +467,14 @@ export function operacoesDeEntregadoresProprios(b, { fonte = null, inicioDaOpera
 
     /** Anexa nota, demonstrativo, comprovante ou outro documento à conta da semana. O arquivo anterior nunca é apagado. */
     async anexarDocumentoDoEntregador(ctx, e = {}) {
-      semCamposDesconhecidos(e, ["inicio", "entregador", "arquivo", "tipoAnexo", "numero", "emitente", "tomador", "valorCentavos", "referencia"], "anexo");
+      semCamposDesconhecidos(e, ["inicio", "entregador", "arquivo", "tipoAnexo", "numero", "emitente", "tomador", "valorCentavos", "referencia", "leituraAssistida"], "anexo");
       const tipoAnexo = exigirUmDe(e.tipoAnexo ?? "NOTA_FISCAL", Object.keys(TIPOS_DE_ANEXO), "tipoAnexo");
       const nota = tipoAnexo === "NOTA_FISCAL";
       const digitados = { numero: textoOpcional(e.numero, "numero", 60), emitente: textoOpcional(e.emitente, "emitente"), tomador: textoOpcional(e.tomador, "tomador"), referencia: textoOpcional(e.referencia, "referencia"), valorCentavos: e.valorCentavos === undefined || e.valorCentavos === null || e.valorCentavos === "" ? null : exigirCentavos(e.valorCentavos, "valorCentavos", { positivo: true }) };
       // Leitor da NFS-e (layout nacional): preenche SÓ o que a pessoa deixou em branco. O que foi digitado prevalece.
-      const leitura = nota ? lerNotaDoArquivo(e.arquivo) : null;
+      // 07/12: o PDF original é lido aqui (determinístico); foto/impressão chega com a leitura feita pelo MOVA (IA), só pelo caminho interno
+      // (a rota HTTP não repassa este campo) e só quando o leitor determinístico não leu nada.
+      const leitura = nota ? (lerNotaDoArquivo(e.arquivo) ?? leituraAssistidaDaNota(e.leituraAssistida)) : null;
       const dadosFiscais = {
         numero: digitados.numero ?? leitura?.numero ?? null,
         emitente: digitados.emitente ?? parteComoTexto(leitura?.prestador),
@@ -492,7 +503,9 @@ export function operacoesDeEntregadoresProprios(b, { fonte = null, inicioDaOpera
         const auto = avaliarLiberacaoAutomatica({ leitura, nota: dadosFiscais, f, outros, semana, permissoes: cx.permissoes });
         const em = b.agora();
         notas.push({ documentoId: envio.documento.id, enviadaEm: em, enviadaPor: cx.usuarioId, vigente: true, situacao: auto.liberada ? DOC.NF_APROVADA : recebida, ...dadosFiscais, automatica: auto });
-        const justificativaAuto = "Nota lida do PDF da NFS-e e conferida automaticamente no anexo (valor, tomador, emitente, período e duplicidade); pagamento liberado.";
+        const justificativaAuto = leitura?.modelo === "IA_IMAGEM"
+          ? "Nota lida da foto/impressão da NFS-e (IA) e conferida automaticamente no anexo (chave de acesso válida e coerente, emitente e tomador já aprovados, valor, período e duplicidade); pagamento liberado."
+          : "Nota lida do PDF da NFS-e e conferida automaticamente no anexo (valor, tomador, emitente, período e duplicidade); pagamento liberado.";
         const dados = auto.liberada
           ? { ...f.dados, notas, conferencias: [...(f.dados.conferencias ?? []), { decisao: "APROVAR", automatica: true, conferido: Object.fromEntries(CONFERENCIAS.map((k) => [k, true])), justificativa: justificativaAuto, por: cx.usuarioId, em }], liberacao: { automatica: true, justificativa: justificativaAuto, por: cx.usuarioId, em } }
           : { ...f.dados, notas };

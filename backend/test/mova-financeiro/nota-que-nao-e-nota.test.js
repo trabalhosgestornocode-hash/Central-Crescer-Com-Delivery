@@ -28,7 +28,7 @@ const NOTA = (x = {}) => base({ tipoDocumento: "NOTA_FISCAL", intencao: "OUTRA",
 const evento = (sha) => ({ eventoId: `ev-${sha}`, texto: "nota", tipo: "documento", midia: { mime: "application/pdf", referencia: "mova/evidencias/sint", sha256: sha.repeat(64) } });
 const grupo = CFG.gruposAutorizados[1];
 
-function montar(leituras, fx = {}) {
+function montar(leituras, fx = {}, extra = {}) {
   const a = criarArmazenamentoMemoria({ relogio: () => new Date("2026-11-23T13:00:00Z") });
   const enviados = []; // gateway simulado: nada sai de verdade
   const armazenamento = { ...a, saida: { ...a.saida, async enfileirar(r) { enviados.push(r); return a.saida.enfileirar(r); } } };
@@ -40,10 +40,10 @@ function montar(leituras, fx = {}) {
     throw new Error(`leitura inesperada ${nome}`);
   } };
   const anexos = [];
-  const operacional = { identidade: "svc", async pode() { return true; }, async chamar(acao, esc, args) { anexos.push({ acao, args }); return { documento: { id: `doc-${anexos.length}` }, situacaoDocumental: "NF_RECEBIDA" }; } };
+  const operacional = { identidade: "svc", async pode() { return true; }, async chamar(acao, esc, args) { anexos.push({ acao, args }); return { documento: { id: `doc-${anexos.length}` }, situacaoDocumental: extra.situacaoApos ?? "NF_RECEBIDA" }; } };
   let i = 0;
   const extrator = { async extrair() { return leituras[Math.min(i++, leituras.length - 1)](); } };
-  const e = criarEntregadoresMova({ cfg: CFG, porta, armazenamento, extrator, operacional, obterEvidencia: async () => new Uint8Array([37, 80, 68, 70]), relogio: () => new Date("2026-11-23T13:00:00Z") });
+  const e = criarEntregadoresMova({ cfg: CFG, porta, armazenamento, extrator, operacional, obterEvidencia: async () => new Uint8Array([37, 80, 68, 70]), relogio: () => new Date("2026-11-23T13:00:00Z"), leitorDeNota: extra.leitorDeNota ?? null, leitorNotaIa: extra.leitorNotaIa ?? null });
   return { e, a, enviados, fechamentos, anexos };
 }
 const notas = (s) => s.a.notasEntregador.listar({ organizacaoId: ORG, unidadeId: ALFA });
@@ -120,4 +120,51 @@ test("NN-5 duas empresas: depois que o Financeiro REJEITA o print anexado na Alf
   const r = await s.e.atender(evento("f"), s.grupo);
   assert.equal(r.motivo, "NOTA_ANEXADA");
   assert.deepEqual(s.anexos.map((x) => x.unidadeId), [ALFA]);
+});
+
+// ---------------------------------------------------------------- 07/12: foto / PDF de impressão → leitura por IA + dica do PDF original
+import { DICA_PDF_ORIGINAL } from "../../src/modules/mova-financeiro/aplicacao/entregadoresMova.js";
+import { leituraDaNotaPorImagem, criarLeitorNotaImagemAnthropic } from "../../src/modules/mova-financeiro/ia/notaFiscalImagem.js";
+const LIDA = Object.freeze({ chaveAcesso: "1".repeat(50), numero: "124", competencia: "2026-11-22", emissao: "2026-11-23", prestador: { documento: "11222333000181", nome: "X" }, tomador: { documento: "11222333000181", nome: "Y" }, valorCentavos: 45000 });
+const imagem = (sha) => ({ ...evento(sha), tipo: "imagem", midia: { mime: "image/jpeg", referencia: "mova/evidencias/sint", sha256: sha.repeat(64) } });
+
+test("NI-1 foto da nota: a leitura da IA vai junto no anexo e, sem liberação, o entregador recebe a dica do PDF original", async () => {
+  const chamadas = [];
+  const s = montar([async () => NOTA()], {}, { leitorNotaIa: { async ler(x) { chamadas.push(x.midia.mime); return LIDA; } } });
+  const r = await s.e.atender(imagem("1"), grupo);
+  assert.equal(r.motivo, "NOTA_ANEXADA");
+  assert.deepEqual(chamadas, ["image/jpeg"]);
+  assert.deepEqual(s.anexos[0].args.leituraAssistida, LIDA);
+  assert.ok(r.resposta.endsWith(DICA_PDF_ORIGINAL));
+});
+test("NI-2 foto liberada na hora (leitura confere): sem dica; PDF original: sem IA e sem dica; IA falhou: anexa assim mesmo", async () => {
+  const lib = montar([async () => NOTA()], {}, { situacaoApos: "LIBERADO_PAGAMENTO", leitorNotaIa: { async ler() { return LIDA; } } });
+  const r1 = await lib.e.atender(imagem("2"), grupo);
+  assert.ok(!r1.resposta.includes("Dica:"));
+  let usou = false;
+  const pdf = montar([async () => NOTA()], {}, { leitorDeNota: () => ({ modelo: "DANFSE_NACIONAL", numero: "1", valorCentavos: 45000, prestador: {}, tomador: {} }), leitorNotaIa: { async ler() { usou = true; return LIDA; } } });
+  const r2 = await pdf.e.atender(evento("3"), grupo);
+  assert.equal(r2.motivo, "NOTA_ANEXADA"); assert.equal(usou, false); assert.ok(!r2.resposta.includes("Dica:"));
+  const falha = montar([async () => NOTA()], {}, { leitorNotaIa: { async ler() { throw new Error("IA_INDISPONIVEL"); } } });
+  const r3 = await falha.e.atender(imagem("4"), grupo);
+  assert.equal(r3.motivo, "NOTA_ANEXADA"); assert.equal(falha.anexos[0].args.leituraAssistida, undefined);
+});
+test("NI-3 transcrição da IA → leitura: datas, centavos e dígitos estritos; não-NFS-e ou ilegível = null", () => {
+  const s = { ehNfse: true, legivel: true, chaveAcesso: "2211 0012 ...", numero: "124", competencia: "15/11/2026", emissao: "16/11/2026", prestadorDocumento: "11.222.333/0001-81", prestadorNome: "Fulano",
+    tomadorDocumento: "44.555.666/0001-99", tomadorNome: "Empresa", tomadorNaoIdentificado: false, valorTotal: "1.234,50", valorLiquido: "", descricao: "entregas de 09/11/2026 a 15/11/2026" };
+  const l = leituraDaNotaPorImagem(s);
+  assert.deepEqual([l.competencia, l.emissao, l.valorCentavos, l.valorLiquidoCentavos, l.prestador.documento, l.tomador.documento, l.periodo], ["2026-11-15", "2026-11-16", 123450, null, "11222333000181", "44555666000199", { inicio: "2026-11-09", fim: "2026-11-15" }]);
+  assert.equal(leituraDaNotaPorImagem({ ...s, valorTotal: "uns 1200" }).valorCentavos, null, "valor fora do padrão: nunca aproximado");
+  assert.equal(leituraDaNotaPorImagem({ ...s, ehNfse: false }), null);
+  assert.equal(leituraDaNotaPorImagem({ ...s, legivel: false }), null);
+});
+test("NI-4 leitor Anthropic: PDF vai como documento, foto como imagem; saída estruturada e modelo permitido", async () => {
+  const pedidos = [];
+  const cliente = { beta: { messages: { async create(p) { pedidos.push(p); return { model: p.model, stop_reason: "end_turn", content: [{ type: "text", text: JSON.stringify({ ehNfse: false, legivel: true }) }] }; } } } };
+  const l = criarLeitorNotaImagemAnthropic({ cliente, obterEvidencia: async () => new Uint8Array([1, 2]) });
+  assert.equal(await l.ler({ midia: { mime: "application/pdf", referencia: "r" } }), null);
+  await l.ler({ midia: { mime: "image/png", referencia: "r" } });
+  assert.deepEqual(pedidos.map((p) => p.messages[0].content[0].type), ["document", "image"]);
+  assert.equal(pedidos[0].output_config.format.type, "json_schema");
+  await assert.rejects(l.ler({ midia: { mime: "audio/ogg", referencia: "r" } }));
 });

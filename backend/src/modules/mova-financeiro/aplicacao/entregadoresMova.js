@@ -32,6 +32,8 @@ const AGUARDANDO = ["AGUARDANDO_NF", "NF_REJEITADA"];
 const FUSO_MS = -3 * 3600 * 1000; // America/Fortaleza (UTC−3, sem horário de verão; igual a Brasília desde 2019)
 const naoEncontrado = (e) => e?.codigo === "FV2_NAO_ENCONTRADO";
 
+// 07/12: foto/impressão da nota é anexada, mas o pagamento só sai na hora com o PDF original (ou quando a leitura confere em tudo).
+export const DICA_PDF_ORIGINAL = "Dica: da próxima vez, envie o PDF original da nota, baixado direto do emissor (Portal NFS-e / app MEI). Foto ou impressão pode precisar de conferência manual e atrasar a liberação.";
 export const RESPOSTA_ENTREGADOR = Object.freeze({
   semFechamento: () => "Ainda não há fechamento seu nesta unidade. Quando a semana for fechada, mando o resumo por aqui.",
   indisponivel: () => "Não consegui consultar seu fechamento agora. Tente de novo em alguns minutos.",
@@ -67,7 +69,7 @@ export function mensagemSemanaEmApuracao(inicio, { empresa = null, unidade = nul
 /**
  * @param {{cfg:object, porta:object, armazenamento:object, operacional?:object|null, obterEvidencia:Function, relogio?:Function, registrar?:Function}} deps
  */
-export function criarEntregadoresMova({ cfg, porta, armazenamento: a, operacional = null, extrator = null, interpretador = null, leitorDeNota = null, obterEvidencia, relogio = () => new Date(), registrar = () => {}, avisosNoGrupo = {} }) {
+export function criarEntregadoresMova({ cfg, porta, armazenamento: a, operacional = null, extrator = null, interpretador = null, leitorDeNota = null, leitorNotaIa = null, obterEvidencia, relogio = () => new Date(), registrar = () => {}, avisosNoGrupo = {} }) {
   const { unidadeDe, rotuloDe, cnpjDe, cnpjsDe, grupoDaUnidade, escopoDe } = criarAuxiliaresDeUnidade({ cfg, avisosNoGrupo });
   const identidadeFiscal = criarIdentidadeFiscal({ cfg, porta, armazenamento: a, escopoDe, cnpjDe, registrar });
   const lerFechamentos = async (ent) => {
@@ -278,8 +280,18 @@ export function criarEntregadoresMova({ cfg, porta, armazenamento: a, operaciona
     const bytes = await obterEvidencia(evento.midia.referencia);
     if (!bytes) { await noGrupo("FALHA"); return { decisao: "BLOQUEADO", motivo: "SEM_EVIDENCIA", resposta: RESPOSTA_ENTREGADOR.notaRecusadaNoFinanceiro(), escopo }; }
     try {
+      // 07/12: foto ou PDF de impressão (o leitor determinístico não lê) ⇒ leitura dedicada por IA, entregue ao Financeiro, que só libera
+      // sozinho com as regras rígidas da leitura assistida. Falha da IA não impede o anexo: a nota só fica para a conferência humana.
+      const original = Boolean(lerNotaSemIa({ bytes, mime: evento.midia.mime, leitorPdf: leitorDeNota }));
+      // sem o leitor de PDF injetado (testes antigos) não há como saber se o PDF é original: nada de dica nem de leitura por IA
+      const semLeitorPdf = /pdf/i.test(String(evento.midia.mime ?? "")) && typeof leitorDeNota !== "function";
+      let leituraAssistida = null;
+      if (!original && !semLeitorPdf && leitorNotaIa) {
+        try { leituraAssistida = await leitorNotaIa.ler({ midia: evento.midia }); }
+        catch (e) { registrar({ tipo: "MOVA_NOTA_IMAGEM_SEM_LEITURA", codigo: e?.codigo ?? e?.message ?? "ERRO" }); }
+      }
       const r = await operacional.chamar("anexarDocumentoDoEntregador", esc, {
-        inicio: alvo.semanaInicio, entregador: ent.chave, tipoAnexo: "NOTA_FISCAL",
+        inicio: alvo.semanaInicio, entregador: ent.chave, tipoAnexo: "NOTA_FISCAL", ...(leituraAssistida ? { leituraAssistida } : {}),
         arquivo: { conteudo: bytes, nome: `nfse-${alvo.semanaInicio}.${EXTENSAO_DA_NOTA[evento.midia.mime] ?? "pdf"}`, tipoMime: evento.midia.mime },
       });
       const situacao = r.situacaoDocumental ?? r.fechamento?.situacaoDocumental ?? null;
@@ -292,7 +304,10 @@ export function criarEntregadoresMova({ cfg, porta, armazenamento: a, operaciona
         }
       }
       await noGrupo(resultado === "CONFERE" ? "CONFERIDA_ANEXADA" : resultado === "DIVERGENTE" ? "DIVERGENTE_ANEXADA" : "AGUARDANDO_REVISAO_ANEXADA");
-      return { decisao: "EXECUTADO", motivo: "NOTA_ANEXADA", resposta: conferencia?.resultado === "CONFERE" ? mensagemNotaConferida({ ...alvo, vencimento: alvo.vencimento ?? null }, { empresa: rotuloDe(ent.unidadeId).empresa ?? rotuloDe(ent.unidadeId).unidade }) : conferencia?.resultado === "DIVERGENTE" && situacao !== "LIBERADO_PAGAMENTO" ? respostaLida : RESPOSTA_ENTREGADOR.notaAnexada(alvo, situacao), escopo };
+      const dica = !original && !semLeitorPdf && situacao !== "LIBERADO_PAGAMENTO" ? `
+
+${DICA_PDF_ORIGINAL}` : "";
+      return { decisao: "EXECUTADO", motivo: "NOTA_ANEXADA", resposta: (conferencia?.resultado === "CONFERE" ? mensagemNotaConferida({ ...alvo, vencimento: alvo.vencimento ?? null }, { empresa: rotuloDe(ent.unidadeId).empresa ?? rotuloDe(ent.unidadeId).unidade }) : conferencia?.resultado === "DIVERGENTE" && situacao !== "LIBERADO_PAGAMENTO" ? respostaLida : RESPOSTA_ENTREGADOR.notaAnexada(alvo, situacao)) + dica, escopo };
     } catch (e) {
       if (e instanceof ErroTransitorio) throw e; // fica PENDENTE_ANEXO; a nova tentativa da fila anexa
       await a.notasEntregador.concluir(nota.id, { estado: "RECUSADA", motivo: String(e?.detalhes?.motivo ?? e?.codigo ?? "RECUSADA").slice(0, 120) });

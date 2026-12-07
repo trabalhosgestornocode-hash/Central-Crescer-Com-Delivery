@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { CODIGO, criarCofreMemoria, criarNucleoFinanceiro, criarRepositorioMemoria } from "../../src/modules/financeiro-v2/index.js";
-import { lerNotaDeServico, centavosDeTexto } from "../../src/modules/financeiro-v2/dominio/notaFiscalServico.js";
+import { lerNotaDeServico, centavosDeTexto, conferirChaveDeAcesso } from "../../src/modules/financeiro-v2/dominio/notaFiscalServico.js";
 import { lerPdf } from "../../src/modules/financeiro-v2/importacao/formatos/pdf.js";
 import { semanaDe } from "../../src/modules/financeiro-v2/dominio/entregadoresProprios.js";
 import { ORG_A, TODAS, UNI_A, ctx, rejeita, ESCOPOS_PADRAO } from "./helpers/cenario.js";
@@ -182,3 +182,62 @@ async function montarDois() {
   await n.fecharSemanaDeEntregadores(c, { inicio: SEG });
   return { n, c };
 }
+
+// ---------------------------------------------------------------- 07/12: nota em FOTO / PDF de impressão, lida pela IA do MOVA
+/** Chave SINTÉTICA no formato nacional, com o DV módulo 11 (pesos 2..9) calculado. */
+function chaveSintetica({ cnpj = "11222333000181", numero = 124, aamm = "2611" } = {}) {
+  const base = `2211001` + `2` + `2` + cnpj.padStart(14, "0") + String(numero).padStart(13, "0") + aamm + "000000001";
+  let p = 2, s = 0; for (let i = base.length - 1; i >= 0; i--) { s += Number(base[i]) * p; p = p === 9 ? 2 : p + 1; }
+  const r = s % 11; return base + (r < 2 ? 0 : 11 - r);
+}
+const leituraIa = (x = {}) => ({ chaveAcesso: chaveSintetica(), numero: "124", competencia: "2026-11-15", emissao: "2026-11-16",
+  prestador: { documento: "11222333000181", nome: "FULANO ENTREGADOR DE TESTE" }, tomador: { documento: "44555666000199", nome: "EMPRESA TOMADORA TESTE LTDA" },
+  valorCentavos: 123450, periodo: { inicio: "2026-11-09", fim: "2026-11-15" }, ...x });
+const foto = () => ({ conteudo: new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]), nome: "nota.jpg", tipoMime: "image/jpeg" });
+
+test("chave de acesso: DV módulo 11 e coerência com emitente, número e mês de emissão", () => {
+  const k = chaveSintetica();
+  assert.deepEqual(conferirChaveDeAcesso(k, { prestadorDocumento: "11.222.333/0001-81", numero: "124", emissao: "2026-11-16" }), { ok: true });
+  const trocado = k.slice(0, 30) + ((Number(k[30]) + 1) % 10) + k.slice(31);
+  assert.equal(conferirChaveDeAcesso(trocado, { prestadorDocumento: "11222333000181", numero: "124", emissao: "2026-11-16" }).motivo, "CHAVE_COM_DIGITO_INVALIDO");
+  assert.equal(conferirChaveDeAcesso(k, { prestadorDocumento: "11222333000182", numero: "124", emissao: "2026-11-16" }).motivo, "CHAVE_NAO_BATE_COM_O_EMITENTE");
+  assert.equal(conferirChaveDeAcesso(k, { prestadorDocumento: "11222333000181", numero: "125", emissao: "2026-11-16" }).motivo, "CHAVE_NAO_BATE_COM_O_NUMERO");
+  assert.equal(conferirChaveDeAcesso(k, { prestadorDocumento: "11222333000181", numero: "124", emissao: "2026-12-01" }).motivo, "CHAVE_NAO_BATE_COM_A_EMISSAO");
+  assert.equal(conferirChaveDeAcesso("123", {}).motivo, "CHAVE_AUSENTE_OU_INCOMPLETA");
+});
+
+test("foto lida pela IA LIBERA sozinha quando confere em tudo (chave válida, emitente e tomador já aprovados, valor exato)", async () => {
+  const { n, c, tecnico } = await montarDuasSemanas();
+  await n.anexarDocumentoDoEntregador(c, { inicio: SEG, entregador: "fulano", tipoAnexo: "NOTA_FISCAL", arquivo: arquivo(danfse()) });
+  const r = await n.anexarDocumentoDoEntregador(tecnico, { inicio: SEG2, entregador: "fulano", tipoAnexo: "NOTA_FISCAL", arquivo: foto(), leituraAssistida: leituraIa() });
+  assert.deepEqual([r.leituraDaNota.liberadaAutomaticamente, r.leituraDaNota.motivos, r.situacaoDocumental], [true, [], "LIBERADO_PAGAMENTO"]);
+  assert.match(r.dados.liberacao.justificativa, /foto\/impressão/);
+});
+
+test("foto lida pela IA com QUALQUER divergência fica para a conferência humana", async () => {
+  const casos = [
+    [{ chaveAcesso: chaveSintetica().replace(/\d$/, (d) => String((Number(d) + 1) % 10)) }, /chave de acesso/],
+    [{ numero: "125" }, /chave de acesso/],
+    [{ valorCentavos: 123400 }, /valor/],
+    [{ tomador: { documento: "77666555000144" } }, /tomador/],
+    [{ prestador: { documento: "99888777000166", nome: "FULANO ENTREGADOR DE TESTE" }, chaveAcesso: chaveSintetica({ cnpj: "99888777000166" }) }, /emitente/],
+    [{ competencia: null }, /competência/],
+  ];
+  for (const [troca, motivo] of casos) {
+    const { n, c, tecnico } = await montarDuasSemanas();
+    await n.anexarDocumentoDoEntregador(c, { inicio: SEG, entregador: "fulano", tipoAnexo: "NOTA_FISCAL", arquivo: arquivo(danfse()) });
+    const r = await n.anexarDocumentoDoEntregador(tecnico, { inicio: SEG2, entregador: "fulano", tipoAnexo: "NOTA_FISCAL", arquivo: foto(), leituraAssistida: leituraIa(troca) });
+    assert.equal(r.situacaoDocumental, "NF_RECEBIDA", JSON.stringify(troca));
+    assert.match(r.leituraDaNota.motivos.join(" | "), motivo, JSON.stringify(troca));
+  }
+});
+
+test("1ª nota do entregador (nada aprovado antes) em foto nunca libera sozinha; PDF original continua mandando sobre a leitura da IA", async () => {
+  const { n, tecnico, c } = await montarDuasSemanas();
+  const r = await n.anexarDocumentoDoEntregador(tecnico, { inicio: SEG2, entregador: "fulano", tipoAnexo: "NOTA_FISCAL", arquivo: foto(), leituraAssistida: leituraIa() });
+  assert.equal(r.situacaoDocumental, "NF_RECEBIDA");
+  const { n: n2, c: c2 } = await montarDuasSemanas();
+  const p = await n2.anexarDocumentoDoEntregador(c2, { inicio: SEG, entregador: "fulano", tipoAnexo: "NOTA_FISCAL", arquivo: arquivo(danfse()), leituraAssistida: leituraIa({ valorCentavos: 1 }) });
+  assert.equal(p.dados.notas.at(-1).leitura.modelo, "DANFSE_NACIONAL", "o PDF lido prevalece sobre a leitura entregue");
+  void c;
+});
