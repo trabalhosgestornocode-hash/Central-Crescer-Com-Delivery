@@ -6685,7 +6685,7 @@ $$;
 revoke create on schema financeiro_v2 from fv2_guardiao; revoke fv2_guardiao from current_user;
 insert into financeiro_v2.fv2_migracao (nome, sha256, sha256_aplicado) values ('0039_despesas_compartilhadas.sql', '3882ed58c896c60ed258fef117f015bdf670275db76fef9f903d071ad7948fd0', '473293e6be42ec1b3a36cce6ec73ea8043c3218464a72e949e0473996be920bb');
 
--- ------------------------------------------------------------------------- 0040_colaboradores.sql (arquivo a50f64baa254c937c898a72a6c12a45fb350357cb8a734076be7f048d0651c82)
+-- ------------------------------------------------------------------------- 0040_colaboradores.sql (arquivo a86c5490ebfaabbf39e6ca9437aeaaa30f5fffc158a2dc402f6d06934c238a14)
 grant fv2_guardiao to current_user; grant create on schema financeiro_v2 to fv2_guardiao;
 -- =====================================================================================================================
 -- Financeiro v2 — migração 0040: COLABORADORES (Financeiro 3.0, 07/12/2026)
@@ -6798,7 +6798,7 @@ create table fv2_identificador_externo (
   impressao          text,
   extras             jsonb not null default '{}'::jsonb check (jsonb_typeof(extras) = 'object'),
   colaborador_id     uuid not null,
-  tipo               text not null check (tipo in ('PIS', 'MATRICULA_DP', 'PONTO_EXTERNO', 'ESOCIAL')),
+  tipo               text not null check (tipo in ('PIS', 'MATRICULA_DP', 'PONTO_EXTERNO', 'ESOCIAL', 'NOME_NO_DOCUMENTO')),
   fonte              text not null check (length(btrim(fonte)) between 1 and 60),
   valor              text not null check (length(btrim(valor)) between 1 and 120),
   situacao           text not null check (situacao in ('ATIVO', 'INATIVO')),
@@ -7419,7 +7419,7 @@ create or replace function fv2_tabela_do_tipo(p_tipo text) returns regclass lang
   end::regclass
 $$;
 revoke create on schema financeiro_v2 from fv2_guardiao; revoke fv2_guardiao from current_user;
-insert into financeiro_v2.fv2_migracao (nome, sha256, sha256_aplicado) values ('0040_colaboradores.sql', 'a50f64baa254c937c898a72a6c12a45fb350357cb8a734076be7f048d0651c82', 'a50f64baa254c937c898a72a6c12a45fb350357cb8a734076be7f048d0651c82');
+insert into financeiro_v2.fv2_migracao (nome, sha256, sha256_aplicado) values ('0040_colaboradores.sql', 'a86c5490ebfaabbf39e6ca9437aeaaa30f5fffc158a2dc402f6d06934c238a14', 'a86c5490ebfaabbf39e6ca9437aeaaa30f5fffc158a2dc402f6d06934c238a14');
 
 -- ======================================================== A5: nenhuma função do módulo executável por PUBLIC
 do $$ declare f record; begin

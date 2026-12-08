@@ -191,8 +191,9 @@ export function operacoesDeImportacaoDaFolha(b, { cofre, folhaAtual, gravarFolha
     if (existente) return { documentoId: existente.id, noCofre: Boolean(existente.arquivoId) };
     if (!cofre) return { documentoId: null, noCofre: false };
     const g = await cofre.guardar(c, { conteudo: bytes, tipoMime });
+    void origem;
     const d = await b.criar(tx, c, TIPO.DOCUMENTO, {
-      origem, arquivoId: g.arquivoId, hashSha256: g.hashSha256, tipo: "OUTRO", competencia, recebidoEm: b.hoje(), substituiId: null, descricao,
+      origem: "OUTRO", arquivoId: g.arquivoId, hashSha256: g.hashSha256, tipo: "OUTRO", competencia, /* a origem do banco é fechada; o fornecedor vai na descrição */ recebidoEm: b.hoje(), substituiId: null, descricao,
       versaoDocumento: 1, substituidoPorId: null, responsavelId: c.usuarioId, chaveIdempotencia: chave, impressao: null,
     });
     return { documentoId: d.id, noCofre: true };
