@@ -41,16 +41,41 @@
 .est-item-dados { display: flex; flex-wrap: wrap; gap: 4px 16px; color: var(--c2-sec); font-size: .88rem; margin: 6px 0 0; font-variant-numeric: tabular-nums; }
 .est-item-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; margin-top: 10px; }
 .est-item-form .c2-campo { min-width: 110px; flex: 1 1 110px; }
+/* ---- contagem rápida (mobile first): uma linha por item, sem modal; − / + / Salvar / Zero ao alcance do polegar */
+.est-fixo { position: sticky; top: 0; z-index: 3; background: var(--c2-papel, #fff); padding: 8px 0 10px; margin: 0 0 4px; border-bottom: 1px solid var(--c2-linha); }
+.est-progresso { margin: 0 0 6px; font-size: .9rem; color: var(--c2-sec); font-variant-numeric: tabular-nums; }
+.est-progresso strong { color: var(--c2-tinta); font-size: 1.02rem; }
+.est-fixo .c2-campo { margin: 10px 0 8px; }
+.est-chips { display: flex; gap: 8px; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+.est-chip { flex: 0 0 auto; min-height: 40px; padding: 0 14px; border-radius: 999px; border: 1px solid var(--c2-linha); background: var(--c2-papel, #fff); font: inherit; font-size: .88rem; font-weight: 600; color: var(--c2-sec); cursor: pointer; }
+.est-chip span { font-variant-numeric: tabular-nums; opacity: .75; margin-left: 2px; }
+.est-chip[aria-pressed="true"] { background: var(--c2-tinta); border-color: var(--c2-tinta); color: #fff; }
+.est-grupo { font-size: .82rem; text-transform: uppercase; letter-spacing: .06em; color: var(--c2-sec); margin: 18px 0 0; }
+.est-conta { display: grid; grid-template-columns: 48px minmax(64px, 1fr) 48px minmax(64px, 84px) auto auto; gap: 6px; align-items: center; margin-top: 10px; }
+.est-conta input[name=quantidade] { min-height: 48px; font-size: 1.15rem; font-weight: 700; text-align: center; font-variant-numeric: tabular-nums; border: 1px solid #cfd3da; border-radius: 10px; padding: 0 6px; min-width: 0; width: 100%; box-sizing: border-box; }
+.est-conta select.est-un { min-height: 48px; border: 1px solid #cfd3da; border-radius: 10px; padding: 0 4px; font: inherit; min-width: 0; width: 100%; background: #fff; }
+.est-passo { min-height: 48px; min-width: 48px; border-radius: 10px; border: 1px solid #cfd3da; background: var(--c2-fundo, #f5f6f8); font-size: 1.4rem; font-weight: 700; line-height: 1; cursor: pointer; touch-action: manipulation; }
+.est-passo:active, .est-chip:active, .est-conta .c2-btn:active { transform: scale(.96); }
+.est-conta .c2-btn { min-height: 48px; padding: 0 14px; }
+.est-custo { grid-column: 1 / -1; font-size: .88rem; color: var(--c2-sec); }
+.est-custo summary { cursor: pointer; min-height: 32px; display: flex; align-items: center; }
+.est-item.est-pendente { border-color: #d9a21b; background: var(--c2-warn-bg, #fff8e6); }
+.est-pendente-aviso { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.est-item.est-sit-contado, .est-item.est-sit-zero_confirmado { background: var(--c2-fundo, #f7f8fa); }
 @media (max-width: 760px) {
   .c2.est { grid-template-columns: minmax(0, 1fr); gap: 12px; }
   .est .c2-nav { position: static; flex-direction: row; overflow-x: auto; border-left: 0; border-bottom: 1px solid var(--c2-linha); }
   .est .c2-nav-item { white-space: nowrap; }
   .est .c2-conteudo { padding: 18px 14px 24px; border-radius: 12px; }
   .est-item-form input { font-size: 1.05rem; min-height: 48px; }
+  .est-so-desktop { display: none !important; }
+  .est-item { padding: 10px 12px; }
+  .est-conta { grid-template-columns: 48px minmax(0, 1fr) 48px minmax(58px, 72px); }
+  .est-conta .est-ok { grid-column: 1 / 4; } .est-conta .est-zero { grid-column: 4; padding: 0 8px; }
   .est-item-form .c2-btn { min-height: 48px; }
 }
 @media print {
-  .est .c2-nav, .est .c2-btn, .est-item-form, .est-rodape, .est [data-busca], .est-filtros { display: none !important; }
+  .est .c2-nav, .est .c2-btn, .est-item-form, .est-conta, .est-fixo .est-chips, .est-rodape, .est [data-busca], .est-filtros { display: none !important; }
   .c2.est { display: block; } .est .c2-conteudo { border: 0; padding: 0; }
   .est-item { break-inside: avoid; } .est-item::after { content: "Contado: ________"; display: block; margin-top: 8px; }
 }

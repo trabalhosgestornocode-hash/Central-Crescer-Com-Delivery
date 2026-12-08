@@ -10,7 +10,34 @@
 //   * nenhuma venda baixa estoque nesta entrega.
 import { el, escapeHtml as E, toast, fmtMoeda, fmtDataHora } from "./utils.js";
 import { pode } from "./sessao.js";
+import { state } from "./state.js";
 import * as api from "./api.js";
+
+// ------------------------------------------------------------------ rascunhos locais (conexão instável)
+// Só o que a pessoa DIGITOU e ainda não foi confirmado pelo servidor. Isolado por conta, perfil, empresa e unidade:
+// trocar de unidade nunca mostra o rascunho de outra. Não é fila offline: nada é enviado sozinho, e só vira
+// movimento quando o servidor responde OK (a chave de idempotência impede duplicar no reenvio).
+const RASC = "est-rascunho:v1:";
+export function escopoRascunho(s = state.sessao) {
+  return [s.usuario?.id ?? "-", s.perfil?.id ?? "-", s.empresa?.id ?? "-", s.unidade?.id ?? "-"].join(":");
+}
+export function lerRascunho(nome) {
+  try { return JSON.parse(localStorage.getItem(`${RASC}${escopoRascunho()}:${nome}`)) ?? null; } catch { return null; }
+}
+export function gravarRascunho(nome, valor) {
+  try {
+    const k = `${RASC}${escopoRascunho()}:${nome}`;
+    if (valor == null) localStorage.removeItem(k); else localStorage.setItem(k, JSON.stringify(valor));
+  } catch { /* armazenamento cheio ou bloqueado: segue sem rascunho */ }
+}
+/** Falha de rede (sem resposta do servidor) ≠ recusa do servidor (que tem status). */
+export const falhaDeRede = (e) => (typeof navigator !== "undefined" && navigator.onLine === false) || e instanceof TypeError || (e && e.status == null && /fetch|network|rede|conex/i.test(e.message ?? ""));
+/** "2,5" ± passo, nunca abaixo de zero; devolve no formato brasileiro. */
+export function passoQuantidade(atual, passo) {
+  const n = Number(String(atual ?? "").trim().replace(/\./g, "").replace(",", "."));
+  const v = Math.max(0, (Number.isFinite(n) ? n : 0) + passo);
+  return String(Math.round(v * 1000) / 1000).replace(".", ",");
+}
 
 export const ABAS = Object.freeze([
   { id: "visao", rotulo: "Visão geral", perm: "estoque.ver" },
@@ -42,7 +69,8 @@ export function textoSaldo(item, num) {
   return `${num(item.quantidade)} ${item.unidade}`;
 }
 
-const st = { aba: "visao", resumo: null, saldos: null, movs: null, invs: null, inv: null, fech: null, cmv: null, filtroMov: {}, busca: "", chaves: {}, erro: null, ocupado: false };
+const estadoLimpo = () => ({ aba: "visao", resumo: null, saldos: null, movs: null, invs: null, inv: null, fech: null, cmv: null, filtroMov: {}, filtroInv: "todos", busca: "", chaves: {}, erro: null, ocupado: false, pendentes: new Set(), escopo: null });
+let st = estadoLimpo();
 const num = (v, c = 3) => (v == null || !Number.isFinite(Number(v)) ? "—" : Number(v).toLocaleString("pt-BR", { maximumFractionDigits: c }));
 const normal = (s) => String(s ?? "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
 const chave = (form) => (st.chaves[form] ??= novaChave(form));
@@ -54,6 +82,10 @@ const nomeLocal = (id) => st.resumo?.locais.find((l) => l.id === id)?.nome ?? "�
 const UNIDADES = ["g", "kg", "ml", "l", "un", "fatia", "porcao", "folha"];
 
 export async function renderEstoque() {
+  // Troca de unidade/empresa remonta a rota: nada da unidade anterior (inventário aberto, saldos, chaves) sobrevive.
+  if (st.escopo !== escopoRascunho()) st = estadoLimpo();
+  st.escopo = escopoRascunho();
+  st.inv = null; st.busca = "";
   const view = el("#view");
   view.innerHTML = `<div class="c2 est" id="est"><nav class="c2-nav" id="est-nav" aria-label="Estoque"></nav>
     <main class="c2-conteudo" id="est-conteudo" tabindex="-1">${esqueleto()}</main></div>`;
@@ -258,14 +290,27 @@ function pintarInventario() {
   const revisao = inv.status === "em_revisao";
   const aprova = pode("estoque.aprovar");
   const b = normal(st.busca);
-  const lista = itens.filter((i) => !b || normal(nomeInsumo(i.insumo_id)).includes(b));
+  const rasc = lerRascunho(`inv-${inv.id}`) ?? {};
+  const filtro = FILTROS_INV.find((f) => f.id === st.filtroInv) ?? FILTROS_INV[0];
+  const lista = itens.filter((i) => (!b || normal(nomeInsumo(i.insumo_id)).includes(b)) && filtro.ok(i));
+  const pendentes = Object.keys(rasc).filter((k) => itens.some((i) => i.id === k));
+  // agrupado por local (quando há mais de um), na ordem dos locais
+  const locais = [...new Set(lista.map((i) => i.local_id))];
+  const grupos = locais.length > 1 ? locais.map((l) => ({ titulo: nomeLocal(l), itens: lista.filter((i) => i.local_id === l) })) : [{ titulo: null, itens: lista }];
+  const conta = (f) => itens.filter(f.ok).length;
   conteudo().innerHTML = `<header class="c2-cab"><div><p class="c2-ficha-nat"><button type="button" class="est-voltar" data-voltar>← Inventários</button></p>
       <h1 class="c2-h1">Inventário ${E(inv.tipo)} · ${E(ROTULO_STATUS_INV[inv.status])}</h1>
-      <p class="c2-dado-sec">${r.contados} contado(s) · ${r.zero_confirmado} zero confirmado · ${r.nao_contados} não contado(s)${r.recontagem ? ` · ${r.recontagem} a recontar` : ""} · ${r.progresso_pct}%${inv.contagem_cega && contando ? " · contagem cega: o saldo do sistema fica oculto" : ""}</p>
-      <div class="c2-barra" aria-hidden="true"><span class="c2-bg-ok" style="width:${r.progresso_pct}%"></span></div></div>
-      <button type="button" class="c2-btn c2-btn-sec c2-btn-p" data-imprimir>Imprimir folha</button></header>
-    <label class="c2-campo c2-campo-larga"><span class="c2-sr">Buscar</span><input type="search" data-busca value="${E(st.busca)}" placeholder="Buscar insumo" autocomplete="off" /></label>
-    <ul class="est-contagem">${lista.map((i) => itemContagem(i, inv, contando || i.situacao === "recontagem")).join("")}</ul>
+      ${inv.contagem_cega && contando ? `<p class="c2-dado-sec">Esta é uma contagem cega: o saldo do sistema fica oculto.</p>` : ""}</div>
+      <button type="button" class="c2-btn c2-btn-sec c2-btn-p est-so-desktop" data-imprimir>Imprimir folha</button></header>
+    <div class="est-fixo">
+      <p class="est-progresso" aria-live="polite"><strong>${r.contados + r.zero_confirmado} de ${r.total}</strong> · ${r.contados} contado(s) · ${r.zero_confirmado} zero confirmado · ${r.nao_contados} não contado(s)${r.recontagem ? ` · ${r.recontagem} a recontar` : ""} · ${r.progresso_pct}%</p>
+      <div class="c2-barra" aria-hidden="true"><span class="c2-bg-ok" style="width:${r.progresso_pct}%"></span></div>
+      <label class="c2-campo c2-campo-larga"><span class="c2-sr">Buscar</span><input type="search" data-busca value="${E(st.busca)}" placeholder="Buscar insumo" autocomplete="off" enterkeyhint="search" /></label>
+      <div class="est-chips" role="group" aria-label="Filtrar itens">${FILTROS_INV.map((f) => `<button type="button" class="est-chip" data-filtro-inv="${f.id}" aria-pressed="${f.id === filtro.id}">${E(f.rotulo)} <span>${conta(f)}</span></button>`).join("")}</div>
+    </div>
+    ${pendentes.length && (contando || itens.some((i) => i.situacao === "recontagem")) ? `<p class="c2-aviso est-pendente-aviso" role="status">${pendentes.length} contagem(ns) digitada(s) e <strong>ainda não confirmada(s)</strong> pelo servidor. <button type="button" class="c2-btn c2-btn-p" data-enviar-pendentes>Enviar agora</button></p>` : ""}
+    ${grupos.map((g) => `${g.titulo ? `<h2 class="est-grupo">${E(g.titulo)}</h2>` : ""}<ul class="est-contagem">${g.itens.map((i) => itemContagem(i, inv, contando || i.situacao === "recontagem", rasc[i.id])).join("")}</ul>`).join("")}
+    ${lista.length ? "" : `<p class="c2-dado-sec">Nenhum item neste filtro.</p>`}
     <div class="est-acoes est-rodape">
       ${contando && pode("estoque.inventariar") ? `<button type="button" class="c2-btn" data-revisao ${r.contados + r.zero_confirmado === 0 ? "disabled" : ""}>Enviar para revisão</button>` : ""}
       ${revisao && aprova ? `<button type="button" class="c2-btn c2-btn-sec" data-recontar>Pedir recontagem dos marcados</button>
@@ -276,12 +321,21 @@ function pintarInventario() {
     ${r.nao_contados && revisao ? `<p class="c2-aviso">${r.nao_contados} item(ns) não contado(s) ficam <strong>fora</strong> do ajuste${inv.tipo === "inicial" ? " e seguem como não inventariados" : ""}. Não contado não vira zero.</p>` : ""}`;
 }
 
-function itemContagem(i, inv, editavel) {
+export const FILTROS_INV = Object.freeze([
+  { id: "todos", rotulo: "Todos", ok: () => true },
+  { id: "nao_contados", rotulo: "Não contados", ok: (i) => i.situacao === "nao_contado" },
+  { id: "contados", rotulo: "Contados", ok: (i) => i.situacao === "contado" || i.situacao === "zero_confirmado" },
+  { id: "recontar", rotulo: "Recontar", ok: (i) => i.situacao === "recontagem" },
+]);
+
+function itemContagem(i, inv, editavel, rasc) {
   const nome = nomeInsumo(i.insumo_id);
   const div = i.divergencia;
-  return `<li class="est-item est-sit-${i.situacao}" data-item="${E(i.id)}">
-    <div class="est-item-cab"><span class="est-item-nome">${E(nome)}</span><span class="est-item-local">${E(nomeLocal(i.local_id))}</span>
+  const pendente = !!rasc;
+  return `<li class="est-item est-sit-${i.situacao}${pendente ? " est-pendente" : ""}" data-item="${E(i.id)}">
+    <div class="est-item-cab"><span class="est-item-nome">${E(nome)}</span>
       <span class="est-tag est-tag-${i.situacao}">${E(ROTULO_SITUACAO[i.situacao])}</span>
+      ${pendente ? '<span class="est-tag est-tag-warn">não enviado</span>' : ""}
       ${inv.status === "em_revisao" && pode("estoque.aprovar") ? `<label class="est-check"><input type="checkbox" data-marcar="${E(i.id)}" /> recontar</label>` : ""}</div>
     <div class="est-item-dados">
       ${i.saldo_oculto ? "" : `<span>Sistema: ${num(i.saldo_sistema)} ${E(i.unidade_medida)}</span>`}
@@ -289,13 +343,48 @@ function itemContagem(i, inv, editavel) {
       ${div != null ? `<span class="${Math.abs(div) > 1e-9 ? "est-alerta" : ""}">Diferença: ${div > 0 ? "+" : ""}${num(div)}</span>` : ""}
       ${i.motivo_recontagem ? `<span class="est-alerta">Recontar: ${E(i.motivo_recontagem)}</span>` : ""}
       ${(i.contagens?.length ?? 0) > 1 ? `<span>${i.contagens.length} contagens registradas</span>` : ""}</div>
-    ${editavel && pode("estoque.inventariar") ? `<form data-form="contar" data-item="${E(i.id)}" class="est-item-form">
-      <label class="c2-campo"><span>Quantidade</span><input name="quantidade" inputmode="decimal" autocomplete="off" /></label>
-      <label class="c2-campo"><span>Unidade</span><select name="unidade">${opcoesUn(i.unidade_medida)}</select></label>
-      ${inv.tipo === "inicial" && "custo_unitario" in i ? `<label class="c2-campo"><span>Custo unit. (R$)</span><input name="custo_unitario" inputmode="decimal" placeholder="opcional" /></label>` : ""}
-      <button class="c2-btn c2-btn-p" type="submit">Salvar</button>
-      <button class="c2-btn c2-btn-sec c2-btn-p" type="button" data-zero="${E(i.id)}">Zero confirmado</button></form>` : ""}
+    ${editavel && pode("estoque.inventariar") ? `<form data-form="contar" data-item="${E(i.id)}" class="est-conta">
+      <button type="button" class="est-passo" data-passo="-1" aria-label="Diminuir ${E(nome)}">−</button>
+      <input name="quantidade" inputmode="decimal" enterkeyhint="next" autocomplete="off" aria-label="Quantidade de ${E(nome)}" value="${E(rasc?.q ?? "")}" placeholder="${i.quantidade_contada != null ? E(num(i.quantidade_contada)) : "qtd."}" />
+      <button type="button" class="est-passo" data-passo="1" aria-label="Aumentar ${E(nome)}">+</button>
+      <select name="unidade" class="est-un" aria-label="Unidade de ${E(nome)}">${opcoesUn(rasc?.u || i.unidade_medida)}</select>
+      <button class="c2-btn est-ok" type="submit" aria-label="Salvar contagem de ${E(nome)}">Salvar</button>
+      <button class="c2-btn c2-btn-sec est-zero" type="button" data-zero="${E(i.id)}" aria-label="Zero confirmado: ${E(nome)} não existe no estoque">Zero</button>
+      ${inv.tipo === "inicial" && "custo_unitario" in i ? `<details class="est-custo"><summary>Custo (opcional)</summary><label class="c2-campo"><span>Custo unit. (R$)</span><input name="custo_unitario" inputmode="decimal" placeholder="opcional" /></label></details>` : ""}
+    </form>` : ""}
   </li>`;
+}
+
+/** Guarda o que foi digitado na contagem até o servidor confirmar. */
+function rascunharContagem(form) {
+  if (!st.inv || !form?.dataset.item) return;
+  const nome = `inv-${st.inv.inventario.id}`;
+  const r = lerRascunho(nome) ?? {};
+  const q = form.querySelector("[name=quantidade]")?.value?.trim();
+  if (q) r[form.dataset.item] = { q, u: form.querySelector("[name=unidade]")?.value || "" }; else delete r[form.dataset.item];
+  gravarRascunho(nome, Object.keys(r).length ? r : null);
+}
+function limparRascunhoItem(itemId) {
+  if (!st.inv) return;
+  const nome = `inv-${st.inv.inventario.id}`;
+  const r = lerRascunho(nome) ?? {}; delete r[itemId];
+  gravarRascunho(nome, Object.keys(r).length ? r : null);
+}
+
+/** Envia UMA contagem; só tira do rascunho quando o servidor confirma. */
+async function enviarContagem(itemId, body) {
+  const invId = st.inv.inventario.id;
+  try {
+    const r = await api.estContar(invId, itemId, body);
+    limparRascunhoItem(itemId);
+    const it = st.inv.itens.find((i) => i.id === itemId);
+    Object.assign(it, { situacao: r.situacao, quantidade_contada: r.quantidade_contada });
+    st.inv.resumo = recontarResumo(st.inv.itens);
+    return true;
+  } catch (e) {
+    toast(falhaDeRede(e) ? "Sem conexão: a contagem ficou guardada neste aparelho e NÃO foi enviada. Tente de novo." : (e.message ?? "Não foi possível salvar."));
+    return false;
+  }
 }
 
 // ------------------------------------------------------------------ fechamento (E2)
@@ -374,9 +463,31 @@ async function aoClicar(ev) {
     linha.querySelector("input").focus();
     return;
   }
+  if (t.dataset.filtroInv) { st.filtroInv = t.dataset.filtroInv; return pintarInventario(); }
+  if (t.dataset.passo) {
+    const f = t.closest("form"); const campo = f?.querySelector("[name=quantidade]"); if (!campo) return;
+    campo.value = passoQuantidade(campo.value || campo.placeholder.replace(/[^\d,.-]/g, ""), Number(t.dataset.passo));
+    rascunharContagem(f); return;
+  }
   const inv = st.inv?.inventario;
+  if (t.hasAttribute("data-enviar-pendentes") && inv) {
+    const rasc = lerRascunho(`inv-${inv.id}`) ?? {};
+    if (st.ocupado) return;
+    st.ocupado = true;
+    let ok = 0;
+    try {
+      for (const [itemId, v] of Object.entries(rasc)) {
+        if (!st.inv.itens.some((i) => i.id === itemId)) continue;
+        if (!(await enviarContagem(itemId, { quantidade: v.q, unidade: v.u || null }))) break; // para no primeiro erro: o resto segue guardado
+        ok += 1;
+      }
+    } finally { st.ocupado = false; }
+    if (ok) toast(`${ok} contagem(ns) confirmada(s) pelo servidor.`);
+    return pintarInventario();
+  }
   if (t.dataset.zero && inv) {
-    await executar(() => api.estContar(inv.id, t.dataset.zero, { zero_confirmado: true }), "Zero confirmado.").catch(() => null);
+    const r = await executar(() => api.estContar(inv.id, t.dataset.zero, { zero_confirmado: true }), "Zero confirmado.").catch(() => null);
+    if (r) limparRascunhoItem(t.dataset.zero);
     return abrirInventario(inv.id);
   }
   if (t.hasAttribute("data-revisao") && inv) {
@@ -397,11 +508,12 @@ async function aoClicar(ev) {
       if ((e.codigo ?? e.details?.codigo) === "INVENTARIO_SALDO_MUDOU" || /movimento durante/.test(e.message ?? "")) el("#est-just-apr")?.focus();
       return;
     }
-    st.inv = null; await recarregar(); return;
+    gravarRascunho(`inv-${inv.id}`, null); st.inv = null; await recarregar(); return;
   }
   if (t.hasAttribute("data-cancelar-inv") && inv) {
     const motivo = el("#est-just-apr")?.value?.trim() || "Cancelado pela gestão";
-    await executar(() => api.estCancelarInventario(inv.id, motivo), "Inventário cancelado.").catch(() => null);
+    const ok = await executar(() => api.estCancelarInventario(inv.id, motivo), "Inventário cancelado.").catch(() => null);
+    if (ok) gravarRascunho(`inv-${inv.id}`, null);
     st.inv = null; await recarregar(); return;
   }
   if (t.hasAttribute("data-fechar") && st.cmv) {
@@ -451,18 +563,18 @@ async function aoEnviar(ev) {
     return;
   }
   if (tipo === "contar" && st.inv) {
+    if (!String(d.quantidade ?? "").trim()) { f.querySelector("[name=quantidade]")?.focus(); return toast("Digite a quantidade ou use Zero."); }
     const body = { quantidade: d.quantidade, unidade: d.unidade || null };
     if (d.custo_unitario) body.custo_unitario = d.custo_unitario;
-    const r = await executar(() => api.estContar(st.inv.inventario.id, f.dataset.item, body)).catch(() => null);
-    if (r) {
-      const it = st.inv.itens.find((i) => i.id === f.dataset.item);
-      Object.assign(it, { situacao: r.situacao, quantidade_contada: r.quantidade_contada });
-      st.inv.resumo = recontarResumo(st.inv.itens);
-      pintarInventario();
-      // foco no próximo item ainda não contado (contagem rápida no celular)
-      const prox = document.querySelector(".est-sit-nao_contado input[name=quantidade], .est-sit-recontagem input[name=quantidade]");
-      prox?.focus();
-    }
+    rascunharContagem(f);
+    if (st.ocupado) return;
+    st.ocupado = true;
+    const ok = await enviarContagem(f.dataset.item, body).finally(() => { st.ocupado = false; });
+    pintarInventario();
+    // foco no próximo item ainda não contado (contagem rápida no celular): sem modal, sem rolar à mão
+    const alvo = ok ? document.querySelector(".est-sit-nao_contado:not(.est-pendente) input[name=quantidade], .est-sit-recontagem input[name=quantidade]")
+      : document.querySelector(`.est-item[data-item="${f.dataset.item}"] input[name=quantidade]`);
+    alvo?.focus({ preventScroll: true }); alvo?.scrollIntoView({ block: "center", behavior: "smooth" });
     return;
   }
   if (tipo === "cmv") { st.cmv = await executar(() => api.estCmvReal(d.inicio, d.fim)).catch(() => null); return pintarFechamento(); }
@@ -485,10 +597,13 @@ export function recontarResumo(itens) {
 }
 
 function aoDigitar(ev) {
+  if (ev.target.closest('form[data-form="contar"]')) return rascunharContagem(ev.target.closest("form"));
   if (!ev.target.matches("[data-busca]")) return;
   st.busca = ev.target.value;
   const pos = ev.target.selectionStart;
   if (st.inv) pintarInventario(); else if (st.aba === "saldos") pintarSaldos();
   const b = document.querySelector("[data-busca]"); if (b) { b.focus(); b.setSelectionRange(pos, pos); }
 }
-function aoMudar() { /* reservado: filtros que repintam ao mudar */ }
+function aoMudar(ev) {
+  if (ev.target.closest('form[data-form="contar"]')) rascunharContagem(ev.target.closest("form"));
+}
