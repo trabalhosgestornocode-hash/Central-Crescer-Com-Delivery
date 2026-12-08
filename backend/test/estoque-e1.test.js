@@ -178,11 +178,11 @@ describe("estoque — portão do módulo (requireModulo real)", () => {
 
 describe("estoque — custo só com cmv.ver (defesa no servidor, 07/12)", () => {
   test("lançamento/contagem com custo sem cmv.ver: 403; sem custo ou com cmv.ver: passa", async () => {
-    const { exigirPermissaoDeCusto } = await import("../src/modules/estoque/estoque.controller.js");
+    const { recusarCustoSemCmv } = await import("../src/modules/estoque/estoque.controller.js");
     const req = (perms, body) => ({ acesso: { permissoes: perms }, body });
-    assert.throws(() => exigirPermissaoDeCusto(req([P.ESTOQUE_MOVIMENTAR], { custo_unitario: "5" })), (e) => e.statusCode === 403);
-    assert.doesNotThrow(() => exigirPermissaoDeCusto(req([P.ESTOQUE_MOVIMENTAR], { custo_unitario: "" })));
-    assert.doesNotThrow(() => exigirPermissaoDeCusto(req([P.ESTOQUE_MOVIMENTAR], {})));
-    assert.doesNotThrow(() => exigirPermissaoDeCusto(req([P.ESTOQUE_MOVIMENTAR, P.CMV_VER], { custo_unitario: "5" })));
+    assert.throws(() => recusarCustoSemCmv(req([P.ESTOQUE_MOVIMENTAR], { custo_unitario: "5" })), (e) => e.statusCode === 403);
+    assert.doesNotThrow(() => recusarCustoSemCmv(req([P.ESTOQUE_MOVIMENTAR], { custo_unitario: "" })));
+    assert.doesNotThrow(() => recusarCustoSemCmv(req([P.ESTOQUE_MOVIMENTAR], {})));
+    assert.doesNotThrow(() => recusarCustoSemCmv(req([P.ESTOQUE_MOVIMENTAR, P.CMV_VER], { custo_unitario: "5" })));
   });
 });
