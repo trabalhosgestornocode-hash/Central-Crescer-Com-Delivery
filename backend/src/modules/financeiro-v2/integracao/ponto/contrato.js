@@ -13,11 +13,16 @@ export const VERSAO_CONTRATO_PONTO = "ponto-v2";
 
 export const RECURSO = Object.freeze({
   COLABORADORES: "COLABORADORES", MARCACOES: "MARCACOES", JORNADAS: "JORNADAS", EVENTOS: "EVENTOS", TOTAIS: "TOTAIS",
+  ESCALAS: "ESCALAS", // escala DIÁRIA (data a data), como o AvanteOne entrega (fase 4)
 });
 export const TIPO_EVENTO_PONTO = Object.freeze(["FALTA", "ATRASO", "SAIDA_ANTECIPADA", "HORA_EXTRA", "INTERVALO_IRREGULAR", "ABONO"]);
 
-const ISO_COM_FUSO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?(Z|[+-]\d{2}:\d{2})$/;
+const ISO_COM_FUSO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,6})?)?(Z|[+-]\d{2}:\d{2})$/; // AvanteOne manda microssegundos
+const instanteOk = (v) => typeof v === "string" && ISO_COM_FUSO.test(v) && Number.isFinite(Date.parse(v));
+const bool = (v) => (v === true || v === false ? v : null);
+const jsonOuNulo = (v) => (v == null ? null : Array.isArray(v) || typeof v === "object" ? JSON.parse(JSON.stringify(v)) : null);
 const DATA = /^\d{4}-\d{2}-\d{2}$/;
+const SEG_DIA = 86400;
 const txt = (v, max = 200) => (typeof v === "string" && v.trim() && v.length <= max ? v.trim() : null);
 const int = (v, min = 0) => (Number.isInteger(v) && v >= min ? v : null);
 
@@ -42,14 +47,21 @@ export function normalizarRegistro(recurso, r) {
     case RECURSO.COLABORADORES:
       if (!id) return { erro: erro(recurso, null, "idExterno", "OBRIGATORIO") };
       if (!txt(r.nome)) return { erro: erro(recurso, id, "nome", "OBRIGATORIO") };
-      return { registro: { idExterno: id, nome: r.nome.trim(), documento: txt(r.documento, 20), pis: txt(r.pis, 20), matricula: txt(r.matricula, 40), unidadeExterna: txt(r.unidadeExterna, 120), ativo: r.ativo !== false, revisao: txt(String(r.revisao ?? ""), 120) } };
+      return { registro: { idExterno: id, nome: r.nome.trim(), documento: txt(r.documento, 20), pis: txt(r.pis, 20), matricula: txt(r.matricula, 40), unidadeExterna: txt(r.unidadeExterna, 120), ativo: r.ativo !== false, revisao: txt(String(r.revisao ?? ""), 120),
+        setor: txt(r.setor, 120), setorId: txt(r.setorId, 60), unidadeNome: txt(r.unidadeNome, 200), unidadeCnpj: txt(r.unidadeCnpj, 20), contratos: jsonOuNulo(r.contratos) } };
     case RECURSO.MARCACOES: {
       if (!id) return { erro: erro(recurso, null, "idExterno", "OBRIGATORIO") };
       if (!txt(r.colaboradorExterno, 120)) return { erro: erro(recurso, id, "colaboradorExterno", "OBRIGATORIO") };
-      if (typeof r.momento !== "string" || !ISO_COM_FUSO.test(r.momento) || !Number.isFinite(Date.parse(r.momento))) return { erro: erro(recurso, id, "momento", "SEM_FUSO_OU_INVALIDO") };
+      if (!instanteOk(r.momento)) return { erro: erro(recurso, id, "momento", "SEM_FUSO_OU_INVALIDO") };
+      if (r.momentoOriginal != null && !instanteOk(r.momentoOriginal)) return { erro: erro(recurso, id, "momentoOriginal", "SEM_FUSO_OU_INVALIDO") };
       if (!txt(String(r.revisao ?? ""), 120)) return { erro: erro(recurso, id, "revisao", "OBRIGATORIO") };
       const tipo = ["ENTRADA", "SAIDA", "INDEFINIDA"].includes(r.tipo) ? r.tipo : "INDEFINIDA";
-      return { registro: { idExterno: id, colaboradorExterno: r.colaboradorExterno.trim(), momento: new Date(r.momento).toISOString(), tipo, unidadeExterna: txt(r.unidadeExterna, 120), revisao: String(r.revisao), removida: r.removida === true, origemMarcacao: txt(r.origemMarcacao, 40), motivoAlteracaoOrigem: txt(r.motivoAlteracaoOrigem, 300) } };
+      return { registro: { idExterno: id, colaboradorExterno: r.colaboradorExterno.trim(), momento: new Date(r.momento).toISOString(), tipo, unidadeExterna: txt(r.unidadeExterna, 120), revisao: String(r.revisao), removida: r.removida === true, origemMarcacao: txt(r.origemMarcacao, 40), motivoAlteracaoOrigem: txt(r.motivoAlteracaoOrigem, 300),
+        // Campos da origem preservados (AvanteOne): horário original × efetivo, ajuste, situação, validade e desabilitação.
+        ...(r.momentoOriginal !== undefined || r.validaNaOrigem !== undefined ? { origem: {
+          momentoOriginal: r.momentoOriginal == null ? null : new Date(r.momentoOriginal).toISOString(), momentoEfetivoTexto: r.momento, momentoOriginalTexto: r.momentoOriginal ?? null,
+          ajustada: bool(r.ajustadaNaOrigem), fuso: txt(r.fuso, 60), situacao: txt(r.situacaoNaOrigem, 40), valida: bool(r.validaNaOrigem), desabilitada: bool(r.desabilitadaNaOrigem),
+        } } : {}) } };
     }
     case RECURSO.JORNADAS:
       if (!id || !txt(r.colaboradorExterno, 120)) return { erro: erro(recurso, id, "colaboradorExterno", "OBRIGATORIO") };
@@ -82,6 +94,17 @@ export function normalizarRegistro(recurso, r) {
       const diaDeReferencia = ["ENTRADA", "SAIDA", "DIVISAO"].includes(r.diaDeReferencia) ? r.diaDeReferencia : null;
       return { registro: { colaboradorExterno: r.colaboradorExterno.trim(), competencia: r.competencia, diaDeReferencia, trabalhadosSeg: s("trabalhadosSeg", "trabalhadosMin"), noturnosRelogioSeg: s("noturnosRelogioSeg", "noturnosMin"), noturnosReduzidosSeg: s("noturnosReduzidosSeg", "noturnosReduzidosMin"), extras, faltasDias: r.faltasDias ?? null,
         valorInformadoCentavos: int(r.valorInformadoCentavos) ?? null, valorInformativo: true, revisao: String(r.revisao ?? "") } };
+    }
+    case RECURSO.ESCALAS: {
+      const col = txt(r.colaboradorExterno, 120);
+      const chave = col && DATA.test(String(r.data)) ? `${col}:${r.data}` : null;
+      if (!col) return { erro: erro(recurso, null, "colaboradorExterno", "OBRIGATORIO") };
+      if (!DATA.test(String(r.data))) return { erro: erro(recurso, col, "data", "INVALIDO") };
+      for (const k of ["previstoSeg", "intervaloTrabalhoSeg"]) if (r[k] != null && (int(r[k]) == null || r[k] > 2 * SEG_DIA)) return { erro: erro(recurso, chave, k, "INVALIDO") };
+      if (!txt(String(r.revisao ?? ""), 120)) return { erro: erro(recurso, chave, "revisao", "OBRIGATORIO") };
+      return { registro: { colaboradorExterno: col, data: r.data, fuso: txt(r.fuso, 60), tipo: txt(r.tipo, 60), escalaId: txt(r.escalaId, 60), origemEscala: txt(r.origemEscala, 60),
+        intervalos: jsonOuNulo(r.intervalos), pausas: jsonOuNulo(r.pausas), intervaloTrabalhoSeg: r.intervaloTrabalhoSeg ?? null, contaPausas: bool(r.contaPausas),
+        previstoSeg: r.previstoSeg ?? null, revisao: String(r.revisao) } };
     }
     default: return { erro: erro(recurso, id, "recurso", "DESCONHECIDO") };
   }

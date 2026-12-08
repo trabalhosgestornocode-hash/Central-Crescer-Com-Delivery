@@ -109,3 +109,37 @@ test("rotina da provisão: configuração estrita (falha fechada), competência 
   assert.deepEqual(vistas.map((v) => v[1]), ["2026-11", "2026-12"]);
   assert.deepEqual(r.map((x) => x.erro ?? x.ignorada ?? x.criadas), ["FALHOU", 1, "ESCRITA_DA_UNIDADE_DESLIGADA"]);
 });
+
+// ── Fase 4 (0042): ponto AvanteOne — credencial só no servidor, ambiente e endereço conferidos ────────────────────────────
+const PONTO = { FV2_COLABORADORES: "1", FV2_PONTO_HABILITADO: "1", FV2_AVANTEONE_AMBIENTES: "loja-ficticia=https://loja-ficticia.avanteone.com", FV2_AVANTEONE_TOKEN_LOJA_FICTICIA: "tk-ficticio-http" };
+const CX = "aaaaaaaa-0000-4000-8000-0000000000c1";
+
+test("fase 4: com o ponto desligado as ações de integração recusam sem tocar o núcleo; a tela recebe a situação sem token", async () => {
+  const { n, chamadas } = espiao();
+  await comChaves({ ...PONTO, FV2_PONTO_HABILITADO: null }, async () => {
+    for (const r of ["testar", "colaboradores", "ponto", "escalas", "historico", "conexao"]) {
+      await assert.rejects(async () => ESCRITAS_COLABORADORES[`/colaboradores/integracoes/${r}`].fazer(n, C, { conexao: CX, ambiente: "loja-ficticia", inicio: "2026-11-01", fim: "2026-11-30", chave: "k" }), /desligada/, r);
+    }
+    assert.equal(chamadas.length, 0);
+  });
+  await comChaves(PONTO, async () => {
+    await CONSULTAS_COLABORADORES["/colaboradores/integracoes"](n, C, {});
+    const conector = chamadas.at(-1).e.conector;
+    assert.deepEqual(conector.ambientes, [{ ambiente: "loja-ficticia", baseUrl: "https://loja-ficticia.avanteone.com", comCredencial: true }]);
+    assert.equal(JSON.stringify(conector).includes("tk-ficticio-http"), false, "o token nunca vai à tela");
+  });
+});
+
+test("fase 4: conexão só para ambiente autorizado no servidor e com o MESMO endereço; o cliente usado é o do servidor", async () => comChaves(PONTO, async () => {
+  const { n, chamadas } = espiao();
+  await assert.rejects(async () => ESCRITAS_COLABORADORES["/colaboradores/integracoes/conexao"].fazer(n, C, { ambiente: "outra-loja" }), /não autorizado/);
+  await assert.rejects(async () => ESCRITAS_COLABORADORES["/colaboradores/integracoes/conexao"].fazer(n, C, { ambiente: "loja-ficticia", baseUrl: "https://coletor.exemplo.com" }), /não autorizado/);
+  assert.equal(chamadas.length, 0);
+  await ESCRITAS_COLABORADORES["/colaboradores/integracoes/conexao"].fazer(n, C, { ambiente: "loja-ficticia", baseUrl: "" });
+  assert.deepEqual([chamadas[0].nome, chamadas[0].e.baseUrl], ["configurarConexaoDoPonto", "https://loja-ficticia.avanteone.com"], "endereço vem do servidor");
+  await ESCRITAS_COLABORADORES["/colaboradores/integracoes/ponto"].fazer(n, C, { conexao: CX.toUpperCase(), inicio: "2026-11-01", fim: "2026-11-30", chave: "k1" });
+  const e = chamadas[1].e;
+  assert.deepEqual([chamadas[1].nome, e.conexaoId, typeof e.cliente, chamadas[1].c], ["sincronizarMarcacoesDoPonto", CX, "function", C]);
+  assert.throws(() => e.cliente({ ambiente: "loja-ficticia", baseUrl: "https://outra.avanteone.com" }), (x) => x.motivo === "ENDERECO_DIVERGENTE", "endereço do banco divergente: credencial não é enviada");
+  assert.ok(e.cliente({ ambiente: "loja-ficticia", baseUrl: "https://loja-ficticia.avanteone.com" }).buscar);
+}));

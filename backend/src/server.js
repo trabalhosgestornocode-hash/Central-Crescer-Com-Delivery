@@ -97,6 +97,12 @@ iniciarServidorHttp({
       .then((r) => console.log(r.habilitado ? "   Colaboradores: provisao salarial ATIVA" : `   Colaboradores: provisao salarial DESABILITADA (${r.motivo})`))
       .catch(() => console.log("   Colaboradores: provisao salarial NAO INICIADA"));
 
+    // Ponto AvanteOne (0042): so com FV2_PONTO_AGENDADOR=1, unidades configuradas e guarda de efeitos externos (somente GET no fornecedor).
+    import("./modules/fv2-integracao/index.js")
+      .then((m) => m.iniciarPontoEmbutido({ log: (nivel, evento, dados) => workerLog(nivel, evento, dados), efeitosPermitidos: avaliarEfeitosExternos(process.env).permitido }))
+      .then((r) => console.log(r.habilitado ? "   Colaboradores: ponto AvanteOne ATIVO" : `   Colaboradores: ponto AvanteOne DESABILITADO (${r.motivo})`))
+      .catch(() => console.log("   Colaboradores: ponto AvanteOne NAO INICIADO"));
+
     // MOVA (só no backend de HOMOLOGAÇÃO): worker + respostas; desligado sem MOVA_HABILITADO/MOVA_PROCESSAMENTO_HABILITADO.
     import("./modules/fv2-integracao/index.js")
       .then((m) => m.iniciarMovaEmbutido({ env: process.env, log: (nivel, evento, dados) => workerLog(nivel, evento, dados) }))
@@ -106,6 +112,7 @@ iniciarServidorHttp({
   antesDeFechar: [
     () => import("./modules/fv2-integracao/index.js").then((m) => m.pararEntregadoresEmbutido()).catch(() => {}),
     () => import("./modules/fv2-integracao/index.js").then((m) => m.pararProvisaoEmbutida()).catch(() => {}),
+    () => import("./modules/fv2-integracao/index.js").then((m) => m.pararPontoEmbutido()).catch(() => {}),
     () => import("./modules/fv2-integracao/index.js").then((m) => m.pararMovaEmbutido({ env: process.env })).catch(() => {}),
     () => purgaInbox.parar(),
     (sinal) => pararWorkerComunicacaoEmbutido(sinal),

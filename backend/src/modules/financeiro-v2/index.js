@@ -40,4 +40,6 @@ export * as gestaoSalarial from "./dominio/gestaoSalarial.js";
 export { criarCifraDeDadosPessoais } from "./infra/cifraDeDadosPessoais.js";
 export { VERSAO_CONTRATO_PONTO, RECURSO as RECURSO_PONTO, normalizarRegistro as normalizarRegistroDoPonto } from "./integracao/ponto/contrato.js";
 export { ErroDoConector, MOTIVO_CONECTOR, criarConectorDePonto, criarTransporte as criarTransporteDoPonto, semSegredos } from "./integracao/ponto/conector.js";
+export { criarAdaptadorAvanteOne, fonteDoAmbiente, validarBaseUrlAvanteOne, CAMINHOS_AVANTEONE } from "./integracao/ponto/adaptadorAvanteOne.js";
+export * as apuracaoPonto from "./dominio/apuracaoPonto.js";
 export { criarAdaptadorSintetico as criarAdaptadorDePontoSintetico } from "./integracao/ponto/adaptadorSintetico.js";

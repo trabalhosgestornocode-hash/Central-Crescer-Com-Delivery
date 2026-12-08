@@ -20,6 +20,7 @@ import {
 import { RECURSO, VERSAO_CONTRATO_PONTO } from "../integracao/ponto/contrato.js";
 import { operacoesDeImportacaoDaFolha } from "./importacaoFolha.js";
 import { operacoesDeGestaoSalarial } from "./gestaoSalarial.js";
+import { operacoesDeIntegracaoDoPonto } from "./integracaoPonto.js";
 
 /**
  * Retenção (LGPD): NÃO há prazo genérico automático. O prazo depende das obrigações aplicáveis a cada dado (trabalhistas,
@@ -204,7 +205,9 @@ export function operacoesDeColaboradores(b, { cifra = null, cofre = null } = {})
       const situacao = r.removida ? SITUACAO_MARCACAO.REMOVIDA_NA_ORIGEM : SITUACAO_MARCACAO.VALIDA;
       if (atual && atual.revisao === r.revisao && atual.situacao === situacao) { saida.iguais += 1; continue; }
       if (fechadas.get(comp)) { saida.emFolhaFechada.push({ idExterno: r.idExterno, competencia: comp }); continue; }
-      const dados = { colaboradorId, momento: r.momento, tipo: r.tipo, unidadeJornadaId: unidadesExternas[r.unidadeExterna] ?? null, unidadeExterna: r.unidadeExterna, fonte, idExterno: r.idExterno, revisao: r.revisao, situacao, origemMarcacao: r.origemMarcacao, motivoAlteracaoOrigem: r.motivoAlteracaoOrigem, competencia: comp };
+      const dados = { colaboradorId, momento: r.momento, tipo: r.tipo, unidadeJornadaId: unidadesExternas[r.unidadeExterna] ?? null, unidadeExterna: r.unidadeExterna, fonte, idExterno: r.idExterno, revisao: r.revisao, situacao, origemMarcacao: r.origemMarcacao, motivoAlteracaoOrigem: r.motivoAlteracaoOrigem, competencia: comp,
+        // fase 4: campos da origem (horário original × efetivo, ajuste, situação, validade, desabilitação) — preservados, nunca descartados
+        ...(r.origem ? { origem: r.origem } : {}) };
       if (!atual) { await b.criar(tx, c, TIPO.MARCACAO_PONTO, { chaveIdempotencia: chave, ...dados, alteradaNaOrigem: false }); saida.novas += 1; continue; }
       await b.alterar(tx, c, TIPO.MARCACAO_PONTO, atual, { ...dados, alteradaNaOrigem: true }, EVENTO_HISTORICO.CORRECAO, r.removida ? "Removida no sistema de ponto" : `Revisão ${r.revisao} no sistema de ponto`);
       if (r.removida) saida.removidas += 1; else saida.revisadas += 1;
@@ -281,13 +284,14 @@ export function operacoesDeColaboradores(b, { cifra = null, cofre = null } = {})
   }
 
   async function dadosDePonto(tx, c, competencia, colaboradorId) {
-    const [marcacoes, ajustes, jornadas] = await Promise.all([
+    const [marcacoes, ajustes, jornadas, escalas] = await Promise.all([
       lista(tx, c, TIPO.MARCACAO_PONTO, { colaboradorId }), lista(tx, c, TIPO.AJUSTE_PONTO, { colaboradorId }), lista(tx, c, TIPO.JORNADA_PREVISTA, { colaboradorId }),
+      lista(tx, c, TIPO.ESCALA_PONTO, { colaboradorId }),
     ]);
     // Inclui o último dia do mês anterior e o primeiro do seguinte: jornada que atravessa a meia-noite é do dia da ENTRADA.
     const [a, m] = competencia.split("-").map(Number);
     const ini = new Date(Date.UTC(a, m - 1, 0)).toISOString().slice(0, 10); const fim = new Date(Date.UTC(a, m, 2)).toISOString().slice(0, 10);
-    return { marcacoes: marcacoes.filter((x) => x.momento.slice(0, 10) >= ini && x.momento.slice(0, 10) <= fim), ajustes, jornadas };
+    return { marcacoes: marcacoes.filter((x) => x.momento.slice(0, 10) >= ini && x.momento.slice(0, 10) <= fim), ajustes, jornadas, escalas: escalas.filter((e) => e.data.slice(0, 7) === competencia) };
   }
 
   /** Consolida horas da competência (por colaborador) e grava/atualiza CONSOLIDADO_HORAS — sempre recalculável, com versão. */
@@ -586,13 +590,6 @@ export function operacoesDeColaboradores(b, { cifra = null, cofre = null } = {})
     });
   }
 
-  async function consultarIntegracoesDoPonto(ctx, { conector = null } = {}) {
-    return ler(ctx, async (c, tx) => ({
-      versaoContrato: VERSAO_CONTRATO_PONTO, conector: { habilitado: conector?.habilitado === true, fornecedor: conector?.fornecedor ?? null },
-      sincronizacoes: (await lista(tx, c, TIPO.SINCRONIZACAO_PONTO)).sort((x, y) => y.criadoEm.localeCompare(x.criadoEm)).slice(0, 50),
-      identificadoresDoPonto: (await lista(tx, c, TIPO.IDENTIFICADOR_EXTERNO, { tipo: "PONTO_EXTERNO" })).length,
-    }));
-  }
 
   /**
    * Leitura SENSÍVEL (salários, CPF, dados bancários, valores da folha por colaborador). Exige `colaboradores_sensivel` e um MOTIVO;
@@ -638,6 +635,8 @@ export function operacoesDeColaboradores(b, { cifra = null, cofre = null } = {})
 
   const gestao = operacoesDeGestaoSalarial(b, { folhaAtual });
   const importacaoDeDocumentos = operacoesDeImportacaoDaFolha(b, { cofre, folhaAtual, gravarFolha, informarVinculo: gestao.informarVinculo });
+  // fase 4 (0042): conexão com o ponto AvanteOne por unidade, correspondência, marcações, escalas e apuração
+  const integracaoDoPonto = operacoesDeIntegracaoDoPonto(b, { gravarMarcacoes, mapaDeIdentificadores, folhaAtual, consolidarCompetencia, atualizarProvisoesExistentes: gestao.publicas.atualizarProvisoesExistentes });
 
   return {
     ...importacaoDeDocumentos,
@@ -645,7 +644,8 @@ export function operacoesDeColaboradores(b, { cifra = null, cofre = null } = {})
     cadastrarColaborador, alterarSituacaoDoColaborador, vincularIdentificador, registrarContrato, registrarLotacao, registrarJornada, registrarRegraTrabalhista,
     importarMarcacoes, sincronizarPonto, ajustarPonto, consolidarCompetencia, registrarTotaisDoPonto,
     importarFolha, conferirFolha, justificarDivergencia, aprovarFolha, registrarBeneficio,
-    consultarColaboradores, consultarPonto, consultarAdicionais, consultarFolhas, consultarBeneficios, consultarIntegracoesDoPonto,
+    consultarColaboradores, consultarPonto, consultarAdicionais, consultarFolhas, consultarBeneficios,
+    ...integracaoDoPonto,
     revelarDadosSensiveis, previaDeObrigacoesDaFolha,
   };
 }

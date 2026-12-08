@@ -24,6 +24,8 @@ import { criarCofreNotasSupabase } from "./cofreNotasSupabase.js";
 import { criarArmazenamentoDuravelDeImportacoes } from "./cofreImportacoes.js";
 import { criarAgendadorEntregadores, executarCiclo, lerConfiguracaoDoAgendador } from "./agendadorEntregadores.js";
 import { INTERVALO_PROVISAO_MS, executarCicloDaProvisao, lerConfiguracaoDaProvisao } from "./agendadorProvisao.js";
+import { INTERVALO_PONTO_MS, executarCicloDoPonto, lerConfiguracaoDoAgendadorDoPonto } from "./agendadorPonto.js";
+import { clienteDaConexao, umaPorConexao } from "./pontoAvanteOne.js";
 import { lerConfiguracaoMova, movaDaPlataforma, registrarDependenciasFv2 } from "./mova.js";
 import { despesasCompartilhadasLigadas } from "./chaveDespesasCompartilhadas.js";
 export { iniciarMovaEmbutido, pararMovaEmbutido } from "./mova.js";
@@ -162,3 +164,23 @@ export async function iniciarProvisaoEmbutida({ env = process.env, log = () => {
   return { habilitado: true };
 }
 export const pararProvisaoEmbutida = () => agendadorProvisao?.parar() ?? Promise.resolve();
+
+let agendadorPonto = null;
+/** 08/12 (0042): sincronização horária do ponto AvanteOne. Desligada por padrão; nunca rejeita e nunca derruba o backend. */
+export async function iniciarPontoEmbutido({ env = process.env, log = () => {}, efeitosPermitidos = false } = {}) {
+  const cfg = lerConfiguracaoDoAgendadorDoPonto(env);
+  if (!cfg.habilitado) return { habilitado: false, motivo: cfg.motivo };
+  if (!efeitosPermitidos) return { habilitado: false, motivo: "EFEITOS_EXTERNOS_BLOQUEADOS" };
+  if (!dependenciasDaPlataforma) return { habilitado: false, motivo: "ROTAS_NAO_MONTADAS" };
+  if (agendadorPonto) return { habilitado: true };
+  const obter = dependenciasDaPlataforma;
+  agendadorPonto = criarAgendadorEntregadores({ intervaloMs: INTERVALO_PONTO_MS, executar: () => executarCicloDoPonto({
+    unidades: cfg.unidades, registrar: (e) => log("info", "fv2.colaboradores_ponto_ciclo", e), comAutomacao: (fn) => automacao.run({ referencia: "automacao:colaboradores-ponto" }, fn),
+    unidadeLiberada: async (u) => (await obter().liberacoes.consultar(u)).escrita === true,
+    cliente: (conexao) => clienteDaConexao(conexao, { env }), umaPorConexao,
+    criarNucleo: (u) => criarNucleoFinanceiro({ despesasCompartilhadas: despesasCompartilhadasLigadas(), repositorio: obter().repositorio, exigirConcessaoPersistida: true, escoposAutorizados: [{ organizacaoId: u.organizacaoId, unidadeId: u.unidadeId }] }),
+  }) });
+  agendadorPonto.iniciar();
+  return { habilitado: true };
+}
+export const pararPontoEmbutido = () => agendadorPonto?.parar() ?? Promise.resolve();
