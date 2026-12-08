@@ -194,8 +194,8 @@ export function diasComerciais(competencia, periodo) {
   return contados;
 }
 
-/** Valor de N dias pelo salário vigente em cada dia (salário ÷ 30 por dia; arredondado só no total). */
-function valorDosDias(dias, contratos) {
+/** Valor de N dias pelo salário vigente em cada dia (salário ÷ divisor por dia — 30 no mês comercial; arredondado só no total). */
+function valorDosDias(dias, contratos, divisor = DIAS_DO_MES_COMERCIAL) {
   let num = 0n; const semContrato = []; const horista = [];
   for (const d of dias) {
     const k = vigenteEm(contratos, d);
@@ -203,7 +203,7 @@ function valorDosDias(dias, contratos) {
     if ((k.tipoSalario ?? "MENSAL") !== "MENSAL") { horista.push(d); continue; }
     num += BigInt(k.salarioBaseCentavos);
   }
-  return { centavos: Number(arred(num, BigInt(DIAS_DO_MES_COMERCIAL))), semContrato, horista };
+  return { centavos: Number(arred(num, BigInt(divisor))), semContrato, horista };
 }
 
 /** Componentes das horas variáveis do ponto (PONTO_EXTERNO preferido; MARCACOES pelo detalhe diário). */
@@ -274,6 +274,12 @@ export function provisaoDoColaborador({ competencia, hoje, colaborador, contrato
   const admissao = colaborador.admissao ?? null; const desligamento = colaborador.desligamento ?? null;
   const vinculado = (d) => (!admissao || d >= admissao) && (!desligamento || d <= desligamento);
   if (!dias.some(vinculado)) return { colaboradorId: colaborador.id, competencia, situacao: SITUACAO_PROVISAO.SEM_VINCULO, componentes: [], brutoPrevistoCentavos: 0, descontosConhecidosCentavos: 0, liquidoPrevistoCentavos: 0, desconhecidos: [], acumuladoAteHojeCentavos: 0 };
+  // Proporcionalidade: regra PROPORCIONALIDADE (mês comercial de 30 dias ou dias corridos do mês) — o padrão é configurável, não universal.
+  const met = metodoDeProporcionalidade(regras, ultimo);
+  const corridos = met.metodo === "DIAS_CORRIDOS";
+  const diasDe = (periodo) => (corridos ? dias.filter(periodo) : diasComerciais(competencia, periodo));
+  const div = corridos ? dias.length : DIAS_DO_MES_COMERCIAL;
+  const valorDe = (ds) => valorDosDias(ds, contratos, div);
   const ativos = eventos.filter((e) => e.situacao !== "CANCELADO" && e.colaboradorId === colaborador.id);
   const evComp = ativos.filter((e) => (e.competencia === competencia) || (e.inicio && e.inicio <= ultimo && (e.fim ?? e.inicio) >= primeiro));
   const ferias = evComp.filter((e) => e.tipo === "FERIAS");
@@ -283,9 +289,9 @@ export function provisaoDoColaborador({ competencia, hoje, colaborador, contrato
 
   // 1) Salário dos dias trabalháveis (fora férias/afastamento), mês comercial de 30 dias.
   const periodoSalario = (d) => vinculado(d) && !fora.has(d);
-  const diasSalario = diasComerciais(competencia, periodoSalario);
-  const sal = valorDosDias(diasSalario, contratos);
-  const memoriaSal = `${diasSalario.length} dia(s) × salário vigente ÷ 30${fora.size ? ` (fora ${fora.size} dia(s) de férias/afastamento)` : ""}${admissao && admissao > primeiro ? `; admissão ${admissao}` : ""}${desligamento && desligamento < ultimo ? `; desligamento ${desligamento}` : ""}`;
+  const diasSalario = diasDe(periodoSalario);
+  const sal = valorDe(diasSalario);
+  const memoriaSal = `${diasSalario.length} dia(s) × salário vigente ÷ ${div} (${corridos ? "dias corridos do mês" : "mês comercial de 30 dias"}${met.padrao ? ", padrão configurável" : `, regra ${met.fonte?.referencia ?? ""}`})${fora.size ? ` (fora ${fora.size} dia(s) de férias/afastamento)` : ""}${admissao && admissao > primeiro ? `; admissão ${admissao}` : ""}${desligamento && desligamento < ultimo ? `; desligamento ${desligamento}` : ""}`;
   if (sal.semContrato.length === diasSalario.length && diasSalario.length) comps.push({ codigo: "SALARIO", natureza: "PROVENTO", valorCentavos: null, status: "DESCONHECIDO", origem: "CONTRATO", motivo: "SEM_SALARIO_CONTRATUAL", memoria: "Salário contratual não cadastrado (ou não confirmado)." });
   else if (sal.horista.length) comps.push({ codigo: "SALARIO", natureza: "PROVENTO", valorCentavos: null, status: "DESCONHECIDO", origem: "CONTRATO", motivo: "SALARIO_NAO_MENSAL", memoria: "Salário por hora/dia: depende das horas apuradas." });
   else {
@@ -296,17 +302,17 @@ export function provisaoDoColaborador({ competencia, hoje, colaborador, contrato
   for (const e of afast) comps.push({ codigo: "AFASTAMENTO", natureza: "PROVENTO", valorCentavos: null, status: "DESCONHECIDO", origem: "EVENTO", motivo: "AFASTAMENTO_DEPENDE_DO_TIPO", memoria: `Afastamento ${e.inicio} a ${e.fim ?? e.inicio}: remuneração conforme o tipo (DP).`, eventoId: e.id ?? null });
   // 3) Férias: pagas à parte (outro vencimento); estimativa informativa = salário dos dias × 4/3 (1/3 constitucional).
   for (const e of ferias) {
-    const dFer = diasComerciais(competencia, (d) => vinculado(d) && dentro(d, e.inicio, e.fim ?? e.inicio));
-    const v = valorDosDias(dFer, contratos);
+    const dFer = diasDe((d) => vinculado(d) && dentro(d, e.inicio, e.fim ?? e.inicio));
+    const v = valorDe(dFer);
     comps.push({ codigo: "FERIAS", natureza: "INFORMATIVO", valorCentavos: v.semContrato.length || v.horista.length ? null : Number(arred(BigInt(v.centavos) * 4n, 3n)), status: v.semContrato.length || v.horista.length ? "DESCONHECIDO" : "ESTIMADO", origem: "EVENTO",
-      memoria: `Férias ${e.inicio} a ${e.fim ?? e.inicio} nesta competência (${dFer.length} dia(s) × salário ÷ 30 × 4/3); pagas até 2 dias antes do início — fora do vencimento do salário.`, eventoId: e.id ?? null, inicio: e.inicio });
+      memoria: `Férias ${e.inicio} a ${e.fim ?? e.inicio} nesta competência (${dFer.length} dia(s) × salário ÷ ${div} × 4/3); pagas até 2 dias antes do início — fora do vencimento do salário.`, eventoId: e.id ?? null, inicio: e.inicio });
   }
   // 4) Faltas e atrasos informados.
   const faltas = evComp.filter((e) => e.tipo === "FALTA");
   const diasFalta = [...new Set(faltas.flatMap((e) => diasDoEvento(e, dias)))].filter(vinculado);
   if (diasFalta.length) {
-    const v = valorDosDias(diasFalta, contratos);
-    comps.push({ codigo: "FALTAS", natureza: "DESCONTO", valorCentavos: v.semContrato.length || v.horista.length ? null : v.centavos, status: v.semContrato.length ? "DESCONHECIDO" : "ESTIMADO", origem: "EVENTO", dias: diasFalta.length, memoria: `${diasFalta.length} falta(s) × salário ÷ 30` });
+    const v = valorDe(diasFalta);
+    comps.push({ codigo: "FALTAS", natureza: "DESCONTO", valorCentavos: v.semContrato.length || v.horista.length ? null : v.centavos, status: v.semContrato.length ? "DESCONHECIDO" : "ESTIMADO", origem: "EVENTO", dias: diasFalta.length, memoria: `${diasFalta.length} falta(s) × salário ÷ ${div}` });
     comps.push({ codigo: "DSR_SOBRE_FALTAS", natureza: "DESCONTO", valorCentavos: null, status: "DESCONHECIDO", origem: null, motivo: "REFLEXO_DEPENDE_DA_REGRA_DE_DSR", memoria: "Perda do DSR pelas faltas: depende da regra (não presumida)." });
   }
   const atrasoSeg = evComp.filter((e) => e.tipo === "ATRASO").reduce((s, e) => s + (e.segundos ?? 0), 0);
@@ -346,7 +352,7 @@ export function provisaoDoColaborador({ competencia, hoje, colaborador, contrato
   let acumulado = 0;
   if (hoje >= ultimo) acumulado = bruto;
   else if (hoje >= primeiro) {
-    const ate = valorDosDias(diasComerciais(competencia, (d) => periodoSalario(d) && d <= hoje), contratos);
+    const ate = valorDe(diasDe((d) => periodoSalario(d) && d <= hoje));
     acumulado = (conhecido(salario) ? ate.centavos : 0)
       + comps.filter((c) => c.natureza === "PROVENTO" && conhecido(c) && c.codigo !== "SALARIO" && (c.data == null || c.data <= hoje)).reduce((s, c) => s + c.valorCentavos, 0);
   }
@@ -414,6 +420,7 @@ export function agendaDaFolha({ linhas, sensivel }) {
     const grupos = Object.values(agruparPor(ls, (l) => `${l.empresa?.cnpj ?? l.empresa?.situacao ?? "?"}|${l.unidade?.id ?? "?"}`)).map((g) => {
       const itens = g.map((l) => ({
         colaboradorId: l.colaboradorId, colaborador: l.nome, competencia: l.competencia, vencimento: l.vencimento, dataOperacional: l.dataOperacional ?? null, status: l.status, obrigacaoId: l.obrigacao?.id ?? null,
+        salarioContratualCentavos: sensivel ? l.salarioContratualCentavos ?? null : null,
         previstoCentavos: sensivel ? l.previstoCentavos : null, oficialCentavos: sensivel ? l.oficialCentavos ?? null : null, aprovadoCentavos: sensivel ? l.aprovadoCentavos ?? null : null,
         pagoCentavos: sensivel ? l.obrigacao?.pagoCentavos ?? 0 : null, saldoCentavos: sensivel ? (l.obrigacao ? l.obrigacao.saldoCentavos : l.aprovadoCentavos ?? l.oficialCentavos ?? l.previstoCentavos) : null,
         parcial: l.parcial === true,
@@ -423,4 +430,139 @@ export function agendaDaFolha({ linhas, sensivel }) {
     });
     return { data, titulo: competencias.map(tituloDaFolha).join(" · "), competencias, estimativa: ls.every((l) => !l.obrigacao), colaboradores: ls.length, grupos, valoresVisiveis: sensivel };
   });
+}
+
+// ── Classificação contábil da folha aprovada (custo por natureza × obrigações a pagar) ───────────────────────────────────
+
+/** Naturezas de custo que o módulo distingue (a DRE recebe cada uma na categoria configurada da unidade). */
+export const CLASSE_CUSTO = enumerar("SALARIO", "HORA_EXTRA", "ADICIONAL_NOTURNO", "DSR_E_REFLEXOS", "BONIFICACAO", "GRATIFICACAO", "QUEBRA_DE_CAIXA",
+  "FERIAS", "DECIMO_TERCEIRO", "RESCISAO", "BENEFICIO", "OUTROS_PROVENTOS", "FGTS", "INSS_PATRONAL", "OUTROS_ENCARGOS");
+/**
+ * Categoria PADRÃO de cada natureza — só categorias que já existem no plano da unidade (a primeira que existir). Uma regra
+ * CLASSIFICACAO_CONTABIL (alvo CLASSE) troca a categoria de uma natureza por outra categoria existente da unidade.
+ */
+export const CATEGORIA_PADRAO_DA_CLASSE = Object.freeze({
+  FERIAS: ["FERIAS_E_RESCISOES", "SALARIOS_E_ENCARGOS"], DECIMO_TERCEIRO: ["FERIAS_E_RESCISOES", "SALARIOS_E_ENCARGOS"], RESCISAO: ["FERIAS_E_RESCISOES", "SALARIOS_E_ENCARGOS"],
+  BENEFICIO: ["BENEFICIOS", "SALARIOS_E_ENCARGOS"],
+});
+/** Categoria de PASSIVO (patrimonial, fora do resultado) das contas a pagar da folha: o custo vai pelos lançamentos por natureza. */
+export const CATEGORIA_OBRIGACOES_TRABALHISTAS = "OBRIGACOES_TRABALHISTAS_A_PAGAR";
+
+/** Natureza de custo de uma rubrica de PROVENTO ou ENCARGO pelo nome (as rubricas do Fortes já chegam normalizadas). */
+export function classeDaRubrica(rubrica, natureza) {
+  const r = String(rubrica ?? "").toUpperCase();
+  if (natureza === "ENCARGO_PATRONAL") return /FGTS/.test(r) ? "FGTS" : /INSS|PREVIDENC|RAT|TERCEIROS/.test(r) ? "INSS_PATRONAL" : "OUTROS_ENCARGOS";
+  if (/^HORA_EXTRA|HORAS?_EXTRA/.test(r)) return "HORA_EXTRA";
+  if (/ADICIONAL_NOTURNO|NOTURNO/.test(r)) return "ADICIONAL_NOTURNO";
+  if (/DSR|DESCANSO|REFLEXO/.test(r)) return "DSR_E_REFLEXOS";
+  if (/BONIFICA|PREMIO|PRÊMIO/.test(r)) return "BONIFICACAO";
+  if (/GRATIFICA/.test(r)) return "GRATIFICACAO";
+  if (/QUEBRA/.test(r)) return "QUEBRA_DE_CAIXA";
+  if (/DECIMO|13/.test(r)) return "DECIMO_TERCEIRO";
+  if (/FERIAS|FÉRIAS|TERCO/.test(r)) return "FERIAS";
+  if (/RESCIS|AVISO_PREVIO|AVISO/.test(r)) return "RESCISAO";
+  if (/VALE|BENEFIC|AUXILIO|AUXÍLIO/.test(r)) return "BENEFICIO";
+  if (/SALARIO|SALÁRIO|SALDO_DE_SALARIO/.test(r)) return "SALARIO";
+  return "OUTROS_PROVENTOS";
+}
+
+/**
+ * Destino de um DESCONTO do empregado: RETENCAO (recolhida a terceiro: INSS, IRRF, contribuição, pensão — vira conta a pagar no
+ * vencimento do código de recolhimento), ADIANTAMENTO (já pago antes: só reduz o líquido) ou RECUPERACAO (reduz o custo de uma
+ * natureza, ex.: coparticipação do vale). Desconto sem destino conhecido nem regra → pendência (nunca vira encargo patronal).
+ */
+export function destinoDoDesconto(rubrica, regras = []) {
+  const r = String(rubrica ?? "").toUpperCase();
+  const regra = (regras ?? []).filter((x) => x.tipo === "CLASSIFICACAO_CONTABIL" && x.situacao !== "CANCELADA" && x.parametros?.alvo === "DESCONTO" && String(x.parametros?.rubrica ?? "").toUpperCase() === r)
+    .sort((a, b) => String(b.vigenciaInicio).localeCompare(String(a.vigenciaInicio)))[0];
+  if (regra) return { destino: regra.parametros.destino, codigo: regra.parametros.codigoRecolhimento ?? r, classe: regra.parametros.classe ?? null, fonte: regra.fonte ?? null };
+  if (/ADIANTAMENTO/.test(r)) return { destino: "ADIANTAMENTO", codigo: null };
+  if (/^INSS|PREVIDENC/.test(r)) return { destino: "RETENCAO", codigo: "INSS" };
+  if (/IRRF|IMPOSTO_DE_RENDA|^IR$/.test(r)) return { destino: "RETENCAO", codigo: "IRRF" };
+  if (/CONTRIBUICAO|SINDIC|NEGOCIAL|ASSISTENCIAL/.test(r)) return { destino: "RETENCAO", codigo: "CONTRIBUICAO_SINDICAL" };
+  if (/PENSAO|PENSÃO/.test(r)) return { destino: "RETENCAO", codigo: "PENSAO_ALIMENTICIA" };
+  return { destino: null, codigo: null };
+}
+
+export function validarParametrosDeClassificacao(p) {
+  if (!["CLASSE", "DESCONTO"].includes(p?.alvo)) falhar(CODIGO.ENTRADA_INVALIDA, "Classificação: alvo CLASSE (natureza → categoria) ou DESCONTO (rubrica → destino).", { campo: "alvo" });
+  if (p.alvo === "CLASSE") {
+    if (!CLASSE_CUSTO[p.classe]) falhar(CODIGO.ENTRADA_INVALIDA, "Natureza de custo desconhecida.", { campo: "classe" });
+    if (!/^[A-Z][A-Z0-9_]{1,79}$/.test(String(p.categoria ?? ""))) falhar(CODIGO.ENTRADA_INVALIDA, "Código da categoria do plano de contas da unidade.", { campo: "categoria" });
+  } else {
+    if (!String(p.rubrica ?? "").trim()) falhar(CODIGO.ENTRADA_INVALIDA, "Rubrica do desconto.", { campo: "rubrica" });
+    if (!["RETENCAO", "ADIANTAMENTO", "RECUPERACAO"].includes(p.destino)) falhar(CODIGO.ENTRADA_INVALIDA, "Destino: RETENCAO, ADIANTAMENTO ou RECUPERACAO.", { campo: "destino" });
+    if (p.destino === "RETENCAO" && !/^[A-Z][A-Z0-9_]{1,39}$/.test(String(p.codigoRecolhimento ?? ""))) falhar(CODIGO.ENTRADA_INVALIDA, "Código de recolhimento (é o código do vencimento).", { campo: "codigoRecolhimento" });
+    if (p.destino === "RECUPERACAO" && !CLASSE_CUSTO[p.classe]) falhar(CODIGO.ENTRADA_INVALIDA, "Natureza de custo que a recuperação reduz.", { campo: "classe" });
+  }
+  return p;
+}
+
+/** Categoria da natureza: regra da unidade (se existir no plano) ou a padrão (primeira que existir no plano da unidade). */
+export function categoriaDaClasse(classe, regras, categoriasDaUnidade) {
+  const existe = (c) => categoriasDaUnidade.has(c);
+  const regra = (regras ?? []).filter((x) => x.tipo === "CLASSIFICACAO_CONTABIL" && x.situacao !== "CANCELADA" && x.parametros?.alvo === "CLASSE" && x.parametros?.classe === classe)
+    .sort((a, b) => String(b.vigenciaInicio).localeCompare(String(a.vigenciaInicio)))[0];
+  if (regra) return existe(regra.parametros.categoria) ? { categoria: regra.parametros.categoria, origem: "REGRA" } : { categoria: null, pendente: `CATEGORIA_DA_REGRA_INEXISTENTE:${regra.parametros.categoria}` };
+  const c = (CATEGORIA_PADRAO_DA_CLASSE[classe] ?? ["SALARIOS_E_ENCARGOS"]).find(existe);
+  return c ? { categoria: c, origem: "PADRAO" } : { categoria: null, pendente: "SEM_CATEGORIA_DE_PESSOAL" };
+}
+
+/**
+ * Plano contábil da folha APROVADA. Devolve:
+ *   custos      — um lançamento por natureza (soma de todos os colaboradores; nenhum valor individual na DRE);
+ *   obrigacoes  — líquido por colaborador + uma conta por código de recolhimento (retenções do empregado + encargo do mesmo código,
+ *                 ex.: INSS do empregado e patronal na mesma guia);
+ *   conciliacao — proventos + encargos = custo; custo = líquidos + retenções + encargos + adiantamentos (já pagos) + recuperações;
+ *   pendencias  — tudo que impede gravar, com a rubrica/obrigação exata.
+ * `adiantamentosReconhecidos`: valor de adiantamento descontado cuja conta própria JÁ entrou como despesa (reduz o custo do salário,
+ * para não reconhecer duas vezes). `fechado` só quando as duas igualdades batem centavo a centavo.
+ */
+export function planoContabilDaFolha({ itens, regras = [], categoriasDaUnidade = new Set(), adiantamentosReconhecidos = 0 }) {
+  const pendencias = []; const custos = new Map(); const porColab = new Map(); const recolher = new Map();
+  let proventos = 0; let encargos = 0; let adiantamentos = 0; let recuperacoes = 0; let retencoes = 0;
+  const somarCusto = (classe, valor, rubrica) => { const x = custos.get(classe) ?? { classe, valorCentavos: 0, rubricas: new Set(), colaboradores: new Set() }; x.valorCentavos += valor; x.rubricas.add(rubrica); custos.set(classe, x); return x; };
+  for (const i of itens) {
+    const p = porColab.get(i.colaboradorId) ?? { colaboradorId: i.colaboradorId, proventos: 0, descontos: 0 };
+    if (i.natureza === "PROVENTO") { proventos += i.valorCentavos; p.proventos += i.valorCentavos; somarCusto(classeDaRubrica(i.rubrica, i.natureza), i.valorCentavos, i.rubrica).colaboradores.add(i.colaboradorId); }
+    if (i.natureza === "ENCARGO_PATRONAL") {
+      encargos += i.valorCentavos; const classe = classeDaRubrica(i.rubrica, i.natureza); somarCusto(classe, i.valorCentavos, i.rubrica);
+      const codigo = classe === "FGTS" ? "FGTS" : classe === "INSS_PATRONAL" ? "INSS" : i.rubrica;
+      const g = recolher.get(codigo) ?? { codigo, valorCentavos: 0, rubricas: new Set() }; g.valorCentavos += i.valorCentavos; g.rubricas.add(i.rubrica); recolher.set(codigo, g);
+    }
+    if (i.natureza === "DESCONTO") {
+      p.descontos += i.valorCentavos;
+      const d = destinoDoDesconto(i.rubrica, regras);
+      if (d.destino === "ADIANTAMENTO") adiantamentos += i.valorCentavos;
+      else if (d.destino === "RETENCAO") { retencoes += i.valorCentavos; const g = recolher.get(d.codigo) ?? { codigo: d.codigo, valorCentavos: 0, rubricas: new Set() }; g.valorCentavos += i.valorCentavos; g.rubricas.add(i.rubrica); recolher.set(d.codigo, g); }
+      else if (d.destino === "RECUPERACAO") { recuperacoes += i.valorCentavos; somarCusto(d.classe, -i.valorCentavos, i.rubrica); }
+      else pendencias.push({ motivo: "DESCONTO_SEM_CLASSIFICACAO", rubrica: i.rubrica, mensagem: `Desconto ${i.rubrica}: diga se é retenção (e o código de recolhimento), adiantamento já pago ou recuperação de custo (regra CLASSIFICACAO_CONTABIL).` });
+    }
+    porColab.set(i.colaboradorId, p);
+  }
+  if (adiantamentosReconhecidos) somarCusto("SALARIO", -adiantamentosReconhecidos, "ADIANTAMENTO_JA_RECONHECIDO");
+  const listaCustos = [...custos.values()].filter((c) => c.valorCentavos !== 0).map((c) => {
+    const cat = categoriaDaClasse(c.classe, regras, categoriasDaUnidade);
+    if (!cat.categoria) pendencias.push({ motivo: cat.pendente, classe: c.classe, mensagem: `Natureza ${c.classe}: categoria do plano de contas não encontrada (${cat.pendente}).` });
+    return { classe: c.classe, categoria: cat.categoria, origemCategoria: cat.origem ?? null, valorCentavos: c.valorCentavos, rubricas: [...c.rubricas].sort(), colaboradores: c.colaboradores.size };
+  }).sort((a, b) => a.classe.localeCompare(b.classe));
+  const liquidos = [...porColab.values()].map((p) => ({ grupo: "LIQUIDO", colaboradorId: p.colaboradorId, valorCentavos: p.proventos - p.descontos }));
+  for (const l of liquidos.filter((x) => x.valorCentavos < 0)) pendencias.push({ motivo: "LIQUIDO_NEGATIVO", colaboradorId: l.colaboradorId, mensagem: "Líquido negativo: confira a folha com o DP." });
+  const guias = [...recolher.values()].map((g) => ({ grupo: "RECOLHER", codigo: g.codigo, valorCentavos: g.valorCentavos, rubricas: [...g.rubricas].sort() })).sort((a, b) => a.codigo.localeCompare(b.codigo));
+  const custoTotal = listaCustos.reduce((s, c) => s + c.valorCentavos, 0);
+  const obrigacoesTotal = [...liquidos, ...guias].reduce((s, o) => s + o.valorCentavos, 0);
+  const conciliacao = {
+    proventosCentavos: proventos, encargosCentavos: encargos, retencoesCentavos: retencoes, adiantamentosCentavos: adiantamentos, recuperacoesCentavos: recuperacoes, adiantamentosReconhecidosCentavos: adiantamentosReconhecidos,
+    custoNaDreCentavos: custoTotal, obrigacoesCentavos: obrigacoesTotal,
+    custoBate: custoTotal + recuperacoes + adiantamentosReconhecidos === proventos + encargos,
+    obrigacoesBatem: obrigacoesTotal + adiantamentos + recuperacoes === proventos + encargos - (pendencias.some((p) => p.motivo === "DESCONTO_SEM_CLASSIFICACAO") ? itens.filter((i) => i.natureza === "DESCONTO" && !destinoDoDesconto(i.rubrica, regras).destino).reduce((s, i) => s + i.valorCentavos, 0) : 0),
+  };
+  conciliacao.fechado = conciliacao.custoBate && conciliacao.obrigacoesBatem && !pendencias.length;
+  return { custos: listaCustos, obrigacoes: [...liquidos, ...guias], conciliacao, pendencias };
+}
+
+/** Método de proporcionalidade do salário (regra PROPORCIONALIDADE): MES_COMERCIAL_30 ou DIAS_CORRIDOS. */
+export function metodoDeProporcionalidade(regras, data) {
+  const r = vigenteEm((regras ?? []).filter((x) => x.tipo === "PROPORCIONALIDADE"), data);
+  return r ? { metodo: r.parametros.metodo, fonte: r.fonte, padrao: false } : { metodo: "MES_COMERCIAL_30", fonte: null, padrao: true };
 }

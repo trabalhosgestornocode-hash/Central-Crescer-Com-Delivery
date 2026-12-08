@@ -213,3 +213,47 @@ test("COL-F3g: folha APROVADA oferece 'Gerar contas a pagar' só com aprovar_fol
   const cont = colaboradores({ ...dados, folhas: [{ ...dados.folhas[0], estado: "CONTABILIZADA" }] }, { secao: "folha" }, { permissoes: TUDO, competencia: "2026-11" });
   assert.match(cont, /Contas a pagar geradas/);
 });
+
+// ── Fase 3, revisão final: contabilização por natureza, auditoria em revisão, privacidade em Contas a Pagar, versões ──────
+import { marcaSalarial } from "../financeiro-v2/telasTesouraria.js";
+import { previaContabilizacao } from "../financeiro-v2/telasColaboradores.js";
+
+test("COL-F3h: prévia da contabilização mostra custo por natureza, contas, conciliação e pendência objetiva", () => {
+  const html = previaContabilizacao({ competencia: "2026-11", custos: [{ classe: "HORA_EXTRA", categoria: "SALARIOS_E_ENCARGOS", rubricas: ["HORA_EXTRA_50"], valorCentavos: 432 }, { classe: "FGTS", categoria: "SALARIOS_E_ENCARGOS", rubricas: ["FGTS"], valorCentavos: 100 }],
+    obrigacoes: [{ grupo: "LIQUIDO", colaborador: "Pessoa", valorCentavos: 300, vencimento: "2026-12-05", acao: "CRIAR" }, { grupo: "RECOLHER", codigo: "IRRF", valorCentavos: 10, vencimento: null, acao: "CRIAR" }],
+    conciliacao: { proventosCentavos: 432, encargosCentavos: 100, custoNaDreCentavos: 532, obrigacoesCentavos: 410, adiantamentosCentavos: 0, custoBate: true, obrigacoesBatem: true },
+    pendencias: [{ motivo: "SEM_REGRA_DE_VENCIMENTO", mensagem: "Conta IRRF (rubricas IRRF): cadastre a regra de vencimento deste código" }] });
+  assert.match(html, /Horas extras/); assert.match(html, /FGTS/);
+  assert.match(html, /Recolhimento IRRF[\s\S]*sem regra/);
+  assert.match(html, /Sem regra de vencimento<\/strong>: Conta IRRF/);
+  assert.match(html, /Fecha centavo a centavo/);
+});
+
+test("COL-F3i: alerta da auditoria em revisão oferece a confirmação (contabilidade + ponto) e bloqueia as contas", () => {
+  const dados = { competencia: "2026-11", folhas: [{ id: "f1", origem: "FOLHA_OFICIAL", versaoFolha: 1, estado: "APROVADA", colaboradores: 1, totais: null, divergencias: [],
+    auditoria: { conferidos: 2, pendencias: [], alertas: [{ indice: 0, tipo: "REFERENCIA_INCOMPATIVEL_COM_VALOR", codigo: "900041", nomeColaborador: "Pessoa", rubrica: "HORA_EXTRA_50", codigoFornecedor: "060", referenciaOriginal: "31h", valorOriginalCentavos: 432, valorRecalculadoCentavos: 43271, diferencaCentavos: 42839, hipoteses: [] }] } }], ajustesRetroativos: [] };
+  const html = colaboradores(dados, { secao: "folha" }, { permissoes: [...TUDO, "financeiro_v2.registrar"], competencia: "2026-11" });
+  assert.match(html, /Em revisão — bloqueia as contas/);
+  assert.match(html, /name="confirmacaoContabilidade"/); assert.match(html, /name="confirmacaoPonto"/);
+  assert.match(html, /contabilizacao\/previa/);
+});
+
+test("COL-F3j: Contas a Pagar/calendário — nome do colaborador só com acesso; sem acesso, total consolidado sem 'Dar baixa'", () => {
+  assert.match(marcaSalarial({ colaborador: { id: "c1", nome: "Pessoa Autorizada" } }), /Colaborador: Pessoa Autorizada/);
+  assert.match(marcaSalarial({ consolidadoSalarial: 3 }), /Total de 3 colaborador\(es\)/);
+  assert.equal(marcaSalarial({}), "");
+  const dia = { data: "2026-12-05", titulos: [{ id: "folha-consolidada:2026-11:2026-12-05", fornecedor: "Folha de pagamento", descricao: "FOLHA DE PAGAMENTO — COMPETÊNCIA 11/2026 — líquido consolidado (3 colaborador(es))", saldoCentavos: 300, situacao: "EM_ABERTO", consolidadoSalarial: 3 }], pagamentos: [], recorrentes: [], emAbertoCentavos: 300 };
+  const html = diaDoCalendario(dia, {});
+  assert.ok(!/Dar baixa/.test(html), "a linha consolidada não tem baixa");
+  assert.match(html, /detalhe só com acesso a dados salariais/);
+});
+
+test("COL-F3k: fechamento — escopos por unidade, empresa, consolidado e individual; versão exata baixável", () => {
+  const f = { competencia: "2026-11", escopo: "COLABORADOR", colaboradorId: "c1", campos: [{ campo: "nome", rotulo: "Nome" }], linhas: [{ nome: "Pessoa" }], pendencias: [], modelos: [],
+    exportacoes: [{ id: "e1", versao: 1, formato: "PDF", escopo: "COLABORADOR", filtro: {}, sha256: "b".repeat(64), linhas: 1, geradaEm: "2026-12-01T10:00:00Z", noCofre: true }] };
+  const html = colaboradores(f, { secao: "fechamento", escopo: "COLABORADOR" }, { permissoes: TUDO, competencia: "2026-11" });
+  for (const t of ["Por unidade operacional", "Por empresa empregadora", "Consolidado", "Individual"]) assert.ok(html.includes(t), t);
+  assert.match(html, /Prévia do relatório de novembro de 2026 — individual/);
+  assert.match(html, /fechamento\/versao[\s\S]*Baixar esta versão/);
+  assert.match(html, /name="colaborador" value="c1"/);
+});

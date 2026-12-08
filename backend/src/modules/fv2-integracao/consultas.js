@@ -158,7 +158,11 @@ export const CONSULTAS = Object.freeze({
     const r = await n.consultarContasAPagar(c, filtro(p, ["competencia", "vencimentoDe", "vencimentoAte", "contraparteId", "categoria", "situacao", ...PAGINA], PAGINA));
     const cats = (await n.consultarRegistros(c, { tipo: "CATEGORIA" })).filter((x) => x.aceitaLancamento && x.ativa !== false && x.natureza !== "RECEITA").map((x) => ({ codigo: x.codigo, nome: x.nome })).sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR"));
     const fornecedores = (await n.consultarRegistros(c, { tipo: "CONTRAPARTE" })).map((x) => ({ id: x.id, nome: x.nome })).sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR"));
-    return { ...r, opcoesDeRegistro: { categorias: cats, fornecedores } };
+    // 08/12 (0041): conta salarial identificada pelo NOME só para quem vê Colaboradores com dados sensíveis (os demais recebem o
+    // total consolidado — a conta individual nem chega aqui; privacidadeSalarial.js).
+    const nomes = r.itens?.some((t) => t.colaboradorId) && typeof n.nomesDosColaboradores === "function" ? await n.nomesDosColaboradores(c).catch(() => ({})) : {};
+    const itens = Object.keys(nomes).length ? r.itens.map((t) => (t.colaboradorId && nomes[t.colaboradorId] ? { ...t, colaborador: { id: t.colaboradorId, nome: nomes[t.colaboradorId] } } : t)) : r.itens;
+    return { ...r, itens, opcoesDeRegistro: { categorias: cats, fornecedores } };
   },
   // 26/11: contas ENTRE EMPRESAS do grupo (passivo × ativo) da unidade da sessão — fora das despesas e dos totais por fornecedor.
   "/contas-entre-empresas": (n, c, p) => n.consultarContasEntreEmpresas(c, { incluirLiquidadas: p.incluirLiquidadas !== "0" }),

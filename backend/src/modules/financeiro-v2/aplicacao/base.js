@@ -6,6 +6,7 @@ import { ACAO, autorizar, exigirContexto } from "../dominio/contexto.js";
 import { aceitaEscrita, exigeCorrecaoAuditada } from "../dominio/fechamento.js";
 import { cadeiaDoSistema, exigirLancavel, naturezaDaCategoria } from "../dominio/planoDeContas.js";
 import { hojeEm } from "../dominio/tempo.js";
+import { protegerTransacao } from "../dominio/privacidadeSalarial.js";
 
 const BLOCO_DE_CRIACAO = 1000;
 
@@ -63,7 +64,7 @@ export function criarBase({ repositorio, politica, relogio, gerarId, fuso, exigi
     const ctx = autorizarContexto(ctxBruto, acao);
     return repositorio.transacao(async (tx) => {
       await exigirConcessaoVigente(tx, ctx, acao);
-      return fn(ctx, tx);
+      return fn(ctx, protegerTransacao(tx, ctx, { leitura: false })); // 0041: conta salarial individual inacessível sem colaboradores_sensivel
     }, { escopo: ctx, ...(opcoes.lote ? { lote: true } : {}) });
   }
 
@@ -121,7 +122,8 @@ export function criarBase({ repositorio, politica, relogio, gerarId, fuso, exigi
     autorizar(ctx, ACAO.VER);
     return repositorio.leitura(async (tx) => {
       await exigirConcessaoVigente(tx, ctx, ACAO.VER);
-      return fn(ctx, tx);
+      // 0041: sem colaboradores_sensivel, os salários individuais viram totais consolidados (privacidadeSalarial.js).
+      return fn(ctx, protegerTransacao(tx, ctx, { leitura: true }));
     }, { escopo: ctx });
   }
 

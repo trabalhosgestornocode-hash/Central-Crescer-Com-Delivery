@@ -171,7 +171,8 @@ export function operacoesDeColaboradores(b, { cifra = null, cofre = null } = {})
   async function registrarRegraTrabalhista(ctx, regra) {
     return b.executar(ctx, ACAO.COLABORADORES_APROVAR_FOLHA, async (c, tx) => {
       const r = validarRegra(regra);
-      const codigo = ["ENCARGO_PATRONAL", "VENCIMENTO"].includes(r.tipo) ? r.parametros.codigo : null;
+      const codigo = ["ENCARGO_PATRONAL", "VENCIMENTO"].includes(r.tipo) ? r.parametros.codigo
+        : r.tipo === "CLASSIFICACAO_CONTABIL" ? (r.parametros.alvo === "CLASSE" ? `CLASSE:${r.parametros.classe}` : `DESCONTO:${String(r.parametros.rubrica).toUpperCase()}`) : null;
       return novaVersao(tx, c, TIPO.REGRA_TRABALHISTA, { tipo: r.tipo }, {
         tipo: r.tipo, codigo, descricao: r.descricao ?? null, fonte: r.fonte, parametros: r.parametros, vigenciaInicio: r.vigenciaInicio, vigenciaFim: r.vigenciaFim ?? null,
       }, exigirTexto(r.justificativa ?? `Regra ${r.tipo} — ${r.fonte.referencia}`, "justificativa", { max: 500 }), (v) => v.codigo === codigo);
@@ -566,11 +567,12 @@ export function operacoesDeColaboradores(b, { cifra = null, cofre = null } = {})
         documento: f.documento ? { fornecedor: f.documento.fornecedor, versaoSistema: f.documento.versaoSistema ?? null, emissao: f.documento.emissao ?? null, empresaNome: f.documento.empresaNome ?? null, empresaCnpj: f.documento.empresaCnpj ?? null, aba: f.documento.aba ?? null, sha256: String(f.documento.sha256 ?? "").slice(0, 12), noCofre: f.documento.noCofre === true } : null,
         totalizadores: f.totalizadores ? { confere: f.totalizadores.confere, checagens: f.totalizadores.checagens.map((k) => (podeSensivel(c) || /horas|empregados|presente/.test(k.nome) ? k : { ...k, obtido: null, esperado: null })) } : null,
         auditoria: f.auditoriaDocumento ? {
-          alertas: f.auditoriaDocumento.alertas.map((a) => ({ ...a, nomeColaborador: nome.get(a.colaboradorId) ?? a.nome ?? null, ...(podeSensivel(c) ? {} : { valorOriginalCentavos: null, valorRecalculadoCentavos: null, diferencaCentavos: null, memoria: null, hipoteses: (a.hipoteses ?? []).map((h) => ({ codigo: h.codigo, descricao: h.descricao })) }) })),
+          alertas: f.auditoriaDocumento.alertas.map((a, indice) => ({ ...a, indice, nomeColaborador: nome.get(a.colaboradorId) ?? a.nome ?? null, ...(podeSensivel(c) ? {} : { valorOriginalCentavos: null, valorRecalculadoCentavos: null, diferencaCentavos: null, memoria: null, hipoteses: (a.hipoteses ?? []).map((h) => ({ codigo: h.codigo, descricao: h.descricao })) }) })),
           pendencias: f.auditoriaDocumento.pendencias ?? [], conferidos: f.auditoriaDocumento.conferidos ?? 0,
         } : null,
         ocorrencias: (f.leitura?.colaboradores ?? f.leitura?.linhas ?? []).filter((x) => (x.ocorrencias ?? []).length).map((x) => ({ nome: nome.get(x.colaboradorId) ?? x.nome ?? x.codigo, ocorrencias: x.ocorrencias })),
-        totaisDoDocumento: f.leitura?.totais ?? null });
+        totaisDoDocumento: f.leitura?.totais ?? null,
+        contabilizacao: f.estado === ESTADO_FOLHA.CONTABILIZADA ? { contas: (f.contas ?? []).length, custos: (f.custosLancados ?? []).map((k) => ({ classe: k.classe, categoria: k.categoria, valorCentavos: podeSensivel(c) ? k.valorCentavos : null })), conciliacao: podeSensivel(c) ? f.conciliacaoContabil ?? null : (f.conciliacaoContabil ? { fechado: f.conciliacaoContabil.fechado } : null) } : null });
       return { competencia: comp, folhas: folhas.sort((x, y) => x.origem.localeCompare(y.origem) || y.versaoFolha - x.versaoFolha).map(resumo), ajustesRetroativos: retro.map((r) => (podeSensivel(c) ? r : { ...r, antesCentavos: null, depoisCentavos: null, diferencaCentavos: null })) };
     });
   }
@@ -639,7 +641,7 @@ export function operacoesDeColaboradores(b, { cifra = null, cofre = null } = {})
 
   return {
     ...importacaoDeDocumentos,
-    ...gestao.publicas, registrarExportacao: gestao.operacoesDeExportacao(cofre),
+    ...gestao.publicas, registrarExportacao: gestao.operacoesDeExportacao(cofre), baixarExportacao: gestao.operacoesDeExportacao(cofre).baixar,
     cadastrarColaborador, alterarSituacaoDoColaborador, vincularIdentificador, registrarContrato, registrarLotacao, registrarJornada, registrarRegraTrabalhista,
     importarMarcacoes, sincronizarPonto, ajustarPonto, consolidarCompetencia, registrarTotaisDoPonto,
     importarFolha, conferirFolha, justificarDivergencia, aprovarFolha, registrarBeneficio,

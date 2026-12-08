@@ -25,7 +25,7 @@ export function reversaoDa0041() {
   return `-- REVERSÃO da 0041 (gerada; não editar à mão).
 set local search_path = financeiro_v2, pg_catalog, public;
 do $$ begin
-  if ${TABELAS_0041.map((t) => `exists (select 1 from ${t})`).join(" or ")} or exists (select 1 from fv2_regra_trabalhista where tipo = 'VENCIMENTO') then
+  if ${TABELAS_0041.map((t) => `exists (select 1 from ${t})`).join(" or ")} or exists (select 1 from fv2_regra_trabalhista where tipo in ('VENCIMENTO', 'CLASSIFICACAO_CONTABIL', 'PROPORCIONALIDADE')) then
     raise exception '0041 reversão: há registros da gestão salarial gravados — nada foi feito';
   end if;
 end $$;

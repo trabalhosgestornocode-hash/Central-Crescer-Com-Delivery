@@ -8,7 +8,7 @@
 //   * Encargo patronal (custo da empresa) nunca se mistura com desconto do empregado.
 //   * Dinheiro em centavos inteiros (BigInt nas multiplicações), minutos inteiros para tempo.
 import { CODIGO, falhar } from "./erros.js";
-import { validarParametrosDeVencimento } from "./gestaoSalarial.js";
+import { validarParametrosDeClassificacao, validarParametrosDeVencimento } from "./gestaoSalarial.js";
 
 /** Agrupa por chave (Node 20 não tem Object.groupBy). */
 export const agruparPor = (lista, chave) => lista.reduce((m, x) => { const k = chave(x); (m[k] ??= []).push(x); return m; }, {});
@@ -20,7 +20,7 @@ export const TIPO_MARCACAO = enumerar("ENTRADA", "SAIDA", "INDEFINIDA");
 export const SITUACAO_MARCACAO = enumerar("VALIDA", "REMOVIDA_NA_ORIGEM", "SUBSTITUIDA");
 export const TIPO_AJUSTE_PONTO = enumerar("INCLUIR", "DESCONSIDERAR", "ALTERAR_HORARIO", "ABONAR");
 export const FONTE_REGRA = enumerar("CCT", "ACORDO_COLETIVO", "LEI", "POLITICA_INTERNA", "DP");
-export const TIPO_REGRA = enumerar("ADICIONAL_NOTURNO", "HORA_EXTRA", "DSR", "FERIADO", "BANCO_DE_HORAS", "FALTA", "ENCARGO_PATRONAL", "DIVISOR_HORAS", "VENCIMENTO");
+export const TIPO_REGRA = enumerar("ADICIONAL_NOTURNO", "HORA_EXTRA", "DSR", "FERIADO", "BANCO_DE_HORAS", "FALTA", "ENCARGO_PATRONAL", "DIVISOR_HORAS", "VENCIMENTO", "CLASSIFICACAO_CONTABIL", "PROPORCIONALIDADE");
 export const NATUREZA_RUBRICA = enumerar("PROVENTO", "DESCONTO", "ENCARGO_PATRONAL", "INFORMATIVA");
 export const ORIGEM_VALOR = enumerar("MARCACOES", "PONTO_EXTERNO", "DP", "FOLHA_OFICIAL", "FINANCEIRO", "ESTIMATIVA_SISTEMA");
 export const ESTADO_FOLHA = enumerar("IMPORTADA", "PENDENTE_CONFERENCIA", "DIVERGENTE", "CONFERIDA", "APROVADA", "CONTABILIZADA", "SUBSTITUIDA");
@@ -246,6 +246,12 @@ export function validarRegra(r) {
       break;
     case "VENCIMENTO":
       validarParametrosDeVencimento(p);
+      break;
+    case "CLASSIFICACAO_CONTABIL":
+      validarParametrosDeClassificacao(p);
+      break;
+    case "PROPORCIONALIDADE":
+      if (!["MES_COMERCIAL_30", "DIAS_CORRIDOS"].includes(p.metodo)) falhar(CODIGO.ENTRADA_INVALIDA, "Proporcionalidade: MES_COMERCIAL_30 ou DIAS_CORRIDOS.", { campo: "metodo" });
       break;
     case "FERIADO":
       if (!Array.isArray(p.datas) || !p.datas.length || p.datas.some((f) => !dataOk(f?.data) || !String(f?.nome ?? "").trim())) falhar(CODIGO.ENTRADA_INVALIDA, "Feriados: lista de { data AAAA-MM-DD, nome }.", { campo: "datas" });

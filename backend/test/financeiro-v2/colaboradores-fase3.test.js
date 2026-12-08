@@ -150,14 +150,22 @@ test("contabilização: folha aprovada vira contas reais pelo mecanismo existent
   for (const r of regrasDeGuias) await n.registrarRegraTrabalhista(A, r);
   const r = await n.contabilizarFolha(A_APROVADOR, { folhaId: f.id });
   assert.equal(r.folha.estado, "CONTABILIZADA");
-  const liq = r.contas.filter((x) => x.grupo === "LIQUIDO_COLABORADOR");
+  const liq = r.contas.filter((x) => x.grupo === "LIQUIDO");
   assert.deepEqual(liq.map((x) => x.vencimento), ["2026-12-05", "2026-12-05"]);
-  assert.deepEqual(r.contas.filter((x) => x.grupo !== "LIQUIDO_COLABORADOR").map((x) => x.vencimento), ["2026-12-18", "2026-12-18"], "FGTS e INSS: dia 20 (domingo) antecipado; nunca o 5º dia útil");
+  assert.deepEqual(liq.map((x) => x.colaboradorId).sort(), [um.id, dois.id].sort(), "cada conta de líquido ligada ao colaborador");
+  assert.deepEqual(r.contas.filter((x) => x.grupo === "RECOLHER").map((x) => [x.codigo, x.vencimento, x.valorCentavos]), [["FGTS", "2026-12-18", 14400 + 3127], ["INSS", "2026-12-18", 14400]], "uma guia por código; dia 20 (domingo) antecipado; nunca o 5º dia útil");
+  // DRE: custo por NATUREZA (não o líquido) e sem dupla contagem: salário bruto + FGTS; o INSS do empregado já está dentro do salário.
+  assert.deepEqual(r.custos.map((k) => [k.classe, k.valorCentavos]), [["FGTS", 14400 + 3127], ["SALARIO", 180000 + 39083]]);
+  assert.deepEqual([r.conciliacao.custoBate, r.conciliacao.obrigacoesBatem, r.conciliacao.custoNaDreCentavos, r.conciliacao.obrigacoesCentavos], [true, true, 180000 + 39083 + 14400 + 3127, 180000 + 39083 + 14400 + 3127]);
+  const dre = await n.apurarCompetencia(A, { competencia: "2026-11" });
+  assert.equal(JSON.stringify(dre.dre).includes("Obrigações trabalhistas"), false, "a conta a pagar (passivo) não entra no resultado");
   const contas = await n.consultarContasAPagar(A, {});
   const daFolha = contas.itens.filter((t) => /FOLHA DE PAGAMENTO — COMPETÊNCIA 11\/2026/.test(t.descricao));
   assert.equal(daFolha.length, 4);
   assert.ok(daFolha.every((t) => !/Sintética/.test(`${t.descricao} ${t.fornecedor?.nome ?? ""}`)), "nome da pessoa não vai para Contas a Pagar");
-  assert.equal(daFolha.find((t) => t.valorOriginalCentavos === 180000 - 14400)?.categoria?.codigo ?? "SALARIOS_E_ENCARGOS", "SALARIOS_E_ENCARGOS");
+  assert.equal(daFolha.find((t) => t.valorOriginalCentavos === 180000 - 14400)?.categoria?.codigo, "OBRIGACOES_TRABALHISTAS_A_PAGAR");
+  assert.ok(daFolha.every((t) => t.efeitoNaDre === "FORA_DO_RESULTADO"), "o custo entrou pelos lançamentos por natureza");
+  assert.equal(daFolha.find((t) => t.valorOriginalCentavos === 180000 - 14400)?.colaboradorId, um.id, "vínculo estruturado com o colaborador (para telas autorizadas)");
   const t = await n.consultarGestaoSalarial(A, { competencia: "2026-11" });
   assert.deepEqual([linha(t, um.id).statusFinanceiro, linha(t, um.id).folhaOficialCentavos], ["OBRIGACAO_GERADA", 165600]);
   assert.equal((await n.consultarPerfilColaborador(A, { colaboradorId: um.id, competencia: "2026-11" })).historicoMensal[0].estado, "CONVERTIDA");
@@ -182,7 +190,7 @@ test("contabilização: conta lançada à mão correspondente não ganha segunda
   assert.ok(JSON.stringify(e).includes("CONTA_MANUAL_CORRESPONDENTE"), "suspeita de duplicidade bloqueia até a decisão");
   const r = await n.contabilizarFolha(A_APROVADOR, { folhaId: f.id, vinculos: [{ colaboradorId: um.id, obrigacaoId: manual.id }] });
   assert.ok(r.contas.some((x) => x.vinculada && x.obrigacaoId === manual.id));
-  const salarios = (await n.consultarContasAPagar(A, {})).itens.filter((t) => t.valorOriginalCentavos === 165600);
+  const salarios = (await n.consultarContasAPagar(A, {})).itens.filter((t) => t.valorOriginalCentavos === 165600 && t.situacao !== "CANCELADO");
   assert.equal(salarios.length, 1, "a conta manual é a conta: nenhuma segunda");
   const m = await n.registrarMovimentacao(A, saida(banco.id, 165600, { dataEfetiva: "2026-10-15" }));
   await n.registrarLiquidacao(A, { movimentacaoId: m.movimentacao.id, alocacoes: [{ alvoTipo: "OBRIGACAO", alvoId: manual.id, valorCentavos: 165600 }] });
@@ -286,4 +294,73 @@ test("MOVA: não chama operação de Colaboradores e não recebe as contas da fo
   const doMova = [...await porta.contasAPagarTodas(escopo), ...await porta.contasAPagarAbertas(escopo)];
   assert.ok(doMova.length > 0, "o MOVA continua vendo as demais contas");
   assert.deepEqual(doMova.filter((t) => t.restricao === "SALARIAL" || /FOLHA DE PAGAMENTO/.test(t.descricao)), []);
+});
+
+test("privacidade: sem dados sensíveis, Contas a Pagar/calendário mostram só o TOTAL consolidado da folha; conta e documento individuais não existem", async () => {
+  const { n, um, dois } = await cenario();
+  for (const r of regrasDeGuias) await n.registrarRegraTrabalhista(A, r);
+  const f = await folhaAprovada(n, um, dois);
+  const { contas } = await n.contabilizarFolha(A_APROVADOR, { folhaId: f.id });
+  const ver = (await n.consultarContasAPagar(SEM_SENSIVEL, {})).itens.filter((t) => t.restricao === "SALARIAL");
+  const consolidada = ver.find((t) => t.consolidadoSalarial);
+  assert.ok(consolidada, "uma linha consolidada");
+  assert.deepEqual([consolidada.consolidadoSalarial, consolidada.valorOriginalCentavos, consolidada.colaboradorId], [2, 165600 + 39083, undefined]);
+  assert.equal(ver.filter((t) => t.colaboradorId).length, 0, "nenhuma conta individual de salário");
+  const cal = await n.consultarCalendarioFinanceiro(SEM_SENSIVEL, { mes: "2026-12" });
+  const totalSens = (await n.consultarCalendarioFinanceiro(A, { mes: "2026-12" })).totais.aVencerCentavos;
+  assert.equal(cal.totais.aVencerCentavos, totalSens, "o total do mês é o mesmo (planejamento)");
+  assert.ok(cal.dias.find((d) => d.data === "2026-12-05").titulos.every((t) => !t.colaboradorId));
+  const individual = contas.find((x) => x.colaboradorId === um.id).obrigacaoId;
+  await rejeita(n.detalharContaAPagar(SEM_SENSIVEL, { id: individual }), CODIGO.NAO_ENCONTRADO);
+  // filtro por valor não revela um salário: só a linha consolidada existe na lista
+  assert.equal((await n.consultarContasAPagar(SEM_SENSIVEL, {})).itens.some((t) => t.valorOriginalCentavos === 165600), false);
+});
+
+test("auditoria em revisão (ex.: evento 060) bloqueia a geração das contas até a confirmação da contabilidade e do ponto; nada é corrigido", async () => {
+  const m = montar({ cifraDeDadosPessoais: cifra });
+  const n = m.nucleo;
+  const p = await n.cadastrarColaborador(A, { nome: "PESSOA SINTETICA HE", admissao: "2026-09-01", chave: "he" });
+  await n.vincularIdentificador(A, { colaboradorId: p.id, tipo: "MATRICULA_DP", fonte: "FORTES_PESSOAL", valor: "900041" });
+  await n.registrarRegraTrabalhista(A, { tipo: "HORA_EXTRA", fonte: fonteLei, vigenciaInicio: "2026-01-01", parametros: { faixas: [{ percentualBp: 5000 }] } });
+  for (const r of regrasDeGuias) await n.registrarRegraTrabalhista(A, r);
+  const paginas = folhaFortesSintetica({ colaboradores: [{ codigo: "900041", nome: "PESSOA SINTETICA HE", admissao: "01/09/2026", cargaH: 180, salario: 167500, fgts: 13400, eventos: [{ codigo: "011", descricao: "Salário-Base", ref: "30 dia(s)", provento: 167500 }, { codigo: "060", descricao: "Hora Extra 50%", ref: "31h", provento: 432 }, { codigo: "310", descricao: "INSS", ref: "9%", desconto: 15000 }] }] });
+  const { folha } = await n.confirmarFolhaFortes(A, { paginas, bytes: bytesSinteticos("aud"), cnpjConfirmado: "11111111000191", competenciaConfirmada: "2026-11" });
+  assert.equal(folha.auditoriaDocumento.alertas.length, 1);
+  await n.conferirFolha(A, { competencia: "2026-11" });
+  await n.aprovarFolha(A_APROVADOR, { folhaId: folha.id });
+  const e = await n.contabilizarFolha(A_APROVADOR, { folhaId: folha.id }).then(() => null, (x) => x);
+  assert.ok(JSON.stringify(e?.detalhes).includes("AUDITORIA_EM_REVISAO") && JSON.stringify(e?.detalhes).includes("060"));
+  await rejeita(n.resolverAlertaDeAuditoria(A_APROVADOR, { folhaId: folha.id, indice: 0, confirmacaoContabilidade: "", confirmacaoPonto: "x", justificativa: "x" }), CODIGO.ENTRADA_INVALIDA);
+  await n.resolverAlertaDeAuditoria(A_APROVADOR, { folhaId: folha.id, indice: 0, confirmacaoContabilidade: "E-mail sintético da contabilidade de 10/12", confirmacaoPonto: "Relatório sintético do ponto 11/2026", justificativa: "Valor do Fortes confirmado pelas duas fontes" });
+  const ok = await n.contabilizarFolha(A_APROVADOR, { folhaId: folha.id });
+  assert.equal(ok.custos.find((k) => k.classe === "HORA_EXTRA").valorCentavos, 432, "o valor do documento é mantido (nenhuma correção automática)");
+});
+
+test("prévia da contabilização (sem gravar) e pendência objetiva de vencimento por código; adiantamento já lançado como despesa não é reconhecido duas vezes", async () => {
+  const { n, um, dois } = await cenario();
+  const forn = await n.registrarContraparte(A, { tipo: "OUTRO", nome: "Adiantamentos (sintético)" });
+  const adi = (await n.registrarObrigacao(A, { contraparteId: forn.id, valorOriginalCentavos: 50000, categoria: "SALARIOS_E_ENCARGOS", descricao: "Adiantamento sintético", competencia: "2026-11", dataEmissao: "2026-10-15", vencimento: "2026-11-15" })).obrigacoes[0];
+  await n.registrarBeneficio(A, { colaboradorId: um.id, tipo: "ADIANTAMENTO", competencia: "2026-11", valorCentavos: 50000, obrigacaoId: adi.id });
+  const itens = [{ colaboradorId: um.id, rubrica: "SALARIO_BASE", natureza: "PROVENTO", valorCentavos: 180000 }, { colaboradorId: um.id, rubrica: "ADIANTAMENTO_SALARIAL", natureza: "DESCONTO", valorCentavos: 50000 }, { colaboradorId: um.id, rubrica: "IRRF", natureza: "DESCONTO", valorCentavos: 1000 }, { colaboradorId: dois.id, rubrica: "SALARIO_BASE", natureza: "PROVENTO", valorCentavos: 39083 }];
+  const f = (await n.importarFolha(A, { competencia: "2026-11", itens })).folha;
+  await n.conferirFolha(A, { competencia: "2026-11" });
+  await n.aprovarFolha(A_APROVADOR, { folhaId: f.id });
+  const pv = await n.previaDaContabilizacao(A_APROVADOR, { folhaId: f.id });
+  assert.equal(pv.gravaNada, true);
+  assert.ok(pv.pendencias.some((x) => x.motivo === "SEM_REGRA_DE_VENCIMENTO" && x.codigo === "IRRF" && x.rubricas.includes("IRRF")), "a pendência diz exatamente qual conta e rubrica dependem da regra");
+  assert.equal(pv.custos.find((k) => k.classe === "SALARIO").valorCentavos, 180000 + 39083 - 50000, "o adiantamento já virou despesa na conta própria");
+  assert.equal(pv.conciliacao.custoBate, true);
+  assert.equal(pv.obrigacoes.find((o) => o.colaboradorId === um.id).valorCentavos, 180000 - 50000 - 1000);
+  assert.equal((await n.consultarFolhas(A, { competencia: "2026-11" })).folhas[0].estado, "APROVADA", "a prévia não grava nada");
+});
+
+test("proporcionalidade configurável: dias corridos do mês (regra) em vez do mês comercial de 30 dias", async () => {
+  const { n, dois } = await cenario();
+  await n.registrarRegraTrabalhista(A, { tipo: "PROPORCIONALIDADE", fonte: { tipo: "DP", referencia: "Política sintética do DP" }, vigenciaInicio: "2026-01-01", parametros: { metodo: "DIAS_CORRIDOS" } });
+  const p = await n.consultarPerfilColaborador(A, { colaboradorId: dois.id, competencia: "2026-11" });
+  const sal = p.provisao.componentes.find((c) => c.codigo === "SALARIO");
+  assert.equal(sal.valorCentavos, 39083, "novembro tem 30 dias: 7 dias iguais nos dois métodos");
+  assert.match(sal.memoria, /dias corridos do mês/);
+  const dez = await n.consultarPerfilColaborador(A, { colaboradorId: dois.id, competencia: "2026-12" });
+  assert.equal(dez.provisao.componentes.find((c) => c.codigo === "SALARIO").valorCentavos, 167500, "mês cheio = salário cheio, mesmo com 31 dias");
 });

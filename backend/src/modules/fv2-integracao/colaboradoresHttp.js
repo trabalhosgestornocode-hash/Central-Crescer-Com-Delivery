@@ -25,6 +25,11 @@ const comProvisao = (fn) => (n, c, p) => (provisaoLigada() ? fn(n, c, p) : colab
 const exigirProvisao = () => { exigirLigado(); if (!provisaoLigada()) throw new ErroFinanceiro(CODIGO.OPERACAO_INVALIDA, PROVISAO_DESLIGADA.motivo, { motivo: "PROVISAO_DESLIGADA" }); };
 const exigirContabilizacao = () => { exigirLigado(); if (!contabilizacaoLigada()) throw new ErroFinanceiro(CODIGO.OPERACAO_INVALIDA, "Gerar contas a pagar a partir da folha está desligado neste ambiente (chave própria da contabilização).", { motivo: "CONTABILIZACAO_DESLIGADA" }); };
 const MES = /^\d{4}-(0[1-9]|1[0-2])$/;
+/** Recorte do relatório para a contabilidade: por unidade de lotação, por CNPJ empregador, consolidado ou de UM colaborador. */
+const escopoDoFechamento = (p) => {
+  const escopo = ["CNPJ", "CONSOLIDADO", "COLABORADOR"].includes(p.escopo) ? p.escopo : "UNIDADE";
+  return { escopo, ...(escopo === "UNIDADE" && opc(p.lotacao) ? { lotacao: id(p.lotacao) } : {}), ...(escopo === "CNPJ" && opc(p.cnpj) ? { cnpj: String(p.cnpj).replace(/\D/g, "").slice(0, 14) } : {}), ...(escopo === "COLABORADOR" ? { colaboradorId: id(p.colaborador) } : {}) };
+};
 const inteiro = (v) => (Number.isInteger(v) ? v : /^\d{1,9}$/.test(String(v ?? "").trim()) ? Number(String(v).trim()) : v);
 /** "hh:mm" (ou segundos inteiros) → segundos. */
 const segundosDe = (v) => { if (Number.isInteger(v)) return v; const m = /^(\d{1,3}):([0-5]\d)$/.exec(String(v ?? "").trim()); return m ? (Number(m[1]) * 60 + Number(m[2])) * 60 : v; };
@@ -41,7 +46,7 @@ export const CONSULTAS_COLABORADORES = Object.freeze({
   // Fase 3 (0041)
   "/colaboradores/gestao": comProvisao((n, c, p) => n.consultarGestaoSalarial(c, { competencia: comp(p), ...(opc(p.lotacao) ? { lotacao: id(p.lotacao) } : {}), ...(opc(p.busca) ? { busca: String(p.busca).slice(0, 80) } : {}) })),
   "/colaboradores/perfil": comProvisao((n, c, p) => n.consultarPerfilColaborador(c, { colaboradorId: id(p.colaborador), competencia: comp(p) })),
-  "/colaboradores/fechamento": comProvisao((n, c, p) => n.montarFechamento(c, { competencia: comp(p), escopo: p.escopo === "CNPJ" ? "CNPJ" : "UNIDADE", ...(opc(p.lotacao) ? { lotacao: id(p.lotacao) } : {}), ...(opc(p.cnpj) ? { cnpj: String(p.cnpj).replace(/\D/g, "").slice(0, 14) } : {}) })),
+  "/colaboradores/fechamento": comProvisao((n, c, p) => n.montarFechamento(c, { competencia: comp(p), ...escopoDoFechamento(p) })),
   "/colaboradores/painel": comProvisao(async (n, c, p) => n.consultarPainelDeColaboradores(c, { competencia: comp(p), meses: inteiro(p.meses ?? 6), faturamentoCentavos: await faturamentoDa(n, c, comp(p)) })),
   "/colaboradores/calendario-folha": comProvisao((n, c, p) => n.agendaDaFolhaNoCalendario(c, { mes: String(p.mes ?? "") })),
 });
@@ -75,7 +80,17 @@ export const ESCRITAS_COLABORADORES = Object.freeze({
   "/colaboradores/folha/importar": { campos: ["competencia", "origem", "itens", "itensCsv", "arquivoNome", "justificativa"], fazer: ligada((n, c, b) => n.importarFolha(c, { competencia: b.competencia, origem: b.origem, itens: (Array.isArray(b.itens) ? b.itens : itensDoTexto(b.itensCsv)).slice(0, 5000).map((i) => ({ ...i, colaboradorId: id(i?.colaboradorId), valorCentavos: centavos(i?.valorCentavos) })), ...(opc(b.arquivoNome) ? { arquivoNome: b.arquivoNome } : {}), ...(opc(b.justificativa) ? { justificativa: b.justificativa } : {}) })) },
   "/colaboradores/folha/conferir": { campos: ["competencia"], fazer: ligada((n, c, b) => n.conferirFolha(c, { competencia: b.competencia })) },
   "/colaboradores/folha/justificar": { campos: ["folha", "chave", "justificativa"], fazer: ligada((n, c, b) => n.justificarDivergencia(c, { folhaId: id(b.folha), chave: String(b.chave ?? "").slice(0, 300), justificativa: b.justificativa })) },
-  "/colaboradores/folha/aprovar": { campos: ["folha", "justificativa"], fazer: ligada((n, c, b) => n.aprovarFolha(c, { folhaId: id(b.folha), ...(opc(b.justificativa) ? { justificativa: b.justificativa } : {}) })) },
+  // Fase 3: aprovada a folha oficial, a conversão em contas reais acontece na sequência SE a chave da contabilização estiver ligada e
+  // quem aprova tiver as permissões (registrar + dados sensíveis). Pendência (regra, auditoria, conta manual) NÃO desfaz a aprovação:
+  // volta explicada, e a conversão é refeita pelo botão quando resolvida.
+  "/colaboradores/folha/aprovar": { campos: ["folha", "justificativa"], fazer: ligada(async (n, c, b) => {
+    const r = await n.aprovarFolha(c, { folhaId: id(b.folha), ...(opc(b.justificativa) ? { justificativa: b.justificativa } : {}) });
+    if (!contabilizacaoLigada() || r.origem !== "FOLHA_OFICIAL" || typeof n.contabilizarFolha !== "function") return r;
+    const pode = ["financeiro_v2.registrar", "financeiro_v2.colaboradores_sensivel"].every((a) => (c.permissoes ?? []).includes(a));
+    if (!pode) return { ...r, contabilizacao: { feita: false, motivo: "SEM_PERMISSAO_PARA_GERAR_CONTAS" } };
+    try { const k = await n.contabilizarFolha(c, { folhaId: r.id, justificativa: "Conversão automática na aprovação da folha oficial" }); return { ...r, estado: k.folha.estado, contabilizacao: { feita: true, contas: k.contas.length, custos: k.custos.length } }; }
+    catch (e) { return { ...r, contabilizacao: { feita: false, motivo: e?.detalhes?.motivo ?? e?.codigo ?? "ERRO", pendencias: (e?.detalhes?.pendencias ?? []).slice(0, 30) } }; }
+  }) },
   "/colaboradores/folha/previa-obrigacoes": { campos: ["folha"], fazer: ligada((n, c, b) => n.previaDeObrigacoesDaFolha(c, { folhaId: id(b.folha) })) },
   "/colaboradores/beneficio": { campos: ["colaborador", "tipo", "competencia", "valor", "obrigacao", "parcela", "descricao"], fazer: ligada((n, c, b) => n.registrarBeneficio(c, { colaboradorId: id(b.colaborador), tipo: b.tipo, competencia: b.competencia, valorCentavos: centavos(b.valor), ...(opc(b.obrigacao) ? { obrigacaoId: id(b.obrigacao) } : {}), ...(Number.isInteger(b.parcela) ? { parcela: b.parcela } : {}), ...(opc(b.descricao) ? { descricao: b.descricao } : {}) })) },
   "/colaboradores/folha/fortes/previa": { campos: ["arquivoBase64", "arquivoNome", "nomeArquivo", "tipoMime", "esperados"], fazer: ligada(async (n, c, b) => { const bytes = bytesDe(b); return n.previaFolhaFortes(c, { paginas: await paginasDoPdf(bytes), bytes, esperados: esperadosDe(b.esperados) }); }) },
@@ -91,17 +106,25 @@ export const ESCRITAS_COLABORADORES = Object.freeze({
   "/colaboradores/vinculo/confirmar": { campos: ["colaborador", "cnpj", "nome", "vigenciaInicio", "documentoReferencia", "justificativa"], fazer: (n, c, b) => { exigirProvisao(); return n.confirmarVinculoEmpregaticio(c, { colaboradorId: id(b.colaborador), cnpj: b.cnpj, nome: b.nome, vigenciaInicio: b.vigenciaInicio, documentoReferencia: b.documentoReferencia, justificativa: b.justificativa }); } },
   "/colaboradores/fechamento/modelo": { campos: ["nome", "colunas", "separadorCsv", "chave"], fazer: (n, c, b) => { exigirProvisao(); return n.salvarModeloDeExportacao(c, { nome: b.nome, colunas: Array.isArray(b.colunas) ? b.colunas.slice(0, 40).map((x) => ({ campo: String(x?.campo ?? ""), rotulo: String(x?.rotulo ?? "").slice(0, 60) })) : String(b.colunas ?? "").split(",").map((x) => x.trim()).filter(Boolean).map((campo) => ({ campo })), ...(opc(b.separadorCsv) ? { separadorCsv: b.separadorCsv } : {}), ...(opc(b.chave) ? { chave: b.chave } : {}) }); } },
   /** Gera o arquivo (XLSX/CSV/PDF), registra a versão (SHA-256 + cofre) e devolve os bytes em base64 para o download. */
-  "/colaboradores/fechamento/exportar": { campos: ["competencia", "formato", "escopo", "lotacao", "cnpj", "modelo"], fazer: async (n, c, b) => {
+  "/colaboradores/fechamento/exportar": { campos: ["competencia", "formato", "escopo", "lotacao", "cnpj", "colaborador", "modelo"], fazer: async (n, c, b) => {
     exigirProvisao();
     const formato = ["XLSX", "CSV", "PDF"].includes(b.formato) ? b.formato : "XLSX";
-    const escopo = b.escopo === "CNPJ" ? "CNPJ" : "UNIDADE";
-    const filtro = { ...(opc(b.lotacao) ? { lotacao: id(b.lotacao) } : {}), ...(opc(b.cnpj) ? { cnpj: String(b.cnpj).replace(/\D/g, "").slice(0, 14) } : {}) };
+    const { escopo, ...filtro } = escopoDoFechamento(b);
     const f = await n.montarFechamento(c, { competencia: b.competencia, escopo, ...filtro });
     const arq = gerarArquivoDoFechamento(f, { formato, modeloId: opc(b.modelo) ? id(b.modelo) : null });
     const sha256 = createHash("sha256").update(arq.bytes).digest("hex");
     const r = await n.registrarExportacao(c, { competencia: b.competencia, formato, escopo, filtro, bytes: arq.bytes, linhas: f.linhas.length, sha256 });
     return { versao: r.exportacao.versaoExportacao, repetida: r.repetida, sha256, nomeArquivo: arq.nome, tipoMime: arq.tipoMime, arquivoBase64: Buffer.from(arq.bytes).toString("base64"), linhas: f.linhas.length, pendencias: f.pendencias.length };
   } },
+  /** A versão EXATA já exportada (bytes do cofre, impressão conferida) — para comparar com a folha devolvida pela contabilidade. */
+  "/colaboradores/fechamento/versao": { campos: ["exportacao"], fazer: async (n, c, b) => {
+    exigirProvisao();
+    const r = await n.baixarExportacao(c, { exportacaoId: id(b.exportacao) });
+    const ext = r.exportacao.formato.toLowerCase();
+    return { versao: r.exportacao.versao, sha256: r.exportacao.sha256, nomeArquivo: `eventos-${r.exportacao.competencia}-v${r.exportacao.versao}.${ext}`, tipoMime: r.tipoMime, arquivoBase64: Buffer.from(r.conteudo).toString("base64") };
+  } },
+  "/colaboradores/folha/contabilizacao/previa": { campos: ["folha"], fazer: (n, c, b) => { exigirProvisao(); return n.previaDaContabilizacao(c, { folhaId: id(b.folha) }); } },
+  "/colaboradores/folha/auditoria/resolver": { campos: ["folha", "indice", "confirmacaoContabilidade", "confirmacaoPonto", "justificativa"], fazer: ligada((n, c, b) => n.resolverAlertaDeAuditoria(c, { folhaId: id(b.folha), indice: inteiro(b.indice), confirmacaoContabilidade: b.confirmacaoContabilidade, confirmacaoPonto: b.confirmacaoPonto, justificativa: b.justificativa })) },
   // Chave PRÓPRIA da contabilização (lançamento definitivo): independente da provisão.
   "/colaboradores/folha/contabilizar": { campos: ["folha", "vinculos", "historicoConciliado", "justificativa"], fazer: (n, c, b) => { exigirContabilizacao(); return n.contabilizarFolha(c, { folhaId: id(b.folha), vinculos: Array.isArray(b.vinculos) ? b.vinculos.slice(0, 500).map((x) => ({ colaboradorId: id(x?.colaboradorId), obrigacaoId: id(x?.obrigacaoId) })) : [], historicoConciliado: b.historicoConciliado === true || b.historicoConciliado === "on", ...(opc(b.justificativa) ? { justificativa: b.justificativa } : {}) }); } },
   "/colaboradores/revelar": { campos: ["colaborador", "competencia", "motivo"], fazer: ligada((n, c, b) => n.revelarDadosSensiveis(c, { colaboradorId: id(b.colaborador), ...(opc(b.competencia) ? { competencia: b.competencia } : {}), motivo: b.motivo })) },

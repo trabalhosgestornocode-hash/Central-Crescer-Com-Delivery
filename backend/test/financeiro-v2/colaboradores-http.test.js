@@ -34,7 +34,7 @@ test("ligado: id que não é UUID vira inexistente; valor em reais vira centavos
 
 test("nenhuma ação de Colaboradores paga ou baixa; só a contabilização (chave PRÓPRIA) cria conta a pagar", () => {
   assert.deepEqual(Object.keys(ESCRITAS_COLABORADORES).filter((k) => /pagar|baixa|liquid/.test(k)), []);
-  assert.deepEqual(Object.keys(ESCRITAS_COLABORADORES).filter((k) => /contabiliz/.test(k)), ["/colaboradores/folha/contabilizar"]);
+  assert.deepEqual(Object.keys(ESCRITAS_COLABORADORES).filter((k) => /contabiliz/.test(k)).sort(), ["/colaboradores/folha/contabilizacao/previa", "/colaboradores/folha/contabilizar"], "a prévia não grava; só a contabilização cria contas");
 });
 
 // ── Fase 3 (0041): chaves independentes, arquivos do fechamento e rotina ──────────────────────────────────────────────────

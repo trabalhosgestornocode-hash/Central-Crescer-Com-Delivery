@@ -18,9 +18,9 @@
 --     novas exige colaboradores_ver (além da sessão operacional); valores ficam na aplicação, mascarados sem colaboradores_sensivel.
 -- =====================================================================================================================
 
--- 1) Regra VENCIMENTO.
+-- 1) Regras VENCIMENTO, CLASSIFICACAO_CONTABIL (natureza → categoria; desconto → destino) e PROPORCIONALIDADE (método do salário proporcional).
 alter table fv2_regra_trabalhista drop constraint if exists fv2_regra_trabalhista_tipo_check;
-alter table fv2_regra_trabalhista add constraint fv2_regra_trabalhista_tipo_check check (tipo in ('ADICIONAL_NOTURNO', 'HORA_EXTRA', 'DSR', 'FERIADO', 'BANCO_DE_HORAS', 'FALTA', 'ENCARGO_PATRONAL', 'DIVISOR_HORAS', 'VENCIMENTO'));
+alter table fv2_regra_trabalhista add constraint fv2_regra_trabalhista_tipo_check check (tipo in ('ADICIONAL_NOTURNO', 'HORA_EXTRA', 'DSR', 'FERIADO', 'BANCO_DE_HORAS', 'FALTA', 'ENCARGO_PATRONAL', 'DIVISOR_HORAS', 'VENCIMENTO', 'CLASSIFICACAO_CONTABIL', 'PROPORCIONALIDADE'));
 
 -- 2) VINCULO_EMPREGATICIO — CNPJ empregador informado por cada fonte; confirmado só por documento individual
 create table fv2_vinculo_empregaticio (

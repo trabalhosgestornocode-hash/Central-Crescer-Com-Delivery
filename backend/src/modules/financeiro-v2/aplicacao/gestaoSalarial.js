@@ -15,14 +15,13 @@ import {
   ESTADO_FOLHA, FOLHA_FECHADA, GRUPO_OBRIGACAO, agruparPor, chaveDaObrigacaoDaFolha, diasDaCompetencia, lotacaoEm, mascararColaborador, previaDeObrigacoes, totaisDaFolha, vigenteEm,
 } from "../dominio/colaboradores.js";
 import {
-  EVENTO_COM_PERIODO, EVENTO_COM_VALOR, STATUS_FINANCEIRO, TIPO_EVENTO_COLABORADOR, agendaDaFolha, empregadorDe, impressaoDaProvisao, provisaoDoColaborador, statusFinanceiro,
-  tituloDaFolha, vencimento,
+  CATEGORIA_OBRIGACOES_TRABALHISTAS, EVENTO_COM_PERIODO, EVENTO_COM_VALOR, STATUS_FINANCEIRO, TIPO_EVENTO_COLABORADOR, agendaDaFolha, destinoDoDesconto, empregadorDe, impressaoDaProvisao,
+  planoContabilDaFolha, provisaoDoColaborador, statusFinanceiro, tituloDaFolha, vencimento,
 } from "../dominio/gestaoSalarial.js";
 import { somarMeses } from "../dominio/tempo.js";
-import { baseNaTransacao } from "./base.js";
+import { baseNaTransacao, chaveDaCategoria } from "./base.js";
 import { operacoesEconomicas } from "./economico.js";
 
-const CATEGORIA_FOLHA = "SALARIOS_E_ENCARGOS";
 const FONTES_INFORMADAS = Object.freeze(["RELATORIO_EVENTOS", "FOLHA_FORTES", "GESTAO"]);
 const ANTERIOR = (data) => new Date(Date.parse(`${data}T00:00:00Z`) - 86400000).toISOString().slice(0, 10);
 const cnpjDe = (v) => { const d = String(v ?? "").replace(/\D/g, ""); if (d.length !== 14) falhar(CODIGO.ENTRADA_INVALIDA, "CNPJ com 14 dígitos.", { campo: "cnpj" }); return d; };
@@ -336,11 +335,18 @@ export function operacoesDeGestaoSalarial(b, { folhaAtual }) {
     });
   }
 
+  /** Nomes dos colaboradores para identificar contas salariais nas telas AUTORIZADAS (ver + dados sensíveis); senão, nada. */
+  async function nomesDosColaboradores(ctx) {
+    const p = Array.isArray(ctx?.permissoes) ? ctx.permissoes : [];
+    if (!p.includes(ACAO.COLABORADORES_VER) || !p.includes(ACAO.COLABORADORES_SENSIVEL)) return {};
+    return ler(ctx, async (c, tx) => Object.fromEntries((await lista(tx, c, TIPO.COLABORADOR)).map((x) => [x.id, x.nome])));
+  }
+
   // ── Calendário de contas a pagar ───────────────────────────────────────────────────────────────────────────────────────
 
   /** Linhas da agenda (provisões gravadas + obrigações reais da folha) com vencimento no mês. */
   async function linhasDaAgenda(tx, c, mes, hoje) {
-    const [provs, cols] = await Promise.all([lista(tx, c, TIPO.PROVISAO_SALARIAL), lista(tx, c, TIPO.COLABORADOR)]);
+    const [provs, cols, conts] = await Promise.all([lista(tx, c, TIPO.PROVISAO_SALARIAL), lista(tx, c, TIPO.COLABORADOR), lista(tx, c, TIPO.CONTRATO_COLABORADOR)]);
     const nome = new Map(cols.map((x) => [x.id, x.nome]));
     const contaDe = await contasDosColaboradores(tx, c, provs);
     const linhas = [];
@@ -351,6 +357,7 @@ export function operacoesDeGestaoSalarial(b, { folhaAtual }) {
       const folha = await folhaAtual(tx, c, p.competencia);
       linhas.push({
         colaboradorId: p.colaboradorId, nome: nome.get(p.colaboradorId) ?? "?", competencia: p.competencia, vencimento: venc, dataOperacional: p.dataOperacional,
+        salarioContratualCentavos: vigenteEm(conts.filter((k) => k.colaboradorId === p.colaboradorId), diasDaCompetencia(p.competencia).at(-1))?.salarioBaseCentavos ?? null,
         status: statusFinanceiro({ provisao: p, folha, obrigacao: resumoObrigacao(o), hoje }), previstoCentavos: p.liquidoPrevistoCentavos, oficialCentavos: p.oficial?.liquidoCentavos ?? null,
         aprovadoCentavos: folha && FOLHA_FECHADA.includes(folha.estado) ? totaisDaFolha(folha.itens).porColaborador.find((t) => t.colaboradorId === p.colaboradorId)?.liquidoCentavos ?? null : null,
         obrigacao: resumoObrigacao(o), parcial: p.liquidoParcial === true,
@@ -376,79 +383,172 @@ export function operacoesDeGestaoSalarial(b, { folhaAtual }) {
 
   // ── Contabilização: previsão → obrigação real ──────────────────────────────────────────────────────────────────────────
 
+  /** Categoria de PASSIVO das contas da folha (criada sob demanda, uma vez, sob "Movimentações patrimoniais"). Fora do resultado. */
+  async function categoriaDoPassivoTrabalhista(tx, c) {
+    const ja = await b.categoriaPorCodigo(tx, c, CATEGORIA_OBRIGACOES_TRABALHISTAS);
+    if (ja) return ja;
+    const pai = await b.categoriaPorCodigo(tx, c, "MOVIMENTACOES_PATRIMONIAIS");
+    if (!pai) falhar(CODIGO.CATEGORIA_INVALIDA, "O plano de contas da unidade não tem o grupo de movimentações patrimoniais.", { motivo: "SEM_GRUPO_PATRIMONIAL" });
+    return b.criar(tx, c, TIPO.CATEGORIA, { codigo: CATEGORIA_OBRIGACOES_TRABALHISTAS, nome: "Obrigações trabalhistas a pagar (folha)", classificacao: pai.classificacao, natureza: "PATRIMONIAL", paiId: pai.id,
+      aceitaLancamento: true, exigeDocumento: false, ativa: true, doSistema: true, chaveIdempotencia: chaveDaCategoria(CATEGORIA_OBRIGACOES_TRABALHISTAS), impressao: null }, "Passivo da folha (Colaboradores)");
+  }
+
   /**
-   * Converte a folha APROVADA em contas a pagar reais (mecanismo existente). `vinculos`: [{ colaboradorId, obrigacaoId }] — conta
-   * lançada à mão que JÁ corresponde ao líquido (nunca cria segunda). `historicoConciliado`: obrigatório quando o vencimento já
-   * passou (os pagamentos daquela competência precisam estar conciliados antes). Descontos a recolher e encargos só com regra de
-   * vencimento própria; sem ela a contabilização é recusada com a lista (o salário não "puxa" o prazo dos outros).
+   * PRÉVIA/DIAGNÓSTICO da contabilização (nada é gravado): custo por natureza, obrigações, conciliação e TODAS as pendências.
+   * A contabilização usa exatamente o mesmo cálculo.
+   */
+  async function planoDaContabilizacao(tx, c, f, { vinculos = new Map() } = {}) {
+    const [obrigacoes, beneficios, cols, regras, categorias, lancamentos] = await Promise.all([lista(tx, c, TIPO.OBRIGACAO), lista(tx, c, TIPO.BENEFICIO_COLABORADOR, { competencia: f.competencia }), lista(tx, c, TIPO.COLABORADOR), lista(tx, c, TIPO.REGRA_TRABALHISTA), lista(tx, c, TIPO.CATEGORIA), lista(tx, c, TIPO.LANCAMENTO, { competencia: f.competencia })]);
+    const pendencias = [];
+    // Auditoria do documento (fase 2): alerta de referência × valor sem resolução confirmada impede gerar contas (ex.: evento 060).
+    for (const a of (f.auditoriaDocumento?.alertas ?? []).filter((x) => !x.resolucao)) pendencias.push({ motivo: "AUDITORIA_EM_REVISAO", rubrica: a.rubrica, colaboradorId: a.colaboradorId ?? null, codigoFornecedor: a.codigoFornecedor ?? null, mensagem: `Alerta da auditoria em revisão (${a.rubrica}${a.codigoFornecedor ? `, evento ${a.codigoFornecedor}` : ""}): só gera conta depois da confirmação da contabilidade e do ponto.` });
+    // Adiantamentos descontados: a conta própria do adiantamento já pode ter entrado como DESPESA (não reconhecer duas vezes).
+    const lancPorId = new Map((await lista(tx, c, TIPO.LANCAMENTO)).map((l) => [l.id, l]));
+    const obrPorId = new Map(obrigacoes.map((o) => [o.id, o]));
+    let reconhecidos = 0;
+    const descontadoPor = new Map();
+    for (const i of f.itens.filter((x) => x.natureza === "DESCONTO" && destinoDoDesconto(x.rubrica, regras).destino === "ADIANTAMENTO")) descontadoPor.set(i.colaboradorId, (descontadoPor.get(i.colaboradorId) ?? 0) + i.valorCentavos);
+    for (const [colId, valor] of descontadoPor) {
+      const vinc = beneficios.filter((x) => x.colaboradorId === colId && x.tipo === "ADIANTAMENTO" && x.situacao !== "CANCELADO" && x.obrigacaoId);
+      const soma = vinc.reduce((s, x) => s + x.valorCentavos, 0);
+      if (soma !== valor) { pendencias.push({ motivo: "ADIANTAMENTO_SEM_CONTA_VINCULADA", colaboradorId: colId, mensagem: "Adiantamento descontado na folha sem a conta a pagar do adiantamento vinculada (Benefícios): não dá para saber se já entrou como despesa." }); continue; }
+      for (const x of vinc) { const l = lancPorId.get(obrPorId.get(x.obrigacaoId)?.lancamentoId); if (l?.natureza === "DESPESA") reconhecidos += x.valorCentavos; }
+    }
+    const categoriasDaUnidade = new Set(categorias.filter((x) => x.ativa !== false && x.aceitaLancamento).map((x) => x.codigo));
+    const plano = planoContabilDaFolha({ itens: f.itens, regras, categoriasDaUnidade, adiantamentosReconhecidos: reconhecidos });
+    pendencias.push(...plano.pendencias);
+    // Vencimentos (nunca inventados): líquido pelo salário (ou rescisão); cada guia pelo próprio código.
+    const nomes = Object.fromEntries(cols.map((x) => [x.id, x.nome]));
+    const existentes = obrigacoes.map((o) => ({ ...o, chaveIdempotencia: idDaFolha(o) ?? o.chaveIdempotencia, contraparteNome: o.descricao }));
+    const previa = previaDeObrigacoes({ folha: f, itens: f.itens, beneficios, obrigacoesExistentes: existentes, nomes });
+    const vencDe = (codigo, dataDoEvento = null) => vencimento({ competencia: f.competencia, codigo, regras, dataDoEvento });
+    const obrigacoesPlano = [];
+    for (const o of plano.obrigacoes) {
+      if (o.grupo === "LIQUIDO") {
+        const col = cols.find((x) => x.id === o.colaboradorId);
+        const rescisao = col?.desligamento && col.desligamento.slice(0, 7) === f.competencia;
+        const v = vencDe(rescisao ? "RESCISAO" : "SALARIO", col?.desligamento ?? null);
+        const chave = chaveDaObrigacaoDaFolha(f.competencia, "LIQUIDO", o.colaboradorId);
+        const pv = previa.propostas.find((x) => x.chave === chave);
+        let acao = o.valorCentavos === 0 ? "NADA_A_PAGAR" : "CRIAR"; let obrigacaoId = null;
+        const ja = obrigacoes.find((x) => idDaFolha(x) === chave);
+        if (ja) { acao = ja.valorBaseCentavos + (ja.ajustesCentavos ?? 0) === o.valorCentavos ? "JA_EXISTE" : "ATUALIZAR_POR_AJUSTE"; obrigacaoId = ja.id; }
+        else if (pv?.acao === "POSSIVEL_DUPLICIDADE") { acao = vinculos.get(String(o.colaboradorId)) === String(pv.obrigacaoId) ? "VINCULAR" : "POSSIVEL_DUPLICIDADE"; obrigacaoId = pv.obrigacaoId; }
+        if (acao === "ATUALIZAR_POR_AJUSTE") pendencias.push({ motivo: "VALOR_DIFERENTE_DA_CONTA_JA_GERADA", colaboradorId: o.colaboradorId, mensagem: "A conta já gerada tem outro valor: a diferença vira ajuste retroativo." });
+        if (acao === "POSSIVEL_DUPLICIDADE") pendencias.push({ motivo: "CONTA_MANUAL_CORRESPONDENTE", colaboradorId: o.colaboradorId, obrigacaoId, mensagem: `Há conta lançada à mão para ${nomes[o.colaboradorId] ?? "o colaborador"} com o mesmo valor: vincule-a (não será criada outra).` });
+        if (acao === "CRIAR" && !v.vencimentoLegal) pendencias.push({ motivo: v.pendente, codigo: rescisao ? "RESCISAO" : "SALARIO", colaboradorId: o.colaboradorId, mensagem: `Líquido de ${nomes[o.colaboradorId] ?? "colaborador"}: falta a data do evento ou a regra de vencimento.` });
+        obrigacoesPlano.push({ ...o, chave, acao, obrigacaoId, v });
+      } else {
+        const chave = chaveDaObrigacaoDaFolha(f.competencia, "RECOLHER", o.codigo);
+        const ja = obrigacoes.find((x) => idDaFolha(x) === chave);
+        const v = vencDe(o.codigo);
+        if (!ja && !v.vencimentoLegal) pendencias.push({ motivo: v.pendente, codigo: o.codigo, rubricas: o.rubricas, mensagem: `Conta ${o.codigo} (rubricas ${o.rubricas.join(", ")}): cadastre a regra de vencimento deste código — o sistema não presume a data.` });
+        obrigacoesPlano.push({ ...o, chave, acao: ja ? "JA_EXISTE" : "CRIAR", obrigacaoId: ja?.id ?? null, v });
+      }
+    }
+    for (const [colId, oId] of vinculos) if (!obrigacoesPlano.some((p) => p.acao === "VINCULAR" && String(p.colaboradorId) === colId && String(p.obrigacaoId) === oId)) pendencias.push({ motivo: "VINCULO_SEM_CORRESPONDENCIA", colaboradorId: colId, obrigacaoId: oId, mensagem: "A conta indicada não é a correspondente detectada." });
+    // Custo já reconhecido para esta folha (idempotência dos lançamentos por natureza).
+    const custoJaLancado = lancamentos.filter((l) => l.situacao === "ATIVO" && l.origem?.tipo === TIPO.FOLHA_COMPETENCIA && l.origem?.folhaId === f.id);
+    return { custos: plano.custos, obrigacoes: obrigacoesPlano, conciliacao: plano.conciliacao, pendencias, custoJaLancado, nomes };
+  }
+
+  /** Prévia da contabilização (sem gravar): o que vai para a DRE (por natureza), as contas, a conciliação e as pendências. */
+  async function previaDaContabilizacao(ctx, { folhaId }) {
+    return b.executar(ctx, ACAO.COLABORADORES_SENSIVEL, async (c, tx) => {
+      autorizar(c, ACAO.COLABORADORES_VER);
+      const f = await b.obterOuFalhar(tx, c, TIPO.FOLHA_COMPETENCIA, exigirUuid(folhaId, "folhaId"), "Folha");
+      const p = await planoDaContabilizacao(tx, c, f);
+      await b.criar(tx, c, TIPO.CONSULTA_SENSIVEL, { colaboradorId: null, competencia: f.competencia, motivo: "Prévia da contabilização da folha", campos: ["folha", "obrigacoes"] });
+      return { folhaId: f.id, competencia: f.competencia, estado: f.estado, gravaNada: true, custos: p.custos, obrigacoes: p.obrigacoes.map((o) => ({ grupo: o.grupo, codigo: o.codigo ?? null, colaboradorId: o.colaboradorId ?? null, colaborador: o.colaboradorId ? p.nomes[o.colaboradorId] ?? null : null, valorCentavos: o.valorCentavos, acao: o.acao, obrigacaoId: o.obrigacaoId, vencimento: o.v?.vencimentoLegal ?? null, dataOperacional: o.v?.dataOperacional ?? null, memoria: o.v?.memoria ?? null })), conciliacao: p.conciliacao, pendencias: p.pendencias };
+    });
+  }
+
+  /**
+   * Converte a folha APROVADA em registros DEFINITIVOS (lançamento em vez de estimativa):
+   *   * CUSTO na DRE: um lançamento por NATUREZA (salário, HE, noturno, DSR, bonificação, gratificação, quebra de caixa, férias, 13º,
+   *     rescisão, benefício, FGTS, INSS patronal, outros), na categoria da unidade (regra ou padrão), competência da folha, ligado à
+   *     folha e ao documento; soma de todos os colaboradores — nenhum salário individual na DRE;
+   *   * CONTAS A PAGAR pelo mecanismo existente (registrarObrigacao), na categoria de PASSIVO (fora do resultado — o custo já entrou
+   *     pela natureza): líquido por colaborador (id externo com o colaborador) e uma por código de recolhimento;
+   *   * conta lançada à mão correspondente é VINCULADA (nunca uma segunda); vencimento passado exige o histórico conciliado;
+   *   * nada é gravado se houver qualquer pendência ou se a conciliação não fechar centavo a centavo.
+   * Exige aprovar folha + registrar + dados sensíveis (quem gera as contas vê os valores que está gerando).
    */
   async function contabilizarFolha(ctx, e) {
     semCamposDesconhecidos(e, ["folhaId", "vinculos", "historicoConciliado", "justificativa"], "contabilização da folha");
-    autorizar(b.autorizarContexto(ctx, ACAO.COLABORADORES_APROVAR_FOLHA), ACAO.REGISTRAR);
+    const pre = b.autorizarContexto(ctx, ACAO.COLABORADORES_APROVAR_FOLHA);
+    autorizar(pre, ACAO.REGISTRAR); autorizar(pre, ACAO.COLABORADORES_SENSIVEL);
     return b.executar(ctx, ACAO.COLABORADORES_APROVAR_FOLHA, async (c, tx) => {
-      autorizar(c, ACAO.REGISTRAR);
+      autorizar(c, ACAO.REGISTRAR); autorizar(c, ACAO.COLABORADORES_SENSIVEL);
       const f = await b.obterOuFalhar(tx, c, TIPO.FOLHA_COMPETENCIA, exigirUuid(e.folhaId, "folhaId"), "Folha");
       if (f.origem !== "FOLHA_OFICIAL") falhar(CODIGO.OPERACAO_INVALIDA, "Só a folha oficial gera contas a pagar.", { motivo: "ORIGEM_NAO_OFICIAL" });
-      if (f.estado === ESTADO_FOLHA.CONTABILIZADA) return { folha: f, idempotente: true, contas: [] };
+      if (f.estado === ESTADO_FOLHA.CONTABILIZADA) return { folha: f, idempotente: true, contas: f.contas ?? [], custos: f.custosLancados ?? [] };
       if (f.estado !== ESTADO_FOLHA.APROVADA) falhar(CODIGO.OPERACAO_INVALIDA, "Só a folha APROVADA é contabilizada.", { motivo: "FOLHA_NAO_APROVADA", estado: f.estado });
       await tx.travar(c, `contabilizar-folha:${f.competencia}`, "EXCLUSIVA");
-      const [obrigacoes, beneficios, cols, regras, provs] = await Promise.all([lista(tx, c, TIPO.OBRIGACAO), lista(tx, c, TIPO.BENEFICIO_COLABORADOR, { competencia: f.competencia }), lista(tx, c, TIPO.COLABORADOR), lista(tx, c, TIPO.REGRA_TRABALHISTA), lista(tx, c, TIPO.PROVISAO_SALARIAL, { competencia: f.competencia })]);
-      const nomes = Object.fromEntries(cols.map((x) => [x.id, x.nome]));
-      const previa = previaDeObrigacoes({ folha: f, itens: f.itens, beneficios, obrigacoesExistentes: obrigacoes.map((o) => ({ ...o, chaveIdempotencia: idDaFolha(o) ?? o.chaveIdempotencia, contraparteNome: o.descricao })), nomes });
-      // Descontos a recolher (exceto adiantamento, já pago): por rubrica, cada um com a sua regra de vencimento.
-      const recolher = Object.entries(agruparPor(f.itens.filter((i) => i.natureza === "DESCONTO" && !/ADIANTAMENTO/.test(i.rubrica)), (i) => i.rubrica)).map(([rubrica, l]) => ({ grupo: GRUPO_OBRIGACAO.DESCONTO_RECOLHER, favorecido: rubrica, valorCentavos: l.reduce((s, i) => s + i.valorCentavos, 0), chave: chaveDaObrigacaoDaFolha(f.competencia, "RECOLHER", rubrica) }));
       const vincs = new Map((Array.isArray(e.vinculos) ? e.vinculos : []).map((x) => [String(x.colaboradorId), String(x.obrigacaoId)]));
-      const pend = [];
-      const vencDe = (codigo, dataDoEvento = null) => vencimento({ competencia: f.competencia, codigo, regras, dataDoEvento });
-      const plano = [];
-      for (const p of previa.propostas) {
-        const codigo = p.grupo === GRUPO_OBRIGACAO.ENCARGO_PATRONAL ? String(p.favorecido).replace(/^ENCARGO_/, "") : "SALARIO";
-        const col = cols.find((x) => x.id === p.colaboradorId);
-        const rescisao = col?.desligamento && col.desligamento.slice(0, 7) === f.competencia;
-        const v = p.grupo === GRUPO_OBRIGACAO.LIQUIDO_COLABORADOR ? vencDe(rescisao ? "RESCISAO" : "SALARIO", col?.desligamento ?? null) : vencDe(codigo);
-        if (p.acao === "NADA_A_PAGAR" || p.acao === "JA_EXISTE") { plano.push({ ...p, v }); continue; }
-        if (p.acao === "ATUALIZAR_POR_AJUSTE") { pend.push({ chave: p.chave, motivo: "VALOR_DIFERENTE_DA_CONTA_JA_GERADA" }); continue; }
-        if (p.acao === "POSSIVEL_DUPLICIDADE") {
-          if (vincs.get(String(p.colaboradorId)) === String(p.obrigacaoId)) { plano.push({ ...p, acao: "VINCULAR", v }); continue; }
-          pend.push({ chave: p.chave, colaboradorId: p.colaboradorId, obrigacaoId: p.obrigacaoId, motivo: "CONTA_MANUAL_CORRESPONDENTE" }); continue;
-        }
-        if (!v.vencimentoLegal) { pend.push({ chave: p.chave, motivo: v.pendente, codigo }); continue; }
-        plano.push({ ...p, v });
-      }
-      for (const r of recolher) {
-        if (obrigacoes.some((o) => idDaFolha(o) === r.chave)) continue;
-        const v = vencDe(r.favorecido);
-        if (!v.vencimentoLegal) { pend.push({ chave: r.chave, motivo: v.pendente, codigo: r.favorecido }); continue; }
-        plano.push({ ...r, acao: "CRIAR", v });
-      }
-      // Vínculo manual indicado para quem NÃO tinha suspeita: recusado (o vínculo precisa ser a conta correspondente detectada).
-      for (const [colId, oId] of vincs) if (!plano.some((p) => p.acao === "VINCULAR" && String(p.colaboradorId) === colId && String(p.obrigacaoId) === oId)) pend.push({ colaboradorId: colId, obrigacaoId: oId, motivo: "VINCULO_SEM_CORRESPONDENCIA" });
-      if (pend.length) falhar(CODIGO.OPERACAO_INVALIDA, `${pend.length} item(ns) impedem a contabilização: resolva-os (nada foi gravado).`, { motivo: "PENDENCIAS_DA_CONTABILIZACAO", pendencias: pend.slice(0, 100) });
+      const p = await planoDaContabilizacao(tx, c, f, { vinculos: vincs });
+      if (p.pendencias.length) falhar(CODIGO.OPERACAO_INVALIDA, `${p.pendencias.length} pendência(s) impedem a contabilização: resolva-as (nada foi gravado).`, { motivo: "PENDENCIAS_DA_CONTABILIZACAO", pendencias: p.pendencias.slice(0, 100) });
+      if (!p.conciliacao.fechado) falhar(CODIGO.OPERACAO_INVALIDA, "A conciliação da folha não fecha (custo × contas × folha aprovada): nada foi gravado.", { motivo: "CONCILIACAO_NAO_FECHA", conciliacao: p.conciliacao });
       const hoje = b.hoje();
-      if (plano.some((p) => p.acao === "CRIAR" && p.v.vencimentoLegal < hoje) && e.historicoConciliado !== true) {
+      if (p.obrigacoes.some((o) => o.acao === "CRIAR" && o.v?.vencimentoLegal < hoje) && e.historicoConciliado !== true) {
         falhar(CODIGO.OPERACAO_INVALIDA, "Há vencimentos já passados nesta competência: concilie os pagamentos históricos (extrato) antes de gerar as contas.", { motivo: "CONCILIAR_HISTORICO_ANTES" });
       }
-      const economico = operacoesEconomicas(baseNaTransacao(b, tx, c));
-      const contas = [];
-      for (const p of plano) {
-        if (p.acao === "CRIAR") {
-          const r = await economico.registrarObrigacao(c, {
-            // Favorecido genérico (reaproveitado pelo nome): a pessoa fica no módulo, não no cadastro de fornecedores.
-            contraparteNova: { tipo: "OUTRO", nome: "Folha de pagamento" }, valorOriginalCentavos: p.valorCentavos, categoria: CATEGORIA_FOLHA,
-            // Descrição SEM o nome da pessoa: a conta aparece em Contas a Pagar para quem não tem acesso aos salários.
-            descricao: `${tituloDaFolha(f.competencia)} — ${p.grupo === GRUPO_OBRIGACAO.LIQUIDO_COLABORADOR ? "líquido" : p.grupo === GRUPO_OBRIGACAO.ENCARGO_PATRONAL ? `encargo ${p.favorecido}` : `a recolher ${p.favorecido}`}`,
-            competencia: f.competencia, dataEmissao: hoje < p.v.vencimentoLegal ? hoje : p.v.vencimentoLegal, vencimento: p.v.vencimentoLegal, fonte: { sistema: "OUTRO", idExterno: p.chave },
-            observacao: `Folha versão ${f.versaoFolha}; vencimento: ${p.v.memoria}${p.v.dataOperacional !== p.v.vencimentoLegal ? `; pagamento operacional ${p.v.dataOperacional}` : ""}`,
-          });
-          contas.push({ chave: p.chave, grupo: p.grupo, colaboradorId: p.colaboradorId ?? null, obrigacaoId: r.obrigacoes[0].id, vencimento: p.v.vencimentoLegal, dataOperacional: p.v.dataOperacional, repetido: r.repetido });
-          if (p.colaboradorId) await converterProvisao(tx, c, provs, p.colaboradorId, r.obrigacoes[0].id, "Folha aprovada contabilizada");
-        } else if (p.acao === "VINCULAR") {
-          contas.push({ chave: p.chave, grupo: p.grupo, colaboradorId: p.colaboradorId, obrigacaoId: p.obrigacaoId, vinculada: true });
-          await converterProvisao(tx, c, provs, p.colaboradorId, p.obrigacaoId, "Vinculada à conta lançada manualmente (sem segunda conta)");
-        } else if (p.acao === "JA_EXISTE" && p.colaboradorId) await converterProvisao(tx, c, provs, p.colaboradorId, p.obrigacaoId, "Conta já gerada");
+      await b.exigirCompetenciaEditavel(tx, c, f.competencia);
+      const ultimo = diasDaCompetencia(f.competencia).at(-1);
+      // 1) Custo por natureza (DRE).
+      const custosLancados = [];
+      if (!p.custoJaLancado.length) {
+        for (const k of p.custos) {
+          const cat = await b.categoriaLancavel(tx, c, k.categoria);
+          const l = await b.lancar(tx, c, cat, {
+            valorCentavos: k.valorCentavos, moeda: "BRL", descricao: `${tituloDaFolha(f.competencia)} — ${k.classe.replaceAll("_", " ").toLowerCase()} (${k.colaboradores || "—"} colaborador(es))`,
+            dataOperacao: ultimo, competencia: f.competencia, origem: { tipo: TIPO.FOLHA_COMPETENCIA, id: f.id, folhaId: f.id, classe: k.classe, rubricas: k.rubricas, ...(f.documento?.documentoId ? { documentoId: f.documento.documentoId } : {}) },
+          }, { documentado: Boolean(f.documento?.documentoId) });
+          custosLancados.push({ classe: k.classe, categoria: k.categoria, lancamentoId: l.id, valorCentavos: k.valorCentavos });
+        }
       }
-      const nova = await b.alterar(tx, c, TIPO.FOLHA_COMPETENCIA, f, { estado: ESTADO_FOLHA.CONTABILIZADA, contabilizadaEm: b.agora(), contabilizadaPor: c.usuarioId, contas }, EVENTO_HISTORICO.MUDANCA_ESTADO, exigirTexto(e.justificativa ?? "Folha aprovada contabilizada", "justificativa", { max: 500 }));
-      return { folha: nova, idempotente: false, contas };
+      // 2) Contas a pagar (passivo) pelo mecanismo existente.
+      const passivo = await categoriaDoPassivoTrabalhista(tx, c);
+      const economico = operacoesEconomicas(baseNaTransacao(b, tx, c));
+      const lot = await lista(tx, c, TIPO.LOTACAO_COLABORADOR);
+      const vincEmp = await lista(tx, c, TIPO.VINCULO_EMPREGATICIO);
+      const provs = await lista(tx, c, TIPO.PROVISAO_SALARIAL, { competencia: f.competencia });
+      const contas = [];
+      for (const o of p.obrigacoes) {
+        const ref = o.colaboradorId ? { colaboradorId: o.colaboradorId, vinculo: empregadorDe(vincEmp.filter((x) => x.colaboradorId === o.colaboradorId), ultimo), unidadeLotacaoId: lotacaoEm(lot.filter((x) => x.colaboradorId === o.colaboradorId), ultimo).principal?.unidadeLotacaoId ?? null } : { codigo: o.codigo, rubricas: o.rubricas };
+        if (o.acao === "CRIAR") {
+          const r = await economico.registrarObrigacao(c, {
+            // Favorecido único da folha (sem cadastro de fornecedor por pessoa); a pessoa fica no vínculo estruturado (id externo + provisão).
+            contraparteNova: { tipo: "OUTRO", nome: "Folha de pagamento" }, valorOriginalCentavos: o.valorCentavos, categoria: passivo.codigo,
+            descricao: `${tituloDaFolha(f.competencia)} — ${o.grupo === "LIQUIDO" ? "líquido" : `recolhimento ${o.codigo}`}`,
+            competencia: f.competencia, dataEmissao: hoje < o.v.vencimentoLegal ? hoje : o.v.vencimentoLegal, vencimento: o.v.vencimentoLegal, fonte: { sistema: "OUTRO", idExterno: o.chave },
+            observacao: `Folha versão ${f.versaoFolha}; vencimento: ${o.v.memoria}${o.v.dataOperacional !== o.v.vencimentoLegal ? `; pagamento operacional ${o.v.dataOperacional}` : ""}`,
+          });
+          contas.push({ chave: o.chave, grupo: o.grupo, ...ref, obrigacaoId: r.obrigacoes[0].id, valorCentavos: o.valorCentavos, vencimento: o.v.vencimentoLegal, dataOperacional: o.v.dataOperacional });
+          if (o.colaboradorId) await converterProvisao(tx, c, provs, o.colaboradorId, r.obrigacoes[0].id, "Folha aprovada contabilizada");
+        } else if (o.acao === "VINCULAR" || o.acao === "JA_EXISTE") {
+          contas.push({ chave: o.chave, grupo: o.grupo, ...ref, obrigacaoId: o.obrigacaoId, valorCentavos: o.valorCentavos, vinculada: o.acao === "VINCULAR", jaExistia: o.acao === "JA_EXISTE" });
+          if (o.colaboradorId) await converterProvisao(tx, c, provs, o.colaboradorId, o.obrigacaoId, o.acao === "VINCULAR" ? "Vinculada à conta lançada manualmente (sem segunda conta)" : "Conta já gerada");
+        }
+      }
+      const nova = await b.alterar(tx, c, TIPO.FOLHA_COMPETENCIA, f, { estado: ESTADO_FOLHA.CONTABILIZADA, contabilizadaEm: b.agora(), contabilizadaPor: c.usuarioId, contas, custosLancados, conciliacaoContabil: p.conciliacao }, EVENTO_HISTORICO.MUDANCA_ESTADO, exigirTexto(e.justificativa ?? "Folha aprovada contabilizada", "justificativa", { max: 500 }));
+      return { folha: nova, idempotente: false, contas, custos: custosLancados, conciliacao: p.conciliacao };
+    });
+  }
+
+  /**
+   * Resolve um alerta da auditoria do documento (ex.: evento 060) SÓ com a confirmação da contabilidade e dos dados do ponto
+   * (referências obrigatórias). Não corrige valor nem gera ajuste: só libera a contabilização daquela versão da folha.
+   */
+  async function resolverAlertaDeAuditoria(ctx, { folhaId, indice, confirmacaoContabilidade, confirmacaoPonto, justificativa }) {
+    return b.executar(ctx, ACAO.COLABORADORES_APROVAR_FOLHA, async (c, tx) => {
+      autorizar(c, ACAO.COLABORADORES_SENSIVEL);
+      const f = await b.obterOuFalhar(tx, c, TIPO.FOLHA_COMPETENCIA, exigirUuid(folhaId, "folhaId"), "Folha");
+      const alertas = f.auditoriaDocumento?.alertas ?? [];
+      if (!Number.isInteger(indice) || !alertas[indice]) falhar(CODIGO.NAO_ENCONTRADO, "Alerta não encontrado.");
+      if (alertas[indice].resolucao) return f;
+      const resolucao = { confirmacaoContabilidade: exigirTexto(confirmacaoContabilidade, "confirmacaoContabilidade", { max: 300 }), confirmacaoPonto: exigirTexto(confirmacaoPonto, "confirmacaoPonto", { max: 300 }), justificativa: exigirTexto(justificativa, "justificativa", { max: 500 }), por: c.usuarioId, em: b.agora() };
+      return b.alterar(tx, c, TIPO.FOLHA_COMPETENCIA, f, { auditoriaDocumento: { ...f.auditoriaDocumento, alertas: alertas.map((a, k) => (k === indice ? { ...a, resolucao } : a)) } }, EVENTO_HISTORICO.AJUSTE, resolucao.justificativa);
     });
   }
 
@@ -472,11 +572,12 @@ export function operacoesDeGestaoSalarial(b, { folhaAtual }) {
    * Linhas do fechamento da competência por UNIDADE de lotação ou consolidado por CNPJ empregador. Horas em segundos (o arquivo
    * formata); dinheiro em centavos. Pendência (empresa não confirmada, sem ponto) vai em `pendencias`, nunca some.
    */
-  async function montarFechamento(ctx, { competencia, escopo = "UNIDADE", lotacao = null, cnpj = null }) {
+  async function montarFechamento(ctx, { competencia, escopo = "UNIDADE", lotacao = null, cnpj = null, colaboradorId = null }) {
     return lerComValores(ctx, "Fechamento mensal — relatório de eventos", async (c, tx, sensivel) => {
       if (!sensivel) falhar(CODIGO.PERMISSAO_INSUFICIENTE, "O relatório para a contabilidade traz salários: exige acesso a dados sensíveis.", { acao: ACAO.COLABORADORES_SENSIVEL });
       const comp = compOk(competencia);
-      if (!["UNIDADE", "CNPJ"].includes(escopo)) falhar(CODIGO.ENTRADA_INVALIDA, "Escopo UNIDADE ou CNPJ.", { campo: "escopo" });
+      if (!["UNIDADE", "CNPJ", "CONSOLIDADO", "COLABORADOR"].includes(escopo)) falhar(CODIGO.ENTRADA_INVALIDA, "Escopo: UNIDADE (lotação), CNPJ (empresa empregadora), CONSOLIDADO ou COLABORADOR.", { campo: "escopo" });
+      if (escopo === "COLABORADOR") exigirUuid(colaboradorId, "colaboradorId");
       const d = await dadosDaCompetencia(tx, c, comp);
       const ids = await lista(tx, c, TIPO.IDENTIFICADOR_EXTERNO);
       const hoje = b.hoje();
@@ -485,6 +586,7 @@ export function operacoesDeGestaoSalarial(b, { folhaAtual }) {
       for (const col of d.cols) {
         const p = calcular(d, col, comp, hoje);
         if (p.situacao === "SEM_VINCULO") continue;
+        if (escopo === "COLABORADOR" && col.id !== colaboradorId) continue;
         if (escopo === "UNIDADE" && lotacao && p.lotacao?.unidadeLotacaoId !== lotacao) continue;
         if (escopo === "CNPJ" && cnpj && p.empregador?.cnpj !== String(cnpj).replace(/\D/g, "")) { if (p.empregador?.situacao !== "CONFIRMADO" && p.empregador?.informados?.some((i) => i.cnpj === String(cnpj).replace(/\D/g, ""))) pendencias.push({ colaboradorId: col.id, nome: col.nome, motivo: "EMPRESA_EMPREGADORA_DIVERGENTE" }); continue; }
         const k = vigenteEm(d.conts.filter((x) => x.colaboradorId === col.id), ultimo);
@@ -515,7 +617,7 @@ export function operacoesDeGestaoSalarial(b, { folhaAtual }) {
       const exportacoes = (await lista(tx, c, TIPO.EXPORTACAO_EVENTOS, { competencia: comp })).filter((x) => x.tipo === "EXPORTACAO").sort((x, y) => y.versaoExportacao - x.versaoExportacao)
         .map((x) => ({ id: x.id, versao: x.versaoExportacao, formato: x.formato, escopo: x.escopo, filtro: x.filtro, sha256: x.sha256, linhas: x.linhas, geradaEm: x.criadoEm, geradaPor: x.criadoPor, noCofre: Boolean(x.arquivoId) }));
       const modelos = (await lista(tx, c, TIPO.EXPORTACAO_EVENTOS, { tipo: "MODELO" })).filter((x) => x.situacao === "ATIVO").map((x) => ({ id: x.id, nome: x.nome, colunas: x.colunas, separadorCsv: x.separadorCsv }));
-      return { competencia: comp, escopo, lotacao, cnpj, campos: CAMPOS_FECHAMENTO.map(([campo, rotulo]) => ({ campo, rotulo })), linhas, pendencias, exportacoes, modelos };
+      return { competencia: comp, escopo, lotacao, cnpj, colaboradorId, campos: CAMPOS_FECHAMENTO.map(([campo, rotulo]) => ({ campo, rotulo })), linhas, pendencias, exportacoes, modelos };
     });
   }
 
@@ -540,7 +642,21 @@ export function operacoesDeGestaoSalarial(b, { folhaAtual }) {
    * competência, SHA-256 dos bytes e o arquivo no cofre privado (quando configurado). Mesmo arquivo de novo = mesma versão.
    */
   function operacoesDeExportacao(cofre) {
-    return async function registrarExportacao(ctx, { competencia, formato, escopo, filtro = {}, bytes, linhas, sha256 }) {
+    /** A versão EXATA de uma exportação (bytes do cofre), para comparar com a folha devolvida pela contabilidade. */
+    async function baixarExportacao(ctx, { exportacaoId }) {
+      return b.executar(ctx, ACAO.COLABORADORES_SENSIVEL, async (c, tx) => {
+        autorizar(c, ACAO.COLABORADORES_VER);
+        const x = await b.obterOuFalhar(tx, c, TIPO.EXPORTACAO_EVENTOS, exigirUuid(exportacaoId, "exportacaoId"), "Exportação");
+        if (x.tipo !== "EXPORTACAO" || !x.arquivoId || !cofre) falhar(CODIGO.OPERACAO_INVALIDA, "Esta exportação não tem arquivo guardado no cofre.", { motivo: "SEM_ARQUIVO_NO_COFRE" });
+        const a = await cofre.ler(c, x.arquivoId);
+        if (a.hashSha256 !== x.sha256) falhar(CODIGO.OPERACAO_INVALIDA, "O arquivo do cofre não confere com a impressão digital registrada.", { motivo: "IMPRESSAO_NAO_CONFERE" });
+        await b.criar(tx, c, TIPO.CONSULTA_SENSIVEL, { colaboradorId: null, competencia: x.competencia, motivo: `Download da exportação v${x.versaoExportacao} (${x.formato})`, campos: ["salarios", "eventos"] });
+        return { exportacao: { id: x.id, versao: x.versaoExportacao, formato: x.formato, sha256: x.sha256, competencia: x.competencia }, conteudo: a.conteudo, tipoMime: a.tipoMime };
+      });
+    }
+    registrarExportacaoDe.baixar = baixarExportacao;
+    return registrarExportacaoDe;
+    async function registrarExportacaoDe(ctx, { competencia, formato, escopo, filtro = {}, bytes, linhas, sha256 }) {
       return b.executar(ctx, ACAO.COLABORADORES_CONFERIR, async (c, tx) => {
         autorizar(c, ACAO.COLABORADORES_SENSIVEL);
         const comp = compOk(competencia);
@@ -557,7 +673,7 @@ export function operacoesDeGestaoSalarial(b, { folhaAtual }) {
         await b.criar(tx, c, TIPO.CONSULTA_SENSIVEL, { colaboradorId: null, competencia: comp, motivo: `Exportação do relatório de eventos (${formato} v${versao})`, campos: ["salarios", "eventos"] });
         return { exportacao: r, repetida: false };
       });
-    };
+    }
   }
 
   // ── Painel gerencial ───────────────────────────────────────────────────────────────────────────────────────────────────
@@ -621,7 +737,7 @@ export function operacoesDeGestaoSalarial(b, { folhaAtual }) {
     informarVinculo, operacoesDeExportacao,
     publicas: {
       registrarVinculoInformado, confirmarVinculoEmpregaticio, registrarEventoColaborador, cancelarEventoColaborador, gerarProvisoes, consultarGestaoSalarial,
-      consultarPerfilColaborador, agendaDaFolhaNoCalendario, contabilizarFolha, montarFechamento, salvarModeloDeExportacao, consultarPainelDeColaboradores,
+      consultarPerfilColaborador, agendaDaFolhaNoCalendario, nomesDosColaboradores, contabilizarFolha, previaDaContabilizacao, resolverAlertaDeAuditoria, montarFechamento, salvarModeloDeExportacao, consultarPainelDeColaboradores,
     },
   };
 }

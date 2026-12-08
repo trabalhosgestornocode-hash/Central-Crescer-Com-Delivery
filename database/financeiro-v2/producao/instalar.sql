@@ -7421,7 +7421,7 @@ $$;
 revoke create on schema financeiro_v2 from fv2_guardiao; revoke fv2_guardiao from current_user;
 insert into financeiro_v2.fv2_migracao (nome, sha256, sha256_aplicado) values ('0040_colaboradores.sql', 'a86c5490ebfaabbf39e6ca9437aeaaa30f5fffc158a2dc402f6d06934c238a14', 'a86c5490ebfaabbf39e6ca9437aeaaa30f5fffc158a2dc402f6d06934c238a14');
 
--- ------------------------------------------------------------------------- 0041_colaboradores_gestao_salarial.sql (arquivo 2bf691039e68321c08fab32f9c82a50f5107a3c026decca148b116021d614236)
+-- ------------------------------------------------------------------------- 0041_colaboradores_gestao_salarial.sql (arquivo 3281e517e1b08b9ffbb1ed2147362459a6bfef9aa8b9fc46ebf08acbb92cdf4e)
 grant fv2_guardiao to current_user; grant create on schema financeiro_v2 to fv2_guardiao;
 -- =====================================================================================================================
 -- Financeiro v2 — migração 0041: COLABORADORES, FASE 3 — gestão salarial contínua (Financeiro 3.0, 08/12/2026)
@@ -7443,9 +7443,9 @@ grant fv2_guardiao to current_user; grant create on schema financeiro_v2 to fv2_
 --     novas exige colaboradores_ver (além da sessão operacional); valores ficam na aplicação, mascarados sem colaboradores_sensivel.
 -- =====================================================================================================================
 
--- 1) Regra VENCIMENTO.
+-- 1) Regras VENCIMENTO, CLASSIFICACAO_CONTABIL (natureza → categoria; desconto → destino) e PROPORCIONALIDADE (método do salário proporcional).
 alter table fv2_regra_trabalhista drop constraint if exists fv2_regra_trabalhista_tipo_check;
-alter table fv2_regra_trabalhista add constraint fv2_regra_trabalhista_tipo_check check (tipo in ('ADICIONAL_NOTURNO', 'HORA_EXTRA', 'DSR', 'FERIADO', 'BANCO_DE_HORAS', 'FALTA', 'ENCARGO_PATRONAL', 'DIVISOR_HORAS', 'VENCIMENTO'));
+alter table fv2_regra_trabalhista add constraint fv2_regra_trabalhista_tipo_check check (tipo in ('ADICIONAL_NOTURNO', 'HORA_EXTRA', 'DSR', 'FERIADO', 'BANCO_DE_HORAS', 'FALTA', 'ENCARGO_PATRONAL', 'DIVISOR_HORAS', 'VENCIMENTO', 'CLASSIFICACAO_CONTABIL', 'PROPORCIONALIDADE'));
 
 -- 2) VINCULO_EMPREGATICIO — CNPJ empregador informado por cada fonte; confirmado só por documento individual
 create table fv2_vinculo_empregaticio (
@@ -7695,7 +7695,7 @@ create or replace function fv2_tabela_do_tipo(p_tipo text) returns regclass lang
   end::regclass
 $$;
 revoke create on schema financeiro_v2 from fv2_guardiao; revoke fv2_guardiao from current_user;
-insert into financeiro_v2.fv2_migracao (nome, sha256, sha256_aplicado) values ('0041_colaboradores_gestao_salarial.sql', '2bf691039e68321c08fab32f9c82a50f5107a3c026decca148b116021d614236', '2bf691039e68321c08fab32f9c82a50f5107a3c026decca148b116021d614236');
+insert into financeiro_v2.fv2_migracao (nome, sha256, sha256_aplicado) values ('0041_colaboradores_gestao_salarial.sql', '3281e517e1b08b9ffbb1ed2147362459a6bfef9aa8b9fc46ebf08acbb92cdf4e', '3281e517e1b08b9ffbb1ed2147362459a6bfef9aa8b9fc46ebf08acbb92cdf4e');
 
 -- ======================================================== A5: nenhuma função do módulo executável por PUBLIC
 do $$ declare f record; begin

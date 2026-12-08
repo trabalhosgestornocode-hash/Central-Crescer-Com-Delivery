@@ -198,6 +198,7 @@ export function operacoesDeImportacaoDaFolha(b, { cofre, folhaAtual, gravarFolha
     void origem;
     const d = await b.criar(tx, c, TIPO.DOCUMENTO, {
       origem: "OUTRO", arquivoId: g.arquivoId, hashSha256: g.hashSha256, tipo: "OUTRO", competencia, /* a origem do banco é fechada; o fornecedor vai na descrição */ recebidoEm: b.hoje(), substituiId: null, descricao,
+      restricao: "SALARIAL", // 0041: documento da folha — oculto para quem não tem colaboradores_sensivel (privacidadeSalarial.js)
       versaoDocumento: 1, substituidoPorId: null, responsavelId: c.usuarioId, chaveIdempotencia: chave, impressao: null,
     });
     return { documentoId: d.id, noCofre: true };
