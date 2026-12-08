@@ -217,7 +217,8 @@ export async function criarDemo({ relogio = () => new Date("2026-11-12T15:00:00Z
     "/api/fv2/contas-a-receber": (ctx, p) => nucleo.consultarContasAReceber(ctx, filtro(p, ["competencia", "previstoDe", "previstoAte", "processador", "canal", "tipo", "situacao", "pagina", "tamanho"], ["pagina", "tamanho"])),
     "/api/fv2/caixa-e-bancos": (ctx, p) => nucleo.consultarCaixaEBancos(ctx, filtro(p, ["inicio", "fim", "contaId", "pagina", "tamanho"], ["pagina", "tamanho"])),
     "/api/fv2/fluxo-de-caixa": (ctx, p) => nucleo.consultarFluxoDeCaixa(ctx, filtro(p, ["inicio", "fim", "granularidade"])),
-    "/api/fv2/calendario": (ctx, p) => nucleo.consultarCalendarioFinanceiro(ctx, filtro(p, ["mes"])),
+    // 08/12 (Colaboradores fase 3): a MESMA consulta da plataforma (inclui o bloco da folha quando a provisão está ligada).
+    "/api/fv2/calendario": (ctx, p) => CONSULTAS["/calendario"](nucleo, ctx, filtro(p, ["mes"])),
     // 08D: o detalhe leva as contas ativas (para o formulário de pagamento) — só nome e referência opaca.
     "/api/fv2/conta-a-pagar": async (ctx, p) => ({
       ...(await nucleo.detalharContaAPagar(ctx, { id: reverso.get(p.id) ?? NENHUM })),

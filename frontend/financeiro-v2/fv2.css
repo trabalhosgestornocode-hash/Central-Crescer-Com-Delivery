@@ -1633,3 +1633,6 @@ form.acao textarea { width: 100%; box-sizing: border-box; }
 .folha-grupo { border: 1px solid var(--linha); border-radius: 10px; padding: 8px 12px; margin: 8px 0; }
 .folha-grupo > summary { cursor: pointer; }
 @media (max-width: 640px) { .cal-col { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+/* Cards de resumo de Colaboradores lado a lado (a classe já existia nas telas, sem estilo: os cards empilhavam). */
+.grade-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13.5rem), 1fr)); gap: 12px; margin: 12px 0 16px; }
+.grade-cards > .card { margin: 0; }

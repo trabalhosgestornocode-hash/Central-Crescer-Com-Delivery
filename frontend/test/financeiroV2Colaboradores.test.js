@@ -50,7 +50,7 @@ test("COL-F5: folha mostra divergência com origem e diferença; aprovar só em 
   assert.match(html, /Marcações efetivas/);
   assert.match(html, /\+43 min/);
   assert.match(html, /\/colaboradores\/folha\/aprovar/);
-  assert.match(html, /nenhuma conta é criada nesta fase/);
+  assert.match(html, /Gerar só a prévia \(nada é gravado\)/);
   assert.match(html, /Encargos patronais \(custo da empresa\)/);
   assert.equal((html.match(/folha\/aprovar/g) ?? []).length, 1, "só a versão CONFERIDA oferece aprovação");
   // 08/12: toda ação vai para a rota de AÇÕES da plataforma (/api/fv2/acoes → /api/v1/financeiro-v2/acoes); "/colaboradores/..." solto dava 404.
@@ -201,4 +201,15 @@ test("COL-F3f: calendário — marcador e bloco FOLHA DE PAGAMENTO por empresa/u
   const grade = calendario({ mes: "2026-12", dataBase: "2026-11-15", dias, totais: { aVencerCentavos: 0, vencidoCentavos: 0, pagoCentavos: 0, emAbertoCentavos: 0, recorrentePrevistoCentavos: 0, titulos: 0 } });
   assert.match(grade, /cal-chip--folha/);
   assert.match(grade, /folha de pagamento \(colaboradores\)/);
+});
+
+test("COL-F3g: folha APROVADA oferece 'Gerar contas a pagar' só com aprovar_folha + registrar; contabilizada explica onde dar baixa", () => {
+  const dados = { competencia: "2026-11", folhas: [{ id: "f9", origem: "FOLHA_OFICIAL", versaoFolha: 1, estado: "APROVADA", colaboradores: 1, totais: null, divergencias: [] }], ajustesRetroativos: [] };
+  const com = colaboradores(dados, { secao: "folha" }, { permissoes: [...TUDO, "financeiro_v2.registrar"], competencia: "2026-11" });
+  assert.match(com, /colaboradores\/folha\/contabilizar/);
+  assert.match(com, /name="historicoConciliado"/);
+  const sem = colaboradores(dados, { secao: "folha" }, { permissoes: TUDO, competencia: "2026-11" });
+  assert.ok(!/folha\/contabilizar/.test(sem), "sem registrar, sem o botão");
+  const cont = colaboradores({ ...dados, folhas: [{ ...dados.folhas[0], estado: "CONTABILIZADA" }] }, { secao: "folha" }, { permissoes: TUDO, competencia: "2026-11" });
+  assert.match(cont, /Contas a pagar geradas/);
 });
