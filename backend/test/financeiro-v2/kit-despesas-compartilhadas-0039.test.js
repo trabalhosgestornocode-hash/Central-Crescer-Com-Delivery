@@ -5,6 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { ACOES_0039, reversaoDa0039 } from "../../scripts/fv2/reversao0039.mjs";
+import { reversaoDa0040 } from "../../scripts/fv2/reversao0040.mjs";
 import { atualizar, BASE_INSTALADA } from "../../scripts/fv2/pacoteProducao.mjs";
 import { motivoParaPular, repositorioPostgresDeTeste } from "./helpers/postgres.js";
 import { ESCOPOS_PADRAO } from "./helpers/cenario.js";
@@ -42,6 +43,9 @@ test("KIT-0039 ensaio: reversão exata para a 0038, ida e volta idêntica, recus
       (select json_agg(tgname order by tgname) from pg_trigger t join pg_class c on c.oid = t.tgrelid where c.relnamespace = 'financeiro_v2'::regnamespace and not t.tgisinternal) gatilhos,
       (select json_agg(conname || ':' || pg_get_constraintdef(oid) order by conname) from pg_constraint where connamespace = 'financeiro_v2'::regnamespace) restricoes,
       (select json_agg(relname order by relname) from pg_class where relnamespace = 'financeiro_v2'::regnamespace and relkind = 'r') tabelas`)).rows[0];
+  await comoMigrador(`begin;
+${reversaoDa0040()}
+commit;`); // 0040 (Colaboradores) por cima: revertida primeiro
   const com39 = await retrato();
   assert.ok(com39.tabelas.includes("fv2_cobranca_compartilhada"));
   const kit = gerarKit({ data: "20990101" });
@@ -54,7 +58,7 @@ test("KIT-0039 ensaio: reversão exata para a 0038, ida e volta idêntica, recus
   assert.equal(com38.n, com39.n - 1);
   assert.ok(!com38.tabelas.some((t) => /compartilhada/.test(t)));
   assert.ok(!/_despesa_compartilhada|DESPESA_COMPARTILHADA/.test(JSON.stringify(com38.politicas) + JSON.stringify(com38.restricoes)), "nada da 0039 em políticas e restrições");
-  await comoMigrador(atualizar("0038"));
+  await comoMigrador(atualizar("0038", "0039")); // só a 0039 (a 0040 volta no fim)
   assert.deepEqual(await retrato(), com39, "reaplicar a 0039 depois da reversão devolve exatamente o mesmo banco");
   const c = (await q(kit["03-conferencia.sql"])).rows[0];
   assert.deepEqual([c.hash_confere, Number(c.tabelas_com_rls), c.acoes_no_catalogo, c.finalidade_aceita, Number(c.funcoes_novas), Number(c.concessoes_com_as_acoes)], [true, 2, true, true, 3, 0]);
@@ -68,4 +72,5 @@ test("KIT-0039 ensaio: reversão exata para a 0038, ida e volta idêntica, recus
     await assert.rejects(comoMigrador(`begin;\n${reversaoDa0039()}\ncommit;`), /nada foi feito/);
     assert.deepEqual((await retrato()).tabelas, com39.tabelas, "recusa: nada removido");
   }
+  await comoMigrador(atualizar("0039")); // devolve a 0040 (banco de teste fica como estava)
 });
