@@ -129,7 +129,7 @@ describe("estoque — permissões e módulo", () => {
       servidores[papel] = await new Promise((ok) => { const s = app.listen(0, "127.0.0.1", () => ok(s)); });
     }
   });
-  after(async () => { for (const s of Object.values(servidores)) await new Promise((ok) => s.close(ok)); });
+  after(async () => { for (const s of Object.values(servidores)) { s.closeAllConnections?.(); await new Promise((ok) => s.close(ok)); } });
   const exige = {
     "GET /estoque/resumo": [P.ESTOQUE_VER], "POST /estoque/ativar": [P.ESTOQUE_CONFIGURAR], "POST /estoque/locais": [P.ESTOQUE_CONFIGURAR],
     "PATCH /estoque/locais/:id": [P.ESTOQUE_CONFIGURAR], "GET /estoque/saldos": [P.ESTOQUE_VER], "GET /estoque/movimentacoes": [P.ESTOQUE_VER],
@@ -148,7 +148,7 @@ describe("estoque — permissões e módulo", () => {
     for (const [papel, srv] of Object.entries(servidores)) {
       const perms = permissoesDoPapel(papel);
       for (const r of rotasDoRouter(estoqueRouter, "/estoque")) {
-        const st = await chamarStatus(srv, r);
+        const st = await chamarStatus(srv, r, { prazoMs: 400 }); // 403 é síncrono; a rota liberada segue até o banco (fictício)
         const pode = exige[`${r.metodo} ${r.modelo}`].every((x) => perms.includes(x));
         if (pode) assert.notEqual(st, 403, `${papel} ${r.metodo} ${r.caminho} deveria passar (deu ${st})`);
         else assert.equal(st, 403, `${papel} ${r.metodo} ${r.caminho} deveria ser 403 (deu ${st})`);
@@ -172,6 +172,6 @@ describe("estoque — portão do módulo (requireModulo real)", () => {
     const srv = await new Promise((ok) => { const s = app.listen(0, "127.0.0.1", () => ok(s)); });
     try {
       for (const r of rotasDoRouter(estoqueRouter, "/estoque")) assert.equal(await chamarStatus(srv, r), 403, `${r.metodo} ${r.caminho}`);
-    } finally { await new Promise((ok) => srv.close(ok)); }
+    } finally { srv.closeAllConnections?.(); await new Promise((ok) => srv.close(ok)); }
   });
 });
