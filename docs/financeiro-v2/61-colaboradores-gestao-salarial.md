@@ -115,7 +115,7 @@ Ativação gradual:
 
 Antes do passo D, cadastrar as regras com fonte: vencimentos de FGTS/INSS/IRRF/contribuição, classificação de descontos não padronizados, divisor, percentuais e feriados locais. Use a **prévia da contabilização** para ver as pendências.
 
-## 8. Pendências e decisões do usuário
+## 10. Pendências e decisões do usuário
 
 - Confirmar por documento individual o empregador de cada colaborador onde as fontes divergem (relatório de eventos × folha do Fortes). Nenhuma substituição automática foi feita.
 - Alerta de referência × valor da competência 11/2026 (caso real fora do repositório): segue **em revisão**; a hipótese de conversão não é causa definitiva sem o fornecedor e o DP.
