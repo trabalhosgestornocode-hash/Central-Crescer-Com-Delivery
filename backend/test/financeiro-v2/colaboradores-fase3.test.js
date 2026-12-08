@@ -314,6 +314,18 @@ test("privacidade: sem dados sensíveis, Contas a Pagar/calendário mostram só 
   await rejeita(n.detalharContaAPagar(SEM_SENSIVEL, { id: individual }), CODIGO.NAO_ENCONTRADO);
   // filtro por valor não revela um salário: só a linha consolidada existe na lista
   assert.equal((await n.consultarContasAPagar(SEM_SENSIVEL, {})).itens.some((t) => t.valorOriginalCentavos === 165600), false);
+  // Salário pago pelo banco: o pagamento aponta para a linha consolidada; todas as telas de quem não tem acesso abrem (PostgreSQL inclusive).
+  const banco = await n.configurarContaFinanceira(A, { tipo: "BANCARIA", nome: "Banco Sintético", instituicao: "Banco Teste" });
+  const mov = await n.registrarMovimentacao(A, saida(banco.id, 165600, { dataEfetiva: "2026-10-15" }));
+  await n.registrarLiquidacao(A, { movimentacaoId: mov.movimentacao.id, alocacoes: [{ alvoTipo: "OBRIGACAO", alvoId: individual, valorCentavos: 165600 }] });
+  const visao = await n.apurarVisaoGeral(SEM_SENSIVEL, { competencia: "2026-11" });
+  assert.ok(visao);
+  await n.consultarResumoFinanceiro(SEM_SENSIVEL, { competencia: "2026-11" });
+  const caixa = await n.consultarCaixaEBancos(SEM_SENSIVEL, { inicio: "2026-10-01", fim: "2026-12-31" });
+  assert.equal(JSON.stringify(caixa).includes(individual), false, "o pagamento não aponta para a conta individual");
+  await n.consultarFluxoDeCaixa(SEM_SENSIVEL, { inicio: "2026-10-01", fim: "2026-12-31" });
+  const consol2 = (await n.consultarContasAPagar(SEM_SENSIVEL, {})).itens.find((t) => t.consolidadoSalarial);
+  assert.deepEqual([consol2.pagoCentavos, consol2.saldoCentavos], [165600, 39083], "pago e saldo somados na linha consolidada");
 });
 
 test("auditoria em revisão (ex.: evento 060) bloqueia a geração das contas até a confirmação da contabilidade e do ponto; nada é corrigido", async () => {

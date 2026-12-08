@@ -83,7 +83,7 @@ export function protegerTransacao(tx, ctx, { leitura }) {
       const original = alvo[nome];
       if (nome === "obter") {
         return async (cx, tipo, id) => {
-          if (tipo === TIPO.OBRIGACAO && ehConsolidado(id)) return leitura ? (await todas(cx)).consolidadas.find((k) => k.id === id) ?? null : null;
+          if (ehConsolidado(id)) return leitura && tipo === TIPO.OBRIGACAO ? (await todas(cx)).consolidadas.find((k) => k.id === id) ?? null : null;
           const r = await original.call(alvo, cx, tipo, id);
           if (tipo === TIPO.OBRIGACAO && ehSalarioIndividual(r)) return null;
           if (tipo === TIPO.DOCUMENTO && documentoRestrito(r)) return null;
@@ -99,6 +99,10 @@ export function protegerTransacao(tx, ctx, { leitura }) {
       }
       if (nome === "listar") {
         return async (cx, tipo, filtro) => {
+          if (filtro?.onde && Object.values(filtro.onde).some(ehConsolidado)) {
+            // filtro pela linha consolidada (id sintético): só ela própria, nunca vai ao banco
+            return leitura && tipo === TIPO.OBRIGACAO && ehConsolidado(filtro.onde.id) ? (await todas(cx)).consolidadas.filter((k) => k.id === filtro.onde.id) : [];
+          }
           const r = await original.call(alvo, cx, tipo, filtro);
           if (tipo === TIPO.DOCUMENTO) return semRestritos(r);
           if (!leitura) return r;
@@ -119,13 +123,19 @@ export function protegerTransacao(tx, ctx, { leitura }) {
           if (leitura && (tipo === TIPO.LIQUIDACAO || tipo === TIPO.AJUSTE) && opcoes.em?.alvoId?.some(ehConsolidado)) {
             opcoes = { ...opcoes, em: { ...opcoes.em, alvoId: await trocarConsolidados(cx, opcoes.em.alvoId) } };
           }
-          const pg = await original.call(alvo, cx, tipo, opcoes);
+          // A linha consolidada não existe no banco (id não é UUID): sai da consulta; se não sobrar nada, nem consulta.
+          const pedidosConsolidados = opcoes.em?.id?.filter(ehConsolidado) ?? [];
+          if (opcoes.em && Object.values(opcoes.em).some((v) => Array.isArray(v) && v.some(ehConsolidado))) {
+            const em = Object.fromEntries(Object.entries(opcoes.em).map(([k, v]) => [k, Array.isArray(v) ? v.filter((x) => !ehConsolidado(x)) : v]));
+            opcoes = { ...opcoes, em };
+          }
+          const vazio = opcoes.em && Object.values(opcoes.em).some((v) => Array.isArray(v) && v.length === 0);
+          const pg = vazio ? { itens: [], total: 0 } : await original.call(alvo, cx, tipo, opcoes);
           if (tipo === TIPO.DOCUMENTO) return { ...pg, itens: semRestritos(pg.itens) };
           if (!leitura) return pg;
           if (tipo === TIPO.OBRIGACAO) {
             const c = await todas(cx);
-            const pedidos = opcoes.em?.id ?? [];
-            const extras = c.consolidadas.filter((k) => pedidos.includes(k.id) && (opcoes.deslocamento ?? 0) === 0);
+            const extras = c.consolidadas.filter((k) => pedidosConsolidados.includes(k.id) && (opcoes.deslocamento ?? 0) === 0);
             return { ...pg, itens: [...pg.itens.filter((o) => !c.individuais.has(o.id)), ...extras] };
           }
           if (tipo === TIPO.LIQUIDACAO || tipo === TIPO.AJUSTE) return { ...pg, itens: await remapear(cx, pg.itens, "alvoId") };

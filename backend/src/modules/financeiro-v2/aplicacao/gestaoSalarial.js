@@ -420,7 +420,8 @@ export function operacoesDeGestaoSalarial(b, { folhaAtual }) {
     // Vencimentos (nunca inventados): líquido pelo salário (ou rescisão); cada guia pelo próprio código.
     const nomes = Object.fromEntries(cols.map((x) => [x.id, x.nome]));
     const existentes = obrigacoes.map((o) => ({ ...o, chaveIdempotencia: idDaFolha(o) ?? o.chaveIdempotencia, contraparteNome: o.descricao }));
-    const previa = previaDeObrigacoes({ folha: f, itens: f.itens, beneficios, obrigacoesExistentes: existentes, nomes });
+    // Só para detectar conta lançada à mão (a prévia também serve à folha ainda CONFERIDA; nada é gravado aqui).
+    const previa = previaDeObrigacoes({ folha: { ...f, estado: ESTADO_FOLHA.APROVADA }, itens: f.itens, beneficios, obrigacoesExistentes: existentes, nomes });
     const vencDe = (codigo, dataDoEvento = null) => vencimento({ competencia: f.competencia, codigo, regras, dataDoEvento });
     const obrigacoesPlano = [];
     for (const o of plano.obrigacoes) {
