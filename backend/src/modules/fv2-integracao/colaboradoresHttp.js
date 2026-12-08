@@ -19,7 +19,7 @@ const comp = (p) => String(p.competencia ?? "");
 const se = (fn) => (n, c, p) => (colaboradoresLigados() ? fn(n, c, p) : DESLIGADO);
 
 export const CONSULTAS_COLABORADORES = Object.freeze({
-  "/colaboradores": se((n, c, p) => n.consultarColaboradores(c, { competencia: comp(p), ...(opc(p.unidade) ? { unidadeLotacaoId: id(p.unidade) } : {}), ...(opc(p.busca) ? { busca: String(p.busca).slice(0, 80) } : {}), ...(opc(p.situacao) ? { situacao: p.situacao } : {}) })),
+  "/colaboradores": se((n, c, p) => n.consultarColaboradores(c, { competencia: comp(p), ...(opc(p.lotacao) ? { unidadeLotacaoId: id(p.lotacao) } : {}), ...(opc(p.busca) ? { busca: String(p.busca).slice(0, 80) } : {}), ...(opc(p.situacao) ? { situacao: p.situacao } : {}) })),
   "/colaboradores/ponto": se((n, c, p) => n.consultarPonto(c, { competencia: comp(p), colaboradorId: id(p.colaborador) })),
   "/colaboradores/adicionais": se((n, c, p) => n.consultarAdicionais(c, { competencia: comp(p) })),
   "/colaboradores/folha": se((n, c, p) => n.consultarFolhas(c, { competencia: comp(p) })),

@@ -333,7 +333,7 @@ function consultaDaRota() {
     case "colaboradores": {
       // 07/12 (0040): uma consulta por seção; a competência é a do cabeçalho; filtros de unidade de lotação, colaborador e busca.
       const secao = colab.ENDPOINT_COLABORADORES[f.secao] ? f.secao : "visao-geral";
-      return `/api/fv2/${colab.ENDPOINT_COLABORADORES[secao]}?${qs({ unidade: f.unidade, colaborador: f.colaborador, busca: f.busca })}`;
+      return `/api/fv2/${colab.ENDPOINT_COLABORADORES[secao]}?${qs({ lotacao: f.unidade, colaborador: f.colaborador, busca: f.busca })}`;
     }
     case "conferencias": {
       const secao = ENDPOINT_DA_SECAO[f.secao] ? f.secao : "resumo";

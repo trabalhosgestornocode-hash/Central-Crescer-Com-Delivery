@@ -23,6 +23,13 @@ const ACAO_PREVIA = { CRIAR: ["Criaria conta nova", "info"], JA_EXISTE: ["Já ex
 const pode = (ctx, p) => (ctx?.permissoes ?? []).includes(`financeiro_v2.${p}`);
 const td = (rotulo, conteudo, classe = "") => `<td data-rotulo="${esc(rotulo)}"${classe ? ` class="${classe}"` : ""}>${conteudo}</td>`;
 const valor = (c) => (c === null || c === undefined ? '<span class="valor valor--desconhecido" title="Visível só com a permissão de dados sensíveis">•••</span>' : `<span class="valor">${esc(moeda(c))}</span>`);
+/** Valor de uma checagem de totais: horas chegam em SEGUNDOS, dias e empregados são contagens, o resto é dinheiro em centavos. */
+export const valorDaChecagem = (nome, v) => {
+  if (v === null || v === undefined) return "—";
+  if (/horas$/i.test(nome)) { const seg = Math.abs(Number(v)); const h = Math.floor(seg / 3600); const m = Math.floor((seg % 3600) / 60); const s = seg % 60; return `${Number(v) < 0 ? "−" : ""}${h}h${String(m).padStart(2, "0")}${s ? `min${String(s).padStart(2, "0")}s` : ""}`; }
+  if (/(dias|empregados)$/i.test(nome)) return String(v);
+  return moeda(v);
+};
 const horas = (min) => (min === null || min === undefined ? "—" : `${Math.floor(min / 60)}h${String(min % 60).padStart(2, "0")}`);
 const hseg = (seg) => (seg === null || seg === undefined ? "—" : `${Math.floor(seg / 3600)}h${String(Math.floor((seg % 3600) / 60)).padStart(2, "0")}${seg % 60 ? `min${String(seg % 60).padStart(2, "0")}s` : ""}`);
 const cnpjFmt = (c) => (/^\d{14}$/.test(String(c ?? "")) ? String(c).replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/, "$1.$2.$3/$4-$5") : esc(c ?? "—"));
@@ -40,7 +47,7 @@ const chaveNova = (p) => `${p}-${Date.now().toString(36)}`;
 const campo = (rotulo, nome, { tipo = "text", obrigatorio = false, extra = "" } = {}) => `<label>${esc(rotulo)} <input type="${tipo}" name="${esc(nome)}"${obrigatorio ? " required" : ""} ${extra}></label>`;
 const oculto = (nome, v) => `<input type="hidden" name="${esc(nome)}" value="${esc(v ?? "")}">`;
 const formAcao = ({ url, titulo, campos, aviso, rotulo }) => `<details class="card card--recolhivel"><summary><h3>${esc(titulo)}</h3></summary>
-<form class="acao" data-acao="${esc(url)}" data-recarregar="lista">${campos}
+<form class="acao" data-acao="${esc(`/api/fv2/acoes${url}`)}" data-recarregar="lista">${campos}
 <label class="caixa-marcar"><input type="checkbox" name="confirmar" required> ${esc(aviso)}</label>
 <button type="submit" class="botao botao--primario">${esc(rotulo)}</button><p class="resultado-acao" role="status" aria-live="polite"></p></form></details>`;
 
@@ -133,7 +140,7 @@ ${pend ? `<div class="aviso aviso--info"><p>Pendências por ausência de informa
 
 /** Formulário de ARQUIVO (prévia): o resultado é desenhado em [data-previa], logo abaixo, com o formulário de confirmação. */
 const formArquivo = ({ url, titulo, renderizar, aceita, ajuda, extra = "" }) => `<details class="card card--recolhivel"><summary><h3>${esc(titulo)}</h3></summary>
-<form class="acao" data-acao="${esc(url)}" data-envio-evidencia data-renderizar="${esc(renderizar)}"${extra.includes('name="texto"') ? " data-arquivo-opcional" : ""}>
+<form class="acao" data-acao="${esc(`/api/fv2/acoes${url}`)}" data-envio-evidencia data-renderizar="${esc(renderizar)}"${extra.includes('name="texto"') ? " data-arquivo-opcional" : ""}>
 <p class="nota">${esc(ajuda)}</p>
 <label>Arquivo <input type="file" name="arquivo" accept="${esc(aceita)}"></label>${extra}
 <label class="caixa-marcar"><input type="checkbox" name="confirmar" required> Gerar a prévia (nada é gravado nesta etapa).</label>
@@ -142,10 +149,10 @@ const formArquivo = ({ url, titulo, renderizar, aceita, ajuda, extra = "" }) => 
 
 function folha(r, ctx) {
   const blocos = (r.folhas ?? []).map((f) => {
-    const div = (f.divergencias ?? []).map((d) => `<tr>${td("Rubrica", esc(d.rubrica))}${td("Origem", esc(ORIGEM[d.origem] ?? d.origem))}${td("Referência", esc(ORIGEM[d.referencia] ?? d.referencia))}${td("Diferença", d.diferencaCentavos == null ? (d.diferencaMinutos == null ? "—" : `${d.diferencaMinutos > 0 ? "+" : ""}${esc(String(d.diferencaMinutos))} min`) : valor(d.diferencaCentavos))}${td("Justificativa", d.justificativa ? esc(d.justificativa) : (pode(ctx, "colaboradores_conferir") && ["DIVERGENTE", "PENDENTE_CONFERENCIA"].includes(f.estado) ? `<form class="acao acao--linha" data-acao="/colaboradores/folha/justificar" data-recarregar="lista">${oculto("folha", f.id)}${oculto("chave", d.chave)}<input name="justificativa" required aria-label="Justificativa" maxlength="500"><label class="caixa-marcar"><input type="checkbox" name="confirmar" required> confirmo</label><button class="botao" type="submit">Justificar</button><p class="resultado-acao" role="status" aria-live="polite"></p></form>` : '<span class="selo selo--alerta">Sem justificativa</span>'), "esquerda")}</tr>`).join("");
+    const div = (f.divergencias ?? []).map((d) => `<tr>${td("Rubrica", esc(d.rubrica))}${td("Origem", esc(ORIGEM[d.origem] ?? d.origem))}${td("Referência", esc(ORIGEM[d.referencia] ?? d.referencia))}${td("Diferença", d.diferencaCentavos == null ? (d.diferencaMinutos == null ? "—" : `${d.diferencaMinutos > 0 ? "+" : ""}${esc(String(d.diferencaMinutos))} min`) : valor(d.diferencaCentavos))}${td("Justificativa", d.justificativa ? esc(d.justificativa) : (pode(ctx, "colaboradores_conferir") && ["DIVERGENTE", "PENDENTE_CONFERENCIA"].includes(f.estado) ? `<form class="acao acao--linha" data-acao="/api/fv2/acoes/colaboradores/folha/justificar" data-recarregar="lista">${oculto("folha", f.id)}${oculto("chave", d.chave)}<input name="justificativa" required aria-label="Justificativa" maxlength="500"><label class="caixa-marcar"><input type="checkbox" name="confirmar" required> confirmo</label><button class="botao" type="submit">Justificar</button><p class="resultado-acao" role="status" aria-live="polite"></p></form>` : '<span class="selo selo--alerta">Sem justificativa</span>'), "esquerda")}</tr>`).join("");
     const t = f.totais;
-    const aprovar = pode(ctx, "colaboradores_aprovar_folha") && f.estado === "CONFERIDA" ? `<form class="acao" data-acao="/colaboradores/folha/aprovar" data-recarregar="lista">${oculto("folha", f.id)}<label class="caixa-marcar"><input type="checkbox" name="confirmar" required> Aprovo esta versão (quem importou não pode aprovar).</label><button class="botao botao--primario" type="submit">Aprovar folha</button><p class="resultado-acao" role="status" aria-live="polite"></p></form>` : "";
-    const previa = pode(ctx, "colaboradores_aprovar_folha") && f.estado === "APROVADA" ? `<form class="acao" data-acao="/colaboradores/folha/previa-obrigacoes">${oculto("folha", f.id)}<label class="caixa-marcar"><input type="checkbox" name="confirmar" required> Gerar só a prévia (nenhuma conta é criada nesta fase).</label><button class="botao" type="submit">Prévia de obrigações</button><p class="resultado-acao" role="status" aria-live="polite"></p></form>` : "";
+    const aprovar = pode(ctx, "colaboradores_aprovar_folha") && f.estado === "CONFERIDA" ? `<form class="acao" data-acao="/api/fv2/acoes/colaboradores/folha/aprovar" data-recarregar="lista">${oculto("folha", f.id)}<label class="caixa-marcar"><input type="checkbox" name="confirmar" required> Aprovo esta versão (quem importou não pode aprovar).</label><button class="botao botao--primario" type="submit">Aprovar folha</button><p class="resultado-acao" role="status" aria-live="polite"></p></form>` : "";
+    const previa = pode(ctx, "colaboradores_aprovar_folha") && f.estado === "APROVADA" ? `<form class="acao" data-acao="/api/fv2/acoes/colaboradores/folha/previa-obrigacoes">${oculto("folha", f.id)}<label class="caixa-marcar"><input type="checkbox" name="confirmar" required> Gerar só a prévia (nenhuma conta é criada nesta fase).</label><button class="botao" type="submit">Prévia de obrigações</button><p class="resultado-acao" role="status" aria-live="polite"></p></form>` : "";
     return `<article class="card"><h3>${esc(ORIGEM[f.origem] ?? f.origem)} · versão ${esc(String(f.versaoFolha))} ${selo(ESTADO_FOLHA[f.estado] ?? [f.estado, "neutro"])}</h3>
 <p class="nota">${esc(String(f.colaboradores))} colaborador(es)${f.arquivoNome ? ` · arquivo ${esc(f.arquivoNome)}` : ""}${f.diferencasDaVersaoAnterior ? ` · ${esc(String(f.diferencasDaVersaoAnterior))} diferença(s) da versão anterior` : ""}</p>
 <dl class="cb-dc"><dt>Proventos</dt><dd>${valor(t?.proventosCentavos)}</dd><dt>Descontos do empregado</dt><dd>${valor(t?.descontosCentavos)}</dd><dt>Líquido</dt><dd>${valor(t?.liquidoCentavos)}</dd><dt>Encargos patronais (custo da empresa)</dt><dd>${valor(t?.encargosCentavos)}</dd><dt>Custo total</dt><dd>${valor(t?.custoEmpresaCentavos)}</dd></dl>
@@ -167,7 +174,7 @@ ${div ? `<div class="tabela-rolagem"><table class="tabela"><caption>Divergência
     formAcao({ url: "/colaboradores/folha/conferir", titulo: "Conferir folha com as fontes", rotulo: "Conferir", aviso: "Compara marcações, ponto, DP, folha oficial e o já lançado no Financeiro.", campos: oculto("competencia", ctx.competencia) }),
   ].join("") : "";
   const distribuir = pode(ctx, "colaboradores_sensivel") && (r.folhas ?? []).some((f) => f.origem === "FOLHA_OFICIAL") ? `<details class="card card--recolhivel"><summary><h3>Distribuição por unidade de lotação</h3></summary>
-<form class="acao" data-acao="/colaboradores/folha/distribuicao" data-renderizar="distribuicao">${oculto("competencia", ctx.competencia)}
+<form class="acao" data-acao="/api/fv2/acoes/colaboradores/folha/distribuicao" data-renderizar="distribuicao">${oculto("competencia", ctx.competencia)}
 <p class="nota">O custo da folha da empresa empregadora é distribuído pelas lotações vigentes e pelos rateios registrados. Sem lotação, fica pendente (nunca dividido por igual).</p>
 <label class="caixa-marcar"><input type="checkbox" name="confirmar" required> Abrir (fica registrado como consulta a dado sensível).</label>
 <button type="submit" class="botao">Ver distribuição</button><p class="resultado-acao" role="status" aria-live="polite"></p></form><div data-previa></div></details>` : "";
@@ -204,7 +211,7 @@ export function colaboradores(dados, f = {}, ctx = {}) {
 /** Prévia da folha do Fortes + formulário de confirmação (reusa o MESMO arquivo; nada é gravado até confirmar). */
 export function previaFortes(d, ctx = {}) {
   const tot = d.totalizadores ?? { checagens: [] };
-  const linhasTot = tot.checagens.filter((k) => !/^\d{6} /.test(k.nome)).map((k) => `<tr>${td("Checagem", esc(k.nome), "esquerda")}${td("Das linhas", esc(String(k.obtido ?? "—")))}${td("Impresso/esperado", esc(String(k.esperado ?? "—")))}${td("Resultado", k.confere ? selo([k.nota === "ARREDONDAMENTO_DE_IMPRESSAO" ? "Confere (arredondamento de impressão)" : "Confere", "ok"]) : selo(["Não confere", "erro"]))}</tr>`).join("");
+  const linhasTot = tot.checagens.filter((k) => !/^\d{6} /.test(k.nome)).map((k) => `<tr>${td("Checagem", esc(k.nome), "esquerda")}${td("Das linhas", esc(valorDaChecagem(k.nome, k.obtido)))}${td("Impresso/esperado", esc(valorDaChecagem(k.nome, k.esperado)))}${td("Resultado", k.confere ? selo([k.nota === "ARREDONDAMENTO_DE_IMPRESSAO" ? "Confere (arredondamento de impressão)" : "Confere", "ok"]) : selo(["Não confere", "erro"]))}</tr>`).join("");
   const falhasInd = tot.checagens.filter((k) => /^\d{6} /.test(k.nome) && !k.confere).length;
   const cols = (d.colaboradores ?? []).map((c) => `<tr>${td("Código", esc(c.codigo))}${td("Nome", esc(c.nome), "esquerda")}${td("Cargo", esc(c.cargo ?? "—"))}${td("Admissão", esc(dataBR(c.admissao)))}${td("Ocorrências", (c.ocorrencias ?? []).map((o) => `${esc(o.descricao)} ${esc(dataBR(o.inicio))}–${esc(dataBR(o.fim))}`).join("<br>") || "—")}${td("Cadastro", `${selo(SITUACAO_CORR[c.situacao] ?? [c.situacao, "neutro"])}${c.situacao === "SUGERIDA" ? `<br><label class="caixa-marcar"><input type="checkbox" name="corr|${esc(c.codigo)}" value="${esc(c.colaboradorId)}"> é a mesma pessoa</label>` : ""}`, "esquerda")}</tr>`).join("");
   const semCadastro = (d.colaboradores ?? []).filter((c) => ["SEM_CADASTRO", "AMBIGUA"].includes(c.situacao));
@@ -217,7 +224,7 @@ ${d.versaoAtual ? `<p class="aviso aviso--alerta">Já existe a versão ${esc(Str
 ${(d.alertasDeLeitura ?? []).length ? `<div class="aviso aviso--erro"><p>Leitura incompleta</p><ul class="mini">${d.alertasDeLeitura.map((a) => `<li>${descricaoAlerta(a)}</li>`).join("")}</ul></div>` : ""}
 <div class="tabela-rolagem"><table class="tabela"><caption>Totalizadores recalculados das linhas do documento${falhasInd ? ` — ${falhasInd} total(is) individual(is) não conferem` : " — totais individuais conferem"}</caption><thead><tr><th>Checagem</th><th>Das linhas</th><th>Impresso</th><th>Resultado</th></tr></thead><tbody>${linhasTot}</tbody></table></div>
 ${aud}
-<form class="acao" data-acao="/colaboradores/folha/fortes/confirmar" data-reusar-arquivo data-recarregar="lista">
+<form class="acao" data-acao="/api/fv2/acoes/colaboradores/folha/fortes/confirmar" data-reusar-arquivo data-recarregar="lista">
 <div class="tabela-rolagem"><table class="tabela"><caption>Colaboradores do documento × cadastro</caption><thead><tr><th>Código</th><th>Nome</th><th>Cargo</th><th>Admissão</th><th>Ocorrências</th><th>Cadastro</th></tr></thead><tbody>${cols}</tbody></table></div>
 ${semCadastro.length ? `<p class="aviso aviso--alerta">${esc(String(semCadastro.length))} pessoa(s) sem cadastro correspondente: cadastre-as em “Cadastro de Colaboradores” (com o código do Fortes como matrícula do DP) antes de confirmar. Nada é criado automaticamente.</p>` : ""}
 ${campo("CNPJ da empresa do documento (confirme)", "cnpjConfirmado", { obrigatorio: true, extra: `value="${esc(d.empresa?.cnpj ?? "")}" inputmode="numeric"` })}
@@ -241,7 +248,7 @@ ${a.alertas.length ? `<div class="aviso aviso--alerta"><ul class="mini">${a.aler
   return `<article class="card card--sec previa"><h4>Prévia — relatório de eventos ${d.competenciaDetectada ? `de ${esc(nomeCompetencia(d.competenciaDetectada))}` : "(competência não escrita no documento)"}</h4>
 ${(d.jaImportado ?? []).length ? '<p class="aviso aviso--info">Este mesmo arquivo já foi importado.</p>' : ""}
 ${(d.alertas ?? []).length ? `<div class="aviso aviso--info"><ul class="mini">${d.alertas.map((a) => `<li>${descricaoAlerta(a)}</li>`).join("")}</ul></div>` : ""}
-<form class="acao" data-acao="/colaboradores/eventos/confirmar" data-reusar-arquivo data-recarregar="lista">
+<form class="acao" data-acao="/api/fv2/acoes/colaboradores/eventos/confirmar" data-reusar-arquivo data-recarregar="lista">
 ${abas || '<p class="nota">Nenhuma aba com colaboradores nomeados.</p>'}
 ${unica ? oculto("aba", unica.aba) : `<label>Aba (unidade) a importar <select name="aba" required>${(d.abas ?? []).map((a) => `<option>${esc(a.aba)}</option>`).join("")}</select></label>`}
 ${campo("Competência (confirme)", "competenciaConfirmada", { tipo: "month", obrigatorio: true, extra: `value="${esc(d.competencia ?? "")}"` })}

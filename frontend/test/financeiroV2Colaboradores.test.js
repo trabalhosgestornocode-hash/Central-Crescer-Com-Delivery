@@ -52,6 +52,10 @@ test("COL-F5: folha mostra divergência com origem e diferença; aprovar só em 
   assert.match(html, /nenhuma conta é criada nesta fase/);
   assert.match(html, /Encargos patronais \(custo da empresa\)/);
   assert.equal((html.match(/folha\/aprovar/g) ?? []).length, 1, "só a versão CONFERIDA oferece aprovação");
+  // 08/12: toda ação vai para a rota de AÇÕES da plataforma (/api/fv2/acoes → /api/v1/financeiro-v2/acoes); "/colaboradores/..." solto dava 404.
+  const acoes = [...html.matchAll(/data-acao="([^"]+)"/g)].map((x) => x[1]);
+  assert.ok(acoes.length >= 3);
+  for (const a of acoes) assert.match(a, /^\/api\/fv2\/acoes\/colaboradores\//, a);
 });
 
 test("COL-F6: integrações mostram conexão desligada e nunca credencial", () => {
