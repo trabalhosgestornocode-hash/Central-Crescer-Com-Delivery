@@ -45,7 +45,7 @@ Garantias no banco: tudo passa por `fn_estoque_movimentar` (atômica, com trava 
 | Postgres descartável `run167.sh` (cadeia 157→170, aplicada duas vezes, concorrência real com duas sessões, imutabilidade, isolamento entre empresas, rollback devolvendo a Subway intacta) | **114 ok, 0 falha** |
 | Backend: estoque e mapeamento de vendas | 23/23 |
 | Backend: subconjunto de permissões, módulos, catálogo, CMV e Produtos/CMV 2.x | 517 ok, 0 falha, 3 puladas |
-| Backend: regressão completa | ver o PR |
+| Backend: regressão completa (`test/*.test.js`) | 6.635 ok, 20 falhas + 1 cancelado, **todas pré-existentes na main** (conversas/visão, checklist-operacional-service, migrations 088/103, distribuições, selecionarPerfil, whatsapp-retry por ambiente, DT-02 de um arquivo do financeiro-v2, logout cenário 43 — este conferido rodando na main) |
 | Frontend completo (`frontend/test/*.test.js`) | 2.303 ok, 0 falha, 42 puladas |
 | Navegador (Playwright): assistente completo, perfil só de consulta, celular, sem módulo = "em construção" | 4/4 |
 
