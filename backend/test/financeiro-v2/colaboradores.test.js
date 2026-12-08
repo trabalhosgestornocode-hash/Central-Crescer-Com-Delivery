@@ -182,7 +182,8 @@ test("reimportação da mesma competência: mesmo conteúdo é idempotente; cont
   assert.equal(v3.folha.versaoFolha, 3);
   assert.equal((await n.consultarFolhas(A, { competencia: "2026-11" })).folhas.find((f) => f.versaoFolha === 2).estado, "APROVADA", "a aprovada só sai quando a nova for aprovada");
   void v1;
-  await rejeita(n.contabilizarFolha(A), CODIGO.OPERACAO_INVALIDA);
+  // Fase 3 (0041): a contabilização existe no núcleo (a rota HTTP só com FV2_COLABORADORES_CONTABILIZACAO); folha não APROVADA é recusada.
+  await rejeita(n.contabilizarFolha(A, { folhaId: v3.folha.id }), CODIGO.OPERACAO_INVALIDA);
 });
 
 test("conferência: marcações × ponto × DP × folha oficial; divergência com valor e origem; justificar leva a CONFERIDA", async () => {

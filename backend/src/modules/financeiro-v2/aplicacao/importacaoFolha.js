@@ -35,7 +35,7 @@ export function fatoresDasRegras(regras, data) {
   return f;
 }
 
-export function operacoesDeImportacaoDaFolha(b, { cofre, folhaAtual, gravarFolha }) {
+export function operacoesDeImportacaoDaFolha(b, { cofre, folhaAtual, gravarFolha, informarVinculo = null }) {
   const lista = (tx, c, tipo, onde) => tx.listar(c, tipo, onde ? { onde } : undefined);
 
   async function cadastroParaCorrespondencia(tx, c, fonte) {
@@ -95,6 +95,8 @@ export function operacoesDeImportacaoDaFolha(b, { cofre, folhaAtual, gravarFolha
       const regras = await lista(tx, c, TIPO.REGRA_TRABALHISTA);
       const auditoria = auditarReferencias(doc, fatoresDasRegras(regras, ultimoDia(doc.competencia)));
       const documento = await guardarOriginal(tx, c, { bytes: e.bytes, hash, tipoMime: "application/pdf", origem: FORNECEDOR_FORTES, competencia: doc.competencia, descricao: `Folha de pagamento ${FORNECEDOR_FORTES} ${doc.competencia} (emissão ${doc.emissao})` });
+      // 0041: o CNPJ da folha fica registrado como INFORMADO pela fonte FOLHA_FORTES (a confirmação é por documento individual).
+      if (informarVinculo && doc.empresa?.cnpj) for (const id of new Set(porCodigo.values())) await informarVinculo(tx, c, { colaboradorId: id, cnpj: doc.empresa.cnpj, nome: doc.empresa.nome ?? "Empresa da folha", fonte: "FOLHA_FORTES", origem: { competencia: doc.competencia, sha256: hash } });
       return gravarFolha(tx, c, {
         competencia: doc.competencia, origem: ORIGEM_VALOR.FOLHA_OFICIAL, itens: itensDaFolhaFortes(doc, porCodigo), arquivoNome: e.arquivoNome ?? null,
         justificativa: atual ? exigirTexto(e.justificativa, "justificativa", { max: 500 }) : (e.justificativa ?? null),
@@ -141,6 +143,8 @@ export function operacoesDeImportacaoDaFolha(b, { cofre, folhaAtual, gravarFolha
       if (atual?.documento?.sha256 === hash && atual.documento?.aba === aba.aba) return { folha: atual, idempotente: true };
       const porNome = await resolverCorrespondencias(tx, c, FONTE_EVENTOS_DP, aba.linhas.map((l) => ({ chave: l.nomeNormalizado, codigo: null, nome: l.nome })), e.confirmacoes);
       const itens = itensDosEventosDp(aba, porNome);
+      // 0041: o CNPJ da aba fica registrado como INFORMADO pela fonte RELATORIO_EVENTOS (nunca substitui o da folha).
+      if (informarVinculo && aba.cnpj) for (const id of new Set(porNome.values())) await informarVinculo(tx, c, { colaboradorId: id, cnpj: aba.cnpj, nome: aba.empresa ?? "Empresa do relatório", fonte: "RELATORIO_EVENTOS", origem: { competencia: e.competenciaConfirmada, aba: aba.aba, sha256: hash } });
       const documento = await guardarOriginal(tx, c, { bytes: e.bytes, hash, tipoMime: e.arquivoNome?.toLowerCase().endsWith(".csv") ? "text/csv" : e.arquivoNome?.toLowerCase().endsWith(".txt") || !e.arquivoNome ? "text/plain" : "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", origem: FONTE_EVENTOS_DP, competencia: e.competenciaConfirmada, descricao: `Eventos enviados ao DP ${e.competenciaConfirmada} — ${aba.aba}` });
       return gravarFolha(tx, c, {
         competencia: e.competenciaConfirmada, origem: ORIGEM_VALOR.DP, itens, arquivoNome: e.arquivoNome ?? null,

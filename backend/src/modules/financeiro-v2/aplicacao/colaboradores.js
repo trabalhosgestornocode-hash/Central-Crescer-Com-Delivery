@@ -19,6 +19,7 @@ import {
 } from "../dominio/colaboradores.js";
 import { RECURSO, VERSAO_CONTRATO_PONTO } from "../integracao/ponto/contrato.js";
 import { operacoesDeImportacaoDaFolha } from "./importacaoFolha.js";
+import { operacoesDeGestaoSalarial } from "./gestaoSalarial.js";
 
 /**
  * Retenção (LGPD): NÃO há prazo genérico automático. O prazo depende das obrigações aplicáveis a cada dado (trabalhistas,
@@ -170,7 +171,7 @@ export function operacoesDeColaboradores(b, { cifra = null, cofre = null } = {})
   async function registrarRegraTrabalhista(ctx, regra) {
     return b.executar(ctx, ACAO.COLABORADORES_APROVAR_FOLHA, async (c, tx) => {
       const r = validarRegra(regra);
-      const codigo = r.tipo === "ENCARGO_PATRONAL" ? r.parametros.codigo : null;
+      const codigo = ["ENCARGO_PATRONAL", "VENCIMENTO"].includes(r.tipo) ? r.parametros.codigo : null;
       return novaVersao(tx, c, TIPO.REGRA_TRABALHISTA, { tipo: r.tipo }, {
         tipo: r.tipo, codigo, descricao: r.descricao ?? null, fonte: r.fonte, parametros: r.parametros, vigenciaInicio: r.vigenciaInicio, vigenciaFim: r.vigenciaFim ?? null,
       }, exigirTexto(r.justificativa ?? `Regra ${r.tipo} — ${r.fonte.referencia}`, "justificativa", { max: 500 }), (v) => v.codigo === codigo);
@@ -402,8 +403,10 @@ export function operacoesDeColaboradores(b, { cifra = null, cofre = null } = {})
       ]) });
     }
     // Financeiro: o que já foi lançado como obrigação da folha (pela chave determinística) — salário líquido por colaborador.
-    const obrig = (await lista(tx, c, TIPO.OBRIGACAO)).filter((o) => String(o.chaveIdempotencia ?? "").startsWith(`colaboradores:folha:${competencia}:LIQUIDO:`));
-    if (obrig.length) fontes.push({ origem: ORIGEM_VALOR.FINANCEIRO, itens: obrig.map((o) => ({ colaboradorId: o.chaveIdempotencia.split(":").pop(), rubrica: "LIQUIDO", valorCentavos: o.valorBaseCentavos })) });
+    // 0041: a conta gerada pela contabilização é identificada pelo id externo da fonte (colaboradores:folha:<comp>:LIQUIDO:<id>).
+    const idFolha = (o) => String(o.fonte?.idExterno ?? o.chaveIdempotencia ?? "");
+    const obrig = (await lista(tx, c, TIPO.OBRIGACAO)).filter((o) => o.situacao !== "CANCELADA" && idFolha(o).startsWith(`colaboradores:folha:${competencia}:LIQUIDO:`));
+    if (obrig.length) fontes.push({ origem: ORIGEM_VALOR.FINANCEIRO, itens: obrig.map((o) => ({ colaboradorId: idFolha(o).split(":").pop(), rubrica: "LIQUIDO", valorCentavos: o.valorBaseCentavos })) });
     if (oficial && obrig.length) fontes[0].itens.push(...totaisDaFolha(oficial.itens).porColaborador.map((t) => ({ colaboradorId: t.colaboradorId, rubrica: "LIQUIDO", valorCentavos: t.liquidoCentavos })));
     return { fontes, oficial };
   }
@@ -455,11 +458,8 @@ export function operacoesDeColaboradores(b, { cifra = null, cofre = null } = {})
     });
   }
 
-  /** Nesta fase NADA é lançado: contabilizar a folha (gerar as contas a pagar) fica desligado até a homologação. */
-  async function contabilizarFolha(ctx) {
-    b.autorizarContexto(ctx, ACAO.COLABORADORES_APROVAR_FOLHA);
-    falhar(CODIGO.OPERACAO_INVALIDA, "Gerar obrigações financeiras da folha está desligado nesta fase (só prévia). Liberação depende da homologação.", { motivo: "FASE_SEM_LANCAMENTOS" });
-  }
+  // Fase 3 (0041): contabilizar a folha APROVADA = converter a previsão em contas a pagar reais (aplicacao/gestaoSalarial.js). A rota
+  // HTTP só existe com FV2_COLABORADORES_CONTABILIZACAO=1 (desligada por padrão), independente da provisão.
 
   // ── Benefícios e adiantamentos ─────────────────────────────────────────────────────────────────────────────────────────
 
@@ -628,19 +628,21 @@ export function operacoesDeColaboradores(b, { cifra = null, cofre = null } = {})
       autorizar(c, ACAO.COLABORADORES_VER);
       const f = await folhaOuFalhar(tx, c, folhaId);
       const [obrigacoes, beneficios, cols] = await Promise.all([lista(tx, c, TIPO.OBRIGACAO), lista(tx, c, TIPO.BENEFICIO_COLABORADOR, { competencia: f.competencia }), lista(tx, c, TIPO.COLABORADOR)]);
-      const p = previaDeObrigacoes({ folha: f, itens: f.itens, beneficios, obrigacoesExistentes: obrigacoes.map((o) => ({ ...o, contraparteNome: o.descricao })), nomes: Object.fromEntries(cols.map((x) => [x.id, x.nome])) });
+      const p = previaDeObrigacoes({ folha: f, itens: f.itens, beneficios, obrigacoesExistentes: obrigacoes.map((o) => ({ ...o, chaveIdempotencia: String(o.fonte?.idExterno ?? "").startsWith("colaboradores:folha:") ? o.fonte.idExterno : o.chaveIdempotencia, contraparteNome: o.descricao })), nomes: Object.fromEntries(cols.map((x) => [x.id, x.nome])) });
       await b.criar(tx, c, TIPO.CONSULTA_SENSIVEL, { colaboradorId: null, competencia: f.competencia, motivo: "Prévia de obrigações da folha", campos: ["folha", "obrigacoes"] });
       return p;
     });
   }
 
-  const importacaoDeDocumentos = operacoesDeImportacaoDaFolha(b, { cofre, folhaAtual, gravarFolha });
+  const gestao = operacoesDeGestaoSalarial(b, { folhaAtual });
+  const importacaoDeDocumentos = operacoesDeImportacaoDaFolha(b, { cofre, folhaAtual, gravarFolha, informarVinculo: gestao.informarVinculo });
 
   return {
     ...importacaoDeDocumentos,
+    ...gestao.publicas, registrarExportacao: gestao.operacoesDeExportacao(cofre),
     cadastrarColaborador, alterarSituacaoDoColaborador, vincularIdentificador, registrarContrato, registrarLotacao, registrarJornada, registrarRegraTrabalhista,
     importarMarcacoes, sincronizarPonto, ajustarPonto, consolidarCompetencia, registrarTotaisDoPonto,
-    importarFolha, conferirFolha, justificarDivergencia, aprovarFolha, contabilizarFolha, registrarBeneficio,
+    importarFolha, conferirFolha, justificarDivergencia, aprovarFolha, registrarBeneficio,
     consultarColaboradores, consultarPonto, consultarAdicionais, consultarFolhas, consultarBeneficios, consultarIntegracoesDoPonto,
     revelarDadosSensiveis, previaDeObrigacoesDaFolha,
   };
