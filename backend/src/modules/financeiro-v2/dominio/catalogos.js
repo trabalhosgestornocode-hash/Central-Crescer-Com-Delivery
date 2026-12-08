@@ -15,6 +15,10 @@ export const TIPO = enumerar(
   "ENVELOPE_CAIXA", "MOVIMENTO_COFRE", "SANGRIA_CAIXA",
   // Financeiro 3.0 (0039): despesa compartilhada entre empresas do grupo — regra (versão com vigência) e cobrança dividida.
   "RELACAO_COMPARTILHADA", "COBRANCA_COMPARTILHADA",
+  // Financeiro 3.0 (0040): COLABORADORES — vínculo estável, contratos/salários com vigência, lotação, ponto, regras, folha e conferência.
+  "COLABORADOR", "IDENTIFICADOR_EXTERNO", "CONTRATO_COLABORADOR", "LOTACAO_COLABORADOR", "JORNADA_PREVISTA", "MARCACAO_PONTO",
+  "AJUSTE_PONTO", "CONSOLIDADO_HORAS", "REGRA_TRABALHISTA", "RUBRICA_FOLHA", "FOLHA_COMPETENCIA", "AJUSTE_RETROATIVO",
+  "BENEFICIO_COLABORADOR", "SINCRONIZACAO_PONTO", "CONSULTA_SENSIVEL",
 );
 
 /** Conta financeira = onde o dinheiro DA EMPRESA está. Processadores (Stone, iFood, vales) NÃO são contas: geram recebíveis. */

@@ -10,6 +10,7 @@ import { comAnaliseHorizontal, comEscalaDoGrafico, mesesAte } from "../financeir
 import { resumoExecutivo } from "../financeiro-v2/dominio/resumoExecutivo.js";
 import { deducoesIfoodPorLoja } from "../financeiro-v2/dominio/deducoesCanais.js";
 import { CONSULTAS_DESPESAS_COMPARTILHADAS } from "./despesasCompartilhadasHttp.js";
+import { CONSULTAS_COLABORADORES } from "./colaboradoresHttp.js";
 import { despesasCompartilhadasLigadas } from "./chaveDespesasCompartilhadas.js";
 
 const INDICADORES = new Set(["FATURAMENTO_BRUTO_PROPRIO", "FATURAMENTO_LIQUIDO_GERENCIAL", "DEDUCOES_COMERCIAIS", "RECEITA_LIQUIDA_COMERCIAL", "CUSTOS_OPERACIONAIS", "RESULTADO_APOS_CUSTOS", "DESPESAS_OPERACIONAIS", "RESULTADO_FINANCEIRO", "DEMAIS_EFEITOS_GERENCIAIS", "RESULTADO_GERENCIAL"]);
@@ -90,6 +91,8 @@ async function resumoDoCaixaFisico(n, c, periodoInicio, periodoFim) {
 export const CONSULTAS = Object.freeze({
   // 06/12 (0039): despesas compartilhadas entre empresas do grupo (unidade da sessão).
   ...CONSULTAS_DESPESAS_COMPARTILHADAS,
+  // 07/12 (0040): Colaboradores — só com FV2_COLABORADORES=1.
+  ...CONSULTAS_COLABORADORES,
   "/visao-geral": async (n, c, p) => {
     const vg = await n.apurarVisaoGeral(c, competencia(p));
     const situacao = await n.consultarCompetencia(c, competencia(p));

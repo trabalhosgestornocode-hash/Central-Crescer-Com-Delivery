@@ -1,0 +1,474 @@
+// COLABORADORES — regras puras (Financeiro 3.0, migração 0040). Sem banco, rede, relógio ou ambiente.
+//
+// Princípios (pedido de 07/12/2026, divergências de adicional noturno nas folhas do Subway Saci, Subway North Shopping e Açaí Saci):
+//   * Identidade INTERNA estável por vínculo (colaboradorId). Nome, CPF e o id do sistema de ponto são só IDENTIFICADORES — nunca a chave.
+//   * Empresa empregadora (escopo do registro) ≠ unidade de lotação ≠ unidade onde a jornada ocorreu ≠ centro de custo.
+//   * Nenhum percentual de convenção coletiva está embutido aqui: toda regra vem PARAMETRIZADA, com FONTE e VIGÊNCIA. Sem regra, o
+//     sistema mostra horas, nunca valores. Valor calculado aqui é sempre ESTIMATIVA; a folha validada pelo DP é a referência.
+//   * Encargo patronal (custo da empresa) nunca se mistura com desconto do empregado.
+//   * Dinheiro em centavos inteiros (BigInt nas multiplicações), minutos inteiros para tempo.
+import { CODIGO, falhar } from "./erros.js";
+
+/** Agrupa por chave (Node 20 não tem Object.groupBy). */
+export const agruparPor = (lista, chave) => lista.reduce((m, x) => { const k = chave(x); (m[k] ??= []).push(x); return m; }, {});
+const enumerar = (...v) => Object.freeze(Object.fromEntries(v.map((x) => [x, x])));
+
+export const SITUACAO_COLABORADOR = enumerar("ATIVO", "AFASTADO", "DESLIGADO");
+export const TIPO_IDENTIFICADOR = enumerar("CPF", "PIS", "MATRICULA_DP", "PONTO_EXTERNO", "ESOCIAL");
+export const TIPO_MARCACAO = enumerar("ENTRADA", "SAIDA", "INDEFINIDA");
+export const SITUACAO_MARCACAO = enumerar("VALIDA", "REMOVIDA_NA_ORIGEM", "SUBSTITUIDA");
+export const TIPO_AJUSTE_PONTO = enumerar("INCLUIR", "DESCONSIDERAR", "ALTERAR_HORARIO", "ABONAR");
+export const FONTE_REGRA = enumerar("CCT", "ACORDO_COLETIVO", "LEI", "POLITICA_INTERNA", "DP");
+export const TIPO_REGRA = enumerar("ADICIONAL_NOTURNO", "HORA_EXTRA", "DSR", "FERIADO", "BANCO_DE_HORAS", "FALTA", "ENCARGO_PATRONAL", "DIVISOR_HORAS");
+export const NATUREZA_RUBRICA = enumerar("PROVENTO", "DESCONTO", "ENCARGO_PATRONAL", "INFORMATIVA");
+export const ORIGEM_VALOR = enumerar("MARCACOES", "PONTO_EXTERNO", "DP", "FOLHA_OFICIAL", "FINANCEIRO", "ESTIMATIVA_SISTEMA");
+export const ESTADO_FOLHA = enumerar("IMPORTADA", "PENDENTE_CONFERENCIA", "DIVERGENTE", "CONFERIDA", "APROVADA", "CONTABILIZADA", "SUBSTITUIDA");
+export const TIPO_BENEFICIO = enumerar("VR", "VA", "VT", "ADIANTAMENTO", "PLANO_SAUDE", "OUTRO");
+export const SITUACAO_SINCRONIZACAO = enumerar("EXECUTANDO", "CONCLUIDA", "CONCLUIDA_COM_ERROS", "FALHOU");
+
+/** Transições permitidas da folha. CONTABILIZADA e SUBSTITUIDA são finais. */
+export const TRANSICOES_FOLHA = Object.freeze({
+  IMPORTADA: ["PENDENTE_CONFERENCIA", "SUBSTITUIDA"],
+  PENDENTE_CONFERENCIA: ["DIVERGENTE", "CONFERIDA", "SUBSTITUIDA"],
+  DIVERGENTE: ["PENDENTE_CONFERENCIA", "CONFERIDA", "SUBSTITUIDA"],
+  CONFERIDA: ["APROVADA", "PENDENTE_CONFERENCIA", "SUBSTITUIDA"],
+  APROVADA: ["CONTABILIZADA", "SUBSTITUIDA"],
+  CONTABILIZADA: [],
+  SUBSTITUIDA: [],
+});
+/** Estados em que a folha aceita edição dos itens (antes da conferência terminar). Depois: só nova versão ou ajuste retroativo. */
+export const FOLHA_EDITAVEL = Object.freeze(["IMPORTADA", "PENDENTE_CONFERENCIA", "DIVERGENTE"]);
+export const FOLHA_FECHADA = Object.freeze(["APROVADA", "CONTABILIZADA"]);
+
+export function exigirTransicaoDaFolha(de, para) {
+  if (!(TRANSICOES_FOLHA[de] ?? []).includes(para)) {
+    falhar(CODIGO.OPERACAO_INVALIDA, `A folha não passa de ${de} para ${para}.`, { de, para, motivo: "TRANSICAO_DA_FOLHA" });
+  }
+}
+
+// ── Identificadores e LGPD ──────────────────────────────────────────────────────────────────────────────────────────────
+
+export const somenteDigitos = (v) => String(v ?? "").replace(/\D/g, "");
+
+export function cpfValido(v) {
+  const d = somenteDigitos(v);
+  if (d.length !== 11 || /^(\d)\1{10}$/.test(d)) return false;
+  const dv = (n) => { let s = 0; for (let i = 0; i < n; i += 1) s += Number(d[i]) * (n + 1 - i); const r = (s * 10) % 11; return r === 10 ? 0 : r; };
+  return dv(9) === Number(d[9]) && dv(10) === Number(d[10]);
+}
+
+/** CPF mascarado para telas sem a permissão sensível: só os 6 dígitos do meio. */
+export function mascararCpf(v) {
+  const d = somenteDigitos(v);
+  return d.length === 11 ? `***.${d.slice(3, 6)}.${d.slice(6, 9)}-**` : "***";
+}
+export const mascararTexto = (v) => (v == null || v === "" ? v : "•••");
+
+/** Nome normalizado para comparação (nunca é identidade). */
+export const normalizarNome = (v) => String(v ?? "").normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/\s+/g, " ").trim().toUpperCase();
+
+/**
+ * Mascara um colaborador (e seu contrato) para quem não tem `colaboradores_sensivel`. Campos sensíveis: salário, CPF, PIS,
+ * dados bancários, documentos pessoais, data de nascimento.
+ */
+export function mascararColaborador(c, sensivel) {
+  if (!c || sensivel) return c;
+  const { documentoCifrado, dadosBancariosCifrados, nascimento, ...resto } = c;
+  return { ...resto, documentoMascarado: c.documentoMascarado ?? "***", dadosBancarios: dadosBancariosCifrados ? "•••" : null, mascarado: true };
+}
+export function mascararContrato(k, sensivel) {
+  if (!k || sensivel) return k;
+  return { ...k, salarioBaseCentavos: null, mascarado: true };
+}
+
+// ── Vigência ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+const dataOk = (d) => typeof d === "string" && /^\d{4}-\d{2}-\d{2}$/.test(d);
+export function exigirVigencia(inicio, fim) {
+  if (!dataOk(inicio)) falhar(CODIGO.ENTRADA_INVALIDA, "Informe o início da vigência (AAAA-MM-DD).", { campo: "vigenciaInicio" });
+  if (fim != null && (!dataOk(fim) || fim < inicio)) falhar(CODIGO.ENTRADA_INVALIDA, "O fim da vigência precisa ser uma data igual ou posterior ao início.", { campo: "vigenciaFim" });
+}
+/** Versão vigente numa data (início ≤ data ≤ fim, fim aberto = sem fim). Empate: a criada por último (maior `versaoRegistro`). */
+export function vigenteEm(versoes, data) {
+  return (versoes ?? [])
+    .filter((v) => v.situacao !== "CANCELADA" && v.vigenciaInicio <= data && (v.vigenciaFim == null || v.vigenciaFim >= data))
+    .sort((a, b) => (b.vigenciaInicio.localeCompare(a.vigenciaInicio)) || ((b.versaoRegistro ?? 0) - (a.versaoRegistro ?? 0)))[0] ?? null;
+}
+/** Dias de uma competência "AAAA-MM". */
+export function diasDaCompetencia(competencia) {
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(String(competencia))) falhar(CODIGO.ENTRADA_INVALIDA, "Competência inválida (AAAA-MM).", { campo: "competencia" });
+  const [a, m] = competencia.split("-").map(Number);
+  const n = new Date(Date.UTC(a, m, 0)).getUTCDate();
+  return Array.from({ length: n }, (_, i) => `${competencia}-${String(i + 1).padStart(2, "0")}`);
+}
+/**
+ * Segmentos de vigência dentro da competência: quando o salário (ou a regra) muda no meio do mês, cada segmento usa a sua versão.
+ * Devolve [{ inicio, fim, dias, versao }], só para os dias cobertos por alguma versão.
+ */
+export function segmentosNaCompetencia(versoes, competencia) {
+  const seg = [];
+  for (const dia of diasDaCompetencia(competencia)) {
+    const v = vigenteEm(versoes, dia);
+    const ult = seg[seg.length - 1];
+    if (v && ult && ult.versao.id === v.id) { ult.fim = dia; ult.dias += 1; } else if (v) seg.push({ inicio: dia, fim: dia, dias: 1, versao: v });
+  }
+  return seg;
+}
+
+/** Lotação vigente numa data: a principal, e as demais (trabalho em mais de uma unidade). */
+export function lotacaoEm(lotacoes, data) {
+  const vig = (lotacoes ?? []).filter((l) => l.situacao !== "CANCELADA" && l.vigenciaInicio <= data && (l.vigenciaFim == null || l.vigenciaFim >= data));
+  return { principal: vig.find((l) => l.principal) ?? vig[0] ?? null, todas: vig };
+}
+
+// ── Ponto: marcações → pares → minutos ────────────────────────────────────────────────────────────────────────────────────
+
+const MIN_DIA = 24 * 60;
+/** Minuto absoluto LOCAL (desde a época) de um instante ISO, com deslocamento fixo do fuso (Brasil sem horário de verão: -180). */
+export function minutoLocal(instanteIso, deslocamentoMin = -180) {
+  const t = Date.parse(instanteIso);
+  if (!Number.isFinite(t)) falhar(CODIGO.ENTRADA_INVALIDA, "Marcação com horário inválido.", { campo: "momento", valor: instanteIso });
+  return Math.floor(t / 60000) + deslocamentoMin;
+}
+const diaDoMinuto = (m) => new Date(Math.floor(m / MIN_DIA) * MIN_DIA * 60000).toISOString().slice(0, 10);
+const hhmm = (s) => { const m = /^(\d{2}):(\d{2})$/.exec(String(s)); if (!m) falhar(CODIGO.ENTRADA_INVALIDA, "Horário deve ser HH:MM.", { valor: s }); return Number(m[1]) * 60 + Number(m[2]); };
+
+/**
+ * Marcações efetivas: aplica os AJUSTES (histórico com justificativa) sobre as marcações brutas, ignorando as removidas na origem.
+ * Ajustes nunca apagam a marcação bruta: DESCONSIDERAR a tira do cálculo; ALTERAR_HORARIO usa o novo instante; INCLUIR soma uma nova.
+ */
+export function marcacoesEfetivas(marcacoes, ajustes = []) {
+  const ativos = (ajustes ?? []).filter((a) => a.situacao !== "CANCELADO");
+  const desconsiderar = new Set(ativos.filter((a) => a.tipo === "DESCONSIDERAR").map((a) => a.marcacaoId));
+  const alterar = new Map(ativos.filter((a) => a.tipo === "ALTERAR_HORARIO").map((a) => [a.marcacaoId, a.novoMomento]));
+  const base = (marcacoes ?? [])
+    .filter((m) => m.situacao === SITUACAO_MARCACAO.VALIDA && !desconsiderar.has(m.id))
+    .map((m) => ({ ...m, momento: alterar.get(m.id) ?? m.momento, ajustada: alterar.has(m.id) }));
+  const incluidas = ativos.filter((a) => a.tipo === "INCLUIR").map((a) => ({
+    id: `ajuste:${a.id}`, colaboradorId: a.colaboradorId, momento: a.novoMomento, tipo: a.tipoMarcacao ?? TIPO_MARCACAO.INDEFINIDA,
+    unidadeJornadaId: a.unidadeJornadaId ?? null, situacao: SITUACAO_MARCACAO.VALIDA, incluidaPorAjuste: true,
+  }));
+  return [...base, ...incluidas].sort((a, b) => Date.parse(a.momento) - Date.parse(b.momento));
+}
+
+/**
+ * Pares entrada→saída. A jornada pertence ao DIA DA ENTRADA, mesmo quando a saída é depois da meia-noite. Marcação ímpar vira
+ * INCONSISTÊNCIA (não se inventa saída). Intervalo maior que `maxTurnoMin` entre entrada e saída também é inconsistência.
+ */
+export function parearMarcacoes(efetivas, { deslocamentoMin = -180, maxTurnoMin = 16 * 60 } = {}) {
+  const pares = [];
+  const inconsistencias = [];
+  let aberta = null;
+  for (const m of efetivas) {
+    const min = minutoLocal(m.momento, deslocamentoMin);
+    const ehEntrada = m.tipo === TIPO_MARCACAO.ENTRADA || (m.tipo === TIPO_MARCACAO.INDEFINIDA && !aberta);
+    if (ehEntrada) {
+      if (aberta) inconsistencias.push({ codigo: "ENTRADA_SEM_SAIDA", marcacaoId: aberta.m.id, dia: diaDoMinuto(aberta.min) });
+      aberta = { m, min };
+      continue;
+    }
+    if (!aberta) { inconsistencias.push({ codigo: "SAIDA_SEM_ENTRADA", marcacaoId: m.id, dia: diaDoMinuto(min) }); continue; }
+    if (min - aberta.min > maxTurnoMin || min <= aberta.min) {
+      inconsistencias.push({ codigo: "TURNO_IMPROVAVEL", marcacaoId: aberta.m.id, dia: diaDoMinuto(aberta.min), minutos: min - aberta.min });
+      aberta = null;
+      continue;
+    }
+    pares.push({ inicio: aberta.min, fim: min, dia: diaDoMinuto(aberta.min), entradaId: aberta.m.id, saidaId: m.id, unidadeJornadaId: aberta.m.unidadeJornadaId ?? m.unidadeJornadaId ?? null });
+    aberta = null;
+  }
+  if (aberta) inconsistencias.push({ codigo: "ENTRADA_SEM_SAIDA", marcacaoId: aberta.m.id, dia: diaDoMinuto(aberta.min) });
+  return { pares, inconsistencias };
+}
+
+/** Minutos de [inicio, fim) dentro da janela noturna diária [jIni, jFim) (que pode atravessar a meia-noite). */
+export function minutosNaJanela(inicio, fim, jIni, jFim) {
+  let total = 0;
+  const primeiroDia = Math.floor(inicio / MIN_DIA) - 1;
+  const ultimoDia = Math.floor(fim / MIN_DIA);
+  for (let d = primeiroDia; d <= ultimoDia; d += 1) {
+    const a = d * MIN_DIA + jIni;
+    const b = d * MIN_DIA + (jFim > jIni ? jFim : jFim + MIN_DIA);
+    total += Math.max(0, Math.min(fim, b) - Math.max(inicio, a));
+  }
+  return total;
+}
+
+/** Prorrogação: minutos trabalhados em sequência DEPOIS do fim de uma janela noturna em que o turno esteve (até o fim do turno). */
+export function minutosProrrogados(inicio, fim, jIni, jFim) {
+  for (let d = Math.floor(inicio / MIN_DIA) - 1; d <= Math.floor(fim / MIN_DIA); d += 1) {
+    const a = d * MIN_DIA + jIni;
+    const b = d * MIN_DIA + (jFim > jIni ? jFim : jFim + MIN_DIA);
+    if (inicio < b && fim > b && Math.min(fim, b) - Math.max(inicio, a) > 0) return fim - b;
+  }
+  return 0;
+}
+
+// ── Regras trabalhistas parametrizadas ────────────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Valida uma versão de regra. Toda regra exige FONTE (tipo + referência do documento) e VIGÊNCIA; os parâmetros são exigidos por tipo
+ * e NUNCA têm valor padrão (percentual de CCT não se presume).
+ */
+export function validarRegra(r) {
+  if (!r || typeof r !== "object") falhar(CODIGO.ENTRADA_INVALIDA, "Regra ausente.");
+  if (!TIPO_REGRA[r.tipo]) falhar(CODIGO.ENTRADA_INVALIDA, "Tipo de regra desconhecido.", { campo: "tipo" });
+  if (!FONTE_REGRA[r.fonte?.tipo] || !String(r.fonte?.referencia ?? "").trim()) {
+    falhar(CODIGO.ENTRADA_INVALIDA, "Toda regra precisa da fonte (CCT, acordo, lei, política ou DP) e da referência do documento.", { campo: "fonte" });
+  }
+  exigirVigencia(r.vigenciaInicio, r.vigenciaFim ?? null);
+  const p = r.parametros ?? {};
+  const bp = (v, campo) => { if (!Number.isInteger(v) || v < 0 || v > 100000) falhar(CODIGO.ENTRADA_INVALIDA, `Percentual em pontos-base (0 a 100000) obrigatório: ${campo}.`, { campo }); };
+  switch (r.tipo) {
+    case "ADICIONAL_NOTURNO":
+      hhmm(p.inicio); hhmm(p.fim); bp(p.percentualBp, "percentualBp");
+      if (!Number.isInteger(p.segundosHoraNoturna) || p.segundosHoraNoturna < 1800 || p.segundosHoraNoturna > 3600) falhar(CODIGO.ENTRADA_INVALIDA, "Informe a duração da hora noturna em segundos (ex.: hora reduzida).", { campo: "segundosHoraNoturna" });
+      if (typeof p.prorrogacao !== "boolean") falhar(CODIGO.ENTRADA_INVALIDA, "Informe se a hora noturna se prorroga após o fim da janela.", { campo: "prorrogacao" });
+      break;
+    case "HORA_EXTRA":
+      if (!Array.isArray(p.faixas) || !p.faixas.length) falhar(CODIGO.ENTRADA_INVALIDA, "Informe as faixas de hora extra.", { campo: "faixas" });
+      p.faixas.forEach((f, i) => { bp(f.percentualBp, `faixas[${i}].percentualBp`); if (f.ateMinutos != null && !Number.isInteger(f.ateMinutos)) falhar(CODIGO.ENTRADA_INVALIDA, "Faixa sem limite inteiro.", { campo: `faixas[${i}].ateMinutos` }); });
+      break;
+    case "DIVISOR_HORAS":
+      if (!Number.isInteger(p.divisor) || p.divisor < 1 || p.divisor > 400) falhar(CODIGO.ENTRADA_INVALIDA, "Divisor de horas mensal inválido.", { campo: "divisor" });
+      break;
+    case "ENCARGO_PATRONAL":
+      if (!String(p.codigo ?? "").trim()) falhar(CODIGO.ENTRADA_INVALIDA, "Encargo sem código.", { campo: "codigo" });
+      bp(p.aliquotaBp, "aliquotaBp");
+      break;
+    case "FERIADO": case "DSR": case "BANCO_DE_HORAS": case "FALTA":
+      if (!Object.keys(p).length) falhar(CODIGO.ENTRADA_INVALIDA, "Regra sem parâmetros.", { campo: "parametros" });
+      break;
+    default: break;
+  }
+  return r;
+}
+
+/** Regras vigentes numa data, por tipo. */
+export function regrasEm(regras, data) {
+  const porTipo = {};
+  for (const tipo of Object.keys(TIPO_REGRA)) {
+    const v = vigenteEm((regras ?? []).filter((r) => r.tipo === tipo && r.tipo !== "ENCARGO_PATRONAL"), data);
+    if (v) porTipo[tipo] = v;
+  }
+  porTipo.ENCARGO_PATRONAL = Object.values(agruparPor((regras ?? []).filter((r) => r.tipo === "ENCARGO_PATRONAL"), (r) => r.parametros.codigo))
+    .map((vs) => vigenteEm(vs, data)).filter(Boolean);
+  return porTipo;
+}
+
+// ── Consolidação de horas ─────────────────────────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Consolida a competência de UM colaborador a partir das marcações efetivas. Sem regra de adicional noturno vigente no dia, os minutos
+ * noturnos ficam como null (não se presume janela). Jornada prevista vem das escalas (minutos por dia); sem escala, extra não é apurada.
+ * Devolve totais e o detalhe por dia (com a unidade onde a jornada ocorreu).
+ */
+export function consolidarHoras({ competencia, marcacoes, ajustes, regras, jornadas, deslocamentoMin = -180 }) {
+  const dias = new Set(diasDaCompetencia(competencia));
+  const { pares, inconsistencias } = parearMarcacoes(marcacoesEfetivas(marcacoes, ajustes), { deslocamentoMin });
+  const porDia = new Map();
+  for (const p of pares.filter((x) => dias.has(x.dia))) {
+    const d = porDia.get(p.dia) ?? { dia: p.dia, trabalhadosMin: 0, noturnosRelogioMin: null, noturnosReduzidosSeg: null, unidades: new Set(), pares: 0 };
+    d.trabalhadosMin += p.fim - p.inicio;
+    d.pares += 1;
+    if (p.unidadeJornadaId) d.unidades.add(p.unidadeJornadaId);
+    const rn = regrasEm(regras, p.dia).ADICIONAL_NOTURNO;
+    if (rn) {
+      const { inicio, fim, prorrogacao, segundosHoraNoturna } = rn.parametros;
+      let rel = minutosNaJanela(p.inicio, p.fim, hhmm(inicio), hhmm(fim));
+      if (prorrogacao) rel += minutosProrrogados(p.inicio, p.fim, hhmm(inicio), hhmm(fim));
+      d.noturnosRelogioMin = (d.noturnosRelogioMin ?? 0) + rel;
+      d.noturnosReduzidosSeg = (d.noturnosReduzidosSeg ?? 0) + Math.round((rel * 60 * 3600) / segundosHoraNoturna);
+      d.regraNoturnaId = rn.id;
+    }
+    porDia.set(p.dia, d);
+  }
+  const previstaDoDia = (dia) => vigenteEm(jornadas ?? [], dia)?.minutosPorDiaSemana?.[new Date(`${dia}T12:00:00Z`).getUTCDay()] ?? null;
+  const detalhe = [...porDia.values()].sort((a, b) => a.dia.localeCompare(b.dia)).map((d) => {
+    const prevista = previstaDoDia(d.dia);
+    return { ...d, unidades: [...d.unidades], previstaMin: prevista, extrasMin: prevista == null ? null : Math.max(0, d.trabalhadosMin - prevista) };
+  });
+  const soma = (k) => detalhe.some((d) => d[k] == null) ? (detalhe.every((d) => d[k] == null) ? null : detalhe.reduce((s, d) => s + (d[k] ?? 0), 0)) : detalhe.reduce((s, d) => s + d[k], 0);
+  const faltas = [...dias].filter((dia) => (previstaDoDia(dia) ?? 0) > 0 && !porDia.has(dia));
+  return {
+    competencia,
+    totais: { trabalhadosMin: soma("trabalhadosMin") ?? 0, noturnosRelogioMin: soma("noturnosRelogioMin"), noturnosReduzidosSeg: soma("noturnosReduzidosSeg"), extrasMin: soma("extrasMin"), diasTrabalhados: detalhe.length, diasFalta: faltas.length },
+    faltas, detalhe, inconsistencias,
+    completo: inconsistencias.length === 0,
+  };
+}
+
+// ── Estimativa de verbas (NUNCA homologada) ───────────────────────────────────────────────────────────────────────────────
+
+const arred = (n, d) => { const q = n / d; const r = n % d; return (r * 2n >= d ? q + 1n : q); };
+
+/**
+ * Estimativa de adicional noturno e horas extras a partir do consolidado, do(s) contrato(s) vigente(s) e das regras com fonte.
+ * Mudança de salário no mês: cada dia usa o salário vigente naquele dia. Sem divisor ou sem regra → item omitido com o motivo.
+ * Resultado sempre marcado `natureza: "ESTIMATIVA"` e `origem: ESTIMATIVA_SISTEMA`.
+ */
+export function estimarVerbas({ consolidado, contratos, regras }) {
+  const itens = [];
+  const lacunas = [];
+  let noturno = 0n; let extra = 0n;
+  for (const d of consolidado.detalhe) {
+    const k = vigenteEm(contratos, d.dia);
+    const rs = regrasEm(regras, d.dia);
+    if (!k?.salarioBaseCentavos) { lacunas.push({ dia: d.dia, motivo: "SEM_CONTRATO_VIGENTE" }); continue; }
+    if (!rs.DIVISOR_HORAS) { lacunas.push({ dia: d.dia, motivo: "SEM_DIVISOR_DE_HORAS" }); continue; }
+    const sal = BigInt(k.salarioBaseCentavos); const div = BigInt(rs.DIVISOR_HORAS.parametros.divisor);
+    if (rs.ADICIONAL_NOTURNO && d.noturnosReduzidosSeg) {
+      noturno += arred(sal * BigInt(d.noturnosReduzidosSeg) * BigInt(rs.ADICIONAL_NOTURNO.parametros.percentualBp), div * 3600n * 10000n);
+    } else if (d.noturnosRelogioMin == null) lacunas.push({ dia: d.dia, motivo: "SEM_REGRA_ADICIONAL_NOTURNO" });
+    if (rs.HORA_EXTRA && d.extrasMin) {
+      let resto = d.extrasMin;
+      for (const f of rs.HORA_EXTRA.parametros.faixas) {
+        const m = f.ateMinutos == null ? resto : Math.min(resto, f.ateMinutos);
+        extra += arred(sal * BigInt(m) * BigInt(10000 + f.percentualBp), div * 60n * 10000n);
+        resto -= m;
+        if (resto <= 0) break;
+      }
+    } else if (d.extrasMin && !rs.HORA_EXTRA) lacunas.push({ dia: d.dia, motivo: "SEM_REGRA_HORA_EXTRA" });
+  }
+  if (noturno > 0n) itens.push({ rubrica: "ADICIONAL_NOTURNO", natureza: NATUREZA_RUBRICA.PROVENTO, valorCentavos: Number(noturno) });
+  if (extra > 0n) itens.push({ rubrica: "HORA_EXTRA", natureza: NATUREZA_RUBRICA.PROVENTO, valorCentavos: Number(extra) });
+  return { natureza: "ESTIMATIVA", origem: ORIGEM_VALOR.ESTIMATIVA_SISTEMA, homologado: false, itens, lacunas };
+}
+
+/** Encargos patronais estimados sobre a base informada (separados dos descontos do empregado). */
+export function estimarEncargosPatronais(baseCentavos, regras, data) {
+  return regrasEm(regras, data).ENCARGO_PATRONAL.map((r) => ({
+    rubrica: `ENCARGO_${r.parametros.codigo}`, natureza: NATUREZA_RUBRICA.ENCARGO_PATRONAL, regraId: r.id,
+    valorCentavos: Number(arred(BigInt(baseCentavos) * BigInt(r.parametros.aliquotaBp), 10000n)),
+  }));
+}
+
+// ── Conferência entre fontes ─────────────────────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Compara, por colaborador e rubrica, os valores das fontes DISPONÍVEIS. Cada fonte: { origem, itens:[{colaboradorId, rubrica,
+ * valorCentavos?, minutos?}] }. A referência é a FOLHA_OFICIAL quando existe, senão a do DP. Divergência = diferença ≠ 0 (ou acima
+ * da tolerância informada). Fonte ausente não vira divergência: vira "não comparado".
+ */
+export function conferirFontes({ competencia, fontes, toleranciaCentavos = 0, toleranciaMinutos = 0 }) {
+  const disponiveis = (fontes ?? []).filter((f) => Array.isArray(f.itens));
+  const ref = disponiveis.find((f) => f.origem === ORIGEM_VALOR.FOLHA_OFICIAL) ?? disponiveis.find((f) => f.origem === ORIGEM_VALOR.DP) ?? disponiveis[0];
+  const chave = (i) => `${i.colaboradorId}|${i.rubrica}`;
+  const mapa = new Map();
+  for (const f of disponiveis) for (const i of f.itens) {
+    const k = chave(i);
+    const e = mapa.get(k) ?? { colaboradorId: i.colaboradorId, rubrica: i.rubrica, valores: {} };
+    const atual = e.valores[f.origem] ?? { valorCentavos: null, minutos: null };
+    e.valores[f.origem] = {
+      valorCentavos: i.valorCentavos == null ? atual.valorCentavos : (atual.valorCentavos ?? 0) + i.valorCentavos,
+      minutos: i.minutos == null ? atual.minutos : (atual.minutos ?? 0) + i.minutos,
+    };
+    mapa.set(k, e);
+  }
+  const divergencias = [];
+  const comparacoes = [];
+  for (const e of mapa.values()) {
+    const base = ref ? e.valores[ref.origem] : null;
+    for (const [origem, v] of Object.entries(e.valores)) {
+      if (!ref || origem === ref.origem) continue;
+      if (!base) { comparacoes.push({ ...e, origem, situacao: "SEM_REFERENCIA" }); continue; }
+      const dv = v.valorCentavos != null && base.valorCentavos != null ? v.valorCentavos - base.valorCentavos : null;
+      const dm = v.minutos != null && base.minutos != null ? v.minutos - base.minutos : null;
+      const diverge = (dv != null && Math.abs(dv) > toleranciaCentavos) || (dm != null && Math.abs(dm) > toleranciaMinutos);
+      const c = { colaboradorId: e.colaboradorId, rubrica: e.rubrica, competencia, origem, referencia: ref.origem, valorCentavos: v.valorCentavos, referenciaCentavos: base.valorCentavos, diferencaCentavos: dv, minutos: v.minutos, referenciaMinutos: base.minutos, diferencaMinutos: dm };
+      comparacoes.push({ ...c, situacao: dv == null && dm == null ? "NAO_COMPARAVEL" : diverge ? "DIVERGENTE" : "CONFERE" });
+      if (diverge) divergencias.push({ ...c, chave: `${competencia}|${e.colaboradorId}|${e.rubrica}|${origem}` });
+    }
+  }
+  return { competencia, referencia: ref?.origem ?? null, fontes: disponiveis.map((f) => f.origem), comparacoes, divergencias };
+}
+
+// ── Folha: itens, versões, retroativos ───────────────────────────────────────────────────────────────────────────────────
+
+/** Valida e normaliza itens da folha. Desconto do empregado e encargo patronal são naturezas distintas e não se compensam. */
+export function validarItensDaFolha(itens) {
+  if (!Array.isArray(itens) || !itens.length) falhar(CODIGO.ENTRADA_INVALIDA, "A folha precisa de ao menos um item.", { campo: "itens" });
+  return itens.map((i, n) => {
+    if (typeof i.colaboradorId !== "string") falhar(CODIGO.ENTRADA_INVALIDA, "Item sem colaborador.", { campo: `itens[${n}].colaboradorId` });
+    if (!String(i.rubrica ?? "").trim()) falhar(CODIGO.ENTRADA_INVALIDA, "Item sem rubrica.", { campo: `itens[${n}].rubrica` });
+    if (!NATUREZA_RUBRICA[i.natureza]) falhar(CODIGO.ENTRADA_INVALIDA, "Natureza da rubrica inválida (PROVENTO, DESCONTO, ENCARGO_PATRONAL, INFORMATIVA).", { campo: `itens[${n}].natureza` });
+    if (!Number.isInteger(i.valorCentavos) || i.valorCentavos < 0) falhar(CODIGO.ENTRADA_INVALIDA, "Valor do item em centavos inteiros, não negativo (a natureza diz o sinal).", { campo: `itens[${n}].valorCentavos` });
+    return { colaboradorId: i.colaboradorId, rubrica: String(i.rubrica).trim().toUpperCase(), natureza: i.natureza, valorCentavos: i.valorCentavos, ...(i.referencia != null ? { referencia: i.referencia } : {}), ...(i.unidadeCustoId ? { unidadeCustoId: i.unidadeCustoId } : {}), ...(i.centroCusto ? { centroCusto: i.centroCusto } : {}) };
+  });
+}
+
+/** Totais por colaborador: proventos, descontos, líquido e encargos patronais (custo empresa = proventos + encargos). */
+export function totaisDaFolha(itens) {
+  const por = new Map();
+  for (const i of itens) {
+    const t = por.get(i.colaboradorId) ?? { colaboradorId: i.colaboradorId, proventosCentavos: 0, descontosCentavos: 0, encargosCentavos: 0 };
+    if (i.natureza === "PROVENTO") t.proventosCentavos += i.valorCentavos;
+    if (i.natureza === "DESCONTO") t.descontosCentavos += i.valorCentavos;
+    if (i.natureza === "ENCARGO_PATRONAL") t.encargosCentavos += i.valorCentavos;
+    por.set(i.colaboradorId, t);
+  }
+  const lista = [...por.values()].map((t) => ({ ...t, liquidoCentavos: t.proventosCentavos - t.descontosCentavos, custoEmpresaCentavos: t.proventosCentavos + t.encargosCentavos }));
+  const soma = (k) => lista.reduce((s, t) => s + t[k], 0);
+  return { porColaborador: lista, proventosCentavos: soma("proventosCentavos"), descontosCentavos: soma("descontosCentavos"), liquidoCentavos: soma("liquidoCentavos"), encargosCentavos: soma("encargosCentavos"), custoEmpresaCentavos: soma("custoEmpresaCentavos") };
+}
+
+/** Impressão estável do conteúdo (reimportar o MESMO arquivo não cria versão nova). */
+export function impressaoDosItens(itens) {
+  return JSON.stringify([...itens].map((i) => [i.colaboradorId, i.rubrica, i.natureza, i.valorCentavos]).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))));
+}
+
+/** Diferenças entre duas versões (para o ajuste retroativo): por colaborador+rubrica+natureza, só o que mudou. */
+export function diferencasEntreVersoes(anteriores, novos) {
+  const k = (i) => `${i.colaboradorId}|${i.rubrica}|${i.natureza}`;
+  const soma = (lista) => lista.reduce((m, i) => m.set(k(i), (m.get(k(i)) ?? 0) + i.valorCentavos), new Map());
+  const a = soma(anteriores); const b = soma(novos);
+  return [...new Set([...a.keys(), ...b.keys()])].map((chave) => {
+    const [colaboradorId, rubrica, natureza] = chave.split("|");
+    return { colaboradorId, rubrica, natureza, antesCentavos: a.get(chave) ?? 0, depoisCentavos: b.get(chave) ?? 0, diferencaCentavos: (b.get(chave) ?? 0) - (a.get(chave) ?? 0) };
+  }).filter((d) => d.diferencaCentavos !== 0);
+}
+
+// ── Prévia de obrigações (sem gravar nada) ───────────────────────────────────────────────────────────────────────────────
+
+/** Grupos de obrigação gerados a partir da folha aprovada. Encargos viram obrigação da EMPRESA (guias), nunca desconto do empregado. */
+export const GRUPO_OBRIGACAO = enumerar("LIQUIDO_COLABORADOR", "ENCARGO_PATRONAL", "DESCONTO_RECOLHER");
+export const chaveDaObrigacaoDaFolha = (competencia, grupo, ref) => `colaboradores:folha:${competencia}:${grupo}:${ref}`;
+
+/**
+ * Prévia das obrigações da folha APROVADA, sem duplicidade:
+ *   * chave determinística por competência+grupo+colaborador/código: obrigação já existente com a mesma chave = JA_EXISTE (atualizar
+ *     só se o valor mudou, por ajuste — nunca uma segunda conta);
+ *   * adiantamentos e benefícios já lançados (com obrigação vinculada) são abatidos/apontados, não pagos de novo;
+ *   * obrigação SEM a chave, mesma competência e mesmo valor do mesmo favorecido (lançada à mão antes) = POSSIVEL_DUPLICIDADE (decisão humana).
+ */
+export function previaDeObrigacoes({ folha, itens, beneficios = [], obrigacoesExistentes = [], nomes = {} }) {
+  if (!FOLHA_FECHADA.includes(folha.estado)) falhar(CODIGO.OPERACAO_INVALIDA, "Só a folha APROVADA gera prévia de obrigações.", { motivo: "FOLHA_NAO_APROVADA", estado: folha.estado });
+  const t = totaisDaFolha(itens);
+  const propostas = [];
+  for (const c of t.porColaborador) {
+    const adiantado = beneficios.filter((b) => b.colaboradorId === c.colaboradorId && b.tipo === "ADIANTAMENTO" && b.competencia === folha.competencia && b.situacao !== "CANCELADO")
+      .reduce((s, b) => s + b.valorCentavos, 0);
+    const descontaAdiantamento = itens.some((i) => i.colaboradorId === c.colaboradorId && i.natureza === "DESCONTO" && /ADIANTAMENTO/.test(i.rubrica));
+    const valor = c.liquidoCentavos - (descontaAdiantamento ? 0 : adiantado);
+    propostas.push({ grupo: GRUPO_OBRIGACAO.LIQUIDO_COLABORADOR, colaboradorId: c.colaboradorId, favorecido: nomes[c.colaboradorId] ?? c.colaboradorId, valorCentavos: valor,
+      chave: chaveDaObrigacaoDaFolha(folha.competencia, "LIQUIDO", c.colaboradorId), observacoes: adiantado && !descontaAdiantamento ? [`Abatido adiantamento já lançado de ${adiantado} centavos (a folha não o descontou).`] : [] });
+  }
+  const encargos = agruparPor(itens.filter((i) => i.natureza === "ENCARGO_PATRONAL"), (i) => i.rubrica);
+  for (const [rubrica, lista] of Object.entries(encargos)) {
+    propostas.push({ grupo: GRUPO_OBRIGACAO.ENCARGO_PATRONAL, favorecido: rubrica, valorCentavos: lista.reduce((s, i) => s + i.valorCentavos, 0), chave: chaveDaObrigacaoDaFolha(folha.competencia, "ENCARGO", rubrica), observacoes: [] });
+  }
+  const porChave = new Map(obrigacoesExistentes.filter((o) => o.chaveIdempotencia).map((o) => [o.chaveIdempotencia, o]));
+  const vrvtLancados = beneficios.filter((b) => ["VR", "VT", "VA"].includes(b.tipo) && b.competencia === folha.competencia && b.obrigacaoId);
+  const resultado = propostas.map((p) => {
+    const existente = porChave.get(p.chave);
+    if (existente) return { ...p, acao: existente.valorBaseCentavos === p.valorCentavos ? "JA_EXISTE" : "ATUALIZAR_POR_AJUSTE", obrigacaoId: existente.id, valorAtualCentavos: existente.valorBaseCentavos };
+    const suspeita = obrigacoesExistentes.find((o) => !String(o.chaveIdempotencia ?? "").startsWith("colaboradores:") && o.competencia === folha.competencia && o.valorBaseCentavos === p.valorCentavos && normalizarNome(o.contraparteNome ?? o.descricao) .includes(normalizarNome(p.favorecido).split(" ")[0] ?? "#"));
+    if (suspeita) return { ...p, acao: "POSSIVEL_DUPLICIDADE", obrigacaoId: suspeita.id };
+    return { ...p, acao: p.valorCentavos > 0 ? "CRIAR" : "NADA_A_PAGAR" };
+  });
+  return {
+    competencia: folha.competencia, folhaId: folha.id, versaoFolha: folha.versaoFolha, gravaNada: true,
+    propostas: resultado,
+    beneficiosJaLancados: vrvtLancados.map((b) => ({ beneficioId: b.id, tipo: b.tipo, colaboradorId: b.colaboradorId, obrigacaoId: b.obrigacaoId, valorCentavos: b.valorCentavos })),
+    totais: { criarCentavos: resultado.filter((r) => r.acao === "CRIAR").reduce((s, r) => s + r.valorCentavos, 0), jaExistem: resultado.filter((r) => r.acao === "JA_EXISTE").length, possiveisDuplicidades: resultado.filter((r) => r.acao === "POSSIVEL_DUPLICIDADE").length },
+  };
+}
