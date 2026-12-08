@@ -56,3 +56,37 @@ test("a tela não usa diálogos nativos e não fala com vendas/baixa", () => {
   const a = src("api.js").split("// Estoque 2.0")[1] ?? "";
   assert.ok(a.length > 100); assert.doesNotMatch(a, /venda|baixa/i);
 });
+
+// ---- mobile (07/12): regras puras dos formulários novos
+test("−/+ da contagem: decimal brasileiro, nunca negativo", () => {
+  assert.equal(M.passoQuantidade("2,5", 1), "3,5");
+  assert.equal(M.passoQuantidade("", 1), "1");
+  assert.equal(M.passoQuantidade("0,4", -1), "0");
+  assert.equal(M.passoQuantidade("1.234,5", 1), "1235,5");
+});
+test("motivos de saída viram os tipos do razão (sem tipo novo) e o motivo vai escrito", () => {
+  assert.deepEqual(M.saidaDoMotivo("desperdicio", ""), { tipo: "perda", justificativa: "Desperdício" });
+  assert.deepEqual(M.saidaDoMotivo("consumo_equipe", "almoço"), { tipo: "consumo_interno", justificativa: "Consumo da equipe: almoço" });
+  assert.equal(M.saidaDoMotivo("vencimento").tipo, "vencimento");
+  assert.throws(() => M.saidaDoMotivo("outra", ""), /Descreva/);
+  assert.throws(() => M.saidaDoMotivo("venda", "x"), /motivo/);
+  const tipos = new Set(M.MOTIVOS_SAIDA.map((m) => m.tipo));
+  assert.deepEqual([...tipos].sort(), ["consumo_interno", "perda", "vencimento"], "nenhum motivo dá baixa por venda nem ajuste");
+});
+test("rascunho isolado por conta, perfil, empresa e unidade", () => {
+  const a = M.escopoRascunho({ usuario: { id: "u" }, perfil: { id: "p" }, empresa: { id: "e" }, unidade: { id: "1" } });
+  const b = M.escopoRascunho({ usuario: { id: "u" }, perfil: { id: "p" }, empresa: { id: "e" }, unidade: { id: "2" } });
+  const c = M.escopoRascunho({ usuario: { id: "u" }, perfil: { id: "q" }, empresa: { id: "e" }, unidade: { id: "1" } });
+  assert.notEqual(a, b); assert.notEqual(a, c);
+});
+test("falha de rede ≠ recusa do servidor", () => {
+  assert.equal(M.falhaDeRede(new TypeError("Failed to fetch")), true);
+  const recusa = Object.assign(new Error("O saldo ficaria negativo"), { status: 422 });
+  assert.equal(M.falhaDeRede(recusa), false);
+});
+test("filtros da contagem: zero confirmado conta como contado; não contado ≠ zero", () => {
+  const f = Object.fromEntries(M.FILTROS_INV.map((x) => [x.id, x.ok]));
+  assert.equal(f.contados({ situacao: "zero_confirmado" }), true);
+  assert.equal(f.nao_contados({ situacao: "zero_confirmado" }), false);
+  assert.equal(f.recontar({ situacao: "recontagem" }), true);
+});

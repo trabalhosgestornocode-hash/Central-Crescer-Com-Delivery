@@ -88,7 +88,14 @@ export async function renderEstoque() {
   st.inv = null; st.busca = "";
   const view = el("#view");
   view.innerHTML = `<div class="c2 est" id="est"><nav class="c2-nav" id="est-nav" aria-label="Estoque"></nav>
-    <main class="c2-conteudo" id="est-conteudo" tabindex="-1">${esqueleto()}</main></div>`;
+    <p class="est-offline" id="est-offline" role="status" ${navigator.onLine === false ? "" : "hidden"}>Sem conexão. Nada é confirmado até a conexão voltar; o que você digitar fica guardado neste aparelho.</p>
+    <main class="c2-conteudo" id="est-conteudo" tabindex="-1">${esqueleto()}</main>
+    <nav class="est-baixo" id="est-baixo" aria-label="Atalhos do estoque"></nav></div>`;
+  if (!st.ouvindoRede) {
+    st.ouvindoRede = true;
+    const aviso = () => { const x = el("#est-offline"); if (x) x.hidden = navigator.onLine !== false; };
+    window.addEventListener("online", aviso); window.addEventListener("offline", aviso);
+  }
   const raiz = view.querySelector("#est");
   raiz.addEventListener("click", aoClicar);
   raiz.addEventListener("submit", aoEnviar);
@@ -111,6 +118,21 @@ function pintarNav() {
   const nav = el("#est-nav"); if (!nav) return;
   const abas = st.resumo?.ativado && st.resumo.saldo_disponivel ? abasVisiveis(pode) : abasVisiveis(pode).filter((a) => ["visao", "inventarios", "configuracoes"].includes(a.id));
   nav.innerHTML = abas.map((a) => `<button type="button" class="c2-nav-item" data-aba="${a.id}" ${st.aba === a.id ? 'aria-current="page"' : ""}>${E(a.rotulo)}</button>`).join("");
+  pintarBaixo(abas);
+}
+/** Barra inferior (celular): até 4 atalhos do que a pessoa pode fazer + "Mais" com o resto. Desktop usa as abas. */
+export const ATALHOS_BAIXO = Object.freeze([
+  { aba: "visao", rotulo: "Início", icone: "⌂" }, { aba: "inventarios", rotulo: "Contar", icone: "☑" },
+  { aba: "entradas", rotulo: "Receber", icone: "↓" }, { aba: "perdas", rotulo: "Saída", icone: "↑" },
+]);
+function pintarBaixo(abas) {
+  const b = el("#est-baixo"); if (!b) return;
+  const ids = new Set(abas.map((a) => a.id));
+  const atalhos = ATALHOS_BAIXO.filter((a) => ids.has(a.aba));
+  const resto = abas.filter((a) => !atalhos.some((x) => x.aba === a.id));
+  b.innerHTML = atalhos.map((a) => `<button type="button" data-aba="${a.aba}" ${st.aba === a.aba ? 'aria-current="page"' : ""}><span aria-hidden="true">${a.icone}</span>${E(a.rotulo)}</button>`).join("")
+    + (resto.length ? `<button type="button" data-mais aria-expanded="false" ${resto.some((a) => a.id === st.aba) ? 'aria-current="page"' : ""}><span aria-hidden="true">⋯</span>Mais</button>
+      <div class="est-mais" hidden>${resto.map((a) => `<button type="button" data-aba="${a.id}">${E(a.rotulo)}</button>`).join("")}</div>` : "");
 }
 
 async function pintar() {
@@ -139,7 +161,16 @@ function pintarVisao() {
     return;
   }
   const t = st.saldos.totais;
-  c.innerHTML = `<header class="c2-cab"><div><h1 class="c2-h1">Estoque</h1>
+  const contexto = `${state.sessao.empresa?.nome ?? ""}${state.sessao.unidade?.nome ? ` · ${state.sessao.unidade.nome}` : ""}`;
+  const acoes = [
+    pode("estoque.movimentar") && `<button type="button" class="est-acao" data-aba="entradas"><span aria-hidden="true">↓</span>Receber mercadoria</button>`,
+    pode("estoque.movimentar") && `<button type="button" class="est-acao" data-aba="perdas"><span aria-hidden="true">↑</span>Registrar saída</button>`,
+    r.inventario_aberto && pode("estoque.inventariar") ? `<button type="button" class="est-acao est-acao-p" data-abrir-inv="${E(r.inventario_aberto.id)}"><span aria-hidden="true">☑</span>Retomar contagem</button>`
+      : pode("estoque.aprovar") && `<button type="button" class="est-acao" data-aba="inventarios"><span aria-hidden="true">☑</span>Contar estoque</button>`,
+    `<button type="button" class="est-acao" data-aba="saldos"><span aria-hidden="true">≡</span>Ver saldos</button>`,
+  ].filter(Boolean).join("");
+  c.innerHTML = `${contexto ? `<p class="est-contexto">${E(contexto)}</p>` : ""}<div class="est-acoes-rapidas">${acoes}</div>
+    <header class="c2-cab"><div><h1 class="c2-h1">Estoque</h1>
       <p class="c2-dado-sec">Saldo válido desde ${E(fmtDataHora(r.saldo_disponivel_desde))}. Baixa por vendas: <strong>desligada</strong>.</p></div></header>
     <dl class="est-kpis">
       <div><dt>Insumos inventariados</dt><dd>${t.inventariados} de ${t.insumos}</dd></div>
@@ -176,9 +207,9 @@ const linhaLocal = (nome = "", tipo = "seco") => `<div class="est-linha-local"><
 function tabelaSaldos(itens) {
   const valores = itens.some((i) => "custo_medio" in i);
   return `<div class="c2-tabela-envolve"><table class="c2-tabela est-tabela"><thead><tr><th>Insumo</th><th>Saldo</th><th>Mínimo</th><th>Por local</th>${valores ? "<th>Custo médio</th><th>Valor</th>" : ""}</tr></thead><tbody>
-    ${itens.map((i) => `<tr class="est-sit-${i.situacao}"><td>${E(i.nome)}</td><td>${E(textoSaldo(i, num))}</td><td>${num(i.minimo)}</td>
-      <td>${i.por_local.filter((l) => l.quantidade).map((l) => `${E(nomeLocal(l.local_id))}: ${num(l.quantidade)}`).join("<br>") || "—"}</td>
-      ${valores ? `<td>${i.custo_medio == null ? '<span class="est-tag est-tag-warn">sem custo</span>' : fmtMoeda(i.custo_medio)}${i.custo_pendente ? ' <span class="est-tag est-tag-warn">pendente</span>' : ""}</td><td>${i.valor == null ? "—" : fmtMoeda(i.valor)}</td>` : ""}</tr>`).join("")}
+    ${itens.map((i) => `<tr class="est-sit-${i.situacao}"><td>${E(i.nome)}</td><td data-rotulo="Saldo">${E(textoSaldo(i, num))}</td><td data-rotulo="Mínimo">${num(i.minimo)}</td>
+      <td data-rotulo="Por local">${i.por_local.filter((l) => l.quantidade).map((l) => `${E(nomeLocal(l.local_id))}: ${num(l.quantidade)}`).join("<br>") || "—"}</td>
+      ${valores ? `<td data-rotulo="Custo médio">${i.custo_medio == null ? '<span class="est-tag est-tag-warn">sem custo</span>' : fmtMoeda(i.custo_medio)}${i.custo_pendente ? ' <span class="est-tag est-tag-warn">pendente</span>' : ""}</td><td data-rotulo="Valor">${i.valor == null ? "—" : fmtMoeda(i.valor)}</td>` : ""}</tr>`).join("")}
   </tbody></table></div>`;
 }
 function pintarSaldos() {
@@ -205,9 +236,9 @@ async function pintarMovs() {
       <label class="c2-campo"><span>Até</span><input type="date" name="ate" value="${E(f.ate ?? "")}" /></label>
       <button class="c2-btn c2-btn-sec c2-btn-p" type="submit">Filtrar</button></form>
     ${st.movs.itens.length ? `<div class="c2-tabela-envolve"><table class="c2-tabela est-tabela"><thead><tr><th>#</th><th>Data</th><th>Tipo</th><th>Insumo</th><th>Local</th><th>Qtd.</th><th>Saldo após</th>${"custo_total" in st.movs.itens[0] ? "<th>Custo</th>" : ""}<th>Responsável</th><th></th></tr></thead><tbody>
-      ${st.movs.itens.map((m) => `<tr class="${m.estornada ? "est-estornada" : ""}"><td>${m.seq}</td><td>${E(fmtDataHora(m.data_evento))}</td><td>${E(ROTULO_TIPO[m.tipo] ?? m.tipo)}${m.justificativa ? `<br><small>${E(m.justificativa)}</small>` : ""}</td>
-        <td>${E(nomeInsumo(m.insumo_id))}</td><td>${E(nomeLocal(m.local_id))}</td><td>${num(m.quantidade)} ${E(m.unidade_medida ?? "")}${m.unidade_informada && m.unidade_informada !== m.unidade_medida ? `<br><small>(${num(m.quantidade_informada)} ${E(m.unidade_informada)})</small>` : ""}</td>
-        <td>${num(m.saldo_apos)}</td>${"custo_total" in m ? `<td>${m.custo_total == null ? "—" : fmtMoeda(m.custo_total)}</td>` : ""}<td>${E(m.responsavel_nome ?? "—")}</td>
+      ${st.movs.itens.map((m) => `<tr class="${m.estornada ? "est-estornada" : ""}"><td data-rotulo="#">${m.seq}</td><td data-rotulo="Data">${E(fmtDataHora(m.data_evento))}</td><td data-rotulo="Tipo">${E(ROTULO_TIPO[m.tipo] ?? m.tipo)}${m.justificativa ? `<br><small>${E(m.justificativa)}</small>` : ""}</td>
+        <td data-rotulo="Insumo">${E(nomeInsumo(m.insumo_id))}</td><td data-rotulo="Local">${E(nomeLocal(m.local_id))}</td><td data-rotulo="Quantidade">${num(m.quantidade)} ${E(m.unidade_medida ?? "")}${m.unidade_informada && m.unidade_informada !== m.unidade_medida ? `<br><small>(${num(m.quantidade_informada)} ${E(m.unidade_informada)})</small>` : ""}</td>
+        <td data-rotulo="Saldo após">${num(m.saldo_apos)}</td>${"custo_total" in m ? `<td data-rotulo="Custo">${m.custo_total == null ? "—" : fmtMoeda(m.custo_total)}</td>` : ""}<td data-rotulo="Responsável">${E(m.responsavel_nome ?? "—")}</td>
         <td>${m.estornada ? '<span class="est-tag">estornado</span>' : estorna && !m.estorno_de && !m.tipo.startsWith("transferencia") && !m.tipo.startsWith("inventario") ? `<button type="button" class="c2-btn c2-btn-sec c2-btn-p" data-estornar="${E(m.id)}">Estornar</button>` : ""}</td></tr>`).join("")}
     </tbody></table></div>` : `<p class="c2-dado-sec">Nenhuma movimentação no filtro.</p>`}`;
 }
@@ -346,13 +377,13 @@ async function confirmarRecebimento() {
   return pintarRecebimento();
 }
 
-const formTransferencia = () => `<h2 class="c2-h2">Transferência entre locais</h2><form data-form="transferir" class="est-form est-grade">
+const formTransferencia = () => `<details class="est-ajuste"><summary>Transferência entre locais</summary><form data-form="transferir" class="est-form est-grade">
   <label class="c2-campo"><span>Insumo</span><select name="insumo_id" required>${opcoesInsumo()}</select></label>
   <label class="c2-campo"><span>De</span><select name="origem_id" required>${opcoesLocal()}</select></label>
   <label class="c2-campo"><span>Para</span><select name="destino_id" required>${opcoesLocal()}</select></label>
   <label class="c2-campo"><span>Quantidade</span><input name="quantidade" inputmode="decimal" required /></label>
   <label class="c2-campo"><span>Unidade</span><select name="unidade">${opcoesUn()}</select></label>
-  <div class="est-acoes"><button class="c2-btn c2-btn-sec" type="submit">Transferir</button></div></form>`;
+  <div class="est-acoes"><button class="c2-btn c2-btn-sec" type="submit">Transferir</button></div></form></details>`;
 
 // ------------------------------------------------------------------ inventários
 async function pintarInventarios() {
@@ -370,8 +401,8 @@ async function pintarInventarios() {
       <label class="est-check"><input type="checkbox" name="cega" checked /> Contagem cega</label>
       <div class="est-acoes"><button class="c2-btn" type="submit">Abrir inventário</button></div></form>` : ""}
     ${st.invs.length ? `<div class="c2-tabela-envolve"><table class="c2-tabela est-tabela"><thead><tr><th>Aberto em</th><th>Tipo</th><th>Situação</th><th>Por</th><th>Aprovado</th><th></th></tr></thead><tbody>
-      ${st.invs.map((i) => `<tr><td>${E(fmtDataHora(i.created_at))}</td><td>${E(i.tipo)}${i.contagem_cega ? " · cega" : ""}</td><td>${E(ROTULO_STATUS_INV[i.status] ?? i.status)}</td><td>${E(i.criado_por_nome ?? "—")}</td>
-        <td>${i.aprovado_em ? `${E(fmtDataHora(i.aprovado_em))} · ${E(i.aprovado_por_nome ?? "")}` : "—"}</td>
+      ${st.invs.map((i) => `<tr><td>${E(fmtDataHora(i.created_at))}</td><td data-rotulo="Tipo">${E(i.tipo)}${i.contagem_cega ? " · cega" : ""}</td><td data-rotulo="Situação">${E(ROTULO_STATUS_INV[i.status] ?? i.status)}</td><td data-rotulo="Por">${E(i.criado_por_nome ?? "—")}</td>
+        <td data-rotulo="Aprovado">${i.aprovado_em ? `${E(fmtDataHora(i.aprovado_em))} · ${E(i.aprovado_por_nome ?? "")}` : "—"}</td>
         <td>${pode("estoque.inventariar") ? `<button type="button" class="c2-btn c2-btn-sec c2-btn-p" data-abrir-inv="${E(i.id)}">${["em_contagem", "em_revisao"].includes(i.status) ? "Abrir" : "Ver"}</button>` : ""}</td></tr>`).join("")}
     </tbody></table></div>` : `<p class="c2-dado-sec">Nenhum inventário ainda.</p>`}`;
 }
@@ -539,7 +570,8 @@ async function executar(fn, ok) {
 
 async function aoClicar(ev) {
   const t = ev.target.closest("button"); if (!t) return;
-  if (t.dataset.aba) { st.aba = t.dataset.aba; st.inv = null; st.busca = ""; return pintar(); }
+  if (t.hasAttribute("data-mais")) { const m = t.parentElement.querySelector(".est-mais"); m.hidden = !m.hidden; t.setAttribute("aria-expanded", String(!m.hidden)); return; }
+  if (t.dataset.aba) { window.scrollTo?.({ top: 0 }); st.aba = t.dataset.aba; st.inv = null; st.busca = ""; return pintar(); }
   if (t.dataset.abrirInv) { st.aba = "inventarios"; pintarNav(); st.busca = ""; return abrirInventario(t.dataset.abrirInv); }
   if (t.hasAttribute("data-voltar")) { st.inv = null; st.busca = ""; await recarregar(); return; }
   if (t.hasAttribute("data-imprimir")) return window.print();
@@ -617,7 +649,7 @@ async function aoClicar(ev) {
       if ((e.codigo ?? e.details?.codigo) === "INVENTARIO_SALDO_MUDOU" || /movimento durante/.test(e.message ?? "")) el("#est-just-apr")?.focus();
       return;
     }
-    gravarRascunho(`inv-${inv.id}`, null); st.inv = null; await recarregar(); return;
+    gravarRascunho(`inv-${inv.id}`, null); st.inv = null; st.aba = "visao"; await recarregar(); return;
   }
   if (t.hasAttribute("data-cancelar-inv") && inv) {
     const motivo = el("#est-just-apr")?.value?.trim() || "Cancelado pela gestão";
