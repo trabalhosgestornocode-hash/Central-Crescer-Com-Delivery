@@ -78,7 +78,7 @@ export function criarConectorDePonto({ habilitado = false, adaptador = null, tra
       if (cursor != null) cursoresVistos.add(cursor);
     } while (cursor != null);
     log(semSegredos({ evento: "ponto.leitura", recurso, fornecedor: adaptador.nome, paginas, registros: registros.length, erros: erros.length }));
-    return { fornecedor: adaptador.nome, recurso, registros, erros, marcaIncremental, paginas };
+    return { fornecedor: adaptador.nome, recurso, registros, erros, marcaIncremental, paginas, completo: true };
   }
   return Object.freeze({ habilitado: habilitado === true, fornecedor: adaptador?.nome ?? null, buscar });
 }

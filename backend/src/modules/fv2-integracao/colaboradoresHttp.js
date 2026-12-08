@@ -3,6 +3,8 @@
 // Nenhuma ação aqui paga, baixa ou cria conta a pagar: obrigações da folha são só prévia nesta fase.
 import { CODIGO, ErroFinanceiro } from "../financeiro-v2/index.js";
 import { colaboradoresLigados, conectorDoAmbiente } from "./chaveColaboradores.js";
+import { arquivoDoBase64 } from "./arquivoBase64.js";
+import { abasDaPlanilha, paginasDoPdf } from "./leitorDocumentosFolha.js";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const NENHUM = "00000000-0000-4000-8000-000000000000";
@@ -23,7 +25,14 @@ export const CONSULTAS_COLABORADORES = Object.freeze({
   "/colaboradores/folha": se((n, c, p) => n.consultarFolhas(c, { competencia: comp(p) })),
   "/colaboradores/beneficios": se((n, c, p) => n.consultarBeneficios(c, { competencia: comp(p) })),
   "/colaboradores/integracoes": se((n, c) => n.consultarIntegracoesDoPonto(c, { conector: conectorDoAmbiente() })),
+  "/colaboradores/folha/distribuicao": se((n, c, p) => n.distribuicaoDaFolha(c, { competencia: comp(p) })),
 });
+
+/** Arquivo da folha/eventos: base64 (até 5 MiB) ou, para eventos, tabela colada em texto. */
+const bytesDe = (b) => (opc(b.texto) ? new Uint8Array(Buffer.from(String(b.texto).slice(0, 2_000_000), "utf8")) : arquivoDoBase64(b.arquivoBase64));
+const confirmacoesDe = (v) => (Array.isArray(v) ? v.slice(0, 500).map((k) => ({ chave: String(k?.chave ?? "").slice(0, 200), colaboradorId: id(k?.colaboradorId) })) : []);
+/** Totais esperados digitados pelo usuário (opcional): só inteiros (centavos/segundos). */
+const esperadosDe = (v) => (v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).slice(0, 40).filter(([k, x]) => /^[\w:]{1,40}$/.test(k) && Number.isInteger(x))) : null);
 
 const ligada = (fazer) => (n, c, b) => { exigirLigado(); return fazer(n, c, b); };
 export const ESCRITAS_COLABORADORES = Object.freeze({
@@ -41,5 +50,9 @@ export const ESCRITAS_COLABORADORES = Object.freeze({
   "/colaboradores/folha/aprovar": { campos: ["folha", "justificativa"], fazer: ligada((n, c, b) => n.aprovarFolha(c, { folhaId: id(b.folha), ...(opc(b.justificativa) ? { justificativa: b.justificativa } : {}) })) },
   "/colaboradores/folha/previa-obrigacoes": { campos: ["folha"], fazer: ligada((n, c, b) => n.previaDeObrigacoesDaFolha(c, { folhaId: id(b.folha) })) },
   "/colaboradores/beneficio": { campos: ["colaborador", "tipo", "competencia", "valor", "obrigacao", "parcela", "descricao"], fazer: ligada((n, c, b) => n.registrarBeneficio(c, { colaboradorId: id(b.colaborador), tipo: b.tipo, competencia: b.competencia, valorCentavos: centavos(b.valor), ...(opc(b.obrigacao) ? { obrigacaoId: id(b.obrigacao) } : {}), ...(Number.isInteger(b.parcela) ? { parcela: b.parcela } : {}), ...(opc(b.descricao) ? { descricao: b.descricao } : {}) })) },
+  "/colaboradores/folha/fortes/previa": { campos: ["arquivoBase64", "arquivoNome", "esperados"], fazer: ligada(async (n, c, b) => { const bytes = bytesDe(b); return n.previaFolhaFortes(c, { paginas: await paginasDoPdf(bytes), bytes, esperados: esperadosDe(b.esperados) }); }) },
+  "/colaboradores/folha/fortes/confirmar": { campos: ["arquivoBase64", "arquivoNome", "cnpjConfirmado", "competenciaConfirmada", "confirmacoes", "justificativa", "esperados"], fazer: ligada(async (n, c, b) => { const bytes = bytesDe(b); return n.confirmarFolhaFortes(c, { paginas: await paginasDoPdf(bytes), bytes, arquivoNome: opc(b.arquivoNome) ? String(b.arquivoNome).slice(0, 200) : null, cnpjConfirmado: b.cnpjConfirmado, competenciaConfirmada: b.competenciaConfirmada, confirmacoes: confirmacoesDe(b.confirmacoes), ...(opc(b.justificativa) ? { justificativa: b.justificativa } : {}), esperados: esperadosDe(b.esperados) }); }) },
+  "/colaboradores/eventos/previa": { campos: ["arquivoBase64", "texto", "arquivoNome", "competenciaConfirmada"], fazer: ligada((n, c, b) => { const bytes = bytesDe(b); return n.previaEventosDp(c, { abas: abasDaPlanilha(bytes, b.arquivoNome), bytes, competenciaConfirmada: opc(b.competenciaConfirmada) ?? null }); }) },
+  "/colaboradores/eventos/confirmar": { campos: ["arquivoBase64", "texto", "arquivoNome", "aba", "competenciaConfirmada", "cnpjConfirmado", "confirmacoes", "justificativa"], fazer: ligada((n, c, b) => { const bytes = bytesDe(b); return n.confirmarEventosDp(c, { abas: abasDaPlanilha(bytes, b.arquivoNome), bytes, aba: opc(b.aba) ?? null, arquivoNome: opc(b.arquivoNome) ? String(b.arquivoNome).slice(0, 200) : null, competenciaConfirmada: b.competenciaConfirmada, cnpjConfirmado: b.cnpjConfirmado ?? null, confirmacoes: confirmacoesDe(b.confirmacoes), ...(opc(b.justificativa) ? { justificativa: b.justificativa } : {}) }); }) },
   "/colaboradores/revelar": { campos: ["colaborador", "competencia", "motivo"], fazer: ligada((n, c, b) => n.revelarDadosSensiveis(c, { colaboradorId: id(b.colaborador), ...(opc(b.competencia) ? { competencia: b.competencia } : {}), motivo: b.motivo })) },
 });

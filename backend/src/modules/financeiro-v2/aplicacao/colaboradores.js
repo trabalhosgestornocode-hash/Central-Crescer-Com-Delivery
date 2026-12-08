@@ -18,14 +18,19 @@ import {
   parearMarcacoes, previaDeObrigacoes, somenteDigitos, totaisDaFolha, validarItensDaFolha, validarRegra, vigenteEm,
 } from "../dominio/colaboradores.js";
 import { RECURSO, VERSAO_CONTRATO_PONTO } from "../integracao/ponto/contrato.js";
+import { operacoesDeImportacaoDaFolha } from "./importacaoFolha.js";
 
-/** Política de retenção (LGPD): dados pessoais de desligados ficam pelo prazo trabalhista/previdenciário e depois são anonimizados. */
-export const RETENCAO_ANOS_APOS_DESLIGAMENTO = 5;
+/**
+ * Retenção (LGPD): NÃO há prazo genérico automático. O prazo depende das obrigações aplicáveis a cada dado (trabalhistas,
+ * previdenciárias, FGTS, fiscais) e precisa ser validado com o contador/jurídico. Até lá, o desligado fica com retenção
+ * "A_DEFINIR" e nenhuma anonimização é agendada.
+ */
+export const RETENCAO_ANOS_APOS_DESLIGAMENTO = null;
 const ANTERIOR = (data) => new Date(Date.parse(`${data}T00:00:00Z`) - 86400000).toISOString().slice(0, 10);
 const competenciaDe = (data) => String(data).slice(0, 7);
 const exigirCompetencia = (c) => { diasDaCompetencia(c); return c; };
 
-export function operacoesDeColaboradores(b, { cifra = null } = {}) {
+export function operacoesDeColaboradores(b, { cifra = null, cofre = null } = {}) {
   const lista = (tx, c, tipo, onde) => tx.listar(c, tipo, onde ? { onde } : undefined);
   const podeSensivel = (c) => c.permissoes.includes(ACAO.COLABORADORES_SENSIVEL);
 
@@ -84,7 +89,7 @@ export function operacoesDeColaboradores(b, { cifra = null } = {}) {
       if (!["ATIVO", "AFASTADO", "DESLIGADO"].includes(situacao)) falhar(CODIGO.ENTRADA_INVALIDA, "Situação inválida.", { campo: "situacao" });
       exigirTexto(justificativa, "justificativa", { max: 500 });
       exigirVigencia(data, null);
-      const extra = situacao === "DESLIGADO" ? { desligamento: data, retencaoAte: `${Number(data.slice(0, 4)) + RETENCAO_ANOS_APOS_DESLIGAMENTO}${data.slice(4)}` } : {};
+      const extra = situacao === "DESLIGADO" ? { desligamento: data, retencaoAte: null, retencaoSituacao: "A_DEFINIR" } : {};
       return mascararColaborador(await b.alterar(tx, c, TIPO.COLABORADOR, col, { situacao, ...extra }, EVENTO_HISTORICO.MUDANCA_ESTADO, justificativa), podeSensivel(c));
     });
   }
@@ -240,7 +245,9 @@ export function operacoesDeColaboradores(b, { cifra = null } = {}) {
         chaveIdempotencia: `sync:${k}`, fornecedor, modo, inicio, fim, versaoContrato: VERSAO_CONTRATO_PONTO,
         situacao: erros.length ? SITUACAO_SINCRONIZACAO.CONCLUIDA_COM_ERROS : SITUACAO_SINCRONIZACAO.CONCLUIDA,
         resumo: { paginas: lido.paginas, lidos: lido.registros.length, novas: r.novas, revisadas: r.revisadas, removidas: r.removidas, iguais: r.iguais, emFolhaFechada: r.emFolhaFechada.length },
-        erros: erros.slice(0, 500), marcaIncremental: lido.marcaIncremental ?? null, falha: null,
+        // O cursor incremental SÓ avança quando a leitura foi completa e sem erro de registro/vínculo; parcial guarda a marca lida
+        // à parte (marcaLida), para diagnóstico, e a próxima incremental recomeça da última marca boa.
+        erros: erros.slice(0, 500), marcaIncremental: !erros.length && lido.completo !== false ? lido.marcaIncremental ?? null : null, marcaLida: lido.marcaIncremental ?? null, falha: null,
       });
     });
   }
@@ -314,7 +321,11 @@ export function operacoesDeColaboradores(b, { cifra = null } = {}) {
         if (!colaboradorId) { erros.push({ recurso: "TOTAIS", idExterno: r.colaboradorExterno, motivo: "COLABORADOR_NAO_VINCULADO" }); continue; }
         const chave = `consolidado:${r.competencia}:${colaboradorId}:${ORIGEM_VALOR.PONTO_EXTERNO}`;
         const atual = await tx.buscarPorChave(c, TIPO.CONSOLIDADO_HORAS, chave);
-        const totais = { trabalhadosMin: r.trabalhadosMin, noturnosRelogioMin: r.noturnosMin, noturnosReduzidosSeg: r.noturnosReduzidosMin == null ? null : r.noturnosReduzidosMin * 60, extrasMin: r.extrasMin, diasFalta: r.faltasDias };
+        const somaExtras = r.extras ? r.extras.reduce((t, x) => t + x.segundos, 0) : null;
+        const totais = {
+          trabalhadosSeg: r.trabalhadosSeg, noturnosRelogioSeg: r.noturnosRelogioSeg, noturnosReduzidosSeg: r.noturnosReduzidosSeg, extras: r.extras, extrasSeg: somaExtras, diaDeReferencia: r.diaDeReferencia,
+          trabalhadosMin: r.trabalhadosSeg == null ? null : Math.floor(r.trabalhadosSeg / 60), noturnosRelogioMin: r.noturnosRelogioSeg == null ? null : Math.floor(r.noturnosRelogioSeg / 60), extrasMin: somaExtras == null ? null : Math.floor(somaExtras / 60), diasFalta: r.faltasDias,
+        };
         const dados = { colaboradorId, competencia: r.competencia, origem: ORIGEM_VALOR.PONTO_EXTERNO, totais, detalhe: [], inconsistencias: [], completo: true, revisaoOrigem: r.revisao, valorInformadoCentavos: r.valorInformadoCentavos };
         if (atual && atual.revisaoOrigem === r.revisao) { gravados.push(atual); continue; }
         gravados.push(atual ? await b.alterar(tx, c, TIPO.CONSOLIDADO_HORAS, atual, dados, EVENTO_HISTORICO.CORRECAO, `Revisão ${r.revisao} do ponto`) : await b.criar(tx, c, TIPO.CONSOLIDADO_HORAS, { chaveIdempotencia: chave, ...dados }));
@@ -335,7 +346,12 @@ export function operacoesDeColaboradores(b, { cifra = null } = {}) {
    */
   async function importarFolha(ctx, e) {
     semCamposDesconhecidos(e, ["competencia", "origem", "itens", "arquivoNome", "justificativa"], "folha");
-    return b.executar(ctx, ACAO.COLABORADORES_CONFERIR, async (c, tx) => {
+    return b.executar(ctx, ACAO.COLABORADORES_CONFERIR, (c, tx) => gravarFolha(tx, c, e));
+  }
+
+  /** Núcleo da importação (mesma regra de versão para a digitação, o PDF do Fortes e o relatório de eventos). `extras`: documento etc. */
+  async function gravarFolha(tx, c, e) {
+    {
       const competencia = exigirCompetencia(e.competencia);
       const origem = e.origem ?? ORIGEM_VALOR.FOLHA_OFICIAL;
       if (![ORIGEM_VALOR.FOLHA_OFICIAL, ORIGEM_VALOR.DP].includes(origem)) falhar(CODIGO.ENTRADA_INVALIDA, "Origem da folha: FOLHA_OFICIAL ou DP.", { campo: "origem" });
@@ -359,10 +375,10 @@ export function operacoesDeColaboradores(b, { cifra = null } = {}) {
       const nova = await b.criar(tx, c, TIPO.FOLHA_COMPETENCIA, {
         competencia, origem, versaoFolha: (atual?.versaoFolha ?? 0) + 1, versaoAnteriorId: atual?.id ?? null, estado: ESTADO_FOLHA.IMPORTADA,
         itens, impressaoItens: impressao, totais: totaisDaFolha(itens), arquivoNome: e.arquivoNome ?? null, importadaPor: c.usuarioId,
-        diferencasDaVersaoAnterior: diferencas, divergencias: [], aprovadaPor: null, aprovadaEm: null,
+        diferencasDaVersaoAnterior: diferencas, divergencias: [], aprovadaPor: null, aprovadaEm: null, ...(e.extras ?? {}),
       }, e.justificativa ?? null);
       return { folha: nova, idempotente: false, diferencas };
-    });
+    }
   }
 
   async function folhaOuFalhar(tx, c, id) { return b.obterOuFalhar(tx, c, TIPO.FOLHA_COMPETENCIA, exigirUuid(id, "folhaId"), "Folha"); }
@@ -381,7 +397,8 @@ export function operacoesDeColaboradores(b, { cifra = null } = {}) {
       if (!doTipo.length) continue;
       fontes.push({ origem, itens: doTipo.flatMap((x) => [
         ...(x.totais.noturnosReduzidosSeg != null ? [{ colaboradorId: x.colaboradorId, rubrica: "ADICIONAL_NOTURNO", minutos: Math.round(x.totais.noturnosReduzidosSeg / 60) }] : []),
-        ...(x.totais.extrasMin != null ? [{ colaboradorId: x.colaboradorId, rubrica: "HORA_EXTRA", minutos: x.totais.extrasMin }] : []),
+        ...(x.totais.extras?.length ? x.totais.extras.filter((e) => e.percentualBp != null).map((e) => ({ colaboradorId: x.colaboradorId, rubrica: `HORA_EXTRA_${String(e.percentualBp).slice(0, -2)}`, minutos: Math.round(e.segundos / 60) }))
+          : x.totais.extrasMin != null ? [{ colaboradorId: x.colaboradorId, rubrica: "HORA_EXTRA", minutos: x.totais.extrasMin }] : []),
       ]) });
     }
     // Financeiro: o que já foi lançado como obrigação da folha (pela chave determinística) — salário líquido por colaborador.
@@ -608,7 +625,10 @@ export function operacoesDeColaboradores(b, { cifra = null } = {}) {
     });
   }
 
+  const importacaoDeDocumentos = operacoesDeImportacaoDaFolha(b, { cofre, folhaAtual, gravarFolha });
+
   return {
+    ...importacaoDeDocumentos,
     cadastrarColaborador, alterarSituacaoDoColaborador, vincularIdentificador, registrarContrato, registrarLotacao, registrarJornada, registrarRegraTrabalhista,
     importarMarcacoes, sincronizarPonto, ajustarPonto, consolidarCompetencia, registrarTotaisDoPonto,
     importarFolha, conferirFolha, justificarDivergencia, aprovarFolha, contabilizarFolha, registrarBeneficio,

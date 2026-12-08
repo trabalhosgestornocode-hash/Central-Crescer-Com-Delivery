@@ -121,7 +121,7 @@ export function criarNucleoFinanceiro({
     ...operacoesDePrestacaoDeSangria(base),
     ...operacoesEntreEmpresas(base),
     ...operacoesDeDespesasCompartilhadas(base), // 0039: despesas compartilhadas entre empresas do grupo
-    ...operacoesDeColaboradores(base, { cifra: cifraDeDadosPessoais }), // 0040: Colaboradores (folha, ponto, conferência; só prévia de obrigações)
+    ...operacoesDeColaboradores(base, { cifra: cifraDeDadosPessoais, cofre }), // 0040: Colaboradores (folha, ponto, conferência; só prévia de obrigações)
     ...operacoesDoCanalPlataforma(base),
     ...operacoesDaComparacaoDeFontes(base),
     ...operacoesDoResultadoDeImportacao(base),

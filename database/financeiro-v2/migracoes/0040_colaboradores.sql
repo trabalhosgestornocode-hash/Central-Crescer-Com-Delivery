@@ -109,7 +109,7 @@ create table fv2_identificador_externo (
   impressao          text,
   extras             jsonb not null default '{}'::jsonb check (jsonb_typeof(extras) = 'object'),
   colaborador_id     uuid not null,
-  tipo               text not null check (tipo in ('PIS', 'MATRICULA_DP', 'PONTO_EXTERNO', 'ESOCIAL')),
+  tipo               text not null check (tipo in ('PIS', 'MATRICULA_DP', 'PONTO_EXTERNO', 'ESOCIAL', 'NOME_NO_DOCUMENTO')),
   fonte              text not null check (length(btrim(fonte)) between 1 and 60),
   valor              text not null check (length(btrim(valor)) between 1 and 120),
   situacao           text not null check (situacao in ('ATIVO', 'INATIVO')),

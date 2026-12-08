@@ -7,7 +7,9 @@
 //
 // Valores monetários: o contrato NÃO espera que o ponto calcule dinheiro. Se o fornecedor mandar algum valor, ele entra como
 // `valorInformadoCentavos` (informativo, origem PONTO_EXTERNO) e nunca substitui a folha do DP.
-export const VERSAO_CONTRATO_PONTO = "ponto-v1";
+// ponto-v2 (08/12/2026): durações em SEGUNDOS inteiros (a especificação em preparação no Swagger pede segundos; ponto-v1 usava
+// minutos e perdia segundos). Campos *Min do v1 continuam aceitos e são convertidos EXATAMENTE (×60) — nunca o contrário.
+export const VERSAO_CONTRATO_PONTO = "ponto-v2";
 
 export const RECURSO = Object.freeze({
   COLABORADORES: "COLABORADORES", MARCACOES: "MARCACOES", JORNADAS: "JORNADAS", EVENTOS: "EVENTOS", TOTAIS: "TOTAIS",
@@ -26,10 +28,12 @@ function erro(recurso, idExterno, campo, motivo) { return { recurso, idExterno: 
  * Colaborador:  { idExterno, nome, documento?, pis?, matricula?, unidadeExterna?, ativo, revisao? }
  * Marcação:     { idExterno, colaboradorExterno, momento (ISO COM fuso), tipo? ENTRADA|SAIDA|INDEFINIDA, unidadeExterna?, revisao,
  *                 removida?, origemMarcacao? (REP, APP, WEB...), motivoAlteracaoOrigem? }
- * Jornada:      { idExterno, colaboradorExterno, vigenciaInicio, vigenciaFim?, minutosPorDiaSemana: [7 inteiros dom..sáb], revisao? }
- * Evento:       { idExterno, colaboradorExterno, data, tipo (TIPO_EVENTO_PONTO), minutos, revisao, removido? }
- * Totais:       { colaboradorExterno, competencia, trabalhadosMin?, noturnosMin?, noturnosReduzidosMin?, extrasMin?, faltasDias?,
- *                 valorInformadoCentavos?, revisao }
+ * Jornada:      { idExterno, colaboradorExterno, vigenciaInicio, vigenciaFim?, segundosPorDiaSemana: [7 inteiros dom..sáb], revisao? }
+ * Evento:       { idExterno, colaboradorExterno, data, tipo (TIPO_EVENTO_PONTO), segundos, revisao, removido? }
+ * Totais:       { colaboradorExterno, competencia, diaDeReferencia? (ENTRADA|SAIDA|DIVISAO — regra do fornecedor), trabalhadosSeg?,
+ *                 noturnosRelogioSeg?, noturnosReduzidosSeg? (reais e reduzidas SEPARADAS), extras?: [{ percentualBp, segundos }]
+ *                 (discriminadas por percentual, nunca somadas), faltasDias?, valorInformadoCentavos?, revisao }
+ * Legado ponto-v1 (aceito): minutosPorDiaSemana, minutos, trabalhadosMin, noturnosMin, noturnosReduzidosMin, extrasMin.
  */
 export function normalizarRegistro(recurso, r) {
   if (!r || typeof r !== "object") return { erro: erro(recurso, null, "*", "REGISTRO_INVALIDO") };
@@ -50,20 +54,33 @@ export function normalizarRegistro(recurso, r) {
     case RECURSO.JORNADAS:
       if (!id || !txt(r.colaboradorExterno, 120)) return { erro: erro(recurso, id, "colaboradorExterno", "OBRIGATORIO") };
       if (!DATA.test(String(r.vigenciaInicio))) return { erro: erro(recurso, id, "vigenciaInicio", "INVALIDO") };
-      if (!Array.isArray(r.minutosPorDiaSemana) || r.minutosPorDiaSemana.length !== 7 || r.minutosPorDiaSemana.some((m) => int(m) == null || m > 1440)) return { erro: erro(recurso, id, "minutosPorDiaSemana", "INVALIDO") };
-      return { registro: { idExterno: id, colaboradorExterno: r.colaboradorExterno.trim(), vigenciaInicio: r.vigenciaInicio, vigenciaFim: DATA.test(String(r.vigenciaFim)) ? r.vigenciaFim : null, minutosPorDiaSemana: [...r.minutosPorDiaSemana], revisao: txt(String(r.revisao ?? ""), 120) } };
+    {
+      const seg = Array.isArray(r.segundosPorDiaSemana) ? r.segundosPorDiaSemana : Array.isArray(r.minutosPorDiaSemana) ? r.minutosPorDiaSemana.map((m) => (int(m) == null ? m : m * 60)) : null;
+      if (!seg || seg.length !== 7 || seg.some((m) => int(m) == null || m > 86400)) return { erro: erro(recurso, id, "segundosPorDiaSemana", "INVALIDO") };
+      return { registro: { idExterno: id, colaboradorExterno: r.colaboradorExterno.trim(), vigenciaInicio: r.vigenciaInicio, vigenciaFim: DATA.test(String(r.vigenciaFim)) ? r.vigenciaFim : null, segundosPorDiaSemana: [...seg], minutosPorDiaSemana: seg.every((x) => x % 60 === 0) ? seg.map((x) => x / 60) : null, revisao: txt(String(r.revisao ?? ""), 120) } };
+    }
     case RECURSO.EVENTOS:
       if (!id || !txt(r.colaboradorExterno, 120)) return { erro: erro(recurso, id, "colaboradorExterno", "OBRIGATORIO") };
       if (!DATA.test(String(r.data))) return { erro: erro(recurso, id, "data", "INVALIDO") };
       if (!TIPO_EVENTO_PONTO.includes(r.tipo)) return { erro: erro(recurso, id, "tipo", "DESCONHECIDO") };
-      if (int(r.minutos) == null) return { erro: erro(recurso, id, "minutos", "INVALIDO") };
-      return { registro: { idExterno: id, colaboradorExterno: r.colaboradorExterno.trim(), data: r.data, tipo: r.tipo, minutos: r.minutos, revisao: String(r.revisao ?? ""), removido: r.removido === true } };
+    {
+      const segundos = r.segundos != null ? int(r.segundos) : int(r.minutos) == null ? null : r.minutos * 60;
+      if (segundos == null) return { erro: erro(recurso, id, "segundos", "INVALIDO") };
+      return { registro: { idExterno: id, colaboradorExterno: r.colaboradorExterno.trim(), data: r.data, tipo: r.tipo, segundos, revisao: String(r.revisao ?? ""), removido: r.removido === true } };
+    }
     case RECURSO.TOTAIS: {
       if (!txt(r.colaboradorExterno, 120)) return { erro: erro(recurso, null, "colaboradorExterno", "OBRIGATORIO") };
       if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(String(r.competencia))) return { erro: erro(recurso, r.colaboradorExterno, "competencia", "INVALIDO") };
-      const m = (k) => (r[k] == null ? null : int(r[k]));
-      for (const k of ["trabalhadosMin", "noturnosMin", "noturnosReduzidosMin", "extrasMin", "faltasDias"]) if (r[k] != null && m(k) == null) return { erro: erro(recurso, r.colaboradorExterno, k, "INVALIDO") };
-      return { registro: { colaboradorExterno: r.colaboradorExterno.trim(), competencia: r.competencia, trabalhadosMin: m("trabalhadosMin"), noturnosMin: m("noturnosMin"), noturnosReduzidosMin: m("noturnosReduzidosMin"), extrasMin: m("extrasMin"), faltasDias: m("faltasDias"),
+      for (const k of ["trabalhadosSeg", "noturnosRelogioSeg", "noturnosReduzidosSeg", "trabalhadosMin", "noturnosMin", "noturnosReduzidosMin", "extrasMin", "faltasDias"]) if (r[k] != null && int(r[k]) == null) return { erro: erro(recurso, r.colaboradorExterno, k, "INVALIDO") };
+      const s = (seg, min) => (r[seg] != null ? r[seg] : r[min] != null ? r[min] * 60 : null);
+      let extras = null;
+      if (r.extras != null) {
+        if (!Array.isArray(r.extras) || r.extras.some((x) => int(x?.percentualBp) == null || int(x?.segundos) == null)) return { erro: erro(recurso, r.colaboradorExterno, "extras", "INVALIDO") };
+        if (new Set(r.extras.map((x) => x.percentualBp)).size !== r.extras.length) return { erro: erro(recurso, r.colaboradorExterno, "extras", "PERCENTUAL_REPETIDO") };
+        extras = r.extras.map((x) => ({ percentualBp: x.percentualBp, segundos: x.segundos }));
+      } else if (r.extrasMin != null) extras = [{ percentualBp: null, segundos: r.extrasMin * 60 }]; // v1: sem percentual (conferência fica pendente)
+      const diaDeReferencia = ["ENTRADA", "SAIDA", "DIVISAO"].includes(r.diaDeReferencia) ? r.diaDeReferencia : null;
+      return { registro: { colaboradorExterno: r.colaboradorExterno.trim(), competencia: r.competencia, diaDeReferencia, trabalhadosSeg: s("trabalhadosSeg", "trabalhadosMin"), noturnosRelogioSeg: s("noturnosRelogioSeg", "noturnosMin"), noturnosReduzidosSeg: s("noturnosReduzidosSeg", "noturnosReduzidosMin"), extras, faltasDias: r.faltasDias ?? null,
         valorInformadoCentavos: int(r.valorInformadoCentavos) ?? null, valorInformativo: true, revisao: String(r.revisao ?? "") } };
     }
     default: return { erro: erro(recurso, id, "recurso", "DESCONHECIDO") };

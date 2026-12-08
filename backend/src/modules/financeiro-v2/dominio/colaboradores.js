@@ -14,7 +14,7 @@ export const agruparPor = (lista, chave) => lista.reduce((m, x) => { const k = c
 const enumerar = (...v) => Object.freeze(Object.fromEntries(v.map((x) => [x, x])));
 
 export const SITUACAO_COLABORADOR = enumerar("ATIVO", "AFASTADO", "DESLIGADO");
-export const TIPO_IDENTIFICADOR = enumerar("CPF", "PIS", "MATRICULA_DP", "PONTO_EXTERNO", "ESOCIAL");
+export const TIPO_IDENTIFICADOR = enumerar("CPF", "PIS", "MATRICULA_DP", "PONTO_EXTERNO", "ESOCIAL", "NOME_NO_DOCUMENTO");
 export const TIPO_MARCACAO = enumerar("ENTRADA", "SAIDA", "INDEFINIDA");
 export const SITUACAO_MARCACAO = enumerar("VALIDA", "REMOVIDA_NA_ORIGEM", "SUBSTITUIDA");
 export const TIPO_AJUSTE_PONTO = enumerar("INCLUIR", "DESCONSIDERAR", "ALTERAR_HORARIO", "ABONAR");
@@ -130,6 +130,13 @@ export function minutoLocal(instanteIso, deslocamentoMin = -180) {
   if (!Number.isFinite(t)) falhar(CODIGO.ENTRADA_INVALIDA, "Marcação com horário inválido.", { campo: "momento", valor: instanteIso });
   return Math.floor(t / 60000) + deslocamentoMin;
 }
+/** Segundo absoluto LOCAL (precisão total da marcação; o minuto é só a forma de exibir). */
+export function segundoLocal(instanteIso, deslocamentoMin = -180) {
+  const t = Date.parse(instanteIso);
+  if (!Number.isFinite(t)) falhar(CODIGO.ENTRADA_INVALIDA, "Marcação com horário inválido.", { campo: "momento", valor: instanteIso });
+  return Math.floor(t / 1000) + deslocamentoMin * 60;
+}
+const SEG_DIA = 86400;
 const diaDoMinuto = (m) => new Date(Math.floor(m / MIN_DIA) * MIN_DIA * 60000).toISOString().slice(0, 10);
 const hhmm = (s) => { const m = /^(\d{2}):(\d{2})$/.exec(String(s)); if (!m) falhar(CODIGO.ENTRADA_INVALIDA, "Horário deve ser HH:MM.", { valor: s }); return Number(m[1]) * 60 + Number(m[2]); };
 
@@ -161,19 +168,20 @@ export function parearMarcacoes(efetivas, { deslocamentoMin = -180, maxTurnoMin 
   let aberta = null;
   for (const m of efetivas) {
     const min = minutoLocal(m.momento, deslocamentoMin);
+    const seg = segundoLocal(m.momento, deslocamentoMin);
     const ehEntrada = m.tipo === TIPO_MARCACAO.ENTRADA || (m.tipo === TIPO_MARCACAO.INDEFINIDA && !aberta);
     if (ehEntrada) {
       if (aberta) inconsistencias.push({ codigo: "ENTRADA_SEM_SAIDA", marcacaoId: aberta.m.id, dia: diaDoMinuto(aberta.min) });
-      aberta = { m, min };
+      aberta = { m, min, seg };
       continue;
     }
     if (!aberta) { inconsistencias.push({ codigo: "SAIDA_SEM_ENTRADA", marcacaoId: m.id, dia: diaDoMinuto(min) }); continue; }
-    if (min - aberta.min > maxTurnoMin || min <= aberta.min) {
+    if (seg - aberta.seg > maxTurnoMin * 60 || seg <= aberta.seg) {
       inconsistencias.push({ codigo: "TURNO_IMPROVAVEL", marcacaoId: aberta.m.id, dia: diaDoMinuto(aberta.min), minutos: min - aberta.min });
       aberta = null;
       continue;
     }
-    pares.push({ inicio: aberta.min, fim: min, dia: diaDoMinuto(aberta.min), entradaId: aberta.m.id, saidaId: m.id, unidadeJornadaId: aberta.m.unidadeJornadaId ?? m.unidadeJornadaId ?? null });
+    pares.push({ inicio: aberta.min, fim: min, inicioSeg: aberta.seg, fimSeg: seg, dia: diaDoMinuto(aberta.min), entradaId: aberta.m.id, saidaId: m.id, unidadeJornadaId: aberta.m.unidadeJornadaId ?? m.unidadeJornadaId ?? null });
     aberta = null;
   }
   if (aberta) inconsistencias.push({ codigo: "ENTRADA_SEM_SAIDA", marcacaoId: aberta.m.id, dia: diaDoMinuto(aberta.min) });
@@ -181,23 +189,23 @@ export function parearMarcacoes(efetivas, { deslocamentoMin = -180, maxTurnoMin 
 }
 
 /** Minutos de [inicio, fim) dentro da janela noturna diária [jIni, jFim) (que pode atravessar a meia-noite). */
-export function minutosNaJanela(inicio, fim, jIni, jFim) {
+export function minutosNaJanela(inicio, fim, jIni, jFim, dia = MIN_DIA) {
   let total = 0;
-  const primeiroDia = Math.floor(inicio / MIN_DIA) - 1;
-  const ultimoDia = Math.floor(fim / MIN_DIA);
+  const primeiroDia = Math.floor(inicio / dia) - 1;
+  const ultimoDia = Math.floor(fim / dia);
   for (let d = primeiroDia; d <= ultimoDia; d += 1) {
-    const a = d * MIN_DIA + jIni;
-    const b = d * MIN_DIA + (jFim > jIni ? jFim : jFim + MIN_DIA);
+    const a = d * dia + jIni;
+    const b = d * dia + (jFim > jIni ? jFim : jFim + dia);
     total += Math.max(0, Math.min(fim, b) - Math.max(inicio, a));
   }
   return total;
 }
 
 /** Prorrogação: minutos trabalhados em sequência DEPOIS do fim de uma janela noturna em que o turno esteve (até o fim do turno). */
-export function minutosProrrogados(inicio, fim, jIni, jFim) {
-  for (let d = Math.floor(inicio / MIN_DIA) - 1; d <= Math.floor(fim / MIN_DIA); d += 1) {
-    const a = d * MIN_DIA + jIni;
-    const b = d * MIN_DIA + (jFim > jIni ? jFim : jFim + MIN_DIA);
+export function minutosProrrogados(inicio, fim, jIni, jFim, dia = MIN_DIA) {
+  for (let d = Math.floor(inicio / dia) - 1; d <= Math.floor(fim / dia); d += 1) {
+    const a = d * dia + jIni;
+    const b = d * dia + (jFim > jIni ? jFim : jFim + dia);
     if (inicio < b && fim > b && Math.min(fim, b) - Math.max(inicio, a) > 0) return fim - b;
   }
   return 0;
@@ -267,17 +275,20 @@ export function consolidarHoras({ competencia, marcacoes, ajustes, regras, jorna
   const { pares, inconsistencias } = parearMarcacoes(marcacoesEfetivas(marcacoes, ajustes), { deslocamentoMin });
   const porDia = new Map();
   for (const p of pares.filter((x) => dias.has(x.dia))) {
-    const d = porDia.get(p.dia) ?? { dia: p.dia, trabalhadosMin: 0, noturnosRelogioMin: null, noturnosReduzidosSeg: null, unidades: new Set(), pares: 0 };
-    d.trabalhadosMin += p.fim - p.inicio;
+    const d = porDia.get(p.dia) ?? { dia: p.dia, trabalhadosMin: 0, trabalhadosSeg: 0, noturnosRelogioMin: null, noturnosRelogioSeg: null, noturnosReduzidosSeg: null, unidades: new Set(), pares: 0 };
+    d.trabalhadosSeg += p.fimSeg - p.inicioSeg;
+    d.trabalhadosMin = Math.floor(d.trabalhadosSeg / 60); // exibição; os cálculos usam os segundos
     d.pares += 1;
     if (p.unidadeJornadaId) d.unidades.add(p.unidadeJornadaId);
     const rn = regrasEm(regras, p.dia).ADICIONAL_NOTURNO;
     if (rn) {
       const { inicio, fim, prorrogacao, segundosHoraNoturna } = rn.parametros;
-      let rel = minutosNaJanela(p.inicio, p.fim, hhmm(inicio), hhmm(fim));
-      if (prorrogacao) rel += minutosProrrogados(p.inicio, p.fim, hhmm(inicio), hhmm(fim));
-      d.noturnosRelogioMin = (d.noturnosRelogioMin ?? 0) + rel;
-      d.noturnosReduzidosSeg = (d.noturnosReduzidosSeg ?? 0) + Math.round((rel * 60 * 3600) / segundosHoraNoturna);
+      // Em SEGUNDOS: hora real (relógio) e hora reduzida ficam separadas; o arredondamento é só o da conversão para hora reduzida.
+      let relSeg = minutosNaJanela(p.inicioSeg, p.fimSeg, hhmm(inicio) * 60, hhmm(fim) * 60, SEG_DIA);
+      if (prorrogacao) relSeg += minutosProrrogados(p.inicioSeg, p.fimSeg, hhmm(inicio) * 60, hhmm(fim) * 60, SEG_DIA);
+      d.noturnosRelogioSeg = (d.noturnosRelogioSeg ?? 0) + relSeg;
+      d.noturnosRelogioMin = Math.floor(d.noturnosRelogioSeg / 60);
+      d.noturnosReduzidosSeg = (d.noturnosReduzidosSeg ?? 0) + Math.round((relSeg * 3600) / segundosHoraNoturna);
       d.regraNoturnaId = rn.id;
     }
     porDia.set(p.dia, d);
@@ -285,13 +296,19 @@ export function consolidarHoras({ competencia, marcacoes, ajustes, regras, jorna
   const previstaDoDia = (dia) => vigenteEm(jornadas ?? [], dia)?.minutosPorDiaSemana?.[new Date(`${dia}T12:00:00Z`).getUTCDay()] ?? null;
   const detalhe = [...porDia.values()].sort((a, b) => a.dia.localeCompare(b.dia)).map((d) => {
     const prevista = previstaDoDia(d.dia);
-    return { ...d, unidades: [...d.unidades], previstaMin: prevista, extrasMin: prevista == null ? null : Math.max(0, d.trabalhadosMin - prevista) };
+    const extrasSeg = prevista == null ? null : Math.max(0, d.trabalhadosSeg - prevista * 60);
+    return { ...d, unidades: [...d.unidades], previstaMin: prevista, extrasSeg, extrasMin: extrasSeg == null ? null : Math.floor(extrasSeg / 60) };
   });
   const soma = (k) => detalhe.some((d) => d[k] == null) ? (detalhe.every((d) => d[k] == null) ? null : detalhe.reduce((s, d) => s + (d[k] ?? 0), 0)) : detalhe.reduce((s, d) => s + d[k], 0);
   const faltas = [...dias].filter((dia) => (previstaDoDia(dia) ?? 0) > 0 && !porDia.has(dia));
   return {
     competencia,
-    totais: { trabalhadosMin: soma("trabalhadosMin") ?? 0, noturnosRelogioMin: soma("noturnosRelogioMin"), noturnosReduzidosSeg: soma("noturnosReduzidosSeg"), extrasMin: soma("extrasMin"), diasTrabalhados: detalhe.length, diasFalta: faltas.length },
+    totais: {
+      trabalhadosSeg: soma("trabalhadosSeg") ?? 0, noturnosRelogioSeg: soma("noturnosRelogioSeg"), noturnosReduzidosSeg: soma("noturnosReduzidosSeg"), extrasSeg: soma("extrasSeg"),
+      // minutos: só exibição (truncados do total em segundos, nunca somados dia a dia já truncados)
+      trabalhadosMin: Math.floor((soma("trabalhadosSeg") ?? 0) / 60), noturnosRelogioMin: soma("noturnosRelogioSeg") == null ? null : Math.floor(soma("noturnosRelogioSeg") / 60),
+      extrasMin: soma("extrasSeg") == null ? null : Math.floor(soma("extrasSeg") / 60), diasTrabalhados: detalhe.length, diasFalta: faltas.length,
+    },
     faltas, detalhe, inconsistencias,
     completo: inconsistencias.length === 0,
   };
@@ -413,7 +430,9 @@ export function totaisDaFolha(itens) {
 
 /** Impressão estável do conteúdo (reimportar o MESMO arquivo não cria versão nova). */
 export function impressaoDosItens(itens) {
-  return JSON.stringify([...itens].map((i) => [i.colaboradorId, i.rubrica, i.natureza, i.valorCentavos]).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))));
+  // A referência (horas/dias/percentual) entra na impressão: relatório de eventos só tem horas (valor 0) e a mudança de horas é versão nova.
+  const ref = (r) => (r ? [r.tipo ?? null, r.segundos ?? null, r.dias ?? null, r.pontosBase ?? null, r.codigoFornecedor ?? null] : null);
+  return JSON.stringify([...itens].map((i) => [i.colaboradorId, i.rubrica, i.natureza, i.valorCentavos, ref(i.referencia)]).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))));
 }
 
 /** Diferenças entre duas versões (para o ajuste retroativo): por colaborador+rubrica+natureza, só o que mudou. */
