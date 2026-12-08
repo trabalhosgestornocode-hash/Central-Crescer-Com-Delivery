@@ -118,8 +118,10 @@ before(async () => {
       if ((m = c.match(/^\/api\/v1\/estoque\/movimentacoes\/([^/]+)\/estorno$/))) {
         if (e.chaves.has(corpo.chave)) return json(res, 201, { data: { id: "repetido" } });
         e.chaves.add(corpo.chave);
-        const o = e.movs.find((x) => x.id === m[1]); o.estornada = true;
-        const novo = (e.saldo.get(o.insumo_id) ?? 0) - o.quantidade; e.saldo.set(o.insumo_id, novo);
+        const o = e.movs.find((x) => x.id === m[1]);
+        const novo = (e.saldo.get(o.insumo_id) ?? 0) - o.quantidade;
+        if (novo < 0) { e.chaves.delete(corpo.chave); return json(res, 422, { error: "O saldo ficaria negativo. Confira a quantidade ou registre a entrada antes.", details: { codigo: "ESTOQUE_NEGATIVO" } }); }
+        o.estornada = true; e.saldo.set(o.insumo_id, novo);
         e.movs.push({ ...o, id: id(500 + ++e.seq), seq: e.seq, tipo: "estorno", quantidade: -o.quantidade, saldo_apos: novo, justificativa: corpo.justificativa, estorno_de: o.id, estornada: false });
         return json(res, 201, { data: { id: id(500 + e.seq) } });
       }
@@ -362,11 +364,14 @@ describe("Estoque 2.0 no navegador (dados sintéticos)", { skip: PULAR }, () => 
       await pagina.waitForFunction(() => !/a recontar/.test(document.querySelector(".est-progresso").innerText));
       await pagina.click("[data-aprovar]"); await pagina.waitForSelector(".est-acoes-rapidas");
       assert.equal(api.e.inv.status, "aprovado"); assert.equal(api.e.saldo.get(INSUMOS[0].id), 3, "vale a recontagem");
-      // estorno pelo histórico (no celular a tabela vira lista com rótulos)
+      // recebimento pelo celular e estorno dele pelo histórico (no celular a tabela vira lista com rótulos)
+      await baixo(pagina, "entradas");
+      await pagina.selectOption('.est-receb-item >> nth=0 >> select[name=insumo_id]', id(104)); await pagina.fill('.est-receb-item >> nth=0 >> input[name=quantidade]', "3");
+      await pagina.click('form[data-form="receb"] button[type=submit]'); await pagina.click("[data-receb-confirmar]"); await pagina.waitForSelector('form[data-form="receb"]');
       await pagina.click('.est-baixo [data-mais]'); await pagina.click('.est-mais [data-aba="movimentacoes"]'); await pronto(pagina);
       await semRolagemLateral(pagina, 390);
       const antes = api.e.movs.length;
-      await pagina.locator("[data-estornar]").first().click(); await pagina.fill('form[data-form="estorno"] input', "Lançado em dobro");
+      await pagina.locator("tr", { hasText: "Morango" }).filter({ hasText: "Entrada de compra" }).locator("[data-estornar]").first().click(); await pagina.fill('form[data-form="estorno"] input', "Lançado em dobro");
       await pagina.click('form[data-form="estorno"] button[type=submit]'); await pagina.waitForFunction(() => /Estorno/.test(document.querySelector("#est-conteudo").innerText));
       assert.equal(api.e.movs.length, antes + 1); assert.equal(api.e.movs.at(-1).tipo, "estorno");
       await foto(pagina, "22-mobile-historico-estorno");
