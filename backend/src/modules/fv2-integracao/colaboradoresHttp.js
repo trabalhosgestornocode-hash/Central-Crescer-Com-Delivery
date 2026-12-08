@@ -1,8 +1,11 @@
 // Financeiro 3.0 (0040) — COLABORADORES: consultas e ações HTTP. Unidade (empresa empregadora) = a da SESSÃO, como sempre.
 // Desligado sem FV2_COLABORADORES=1: consultas respondem `desligado` e ações recusam (nenhuma consulta às tabelas da 0040).
-// Nenhuma ação aqui paga, baixa ou cria conta a pagar: obrigações da folha são só prévia nesta fase.
+// Nenhuma ação aqui paga ou baixa conta. Fase 3 (0041): a contabilização da folha APROVADA (contas a pagar reais) só existe com
+// FV2_COLABORADORES_CONTABILIZACAO=1; provisão, tabela gerencial, perfil, fechamento e painel só com FV2_COLABORADORES_PROVISAO=1.
+import { createHash } from "node:crypto";
 import { CODIGO, ErroFinanceiro } from "../financeiro-v2/index.js";
-import { colaboradoresLigados, conectorDoAmbiente } from "./chaveColaboradores.js";
+import { colaboradoresLigados, conectorDoAmbiente, contabilizacaoLigada, provisaoLigada } from "./chaveColaboradores.js";
+import { gerarArquivoDoFechamento } from "./exportadorEventos.js";
 import { arquivoDoBase64 } from "./arquivoBase64.js";
 import { abasDaPlanilha, paginasDoPdf } from "./leitorDocumentosFolha.js";
 
@@ -17,6 +20,16 @@ const DESLIGADO = Object.freeze({ desligado: true, motivo: "Módulo Colaboradore
 const exigirLigado = () => { if (!colaboradoresLigados()) throw new ErroFinanceiro(CODIGO.OPERACAO_INVALIDA, DESLIGADO.motivo, { motivo: "COLABORADORES_DESLIGADO" }); };
 const comp = (p) => String(p.competencia ?? "");
 const se = (fn) => (n, c, p) => (colaboradoresLigados() ? fn(n, c, p) : DESLIGADO);
+const PROVISAO_DESLIGADA = Object.freeze({ desligado: true, motivo: "Gestão salarial (provisão, perfil, fechamento e painel) ainda não ativa neste ambiente (migração 0041 pendente)." });
+const comProvisao = (fn) => (n, c, p) => (provisaoLigada() ? fn(n, c, p) : colaboradoresLigados() ? PROVISAO_DESLIGADA : DESLIGADO);
+const exigirProvisao = () => { exigirLigado(); if (!provisaoLigada()) throw new ErroFinanceiro(CODIGO.OPERACAO_INVALIDA, PROVISAO_DESLIGADA.motivo, { motivo: "PROVISAO_DESLIGADA" }); };
+const exigirContabilizacao = () => { exigirLigado(); if (!contabilizacaoLigada()) throw new ErroFinanceiro(CODIGO.OPERACAO_INVALIDA, "Gerar contas a pagar a partir da folha está desligado neste ambiente (chave própria da contabilização).", { motivo: "CONTABILIZACAO_DESLIGADA" }); };
+const MES = /^\d{4}-(0[1-9]|1[0-2])$/;
+const inteiro = (v) => (Number.isInteger(v) ? v : /^\d{1,9}$/.test(String(v ?? "").trim()) ? Number(String(v).trim()) : v);
+/** "hh:mm" (ou segundos inteiros) → segundos. */
+const segundosDe = (v) => { if (Number.isInteger(v)) return v; const m = /^(\d{1,3}):([0-5]\d)$/.exec(String(v ?? "").trim()); return m ? (Number(m[1]) * 60 + Number(m[2])) * 60 : v; };
+/** Faturamento bruto da competência (apuração da unidade) para o % de pessoal; falha ou ausência ⇒ null (o painel mostra pendente). */
+const faturamentoDa = async (n, c, competencia) => (typeof n.apurarCompetencia === "function" ? n.apurarCompetencia(c, { competencia }).then((ap) => ap?.indicadores?.FATURAMENTO_BRUTO_PROPRIO?.valorCentavos ?? null).catch(() => null) : null);
 
 export const CONSULTAS_COLABORADORES = Object.freeze({
   "/colaboradores": se((n, c, p) => n.consultarColaboradores(c, { competencia: comp(p), ...(opc(p.lotacao) ? { unidadeLotacaoId: id(p.lotacao) } : {}), ...(opc(p.busca) ? { busca: String(p.busca).slice(0, 80) } : {}), ...(opc(p.situacao) ? { situacao: p.situacao } : {}) })),
@@ -25,7 +38,22 @@ export const CONSULTAS_COLABORADORES = Object.freeze({
   "/colaboradores/folha": se((n, c, p) => n.consultarFolhas(c, { competencia: comp(p) })),
   "/colaboradores/beneficios": se((n, c, p) => n.consultarBeneficios(c, { competencia: comp(p) })),
   "/colaboradores/integracoes": se((n, c) => n.consultarIntegracoesDoPonto(c, { conector: conectorDoAmbiente() })),
+  // Fase 3 (0041)
+  "/colaboradores/gestao": comProvisao((n, c, p) => n.consultarGestaoSalarial(c, { competencia: comp(p), ...(opc(p.lotacao) ? { lotacao: id(p.lotacao) } : {}), ...(opc(p.busca) ? { busca: String(p.busca).slice(0, 80) } : {}) })),
+  "/colaboradores/perfil": comProvisao((n, c, p) => n.consultarPerfilColaborador(c, { colaboradorId: id(p.colaborador), competencia: comp(p) })),
+  "/colaboradores/fechamento": comProvisao((n, c, p) => n.montarFechamento(c, { competencia: comp(p), escopo: p.escopo === "CNPJ" ? "CNPJ" : "UNIDADE", ...(opc(p.lotacao) ? { lotacao: id(p.lotacao) } : {}), ...(opc(p.cnpj) ? { cnpj: String(p.cnpj).replace(/\D/g, "").slice(0, 14) } : {}) })),
+  "/colaboradores/painel": comProvisao(async (n, c, p) => n.consultarPainelDeColaboradores(c, { competencia: comp(p), meses: inteiro(p.meses ?? 6), faturamentoCentavos: await faturamentoDa(n, c, comp(p)) })),
+  "/colaboradores/calendario-folha": comProvisao((n, c, p) => n.agendaDaFolhaNoCalendario(c, { mes: String(p.mes ?? "") })),
 });
+
+/**
+ * Folha no calendário de contas a pagar (usado por /calendario): só com a provisão ligada e para quem vê Colaboradores. Falha
+ * aqui nunca derruba o calendário; não muda os totais (previsão não é conta).
+ */
+export async function folhaNoCalendario(n, c, mes) {
+  if (!provisaoLigada() || !MES.test(String(mes)) || typeof n.agendaDaFolhaNoCalendario !== "function") return null;
+  return n.agendaDaFolhaNoCalendario(c, { mes }).catch(() => null);
+}
 
 /** Arquivo da folha/eventos: base64 (até 5 MiB) ou, para eventos, tabela colada em texto. */
 const nomeDe = (b) => { const v = opc(b.nomeArquivo) ?? opc(b.arquivoNome); return v ? String(v).slice(0, 200) : null; };
@@ -55,5 +83,26 @@ export const ESCRITAS_COLABORADORES = Object.freeze({
   "/colaboradores/eventos/previa": { campos: ["arquivoBase64", "texto", "arquivoNome", "nomeArquivo", "tipoMime", "competenciaConfirmada"], fazer: ligada((n, c, b) => { const bytes = bytesDe(b); return n.previaEventosDp(c, { abas: abasDaPlanilha(bytes, nomeDe(b) ?? ""), bytes, competenciaConfirmada: opc(b.competenciaConfirmada) ?? null }); }) },
   "/colaboradores/eventos/confirmar": { campos: ["arquivoBase64", "texto", "arquivoNome", "nomeArquivo", "tipoMime", "aba", "competenciaConfirmada", "cnpjConfirmado", "confirmacoes", "justificativa"], fazer: ligada((n, c, b) => { const bytes = bytesDe(b); return n.confirmarEventosDp(c, { abas: abasDaPlanilha(bytes, nomeDe(b) ?? ""), bytes, aba: opc(b.aba) ?? null, arquivoNome: nomeDe(b), competenciaConfirmada: b.competenciaConfirmada, cnpjConfirmado: b.cnpjConfirmado ?? null, confirmacoes: confirmacoesDe(b.confirmacoes), ...(opc(b.justificativa) ? { justificativa: b.justificativa } : {}) }); }) },
   "/colaboradores/folha/distribuicao": { campos: ["competencia"], fazer: ligada((n, c, b) => n.distribuicaoDaFolha(c, { competencia: b.competencia })) },
+  // Fase 3 (0041) — gestão salarial (chave da provisão)
+  "/colaboradores/provisao/gerar": { campos: ["competencia"], fazer: (n, c, b) => { exigirProvisao(); return n.gerarProvisoes(c, { competencia: b.competencia }); } },
+  "/colaboradores/evento": { campos: ["colaborador", "tipo", "competencia", "inicio", "fim", "horas", "valor", "descricao", "chave"], fazer: (n, c, b) => { exigirProvisao(); return n.registrarEventoColaborador(c, { colaboradorId: id(b.colaborador), tipo: b.tipo, ...(opc(b.competencia) ? { competencia: b.competencia } : {}), ...(opc(b.inicio) ? { inicio: b.inicio } : {}), ...(opc(b.fim) ? { fim: b.fim } : {}), ...(opc(b.horas) ? { segundos: segundosDe(b.horas) } : {}), ...(opc(b.valor) ? { valorCentavos: centavos(b.valor) } : {}), ...(opc(b.descricao) ? { descricao: b.descricao } : {}), chave: b.chave }); } },
+  "/colaboradores/evento/cancelar": { campos: ["evento", "justificativa"], fazer: (n, c, b) => { exigirProvisao(); return n.cancelarEventoColaborador(c, { eventoId: id(b.evento), justificativa: b.justificativa }); } },
+  "/colaboradores/vinculo/informar": { campos: ["colaborador", "cnpj", "nome", "fonte"], fazer: (n, c, b) => { exigirProvisao(); return n.registrarVinculoInformado(c, { colaboradorId: id(b.colaborador), cnpj: b.cnpj, nome: b.nome, fonte: b.fonte ?? "GESTAO" }); } },
+  "/colaboradores/vinculo/confirmar": { campos: ["colaborador", "cnpj", "nome", "vigenciaInicio", "documentoReferencia", "justificativa"], fazer: (n, c, b) => { exigirProvisao(); return n.confirmarVinculoEmpregaticio(c, { colaboradorId: id(b.colaborador), cnpj: b.cnpj, nome: b.nome, vigenciaInicio: b.vigenciaInicio, documentoReferencia: b.documentoReferencia, justificativa: b.justificativa }); } },
+  "/colaboradores/fechamento/modelo": { campos: ["nome", "colunas", "separadorCsv", "chave"], fazer: (n, c, b) => { exigirProvisao(); return n.salvarModeloDeExportacao(c, { nome: b.nome, colunas: Array.isArray(b.colunas) ? b.colunas.slice(0, 40).map((x) => ({ campo: String(x?.campo ?? ""), rotulo: String(x?.rotulo ?? "").slice(0, 60) })) : String(b.colunas ?? "").split(",").map((x) => x.trim()).filter(Boolean).map((campo) => ({ campo })), ...(opc(b.separadorCsv) ? { separadorCsv: b.separadorCsv } : {}), ...(opc(b.chave) ? { chave: b.chave } : {}) }); } },
+  /** Gera o arquivo (XLSX/CSV/PDF), registra a versão (SHA-256 + cofre) e devolve os bytes em base64 para o download. */
+  "/colaboradores/fechamento/exportar": { campos: ["competencia", "formato", "escopo", "lotacao", "cnpj", "modelo"], fazer: async (n, c, b) => {
+    exigirProvisao();
+    const formato = ["XLSX", "CSV", "PDF"].includes(b.formato) ? b.formato : "XLSX";
+    const escopo = b.escopo === "CNPJ" ? "CNPJ" : "UNIDADE";
+    const filtro = { ...(opc(b.lotacao) ? { lotacao: id(b.lotacao) } : {}), ...(opc(b.cnpj) ? { cnpj: String(b.cnpj).replace(/\D/g, "").slice(0, 14) } : {}) };
+    const f = await n.montarFechamento(c, { competencia: b.competencia, escopo, ...filtro });
+    const arq = gerarArquivoDoFechamento(f, { formato, modeloId: opc(b.modelo) ? id(b.modelo) : null });
+    const sha256 = createHash("sha256").update(arq.bytes).digest("hex");
+    const r = await n.registrarExportacao(c, { competencia: b.competencia, formato, escopo, filtro, bytes: arq.bytes, linhas: f.linhas.length, sha256 });
+    return { versao: r.exportacao.versaoExportacao, repetida: r.repetida, sha256, nomeArquivo: arq.nome, tipoMime: arq.tipoMime, arquivoBase64: Buffer.from(arq.bytes).toString("base64"), linhas: f.linhas.length, pendencias: f.pendencias.length };
+  } },
+  // Chave PRÓPRIA da contabilização (lançamento definitivo): independente da provisão.
+  "/colaboradores/folha/contabilizar": { campos: ["folha", "vinculos", "historicoConciliado", "justificativa"], fazer: (n, c, b) => { exigirContabilizacao(); return n.contabilizarFolha(c, { folhaId: id(b.folha), vinculos: Array.isArray(b.vinculos) ? b.vinculos.slice(0, 500).map((x) => ({ colaboradorId: id(x?.colaboradorId), obrigacaoId: id(x?.obrigacaoId) })) : [], historicoConciliado: b.historicoConciliado === true || b.historicoConciliado === "on", ...(opc(b.justificativa) ? { justificativa: b.justificativa } : {}) }); } },
   "/colaboradores/revelar": { campos: ["colaborador", "competencia", "motivo"], fazer: ligada((n, c, b) => n.revelarDadosSensiveis(c, { colaboradorId: id(b.colaborador), ...(opc(b.competencia) ? { competencia: b.competencia } : {}), motivo: b.motivo })) },
 });

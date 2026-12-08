@@ -190,6 +190,8 @@ export function tituloAPagar(p, o, hoje) {
     parcela: o.parcela, recorrencia: o.recorrencia ?? null,
     valorOriginalCentavos: o.valorBaseCentavos, ajustesCentavos: o.ajustesCentavos, pagoCentavos: o.liquidadoCentavos, saldoCentavos: o.saldoCentavos,
     situacao, vencido: emAberto && o.vencimento < hoje, pendencias, documentos, pagamentos,
+    // 08/12 (0041): conta gerada pela folha de Colaboradores — dado SALARIAL (quem integra, como o MOVA, filtra sem autorização própria).
+    ...(String(o.fonte?.idExterno ?? "").startsWith("colaboradores:folha:") ? { restricao: "SALARIAL" } : {}),
     ...dimensoesDoPagamento(o, pagamentos),
     origem: o.fonte?.sistema ?? "MANUAL",
     // 27/11: o que a pessoa disse ao relatar a conta (ex.: composição do empréstimo) e a forma de pagamento informada

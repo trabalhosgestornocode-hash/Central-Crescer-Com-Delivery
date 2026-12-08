@@ -23,6 +23,7 @@ import { criarFonteEntregadores } from "./fonteEntregadores.js";
 import { criarCofreNotasSupabase } from "./cofreNotasSupabase.js";
 import { criarArmazenamentoDuravelDeImportacoes } from "./cofreImportacoes.js";
 import { criarAgendadorEntregadores, executarCiclo, lerConfiguracaoDoAgendador } from "./agendadorEntregadores.js";
+import { INTERVALO_PROVISAO_MS, executarCicloDaProvisao, lerConfiguracaoDaProvisao } from "./agendadorProvisao.js";
 import { lerConfiguracaoMova, movaDaPlataforma, registrarDependenciasFv2 } from "./mova.js";
 import { despesasCompartilhadasLigadas } from "./chaveDespesasCompartilhadas.js";
 export { iniciarMovaEmbutido, pararMovaEmbutido } from "./mova.js";
@@ -142,3 +143,22 @@ export async function iniciarEntregadoresEmbutido({ env = process.env, log = () 
   return { habilitado: true };
 }
 export const pararEntregadoresEmbutido = () => agendadorEntregadores?.parar() ?? Promise.resolve();
+
+let agendadorProvisao = null;
+/** 08/12 (0041): rotina da provisão salarial. Desligada por padrão; nunca rejeita e nunca derruba o backend. */
+export async function iniciarProvisaoEmbutida({ env = process.env, log = () => {}, efeitosPermitidos = false } = {}) {
+  const cfg = lerConfiguracaoDaProvisao(env);
+  if (!cfg.habilitado) return { habilitado: false, motivo: cfg.motivo };
+  if (!efeitosPermitidos) return { habilitado: false, motivo: "EFEITOS_EXTERNOS_BLOQUEADOS" };
+  if (!dependenciasDaPlataforma) return { habilitado: false, motivo: "ROTAS_NAO_MONTADAS" };
+  if (agendadorProvisao) return { habilitado: true };
+  const obter = dependenciasDaPlataforma;
+  agendadorProvisao = criarAgendadorEntregadores({ intervaloMs: INTERVALO_PROVISAO_MS, executar: () => executarCicloDaProvisao({
+    unidades: cfg.unidades, registrar: (e) => log("info", "fv2.colaboradores_provisao_ciclo", e), comAutomacao: (fn) => automacao.run({ referencia: "automacao:colaboradores-provisao" }, fn),
+    unidadeLiberada: async (u) => (await obter().liberacoes.consultar(u)).escrita === true,
+    criarNucleo: (u) => criarNucleoFinanceiro({ despesasCompartilhadas: despesasCompartilhadasLigadas(), repositorio: obter().repositorio, exigirConcessaoPersistida: true, escoposAutorizados: [{ organizacaoId: u.organizacaoId, unidadeId: u.unidadeId }] }),
+  }) });
+  agendadorProvisao.iniciar();
+  return { habilitado: true };
+}
+export const pararProvisaoEmbutida = () => agendadorProvisao?.parar() ?? Promise.resolve();

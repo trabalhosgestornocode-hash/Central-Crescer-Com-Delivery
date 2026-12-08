@@ -53,6 +53,11 @@ export const OPERACOES_PERMITIDAS = Object.freeze([
 ]);
 const SITUACOES_ABERTAS = Object.freeze(["EM_ABERTO", "PARCIALMENTE_PAGO", "VENCIDO", "AGUARDANDO_CLASSIFICACAO_OU_EVIDENCIA"]);
 const MAX_PAGINAS = 20;
+/**
+ * 08/12 (Colaboradores, 0041): contas geradas pela folha são dado SALARIAL. O MOVA não as recebe sem autorização específica
+ * (não existe, por ora): o filtro é aqui, na porta única do MOVA para as contas a pagar.
+ */
+const semSalarios = (itens) => (itens ?? []).filter((t) => t.restricao !== "SALARIAL");
 
 /**
  * @param {{nucleo:object, concessoes:{listar:Function}, financeiro:object}} deps
@@ -84,7 +89,7 @@ export function criarPortaFinanceira({ nucleo, concessoes, financeiro }) {
       const itens = [];
       for (let pagina = 1; pagina <= MAX_PAGINAS; pagina++) {
         const r = await chamar("consultarContasAPagar", escopo, { pagina, tamanho: 100 });
-        itens.push(...(r.itens ?? []).filter((t) => SITUACOES_ABERTAS.includes(t.situacao)));
+        itens.push(...semSalarios(r.itens).filter((t) => SITUACOES_ABERTAS.includes(t.situacao)));
         if (!r.itens || r.itens.length < 100) break;
       }
       return itens;
@@ -94,7 +99,7 @@ export function criarPortaFinanceira({ nucleo, concessoes, financeiro }) {
       const itens = [];
       for (let pagina = 1; pagina <= MAX_PAGINAS; pagina++) {
         const r = await chamar("consultarContasAPagar", escopo, { pagina, tamanho: 100 });
-        itens.push(...(r.itens ?? []));
+        itens.push(...semSalarios(r.itens));
         if (!r.itens || r.itens.length < 100) break;
       }
       return itens;

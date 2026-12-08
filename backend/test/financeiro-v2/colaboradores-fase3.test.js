@@ -266,3 +266,24 @@ test("isolamento por unidade e concorrência: provisões de uma unidade não apa
   assert.deepEqual([outra.colaboradores.length, outra.provisao.gravadas], [0, 0]);
   await rejeita(n.consultarPerfilColaborador(A2, { colaboradorId: um.id, competencia: "2026-11" }), CODIGO.NAO_ENCONTRADO);
 });
+
+// ── MOVA: nenhum dado salarial sem autorização específica ─────────────────────────────────────────────────────────────────
+import { OPERACOES_PERMITIDAS, criarPortaFinanceira } from "../../src/modules/mova-financeiro/aplicacao/portaFinanceira.js";
+import { ErroFinanceiro, comandos, criarConcessoesMemoria, planoDeContas } from "../../src/modules/financeiro-v2/index.js";
+
+test("MOVA: não chama operação de Colaboradores e não recebe as contas da folha (dado salarial), mesmo lendo Contas a Pagar", async () => {
+  assert.deepEqual(OPERACOES_PERMITIDAS.filter((op) => /olaborador|Folha|Provis|Salarial|montarFechamento|registrarExportacao|revelarDados/.test(op)), []);
+  const { n, um, dois } = await cenario();
+  for (const r of regrasDeGuias) await n.registrarRegraTrabalhista(A, r);
+  const f = await folhaAprovada(n, um, dois);
+  await n.contabilizarFolha(A_APROVADOR, { folhaId: f.id });
+  const forn = await n.registrarContraparte(A, { tipo: "FORNECEDOR", nome: "Fornecedor Sintético" });
+  await n.registrarObrigacao(A, { contraparteId: forn.id, valorOriginalCentavos: 5000, categoria: "INSUMOS", descricao: "Compra sintética", competencia: "2026-11", dataEmissao: "2026-10-15", vencimento: "2026-11-20" });
+  const todas = (await n.consultarContasAPagar(A, {})).itens;
+  assert.ok(todas.some((t) => t.restricao === "SALARIAL"), "na tela do Financeiro a conta da folha existe (marcada)");
+  const porta = criarPortaFinanceira({ nucleo: n, concessoes: criarConcessoesMemoria(), financeiro: { ACAO, ErroFinanceiro, validarObrigacao: comandos.validarObrigacao, categoriaProvisoria: planoDeContas.CATEGORIA_DESPESA_A_CLASSIFICAR } });
+  const escopo = { organizacaoId: ORG_A, unidadeId: UNI_A, usuarioId: A.usuarioId };
+  const doMova = [...await porta.contasAPagarTodas(escopo), ...await porta.contasAPagarAbertas(escopo)];
+  assert.ok(doMova.length > 0, "o MOVA continua vendo as demais contas");
+  assert.deepEqual(doMova.filter((t) => t.restricao === "SALARIAL" || /FOLHA DE PAGAMENTO/.test(t.descricao)), []);
+});

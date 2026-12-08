@@ -10,7 +10,7 @@ import { comAnaliseHorizontal, comEscalaDoGrafico, mesesAte } from "../financeir
 import { resumoExecutivo } from "../financeiro-v2/dominio/resumoExecutivo.js";
 import { deducoesIfoodPorLoja } from "../financeiro-v2/dominio/deducoesCanais.js";
 import { CONSULTAS_DESPESAS_COMPARTILHADAS } from "./despesasCompartilhadasHttp.js";
-import { CONSULTAS_COLABORADORES } from "./colaboradoresHttp.js";
+import { CONSULTAS_COLABORADORES, folhaNoCalendario } from "./colaboradoresHttp.js";
 import { despesasCompartilhadasLigadas } from "./chaveDespesasCompartilhadas.js";
 
 const INDICADORES = new Set(["FATURAMENTO_BRUTO_PROPRIO", "FATURAMENTO_LIQUIDO_GERENCIAL", "DEDUCOES_COMERCIAIS", "RECEITA_LIQUIDA_COMERCIAL", "CUSTOS_OPERACIONAIS", "RESULTADO_APOS_CUSTOS", "DESPESAS_OPERACIONAIS", "RESULTADO_FINANCEIRO", "DEMAIS_EFEITOS_GERENCIAIS", "RESULTADO_GERENCIAL"]);
@@ -182,7 +182,11 @@ export const CONSULTAS = Object.freeze({
   "/caixa-e-bancos": (n, c, p) => n.consultarCaixaEBancos(c, filtro(p, ["inicio", "fim", "contaId", ...PAGINA], PAGINA)),
   "/fluxo-de-caixa": (n, c, p) => n.consultarFluxoDeCaixa(c, filtro(p, ["inicio", "fim", "granularidade"])),
   "/calendario": async (n, c, p) => {
-    const cal = await n.consultarCalendarioFinanceiro(c, filtro(p, ["mes"]));
+    const cal0 = await n.consultarCalendarioFinanceiro(c, filtro(p, ["mes"]));
+    // 08/12 (0041): bloco "FOLHA DE PAGAMENTO — COMPETÊNCIA MM/AAAA" no vencimento (por empresa e unidade), só com a provisão ligada
+    // e para quem vê Colaboradores; valores por pessoa só com a ação sensível. Não muda os totais do mês (previsão não é conta).
+    const folha = await folhaNoCalendario(n, c, cal0.mes);
+    const cal = folha?.dias?.length ? { ...cal0, folha: { valoresVisiveis: folha.valoresVisiveis }, dias: cal0.dias.map((d) => { const f = folha.dias.find((x) => x.data === d.data); return f ? { ...d, folhaDePagamento: f } : d; }) } : cal0;
     // 26/11: marcador das contas entre empresas em aberto (pelo vencimento REGISTRADO do reembolso; sem vencimento, não marca).
     // Separado das contas a pagar: não muda os totais do mês. Falha aqui não derruba o calendário.
     const ic = typeof n.consultarContasEntreEmpresas === "function" ? await n.consultarContasEntreEmpresas(c, { incluirLiquidadas: false }).catch(() => null) : null;
