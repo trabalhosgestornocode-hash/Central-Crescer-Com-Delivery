@@ -24,6 +24,17 @@ const pode = (ctx, p) => (ctx?.permissoes ?? []).includes(`financeiro_v2.${p}`);
 const td = (rotulo, conteudo, classe = "") => `<td data-rotulo="${esc(rotulo)}"${classe ? ` class="${classe}"` : ""}>${conteudo}</td>`;
 const valor = (c) => (c === null || c === undefined ? '<span class="valor valor--desconhecido" title="Visível só com a permissão de dados sensíveis">•••</span>' : `<span class="valor">${esc(moeda(c))}</span>`);
 const horas = (min) => (min === null || min === undefined ? "—" : `${Math.floor(min / 60)}h${String(min % 60).padStart(2, "0")}`);
+const hseg = (seg) => (seg === null || seg === undefined ? "—" : `${Math.floor(seg / 3600)}h${String(Math.floor((seg % 3600) / 60)).padStart(2, "0")}${seg % 60 ? `min${String(seg % 60).padStart(2, "0")}s` : ""}`);
+const cnpjFmt = (c) => (/^\d{14}$/.test(String(c ?? "")) ? String(c).replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/, "$1.$2.$3/$4-$5") : esc(c ?? "—"));
+const ALERTA = {
+  REFERENCIA_INCOMPATIVEL_COM_VALOR: "Referência em horas incompatível com o valor lançado", FALTA_NA_OBSERVACAO_SEM_HORAS: "Falta na observação com horas de falta zeradas",
+  ATESTADO_NA_OBSERVACAO_SEM_DIAS: "Atestado na observação sem dias informados", PEDIDO_DE_DESLIGAMENTO_SEM_DATA_EFETIVA: "Pedido de desligamento sem data efetiva confirmada",
+  LINHA_SEM_NOME_COM_VALORES: "Linha com valores e sem nome (não importada)", ABA_SEM_COLABORADORES_NOMEADOS: "Aba sem colaboradores nomeados (não importada)",
+  ABA_FORA_DO_FORMATO: "Aba fora do formato do relatório (ignorada)", RUBRICA_SEM_MAPEAMENTO: "Rubrica do fornecedor sem mapeamento", CELULA_ILEGIVEL: "Célula ilegível",
+  COMPETENCIA_CONFIRMADA_DIFERENTE_DA_DETECTADA: "Competência confirmada diferente da escrita no documento", OBSERVACAO_SEM_COLABORADOR: "Observação de pessoa fora da tabela",
+};
+const SITUACAO_CORR = { CONFIRMADA: ["Vinculado pelo identificador", "ok"], SUGERIDA: ["Mesmo nome — confirme", "alerta"], AMBIGUA: ["Mais de um cadastro", "erro"], SEM_CADASTRO: ["Sem cadastro", "erro"] };
+const descricaoAlerta = (a) => `${esc(ALERTA[a.tipo] ?? a.tipo)}${a.nome ? ` — ${esc(a.nome)}` : ""}${a.aba ? ` — aba ${esc(a.aba)}` : ""}${a.codigo && !a.nome ? ` — código ${esc(a.codigo)}` : ""}${a.nota ? `<br><span class="nota">${esc(a.nota)}</span>` : ""}`;
 const selo = ([rotulo, tom]) => `<span class="selo selo--${tom}">${esc(rotulo)}</span>`;
 const chaveNova = (p) => `${p}-${Date.now().toString(36)}`;
 const campo = (rotulo, nome, { tipo = "text", obrigatorio = false, extra = "" } = {}) => `<label>${esc(rotulo)} <input type="${tipo}" name="${esc(nome)}"${obrigatorio ? " required" : ""} ${extra}></label>`;
@@ -105,6 +116,30 @@ function adicionais(r, ctx) {
 <div class="tabela-rolagem"><table class="tabela"><caption>Adicionais por colaborador — marcações × sistema de ponto</caption><thead><tr><th>Colaborador</th><th>Noturno (marcações)</th><th>Noturno (ponto)</th><th>Extras (marcações)</th><th>Extras (ponto)</th><th>Inconsistências</th></tr></thead><tbody>${linhas || '<tr><td colspan="6">Nada consolidado nesta competência.</td></tr>'}</tbody></table></div>${consolidar}`;
 }
 
+/** Auditoria do documento: referência original × recálculo pela regra cadastrada, com memória de cálculo. Nada é corrigido sozinho. */
+function auditoriaDaFolha(f) {
+  const a = f.auditoria;
+  if (!a) return "";
+  const linhas = a.alertas.filter((x) => x.tipo === "REFERENCIA_INCOMPATIVEL_COM_VALOR").map((x) => `<tr>${td("Colaborador", `${esc(x.nomeColaborador ?? x.nome ?? "—")}<br><span class="nota">${esc(x.codigo ?? "")}</span>`, "esquerda")}${td("Rubrica", `${esc(x.rubrica)}<br><span class="nota">código ${esc(x.codigoFornecedor ?? "")}</span>`)}${td("Referência original", esc(x.referenciaOriginal ?? "—"))}${td("Valor original", valor(x.valorOriginalCentavos))}${td("Recalculado", valor(x.valorRecalculadoCentavos))}${td("Diferença", valor(x.diferencaCentavos))}${td("Memória de cálculo", `${x.memoria ? esc(x.memoria) : '<span class="valor valor--desconhecido">•••</span>'}${(x.hipoteses ?? []).length ? `<br><span class="nota">Hipótese que reproduz o valor lançado: ${x.hipoteses.map((h) => esc(h.descricao)).join("; ")}</span>` : ""}${(x.reflexosARevisar ?? []).length ? `<br><span class="nota">Revisar reflexos: ${esc(x.reflexosARevisar.join(", "))}</span>` : ""}`, "esquerda")}${td("Status", selo(["Pendente de regularização", "alerta"]))}</tr>`).join("");
+  const outros = a.alertas.filter((x) => x.tipo !== "REFERENCIA_INCOMPATIVEL_COM_VALOR").map((x) => `<li>${descricaoAlerta(x)}</li>`).join("");
+  const pend = (a.pendencias ?? []).map((p) => `<li>${esc(p.nome ?? p.codigo)} · ${esc(p.rubrica)}: sem salário contratual ou carga mensal no documento — conferência pendente.</li>`).join("");
+  return `<section class="auditoria-folha" aria-label="Auditoria do documento">
+<h4>Auditoria do documento</h4>
+<p class="nota">${esc(String(a.conferidos))} referência(s) conferem com a regra cadastrada. Só referências com regra vigente (com fonte) são auditadas — sem regra, nada é presumido.</p>
+${linhas ? `<div class="tabela-rolagem"><table class="tabela"><caption>Referência × valor — alertas (sem correção automática)</caption><thead><tr><th>Colaborador</th><th>Rubrica</th><th>Referência</th><th>Valor original</th><th>Recalculado</th><th>Diferença</th><th>Memória de cálculo</th><th>Status</th></tr></thead><tbody>${linhas}</tbody></table></div>` : ""}
+${outros ? `<div class="aviso aviso--alerta"><p>Alertas do documento</p><ul class="mini">${outros}</ul></div>` : ""}
+${pend ? `<div class="aviso aviso--info"><p>Pendências por ausência de informação</p><ul class="mini">${pend}</ul></div>` : ""}</section>`;
+}
+
+/** Formulário de ARQUIVO (prévia): o resultado é desenhado em [data-previa], logo abaixo, com o formulário de confirmação. */
+const formArquivo = ({ url, titulo, renderizar, aceita, ajuda, extra = "" }) => `<details class="card card--recolhivel"><summary><h3>${esc(titulo)}</h3></summary>
+<form class="acao" data-acao="${esc(url)}" data-envio-evidencia data-renderizar="${esc(renderizar)}"${extra.includes('name="texto"') ? " data-arquivo-opcional" : ""}>
+<p class="nota">${esc(ajuda)}</p>
+<label>Arquivo <input type="file" name="arquivo" accept="${esc(aceita)}"></label>${extra}
+<label class="caixa-marcar"><input type="checkbox" name="confirmar" required> Gerar a prévia (nada é gravado nesta etapa).</label>
+<button type="submit" class="botao botao--primario">Ver prévia</button><p class="resultado-acao" role="status" aria-live="polite"></p></form>
+<div class="previa-importacao" data-previa aria-live="polite"></div></details>`;
+
 function folha(r, ctx) {
   const blocos = (r.folhas ?? []).map((f) => {
     const div = (f.divergencias ?? []).map((d) => `<tr>${td("Rubrica", esc(d.rubrica))}${td("Origem", esc(ORIGEM[d.origem] ?? d.origem))}${td("Referência", esc(ORIGEM[d.referencia] ?? d.referencia))}${td("Diferença", d.diferencaCentavos == null ? (d.diferencaMinutos == null ? "—" : `${d.diferencaMinutos > 0 ? "+" : ""}${esc(String(d.diferencaMinutos))} min`) : valor(d.diferencaCentavos))}${td("Justificativa", d.justificativa ? esc(d.justificativa) : (pode(ctx, "colaboradores_conferir") && ["DIVERGENTE", "PENDENTE_CONFERENCIA"].includes(f.estado) ? `<form class="acao acao--linha" data-acao="/colaboradores/folha/justificar" data-recarregar="lista">${oculto("folha", f.id)}${oculto("chave", d.chave)}<input name="justificativa" required aria-label="Justificativa" maxlength="500"><label class="caixa-marcar"><input type="checkbox" name="confirmar" required> confirmo</label><button class="botao" type="submit">Justificar</button><p class="resultado-acao" role="status" aria-live="polite"></p></form>` : '<span class="selo selo--alerta">Sem justificativa</span>'), "esquerda")}</tr>`).join("");
@@ -114,15 +149,29 @@ function folha(r, ctx) {
     return `<article class="card"><h3>${esc(ORIGEM[f.origem] ?? f.origem)} · versão ${esc(String(f.versaoFolha))} ${selo(ESTADO_FOLHA[f.estado] ?? [f.estado, "neutro"])}</h3>
 <p class="nota">${esc(String(f.colaboradores))} colaborador(es)${f.arquivoNome ? ` · arquivo ${esc(f.arquivoNome)}` : ""}${f.diferencasDaVersaoAnterior ? ` · ${esc(String(f.diferencasDaVersaoAnterior))} diferença(s) da versão anterior` : ""}</p>
 <dl class="cb-dc"><dt>Proventos</dt><dd>${valor(t?.proventosCentavos)}</dd><dt>Descontos do empregado</dt><dd>${valor(t?.descontosCentavos)}</dd><dt>Líquido</dt><dd>${valor(t?.liquidoCentavos)}</dd><dt>Encargos patronais (custo da empresa)</dt><dd>${valor(t?.encargosCentavos)}</dd><dt>Custo total</dt><dd>${valor(t?.custoEmpresaCentavos)}</dd></dl>
+${f.documento ? `<p class="nota">Documento: ${esc(f.documento.fornecedor)}${f.documento.versaoSistema ? ` ${esc(f.documento.versaoSistema)}` : ""} · ${esc(f.documento.empresaNome ?? "")} ${f.documento.empresaCnpj ? `CNPJ ${cnpjFmt(f.documento.empresaCnpj)}` : ""}${f.documento.emissao ? ` · emissão ${esc(dataBR(f.documento.emissao))}` : ""}${f.documento.aba ? ` · aba ${esc(f.documento.aba)}` : ""} · impressão ${esc(f.documento.sha256)}…</p>` : ""}
+${f.totalizadores ? `<p>${f.totalizadores.confere ? selo(["Totalizadores conferidos com as linhas", "ok"]) : selo(["Totalizadores não conferem", "erro"])} <span class="nota">Os totalizadores validam a leitura do documento, não a correção dos cálculos trabalhistas.</span></p>` : ""}
+${auditoriaDaFolha(f)}
+${(f.ocorrencias ?? []).length ? `<details><summary>Ocorrências registradas no documento (${f.ocorrencias.length})</summary><ul class="mini">${f.ocorrencias.map((o) => `<li><strong>${esc(o.nome)}</strong>: ${o.ocorrencias.map((x) => esc(x.descricao ?? x.tipo) + (x.inicio ? ` ${esc(dataBR(x.inicio))} a ${esc(dataBR(x.fim))}` : x.data ? ` ${esc(dataBR(x.data))}` : x.dataInformada ? ` (informado ${esc(dataBR(x.dataInformada))}; data efetiva não confirmada)` : "")).join("; ")}</li>`).join("")}</ul></details>` : ""}
 ${div ? `<div class="tabela-rolagem"><table class="tabela"><caption>Divergências</caption><thead><tr><th>Rubrica</th><th>Origem</th><th>Referência</th><th>Diferença</th><th>Justificativa</th></tr></thead><tbody>${div}</tbody></table></div>` : ""}${aprovar}${previa}</article>`;
   }).join("");
   const retro = (r.ajustesRetroativos ?? []).map((a) => `<li>${esc(a.rubrica)} · ${valor(a.diferencaCentavos)} · ${esc(a.situacao)}</li>`).join("");
   const conferir = pode(ctx, "colaboradores_conferir") ? [
+    formArquivo({ url: "/colaboradores/folha/fortes/previa", titulo: "Importar folha do Fortes Pessoal (PDF)", renderizar: "fortes", aceita: "application/pdf,.pdf",
+      ajuda: "Relatório Folha de Pagamento gerado pelo Fortes (PDF com texto). A prévia confere empresa, competência, colaboradores e totalizadores; a importação só acontece depois da sua confirmação." }),
+    formArquivo({ url: "/colaboradores/eventos/previa", titulo: "Importar relatório de eventos enviado ao DP (Excel, CSV ou tabela colada)", renderizar: "eventos", aceita: ".xlsx,.csv,.txt",
+      ajuda: "Horas extras por percentual, adicional noturno, quebra de caixa, faltas, atestados e observações. Não é folha contábil: nenhum valor é presumido.",
+      extra: `<label>Ou cole a tabela (com o cabeçalho NOMES…) <textarea name="texto" rows="4"></textarea></label>${campo("Competência (se o documento não trouxer)", "competenciaConfirmada", { tipo: "month" })}` }),
     formAcao({ url: "/colaboradores/folha/importar", titulo: "Importar folha (oficial ou verbas do DP)", rotulo: "Importar", aviso: "Mesmo conteúdo não cria versão nova; folha aprovada exige justificativa.",
       campos: `${oculto("competencia", ctx.competencia)}<label>Origem <select name="origem"><option value="FOLHA_OFICIAL">Folha oficial</option><option value="DP">Verbas informadas pelo DP</option></select></label><label>Itens (uma linha por item: id do colaborador;RUBRICA;PROVENTO|DESCONTO|ENCARGO_PATRONAL;valor) <textarea name="itensCsv" rows="6" required></textarea></label>${campo("Nome do arquivo de origem", "arquivoNome")}${campo("Justificativa (obrigatória se a folha já foi aprovada)", "justificativa")}` }),
     formAcao({ url: "/colaboradores/folha/conferir", titulo: "Conferir folha com as fontes", rotulo: "Conferir", aviso: "Compara marcações, ponto, DP, folha oficial e o já lançado no Financeiro.", campos: oculto("competencia", ctx.competencia) }),
   ].join("") : "";
-  return `${blocos || '<p class="nota">Nenhuma folha importada nesta competência.</p>'}${retro ? `<h3>Ajustes retroativos</h3><ul class="mini">${retro}</ul>` : ""}${conferir}`;
+  const distribuir = pode(ctx, "colaboradores_sensivel") && (r.folhas ?? []).some((f) => f.origem === "FOLHA_OFICIAL") ? `<details class="card card--recolhivel"><summary><h3>Distribuição por unidade de lotação</h3></summary>
+<form class="acao" data-acao="/colaboradores/folha/distribuicao" data-renderizar="distribuicao">${oculto("competencia", ctx.competencia)}
+<p class="nota">O custo da folha da empresa empregadora é distribuído pelas lotações vigentes e pelos rateios registrados. Sem lotação, fica pendente (nunca dividido por igual).</p>
+<label class="caixa-marcar"><input type="checkbox" name="confirmar" required> Abrir (fica registrado como consulta a dado sensível).</label>
+<button type="submit" class="botao">Ver distribuição</button><p class="resultado-acao" role="status" aria-live="polite"></p></form><div data-previa></div></details>` : "";
+  return `${blocos || '<p class="nota">Nenhuma folha importada nesta competência.</p>'}${distribuir}${retro ? `<h3>Ajustes retroativos</h3><ul class="mini">${retro}</ul>` : ""}${conferir}`;
 }
 
 function beneficios(r, ctx) {
@@ -138,7 +187,7 @@ function integracoes(r, ctx) {
     campos: `${campo("De", "inicio", { tipo: "date", obrigatorio: true })}${campo("Até", "fim", { tipo: "date", obrigatorio: true })}<label>Modo <select name="modo"><option value="MANUAL">Manual (período inteiro)</option><option value="INCREMENTAL">Incremental (desde a última)</option></select></label>${oculto("chave", chaveNova("sync"))}` }) : "";
   return `<article class="card"><h3>Sistema de ponto eletrônico</h3>
 <p>${r.conector?.habilitado ? selo(["Conexão ligada", "ok"]) : selo(["Conexão desligada", "neutro"])} ${r.conector?.fornecedor ? `fornecedor ${esc(r.conector.fornecedor)}` : "nenhum adaptador de fornecedor instalado"}</p>
-<p class="nota">Contrato interno ${esc(r.versaoContrato ?? "—")} · ${esc(String(r.identificadoresDoPonto ?? 0))} colaborador(es) vinculados ao id do ponto. Aguardando a documentação da API do fornecedor; nenhuma credencial fica no navegador.</p></article>
+<p class="nota">Contrato interno ${esc(r.versaoContrato ?? "—")} (durações em segundos inteiros; horas noturnas reais e reduzidas separadas; extras por percentual) · ${esc(String(r.identificadoresDoPonto ?? 0))} colaborador(es) vinculados ao id do ponto. Aguardando a documentação da API do fornecedor (especificação em preparação no SwaggerHub, com o programador do ponto); nenhum endpoint foi presumido e nenhuma credencial fica no navegador.</p></article>
 <div class="tabela-rolagem"><table class="tabela"><caption>Sincronizações</caption><thead><tr><th>Quando</th><th>Fornecedor</th><th>Modo</th><th>Período</th><th>Situação</th><th>Resumo</th></tr></thead><tbody>${syncs || '<tr><td colspan="6">Nenhuma sincronização.</td></tr>'}</tbody></table></div>${sinc}`;
 }
 
@@ -151,3 +200,63 @@ export function colaboradores(dados, f = {}, ctx = {}) {
   const corpo = { "visao-geral": visaoGeral, cadastro, ponto, adicionais, folha, beneficios, integracoes }[secao](dados ?? {}, ctx);
   return `${cabecalho(secao, { ...ctx, sensivelDisponivel: sensivel })}${filtros(f, ctx, ctx.listaBase ?? dados?.colaboradores ?? [])}<section class="colaboradores-corpo">${corpo}</section>`;
 }
+
+/** Prévia da folha do Fortes + formulário de confirmação (reusa o MESMO arquivo; nada é gravado até confirmar). */
+export function previaFortes(d, ctx = {}) {
+  const tot = d.totalizadores ?? { checagens: [] };
+  const linhasTot = tot.checagens.filter((k) => !/^\d{6} /.test(k.nome)).map((k) => `<tr>${td("Checagem", esc(k.nome), "esquerda")}${td("Das linhas", esc(String(k.obtido ?? "—")))}${td("Impresso/esperado", esc(String(k.esperado ?? "—")))}${td("Resultado", k.confere ? selo([k.nota === "ARREDONDAMENTO_DE_IMPRESSAO" ? "Confere (arredondamento de impressão)" : "Confere", "ok"]) : selo(["Não confere", "erro"]))}</tr>`).join("");
+  const falhasInd = tot.checagens.filter((k) => /^\d{6} /.test(k.nome) && !k.confere).length;
+  const cols = (d.colaboradores ?? []).map((c) => `<tr>${td("Código", esc(c.codigo))}${td("Nome", esc(c.nome), "esquerda")}${td("Cargo", esc(c.cargo ?? "—"))}${td("Admissão", esc(dataBR(c.admissao)))}${td("Ocorrências", (c.ocorrencias ?? []).map((o) => `${esc(o.descricao)} ${esc(dataBR(o.inicio))}–${esc(dataBR(o.fim))}`).join("<br>") || "—")}${td("Cadastro", `${selo(SITUACAO_CORR[c.situacao] ?? [c.situacao, "neutro"])}${c.situacao === "SUGERIDA" ? `<br><label class="caixa-marcar"><input type="checkbox" name="corr|${esc(c.codigo)}" value="${esc(c.colaboradorId)}"> é a mesma pessoa</label>` : ""}`, "esquerda")}</tr>`).join("");
+  const semCadastro = (d.colaboradores ?? []).filter((c) => ["SEM_CADASTRO", "AMBIGUA"].includes(c.situacao));
+  const aud = d.auditoria ? auditoriaDaFolha({ auditoria: { ...d.auditoria, alertas: d.auditoria.alertas.map((a) => ({ ...a, nomeColaborador: a.nome })) } }) : "";
+  return `<article class="card card--sec previa">
+<h4>Prévia — ${esc(d.fornecedor)} ${esc(d.versaoSistema ?? "")}</h4>
+<dl class="cb-dc"><dt>Empresa</dt><dd>${esc(d.empresa?.nome ?? "—")} · CNPJ ${cnpjFmt(d.empresa?.cnpj)}</dd><dt>Competência</dt><dd>${esc(nomeCompetencia(d.competencia))}</dd><dt>Emissão</dt><dd>${esc(dataBR(d.emissao))}</dd><dt>Colaboradores</dt><dd>${esc(String((d.colaboradores ?? []).length))}</dd></dl>
+${(d.jaImportado ?? []).length ? '<p class="aviso aviso--info">Este mesmo arquivo já foi importado: confirmar não cria nada novo.</p>' : ""}
+${d.versaoAtual ? `<p class="aviso aviso--alerta">Já existe a versão ${esc(String(d.versaoAtual.versaoFolha))} (${esc(d.versaoAtual.estado)}) desta competência: este documento vira a versão seguinte e exige justificativa.</p>` : ""}
+${(d.alertasDeLeitura ?? []).length ? `<div class="aviso aviso--erro"><p>Leitura incompleta</p><ul class="mini">${d.alertasDeLeitura.map((a) => `<li>${descricaoAlerta(a)}</li>`).join("")}</ul></div>` : ""}
+<div class="tabela-rolagem"><table class="tabela"><caption>Totalizadores recalculados das linhas do documento${falhasInd ? ` — ${falhasInd} total(is) individual(is) não conferem` : " — totais individuais conferem"}</caption><thead><tr><th>Checagem</th><th>Das linhas</th><th>Impresso</th><th>Resultado</th></tr></thead><tbody>${linhasTot}</tbody></table></div>
+${aud}
+<form class="acao" data-acao="/colaboradores/folha/fortes/confirmar" data-reusar-arquivo data-recarregar="lista">
+<div class="tabela-rolagem"><table class="tabela"><caption>Colaboradores do documento × cadastro</caption><thead><tr><th>Código</th><th>Nome</th><th>Cargo</th><th>Admissão</th><th>Ocorrências</th><th>Cadastro</th></tr></thead><tbody>${cols}</tbody></table></div>
+${semCadastro.length ? `<p class="aviso aviso--alerta">${esc(String(semCadastro.length))} pessoa(s) sem cadastro correspondente: cadastre-as em “Cadastro de Colaboradores” (com o código do Fortes como matrícula do DP) antes de confirmar. Nada é criado automaticamente.</p>` : ""}
+${campo("CNPJ da empresa do documento (confirme)", "cnpjConfirmado", { obrigatorio: true, extra: `value="${esc(d.empresa?.cnpj ?? "")}" inputmode="numeric"` })}
+${campo("Competência (confirme)", "competenciaConfirmada", { tipo: "month", obrigatorio: true, extra: `value="${esc(d.competencia ?? "")}"` })}
+${d.versaoAtual ? campo("Justificativa da nova versão", "justificativa", { obrigatorio: true }) : ""}
+<label class="caixa-marcar"><input type="checkbox" name="confirmar" required> Confirmo a importação como versão EM REVISÃO (não aprova a folha, não lança nada no Financeiro nem altera a DRE).</label>
+<button type="submit" class="botao botao--primario"${d.totalizadores?.confere ? "" : " disabled"}>Confirmar importação</button><p class="resultado-acao" role="status" aria-live="polite"></p></form></article>`;
+}
+
+/** Prévia do relatório de eventos do DP + confirmação por aba. */
+export function previaEventos(d) {
+  const abas = (d.abas ?? []).map((a) => {
+    const t = a.totais ?? {};
+    const linhas = a.linhas.map((l) => `<tr>${td("Nome", esc(l.nome), "esquerda")}${td("HE 50%", hseg(l.horasExtras50))}${td("HE 70%", hseg(l.horasExtras70))}${td("HE 100%", hseg(l.horasExtras100))}${td("Ad. noturno", hseg(l.adicionalNoturno))}${td("Quebra de caixa", l.quebraDeCaixa == null ? "—" : esc(moeda(l.quebraDeCaixa)))}${td("Faltas (h)", hseg(l.horasFaltas))}${td("Atestado (dias)", l.diasAtestado == null ? "—" : esc(String(l.diasAtestado)))}${td("Observação", esc(l.observacao ?? "—"), "esquerda")}${td("Cadastro", `${selo(SITUACAO_CORR[l.situacao] ?? [l.situacao, "neutro"])}${l.situacao === "SUGERIDA" ? `<br><label class="caixa-marcar"><input type="checkbox" name="corr|${esc(l.nomeNormalizado)}" value="${esc(l.colaboradorId)}"> é a mesma pessoa</label>` : ""}`, "esquerda")}</tr>`).join("");
+    const totais = `<tr class="total">${td("Nome", "<strong>Total (das linhas)</strong>")}${td("HE 50%", hseg(t.horasExtras50?.soma))}${td("HE 70%", t.horasExtras70?.linhasPreenchidas ? hseg(t.horasExtras70.soma) : "vazio")}${td("HE 100%", hseg(t.horasExtras100?.soma))}${td("Ad. noturno", hseg(t.adicionalNoturno?.soma))}${td("Quebra de caixa", `${esc(moeda(t.quebraDeCaixa?.soma ?? 0))} (${esc(String(t.quebraDeCaixa?.linhasComValor ?? 0))})`)}${td("Faltas (h)", hseg(t.horasFaltas?.soma))}${td("Atestado (dias)", t.diasAtestado?.linhasPreenchidas ? esc(String(t.diasAtestado.soma)) : "vazio")}${td("Observação", "")}${td("Cadastro", "")}</tr>`;
+    return `<section><h5>Aba ${esc(a.aba)} · ${esc(a.empresa ?? "")} ${a.cnpj ? `CNPJ ${cnpjFmt(a.cnpj)}` : ""}</h5>
+<div class="tabela-rolagem"><table class="tabela"><caption>${esc(String(a.linhas.length))} colaborador(es) — vazio (—) é diferente de zero (0h00)</caption><thead><tr><th>Nome</th><th>HE 50%</th><th>HE 70%</th><th>HE 100%</th><th>Ad. noturno</th><th>Quebra</th><th>Faltas</th><th>Atestado</th><th>Observação</th><th>Cadastro</th></tr></thead><tbody>${linhas}${totais}</tbody></table></div>
+${a.alertas.length ? `<div class="aviso aviso--alerta"><ul class="mini">${a.alertas.map((x) => `<li>${descricaoAlerta(x)}</li>`).join("")}</ul></div>` : ""}</section>`;
+  }).join("");
+  const unica = (d.abas ?? []).length === 1 ? d.abas[0] : null;
+  return `<article class="card card--sec previa"><h4>Prévia — relatório de eventos ${d.competenciaDetectada ? `de ${esc(nomeCompetencia(d.competenciaDetectada))}` : "(competência não escrita no documento)"}</h4>
+${(d.jaImportado ?? []).length ? '<p class="aviso aviso--info">Este mesmo arquivo já foi importado.</p>' : ""}
+${(d.alertas ?? []).length ? `<div class="aviso aviso--info"><ul class="mini">${d.alertas.map((a) => `<li>${descricaoAlerta(a)}</li>`).join("")}</ul></div>` : ""}
+<form class="acao" data-acao="/colaboradores/eventos/confirmar" data-reusar-arquivo data-recarregar="lista">
+${abas || '<p class="nota">Nenhuma aba com colaboradores nomeados.</p>'}
+${unica ? oculto("aba", unica.aba) : `<label>Aba (unidade) a importar <select name="aba" required>${(d.abas ?? []).map((a) => `<option>${esc(a.aba)}</option>`).join("")}</select></label>`}
+${campo("Competência (confirme)", "competenciaConfirmada", { tipo: "month", obrigatorio: true, extra: `value="${esc(d.competencia ?? "")}"` })}
+${campo("CNPJ da empresa da aba (confirme)", "cnpjConfirmado", { extra: `value="${esc(unica?.cnpj ?? "")}" inputmode="numeric"` })}
+${campo("Justificativa (obrigatória se já houver versão)", "justificativa")}
+<label class="caixa-marcar"><input type="checkbox" name="confirmar" required> Confirmo: as horas entram como eventos informados ao DP (sem valor monetário presumido).</label>
+<button type="submit" class="botao botao--primario">Confirmar importação</button><p class="resultado-acao" role="status" aria-live="polite"></p></form></article>`;
+}
+
+/** Distribuição do custo por unidade de lotação (já calculada no servidor). */
+export function previaDistribuicao(d) {
+  if (!d?.folha) return '<p class="nota">Sem folha oficial na competência.</p>';
+  const u = (d.unidades ?? []).map((x) => `<tr>${td("Unidade", esc(x.nome ?? x.unidadeLotacaoId), "esquerda")}${td("Colaboradores", esc(String(x.colaboradores)))}${td("Custo", valor(x.centavos))}</tr>`).join("");
+  return `<div class="tabela-rolagem"><table class="tabela"><caption>Folha versão ${esc(String(d.folha.versaoFolha))} — consolidado ${esc(moeda(d.consolidadoCentavos))}</caption><thead><tr><th>Unidade</th><th>Colaboradores</th><th>Custo</th></tr></thead><tbody>${u}
+<tr class="total">${td("Unidade", "<strong>Pendente (sem lotação ou rateio incompleto)</strong>", "esquerda")}${td("Colaboradores", esc(String((d.pendentes ?? []).length)))}${td("Custo", valor(d.pendenteCentavos))}</tr></tbody></table></div>
+<p class="nota">Distribuído + pendente = consolidado (${esc(moeda(d.distribuidoCentavos))} + ${esc(moeda(d.pendenteCentavos))}).</p>`;
+}
+export const PREVIAS = Object.freeze({ fortes: previaFortes, eventos: previaEventos, distribuicao: previaDistribuicao });

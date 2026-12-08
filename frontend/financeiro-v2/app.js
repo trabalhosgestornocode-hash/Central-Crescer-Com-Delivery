@@ -907,6 +907,10 @@ async function executarAcao(form) {
   const dados = Object.fromEntries(entradas.filter(([k]) => !daGrade(k) && !daCompetencia(k)));
   const competencias = entradas.filter(([k, v]) => daCompetencia(k) && v).map(([k, v]) => `${k.slice(5)}=${v}`).join(";");
   if (competencias) dados.competencias = competencias;
+  // Colaboradores (fase 2): "corr|<chave>" marcados viram as confirmações de correspondência pessoa do documento → cadastro.
+  const corr = entradas.filter(([k, v]) => k.startsWith("corr|") && v).map(([k, v]) => ({ chave: k.slice(5), colaboradorId: v }));
+  for (const k of Object.keys(dados)) if (k.startsWith("corr|")) delete dados[k];
+  if (corr.length) dados.confirmacoes = corr;
   // Caixas de marcar com o mesmo nome (data-multiplo): todos os valores marcados, separados por vírgula.
   for (const nome of new Set([...form.querySelectorAll("[data-multiplo]")].map((x) => x.name))) dados[nome] = new FormData(form).getAll(nome).join(",");
   if (!form.querySelector('[name="confirmar"]')?.checked) { saida.textContent = "Marque a confirmação para continuar."; return; }
@@ -917,7 +921,12 @@ async function executarAcao(form) {
     dados.taxas = g.texto;
   }
   const corpo = { ...dados, confirmar: true, unidade: estado.unidade };
-  if (form.hasAttribute("data-envio-evidencia")) {
+  if (form.hasAttribute("data-reusar-arquivo")) { // confirmação da prévia: o MESMO arquivo (ou texto colado) que gerou a prévia
+    if (!estado.arquivoDaPrevia) { saida.textContent = "Gere a prévia de novo: o arquivo não está mais na tela."; return; }
+    Object.assign(corpo, estado.arquivoDaPrevia);
+  } else if (form.hasAttribute("data-envio-evidencia") && form.hasAttribute("data-arquivo-opcional") && String(dados.texto ?? "").trim() && !form.querySelector('input[type="file"]')?.files?.[0]) {
+    // tabela colada no lugar do arquivo
+  } else if (form.hasAttribute("data-envio-evidencia")) {
     const arquivo = form.querySelector('input[type="file"]')?.files?.[0];
     if (!arquivo) { saida.textContent = "Escolha um arquivo."; form.querySelector('input[type="file"]')?.focus(); return; }
     if (arquivo.size > LIMITE_DE_EVIDENCIA) { saida.textContent = "Arquivo maior que 10 MiB: nada foi enviado."; return; }
@@ -932,6 +941,14 @@ async function executarAcao(form) {
   saida.innerHTML = conf.resultadoDaAcao(r);
   saida.dataset.estado = r.ok ? "ok" : "erro";
   if (!r.ok) { botao.disabled = false; return; }
+  if (form.dataset.renderizar && colab.PREVIAS[form.dataset.renderizar]) { // prévia de importação/distribuição: desenha abaixo, nada recarrega
+    if (corpo.arquivoBase64 || corpo.texto) estado.arquivoDaPrevia = Object.fromEntries(Object.entries({ arquivoBase64: corpo.arquivoBase64, nomeArquivo: corpo.nomeArquivo, texto: corpo.texto }).filter(([, v]) => v));
+    const alvo = form.parentElement.querySelector("[data-previa]");
+    if (alvo) { alvo.innerHTML = colab.PREVIAS[form.dataset.renderizar](r.dados, { permissoes: permissoesDaUnidade() }); alvo.querySelector("h4")?.setAttribute("tabindex", "-1"); alvo.querySelector("h4")?.focus(); }
+    saida.textContent = "Prévia pronta logo abaixo.";
+    botao.disabled = false;
+    return;
+  }
   recarregarAoFechar = true;
   if (r.dados?.leituraDaNota) mostrarQuadroDaConferencia(r.dados);
   const proximo = form.dataset.recarregar ?? "";

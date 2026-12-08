@@ -60,3 +60,44 @@ test("COL-F6: integrações mostram conexão desligada e nunca credencial", () =
   assert.match(html, /nenhuma credencial fica no navegador/);
   assert.doesNotMatch(html, /token|senha|Bearer/i);
 });
+
+// ── Fase 2: prévias de importação, auditoria e distribuição (dados sintéticos) ──
+test("prévia do Fortes: escapa texto, pede confirmação da pessoa só quando o vínculo é por nome e bloqueia confirmar se os totais não conferem", async () => {
+  const { previaFortes } = await import("../financeiro-v2/telasColaboradores.js");
+  const base = { fornecedor: "FORTES_PESSOAL", versaoSistema: "8.30.1", empresa: { nome: "<b>EMPRESA</b>", cnpj: "11111111000191" }, competencia: "2026-11", emissao: "2026-12-07", jaImportado: [], versaoAtual: null, alertasDeLeitura: [],
+    colaboradores: [{ codigo: "900041", nome: "PESSOA <script>", situacao: "CONFIRMADA", colaboradorId: "a" }, { codigo: "900035", nome: "PESSOA DOIS", situacao: "SUGERIDA", colaboradorId: "b" }, { codigo: "900046", nome: "PESSOA TRES", situacao: "SEM_CADASTRO" }],
+    totalizadores: { confere: true, checagens: [{ nome: "Total Geral 061 horas", obtido: 1, esperado: 2, confere: true, nota: "ARREDONDAMENTO_DE_IMPRESSAO" }] }, auditoria: { alertas: [], pendencias: [], conferidos: 3 } };
+  const h = previaFortes(base);
+  assert.ok(!h.includes("<script>") && !h.includes("<b>EMPRESA"));
+  assert.match(h, /name="corr\|900035" value="b"/);
+  assert.ok(!h.includes('name="corr|900041"'), "vínculo por identificador não pede confirmação");
+  assert.match(h, /11\.111\.111\/0001-91/);
+  assert.match(h, /arredondamento de impressão/);
+  assert.match(h, /sem cadastro correspondente/);
+  assert.match(previaFortes({ ...base, totalizadores: { confere: false, checagens: [] } }), /Confirmar importação<\/button>/);
+  assert.match(previaFortes({ ...base, totalizadores: { confere: false, checagens: [] } }), /type="submit" class="botao botao--primario" disabled/);
+});
+
+test("auditoria na folha: alerta referência × valor com memória e hipótese; sem permissão sensível os valores ficam mascarados", async () => {
+  const { colaboradores } = await import("../financeiro-v2/telasColaboradores.js");
+  const alerta = { tipo: "REFERENCIA_INCOMPATIVEL_COM_VALOR", codigo: "900041", nomeColaborador: "Pessoa HE", rubrica: "HORA_EXTRA_50", codigoFornecedor: "060", referenciaOriginal: "31h", valorOriginalCentavos: null, valorRecalculadoCentavos: null, diferencaCentavos: null, memoria: null, hipoteses: [{ codigo: "REFERENCIA_CENTESIMAL", descricao: "referência lida como 31 centésimos de hora" }], reflexosARevisar: ["DSR", "FGTS"] };
+  const dados = { folhas: [{ id: "f", origem: "FOLHA_OFICIAL", versaoFolha: 1, estado: "IMPORTADA", colaboradores: 1, totais: null, divergencias: [], documento: { fornecedor: "FORTES_PESSOAL", empresaCnpj: "11111111000191", sha256: "abc" }, totalizadores: { confere: true, checagens: [] }, auditoria: { alertas: [alerta], pendencias: [], conferidos: 2 }, ocorrencias: [] }] };
+  const h = colaboradores(dados, { secao: "folha" }, { permissoes: ["financeiro_v2.colaboradores_ver"], competencia: "2026-11" });
+  assert.match(h, /Pendente de regularização/);
+  assert.match(h, /31 centésimos de hora/);
+  assert.match(h, /valor--desconhecido/);
+  assert.ok(!h.includes("Importar folha do Fortes"), "sem colaboradores_conferir não aparece importação");
+});
+
+test("prévia de eventos: vazio aparece como — e zero como 0h00; totais das linhas; competência para confirmar", async () => {
+  const { previaEventos } = await import("../financeiro-v2/telasColaboradores.js");
+  const h = previaEventos({ competencia: "2026-11", competenciaDetectada: "2026-11", alertas: [{ tipo: "ABA_FORA_DO_FORMATO", aba: "FOLGAS" }], abas: [{ aba: "UNIDADE", empresa: "EMPRESA", cnpj: "11111111000191", alertas: [{ tipo: "FALTA_NA_OBSERVACAO_SEM_HORAS", nome: "P", nota: "Não presumir desconto." }],
+    linhas: [{ nome: "P", nomeNormalizado: "P", horasExtras50: 0, horasExtras70: null, horasExtras100: 13200, adicionalNoturno: null, quebraDeCaixa: 16583, horasFaltas: 0, diasAtestado: null, observacao: "Falta no dia: 04/11/2026", situacao: "SUGERIDA", colaboradorId: "x" }],
+    totais: { horasExtras50: { soma: 0 }, horasExtras70: { soma: 0, linhasPreenchidas: 0 }, horasExtras100: { soma: 13200 }, adicionalNoturno: { soma: 0 }, quebraDeCaixa: { soma: 16583, linhasComValor: 1 }, horasFaltas: { soma: 0 }, diasAtestado: { soma: 0, linhasPreenchidas: 0 } } }] });
+  assert.match(h, /data-rotulo="HE 50%">0h00</);
+  assert.match(h, /data-rotulo="HE 70%">—</);
+  assert.match(h, /3h40/);
+  assert.match(h, /Não presumir desconto/);
+  assert.match(h, /name="competenciaConfirmada"[^>]*value="2026-11"/);
+  assert.match(h, /Aba fora do formato/);
+});

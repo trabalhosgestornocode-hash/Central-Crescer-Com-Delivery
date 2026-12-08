@@ -558,10 +558,19 @@ export function operacoesDeColaboradores(b, { cifra = null, cofre = null } = {})
   async function consultarFolhas(ctx, { competencia }) {
     return ler(ctx, async (c, tx) => {
       const comp = exigirCompetencia(competencia);
-      const [folhas, retro] = await Promise.all([lista(tx, c, TIPO.FOLHA_COMPETENCIA, { competencia: comp }), lista(tx, c, TIPO.AJUSTE_RETROATIVO, { competencia: comp })]);
+      const [folhas, retro, cols] = await Promise.all([lista(tx, c, TIPO.FOLHA_COMPETENCIA, { competencia: comp }), lista(tx, c, TIPO.AJUSTE_RETROATIVO, { competencia: comp }), lista(tx, c, TIPO.COLABORADOR)]);
+      const nome = new Map(cols.map((x) => [x.id, x.nome]));
       const resumo = (f) => ({ id: f.id, origem: f.origem, versaoFolha: f.versaoFolha, estado: f.estado, arquivoNome: f.arquivoNome, criadoEm: f.criadoEm, aprovadaEm: f.aprovadaEm,
         colaboradores: f.totais.porColaborador.length, totais: podeSensivel(c) ? { proventosCentavos: f.totais.proventosCentavos, descontosCentavos: f.totais.descontosCentavos, liquidoCentavos: f.totais.liquidoCentavos, encargosCentavos: f.totais.encargosCentavos, custoEmpresaCentavos: f.totais.custoEmpresaCentavos } : null,
-        divergencias: (f.divergencias ?? []).map((d) => (podeSensivel(c) ? d : { ...d, valorCentavos: null, referenciaCentavos: null })), diferencasDaVersaoAnterior: (f.diferencasDaVersaoAnterior ?? []).length });
+        divergencias: (f.divergencias ?? []).map((d) => (podeSensivel(c) ? d : { ...d, valorCentavos: null, referenciaCentavos: null })), diferencasDaVersaoAnterior: (f.diferencasDaVersaoAnterior ?? []).length,
+        documento: f.documento ? { fornecedor: f.documento.fornecedor, versaoSistema: f.documento.versaoSistema ?? null, emissao: f.documento.emissao ?? null, empresaNome: f.documento.empresaNome ?? null, empresaCnpj: f.documento.empresaCnpj ?? null, aba: f.documento.aba ?? null, sha256: String(f.documento.sha256 ?? "").slice(0, 12), noCofre: f.documento.noCofre === true } : null,
+        totalizadores: f.totalizadores ? { confere: f.totalizadores.confere, checagens: f.totalizadores.checagens.map((k) => (podeSensivel(c) || /horas|empregados|presente/.test(k.nome) ? k : { ...k, obtido: null, esperado: null })) } : null,
+        auditoria: f.auditoriaDocumento ? {
+          alertas: f.auditoriaDocumento.alertas.map((a) => ({ ...a, nomeColaborador: nome.get(a.colaboradorId) ?? a.nome ?? null, ...(podeSensivel(c) ? {} : { valorOriginalCentavos: null, valorRecalculadoCentavos: null, diferencaCentavos: null, memoria: null, hipoteses: (a.hipoteses ?? []).map((h) => ({ codigo: h.codigo, descricao: h.descricao })) }) })),
+          pendencias: f.auditoriaDocumento.pendencias ?? [], conferidos: f.auditoriaDocumento.conferidos ?? 0,
+        } : null,
+        ocorrencias: (f.leitura?.colaboradores ?? f.leitura?.linhas ?? []).filter((x) => (x.ocorrencias ?? []).length).map((x) => ({ nome: nome.get(x.colaboradorId) ?? x.nome ?? x.codigo, ocorrencias: x.ocorrencias })),
+        totaisDoDocumento: f.leitura?.totais ?? null });
       return { competencia: comp, folhas: folhas.sort((x, y) => x.origem.localeCompare(y.origem) || y.versaoFolha - x.versaoFolha).map(resumo), ajustesRetroativos: retro.map((r) => (podeSensivel(c) ? r : { ...r, antesCentavos: null, depoisCentavos: null, diferencaCentavos: null })) };
     });
   }
