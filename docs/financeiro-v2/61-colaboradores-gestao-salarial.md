@@ -1,5 +1,7 @@
 # 61 — Colaboradores, fase 3: gestão salarial contínua e calendário de contas a pagar (Financeiro 3.0, migração 0041)
 
+> Revisão final (08/12): custo por natureza na DRE, passivo trabalhista, privacidade salarial no núcleo, auditoria em revisão bloqueia contas, proporcionalidade configurável, fechamento individual e versão exata baixável.
+
 **Situação:** implementado e homologado em ambiente **isolado** (PostgreSQL local, dados sintéticos). **Desligado** por padrão. Migração 0041 **não aplicada** em produção; depende da 0040 (fases 1–2, PR #336). Nada foi lançado em produção.
 
 ## 1. Objetivo
@@ -55,21 +57,26 @@ Ligar a provisão não libera a contabilização (há um teste que prova isso).
 
 **Empresa empregadora:** cada fonte registra o CNPJ que informa (relatório de eventos, Fortes, gestão). As importações da fase 2 fazem isso automaticamente. A empresa só fica **confirmada** por documento individual (contrato, CTPS digital, eSocial), e as informações divergentes continuam visíveis. No consolidado por CNPJ, colaborador informado por uma só fonte entra com pendência; fontes divergentes ficam de fora até a confirmação.
 
-**Contabilização** (folha oficial APROVADA → contas reais):
+**Contabilização** (folha oficial APROVADA → registros definitivos; revisão final de 08/12):
 
-- usa `registrarObrigacao` (mesma validação, idempotência, calendário, DRE): líquido por colaborador no vencimento legal; descontos a recolher e encargos por rubrica, cada um com a sua regra;
-- descrição e favorecido **sem o nome da pessoa** ("FOLHA DE PAGAMENTO — COMPETÊNCIA MM/AAAA — líquido", favorecido "Folha de pagamento"). A pessoa fica no módulo;
-- conta lançada à mão para a mesma pessoa e valor é detectada: bloqueia até ser **vinculada**, sem criar segunda conta;
-- vencimento já passado exige `historicoConciliado` (pagamentos conciliados antes);
-- folha retificada depois de contabilizada vira ajuste retroativo (fase 1), nunca alteração silenciosa;
-- a provisão vira `CONVERTIDA` (o banco impede voltar). Previsão nunca é conta: não aparece em Contas a Pagar, não entra nos totais do calendário e não aceita baixa.
+- **Custo na DRE por natureza**: um lançamento por natureza (salário, horas extras, adicional noturno, DSR e reflexos, bonificação, gratificação, quebra de caixa, férias, 13º, rescisão, benefício, outros proventos, FGTS, INSS patronal, outros encargos), somado entre os colaboradores (nenhum salário individual na DRE), na competência da folha e ligado a ela e ao documento. A categoria vem das categorias que a unidade já tem: regra `CLASSIFICACAO_CONTABIL` (alvo `CLASSE`) ou o padrão (férias/13º/rescisão → "Férias e rescisões"; benefícios → "Benefícios"; o resto → "Salários e encargos"). Natureza sem categoria existente vira pendência.
+- **Contas a pagar** como **obrigação trabalhista**, na categoria de passivo `OBRIGACOES_TRABALHISTAS_A_PAGAR` (criada sob demanda em "Movimentações patrimoniais", fora do resultado, porque o custo já entrou pela natureza). São o líquido por colaborador (vínculo estruturado: id externo com o colaborador, provisão com `obrigacao_id`, folha com colaborador, empresa empregadora e unidade de lotação) e **uma conta por código de recolhimento** (INSS do empregado e patronal juntos, FGTS, IRRF, contribuição sindical…), cada uma no vencimento da sua regra.
+- **Descontos do empregado** têm destino: retenção (vira a guia do código), adiantamento já pago (só reduz o líquido) ou recuperação de custo (reduz a natureza). Desconto sem destino é pendência; nunca vira encargo patronal. Adiantamento cuja conta própria já entrou como despesa não é reconhecido de novo.
+- **Conciliação obrigatória, centavo a centavo**: proventos + encargos = custo na DRE + recuperações + adiantamentos já reconhecidos; e contas + adiantamentos + recuperações = proventos + encargos. Se não fechar, nada é gravado.
+- Favorecido único "Folha de pagamento" (nenhum cadastro de fornecedor por pessoa). O nome aparece nas telas **autorizadas** pelo vínculo estruturado.
+- **Prévia** (nada grava) e **pendências objetivas**, que dizem exatamente qual rubrica ou conta depende de qual regra. Conta manual correspondente é vinculada, nunca duplicada. Vencimento passado exige histórico conciliado.
+- **Conversão automática**: aprovada a folha oficial, com `FV2_COLABORADORES_CONTABILIZACAO=1` e quem aprova tendo registrar + dados sensíveis, a conversão roda na sequência. Pendência não desfaz a aprovação: volta explicada.
+- **Auditoria em revisão** (ex.: evento de hora extra cuja referência não bate com o valor, na auditoria do documento) bloqueia a geração das contas até registrar a confirmação **da contabilidade e do ponto**. Nada é corrigido nem vira ajuste.
+- Proporcionalidade do salário configurável (`PROPORCIONALIDADE`: `MES_COMERCIAL_30` ou `DIAS_CORRIDOS`), com a memória de cálculo indicando o método.
 
-## 5. Permissões e dados salariais
+## 5. Permissões e privacidade salarial
 
-- Tabela, perfil, painel e calendário: sem `colaboradores_sensivel` mostram horas, contagens e estados; dinheiro por pessoa vira `•••`. Com ela, cada leitura deixa `CONSULTA_SENSIVEL`;
-- fechamento e exportação exigem `colaboradores_sensivel`; cada arquivo gerado fica registrado (versão, SHA-256, cofre);
-- quem não tem `colaboradores_ver` não recebe o bloco da folha no calendário;
-- MOVA: nenhuma operação de Colaboradores na lista permitida, e as contas da folha (marcadas `restricao: "SALARIAL"`) são filtradas na porta do MOVA. Liberar isso exige autorização específica.
+- **Na transação do núcleo** (`dominio/privacidadeSalarial.js`), para quem **não** tem `colaboradores_sensivel`: as contas de líquido por colaborador viram **uma linha consolidada por competência e vencimento**, com os mesmos totais, pagamentos e saldo, sem nome e sem valor individual. Isso vale para Contas a Pagar, calendário, fluxo, visão geral, caixa e bancos, filtros e pesquisas. Abrir ou agir numa conta salarial individual responde "não encontrado"; os documentos da folha (PDF do Fortes, planilha de eventos) ficam ocultos. Em transações de escrita, só o acesso direto é barrado, para que alocações e saldos nunca fiquem errados.
+- Com `colaboradores_ver` + `colaboradores_sensivel`, a conta mostra o nome do colaborador.
+- Tabela, perfil, painel e o bloco da folha no calendário: sem a ação sensível, horas, contagens e estados; dinheiro por pessoa vira `•••`. Com ela, cada leitura deixa `CONSULTA_SENSIVEL`.
+- Fechamento, exportação, download de versão e prévia da contabilização exigem dados sensíveis e ficam registrados.
+- MOVA: nenhuma operação de Colaboradores; as contas da folha (`restricao: "SALARIAL"`) são filtradas na porta do MOVA.
+- **Risco residual (documentado):** unidade com um único colaborador na folha de um vencimento tem a linha consolidada igual ao salário dele, ainda que sem nome. O texto do extrato bancário (ex.: "PIX SALARIO NOME") é dado do banco e não é mascarado.
 
 ## 6. Migração 0041
 
@@ -82,6 +89,31 @@ Ligar a provisão não libera a contabilização (há um teste que prova isso).
 - HTTP/arquivos/rotina (7): chaves independentes, CSV/XLSX (determinístico)/PDF, configuração estrita da rotina.
 - Frontend (7 novos): tabela, mascaramento, perfil, fechamento, painel, calendário e botão de contabilização.
 - Homologação no navegador (servidor isolado, Chromium): acompanhamento, perfil, painel, fechamento com download dos três formatos, aprovação por outra pessoa e "Gerar contas a pagar" pela tela, calendário de 05/12 e de 07/11 (uma conta de outubro paga pelo banco), Contas a Pagar sem nome, DRE de outubro com Salários e encargos, celular a 390 px sem rolagem horizontal, operador sem acesso recebendo 403. Prints em pasta privada (dados sintéticos).
+
+## 8. Fechamento mensal
+
+Relatório por **unidade operacional**, por **empresa empregadora (CNPJ)**, **consolidado** e **individual**, sempre com prévia na tela (é exatamente o que vai no arquivo). O arquivo pode ser XLSX, CSV ou PDF e o modelo de colunas é configurável. A versão **exata** fica guardada no cofre com SHA-256 e pode ser baixada de novo ("Baixar esta versão", com a impressão conferida), para comparar com a folha devolvida.
+
+## 9. Publicação controlada (sem merge/deploy/migração nesta entrega)
+
+Ordem segura:
+
+1. Merge do PR #336 (fases 1–2), depois do PR da fase 3 (dependente). Ambos só trazem código desligado.
+2. Deploy do backend/frontend com as chaves **desligadas**. Nada muda para ninguém.
+3. Aplicar **0040** e depois **0041** (`database/financeiro-v2/producao/atualizar.sql` já aplica as duas, numa transação, com pós-condições). Reversão de ensaio: `reversao0041.mjs` antes de `reversao0040.mjs` (as duas recusam se houver dado).
+4. Conceder as ações de Colaboradores a quem vai operar (ver/gerir/conferir/aprovar folha/sensível), separando quem importa de quem aprova.
+
+Ativação gradual:
+
+| Passo | Chaves | Efeito |
+|---|---|---|
+| A | `FV2_COLABORADORES=1` + `FV2_COLABORADORES_CHAVE_DADOS` | cadastro, ponto, importação Fortes/eventos, conferência |
+| B | `FV2_COLABORADORES_PROVISAO=1` | provisão, acompanhamento, perfil, fechamento, painel, folha no calendário (só previsão) |
+| C | `FV2_COLABORADORES_PROVISAO_AGENDADOR=1` + `FV2_COLABORADORES_PROVISAO_UNIDADES` | rotina horária (identidade técnica com concessão própria) |
+| D | `FV2_COLABORADORES_CONTABILIZACAO=1` | folha aprovada vira custo na DRE + contas a pagar (definitivo) |
+| — | `FV2_PONTO_HABILITADO=1` | só quando houver o adaptador do fornecedor |
+
+Antes do passo D, cadastrar as regras com fonte: vencimentos de FGTS/INSS/IRRF/contribuição, classificação de descontos não padronizados, divisor, percentuais e feriados locais. Use a **prévia da contabilização** para ver as pendências.
 
 ## 8. Pendências e decisões do usuário
 
