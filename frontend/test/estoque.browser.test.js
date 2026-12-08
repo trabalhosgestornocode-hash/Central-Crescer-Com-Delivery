@@ -228,20 +228,34 @@ describe("Estoque 2.0 no navegador (dados sintéticos)", { skip: PULAR }, () => 
       assert.match(t, /Morango\s+Não inventariado/); assert.match(t, /Copo 300 ml\s+0 un/); assert.match(t, /Leite integral\s+2,5 l/);
       await foto(pagina, "06-saldos");
       await aba(pagina, "entradas");
-      await pagina.selectOption('form[data-form="lancar"] select[name=insumo_id]', id(101));
-      await pagina.fill('form[data-form="lancar"] input[name=quantidade]', "12");
-      await pagina.fill('form[data-form="lancar"] input[name=custo_unitario]', "5,40");
-      await pagina.selectOption('form[data-form="lancar"] select[name=fornecedor_id]', id(601));
+      // recebimento com DOIS insumos: fornecedor → insumos → quantidades → custo → documento → revisão → confirmação
+      await pagina.selectOption('form[data-form="receb"] select[name=fornecedor_id]', id(601));
+      await pagina.selectOption('.est-receb-item >> nth=0 >> select[name=insumo_id]', id(101));
+      await pagina.fill('.est-receb-item >> nth=0 >> input[name=quantidade]', "12");
+      await pagina.fill('.est-receb-item >> nth=0 >> input[name=custo_unitario]', "5,40");
+      await pagina.click("[data-receb-add]");
+      await pagina.selectOption('.est-receb-item >> nth=1 >> select[name=insumo_id]', id(102));
+      await pagina.fill('.est-receb-item >> nth=1 >> input[name=quantidade]', "5");
+      await pagina.fill('form[data-form="receb"] input[name=documento]', "NF 123");
       await foto(pagina, "07-entrada");
-      await pagina.click('form[data-form="lancar"] button[type=submit]'); await pagina.waitForTimeout(300);
+      await pagina.click('form[data-form="receb"] button[type=submit]'); await pagina.waitForSelector("[data-receb-confirmar]");
+      t = await texto(pagina); assert.match(t, /Revisar recebimento/); assert.match(t, /Laticínios Exemplo/); assert.match(t, /NF 123/);
+      assert.equal(api.corpos.filter((x) => x.chamada === "POST /api/v1/estoque/movimentacoes").length, 0, "nada entra antes de confirmar");
+      await foto(pagina, "07b-entrada-revisao");
+      await pagina.click("[data-receb-confirmar]"); await pagina.waitForSelector('form[data-form="receb"]');
       const ent = api.corpos.filter((x) => x.chamada === "POST /api/v1/estoque/movimentacoes");
-      assert.equal(ent.length, 1); assert.match(ent[0].corpo.chave, /^lancar-entradas-/);
-      // perda maior que o saldo: recusada com mensagem clara (sem diálogo nativo)
+      assert.equal(ent.length, 2);
+      assert.match(ent[0].corpo.chave, /^receb-.+\.1$/); assert.equal(ent[1].corpo.chave, ent[0].corpo.chave.replace(/\.1$/, ".2"));
+      assert.equal(ent[0].corpo.documento, "NF 123"); assert.equal(ent[1].corpo.fornecedor_id, id(601)); assert.equal(ent[0].corpo.custo_unitario, "5,40");
+      // saída por motivo: Desperdício vira perda com o motivo escrito; maior que o saldo é recusada com mensagem clara
       await aba(pagina, "perdas");
-      await pagina.selectOption('form[data-form="lancar"] select[name=insumo_id]', id(102));
-      await pagina.fill('form[data-form="lancar"] input[name=quantidade]', "50"); await pagina.fill('form[data-form="lancar"] input[name=justificativa]', "Embalagem rasgada");
-      await pagina.click('form[data-form="lancar"] button[type=submit]');
+      await pagina.click('.est-motivo:has(input[value="desperdicio"])');
+      await pagina.selectOption('form[data-form="saida"] select[name=insumo_id]', id(102));
+      await pagina.fill('form[data-form="saida"] input[name=quantidade]', "50"); await pagina.fill('form[data-form="saida"] input[name=detalhe]', "Embalagem rasgada");
+      await pagina.click('form[data-form="saida"] button[type=submit]');
       await pagina.waitForFunction(() => /saldo ficaria negativo/i.test(document.body.innerText));
+      const sai = api.corpos.filter((x) => x.chamada === "POST /api/v1/estoque/movimentacoes").at(-1).corpo;
+      assert.equal(sai.tipo, "perda"); assert.equal(sai.justificativa, "Desperdício: Embalagem rasgada");
       await foto(pagina, "08-perda-recusada");
       await aba(pagina, "movimentacoes"); t = await texto(pagina);
       assert.match(t, /Entrada de compra/); assert.match(t, /Inventário inicial/);

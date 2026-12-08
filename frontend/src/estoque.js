@@ -44,8 +44,8 @@ export const ABAS = Object.freeze([
   { id: "saldos", rotulo: "Saldos", perm: "estoque.ver" },
   { id: "movimentacoes", rotulo: "Movimentações", perm: "estoque.ver" },
   { id: "inventarios", rotulo: "Inventários", perm: "estoque.ver" },
-  { id: "entradas", rotulo: "Entradas", perm: "estoque.movimentar" },
-  { id: "perdas", rotulo: "Perdas e ajustes", perm: "estoque.movimentar" },
+  { id: "entradas", rotulo: "Recebimento", perm: "estoque.movimentar" },
+  { id: "perdas", rotulo: "Saídas e perdas", perm: "estoque.movimentar" },
   { id: "fechamento", rotulo: "Fechamento (CMV real)", perm: ["estoque.ver", "cmv.ver"] },
   { id: "configuracoes", rotulo: "Configurações", perm: "estoque.configurar" },
 ]);
@@ -217,37 +217,135 @@ function opcoesInsumo() { return st.saldos.itens.map((i) => `<option value="${E(
 function opcoesLocal() { return st.resumo.locais.filter((l) => l.ativo).map((l) => `<option value="${E(l.id)}">${E(l.nome)}</option>`).join(""); }
 const opcoesUn = (sel = "") => `<option value="">unidade do insumo</option>${UNIDADES.map((u) => `<option ${u === sel ? "selected" : ""}>${u}</option>`).join("")}`;
 
+// ---- recebimento: vários insumos num mesmo recebimento. Fornecedor → Insumos → Quantidades → Custos → Documento → Revisão → Confirmação.
+// Cada linha vira UM lançamento com chave própria e estável (`<recebimento>.<n>`): se a conexão cair no meio, o reenvio
+// manda de novo só o que faltou e o servidor devolve o mesmo lançamento para o que já tinha entrado (sem duplicar).
+export const MOTIVOS_SAIDA = Object.freeze([
+  { id: "consumo_interno", rotulo: "Consumo interno", tipo: "consumo_interno" },
+  { id: "desperdicio", rotulo: "Desperdício", tipo: "perda" },
+  { id: "avaria", rotulo: "Avaria", tipo: "perda" },
+  { id: "vencimento", rotulo: "Vencimento", tipo: "vencimento" },
+  { id: "consumo_equipe", rotulo: "Consumo da equipe", tipo: "consumo_interno" },
+  { id: "teste", rotulo: "Teste operacional", tipo: "consumo_interno" },
+  { id: "outra", rotulo: "Outra retirada", tipo: "perda", detalheObrigatorio: true },
+]);
+/** Motivo → tipo do razão + justificativa (o motivo sempre vai escrito; "outra" exige o detalhe). */
+export function saidaDoMotivo(motivoId, detalhe) {
+  const m = MOTIVOS_SAIDA.find((x) => x.id === motivoId);
+  if (!m) throw new Error("Escolha o motivo da saída.");
+  const d = String(detalhe ?? "").trim();
+  if (m.detalheObrigatorio && d.length < 3) throw new Error("Descreva a retirada (mínimo 3 letras).");
+  return { tipo: m.tipo, justificativa: d ? `${m.rotulo}: ${d}`.slice(0, 300) : m.rotulo };
+}
+const recebNovo = () => ({ chave: novaChave("receb"), tipo: "entrada_fornecedor", fornecedor_id: "", documento: "", data_evento: "", local_id: "", itens: [{ insumo_id: "", quantidade: "", unidade: "", custo_unitario: "" }], etapa: "editar" });
+function recebAtual() { return (st.receb ??= lerRascunho("receb") ?? recebNovo()); }
+function guardarReceb() { gravarRascunho("receb", st.receb); }
+function lerFormReceb(f) {
+  const r = recebAtual();
+  for (const k of ["tipo", "fornecedor_id", "documento", "data_evento", "local_id"]) { const x = f.querySelector(`[name="${k}"]`); if (x) r[k] = x.value; }
+  r.itens = [...f.querySelectorAll(".est-receb-item")].map((li, n) => ({ ...(r.itens[n] ?? {}),
+    insumo_id: li.querySelector("[name=insumo_id]").value, quantidade: li.querySelector("[name=quantidade]").value.trim(),
+    unidade: li.querySelector("[name=unidade]").value, custo_unitario: li.querySelector("[name=custo_unitario]")?.value.trim() ?? "" }));
+  guardarReceb();
+  return r;
+}
+const nomeForn = (forn, id) => forn.find((f) => f.id === id)?.nome ?? "—";
+const custoNum = (v) => { const n = Number(String(v ?? "").replace(/\./g, "").replace(",", ".")); return String(v ?? "").trim() && Number.isFinite(n) ? n : null; };
+
 async function pintarLancamento(modo) {
   const c = conteudo();
   if (modo === "entrada") {
     let forn = [];
     try { forn = await api.estFornecedores(); } catch { /* lista opcional */ }
-    c.innerHTML = `<header class="c2-cab"><div><h1 class="c2-h1">Entradas</h1><p class="c2-dado-sec">Compra recebida ou entrada avulsa. O custo informado atualiza o custo médio; conta paga sozinha não gera entrada.</p></div></header>
-      <form data-form="lancar" class="est-form est-grade">
-        <label class="c2-campo"><span>Tipo</span><select name="tipo"><option value="entrada_fornecedor">Entrada de compra</option><option value="entrada_manual">Entrada avulsa</option></select></label>
-        <label class="c2-campo"><span>Insumo</span><select name="insumo_id" required>${opcoesInsumo()}</select></label>
-        <label class="c2-campo"><span>Local</span><select name="local_id" required>${opcoesLocal()}</select></label>
-        <label class="c2-campo"><span>Quantidade</span><input name="quantidade" inputmode="decimal" required placeholder="ex.: 2,5" /></label>
-        <label class="c2-campo"><span>Unidade</span><select name="unidade">${opcoesUn()}</select></label>
-        <label class="c2-campo"><span>Custo por unidade informada (R$)</span><input name="custo_unitario" inputmode="decimal" placeholder="opcional" /></label>
-        <label class="c2-campo"><span>Fornecedor</span><select name="fornecedor_id"><option value="">—</option>${forn.map((f) => `<option value="${E(f.id)}">${E(f.nome)}</option>`).join("")}</select></label>
-        <label class="c2-campo"><span>Documento (NF)</span><input name="documento" maxlength="120" /></label>
-        <label class="c2-campo"><span>Data do recebimento</span><input type="datetime-local" name="data_evento" /></label>
-        <div class="est-acoes"><button class="c2-btn" type="submit">Registrar entrada</button></div></form>
-      ${st.resumo.locais.filter((l) => l.ativo).length > 1 ? formTransferencia() : ""}`;
-    return;
+    st.fornecedores = forn;
+    return pintarRecebimento();
   }
   const ajuste = pode("estoque.aprovar");
-  c.innerHTML = `<header class="c2-cab"><div><h1 class="c2-h1">Perdas e ajustes</h1><p class="c2-dado-sec">Saídas são valorizadas pelo custo médio. Justificativa obrigatória.${ajuste ? " Ajuste manual aceita quantidade negativa." : ""}</p></div></header>
-    <form data-form="lancar" class="est-form est-grade">
-      <label class="c2-campo"><span>Tipo</span><select name="tipo"><option value="perda">Perda</option><option value="vencimento">Vencimento</option><option value="consumo_interno">Consumo interno</option>${ajuste ? '<option value="ajuste_manual">Ajuste manual</option>' : ""}</select></label>
+  const m = st.motivo ?? "consumo_interno";
+  c.innerHTML = `<header class="c2-cab"><div><h1 class="c2-h1">Saídas e perdas</h1><p class="c2-dado-sec">Valorizadas pelo custo médio. O saldo nunca fica negativo; correção é por estorno (gestão).</p></div></header>
+    <form data-form="saida" class="est-form est-folha">
+      <fieldset class="est-motivos"><legend>Motivo</legend>${MOTIVOS_SAIDA.map((x) => `<label class="est-motivo"><input type="radio" name="motivo" value="${x.id}" ${x.id === m ? "checked" : ""} /><span>${E(x.rotulo)}</span></label>`).join("")}</fieldset>
+      <label class="c2-campo"><span>Insumo</span><select name="insumo_id" required><option value="">Escolha</option>${opcoesInsumo()}</select></label>
+      <div class="est-par"><label class="c2-campo"><span>Quantidade</span><input name="quantidade" inputmode="decimal" enterkeyhint="done" required autocomplete="off" /></label>
+        <label class="c2-campo"><span>Unidade</span><select name="unidade">${opcoesUn()}</select></label></div>
+      <label class="c2-campo"><span>Local</span><select name="local_id" required>${opcoesLocal()}</select></label>
+      <label class="c2-campo c2-campo-larga"><span>Detalhe${m === "outra" ? " (obrigatório)" : " (opcional)"}</span><input name="detalhe" maxlength="250" autocomplete="off" placeholder="ex.: caixa amassada na entrega" /></label>
+      <div class="est-barra-acao"><button class="c2-btn est-btn-grande" type="submit">Registrar saída</button></div></form>
+    ${ajuste ? `<details class="est-ajuste"><summary>Ajuste manual (gestão)</summary>
+    <form data-form="lancar" class="est-form est-grade"><input type="hidden" name="tipo" value="ajuste_manual" />
       <label class="c2-campo"><span>Insumo</span><select name="insumo_id" required>${opcoesInsumo()}</select></label>
       <label class="c2-campo"><span>Local</span><select name="local_id" required>${opcoesLocal()}</select></label>
-      <label class="c2-campo"><span>Quantidade</span><input name="quantidade" inputmode="decimal" required /></label>
+      <label class="c2-campo"><span>Quantidade (+ ou −)</span><input name="quantidade" inputmode="decimal" required /></label>
       <label class="c2-campo"><span>Unidade</span><select name="unidade">${opcoesUn()}</select></label>
       <label class="c2-campo c2-campo-larga"><span>Justificativa</span><input name="justificativa" required minlength="3" maxlength="300" /></label>
-      <div class="est-acoes"><button class="c2-btn" type="submit">Registrar</button></div></form>`;
+      <div class="est-acoes"><button class="c2-btn" type="submit">Registrar ajuste</button></div></form></details>` : ""}`;
 }
+
+function pintarRecebimento() {
+  const c = conteudo(); const r = recebAtual(); const forn = st.fornecedores ?? [];
+  const comCusto = pode("cmv.ver");
+  const locais = st.resumo.locais.filter((l) => l.ativo);
+  if (!r.local_id && locais[0]) r.local_id = locais[0].id;
+  if (r.etapa === "revisar") {
+    const total = r.itens.reduce((a, i) => a + (custoNum(i.custo_unitario) ?? 0) * (custoNum(i.quantidade) ?? 0), 0);
+    const faltam = r.itens.filter((i) => i.estado !== "ok").length;
+    c.innerHTML = `<header class="c2-cab"><div><h1 class="c2-h1">Revisar recebimento</h1><p class="c2-dado-sec">Confira antes de confirmar. Nada entra no estoque até o servidor responder.</p></div></header>
+      <dl class="est-receb-resumo"><div><dt>Fornecedor</dt><dd>${E(nomeForn(forn, r.fornecedor_id))}</dd></div><div><dt>Documento</dt><dd>${E(r.documento || "—")}</dd></div>
+        <div><dt>Local</dt><dd>${E(nomeLocal(r.local_id))}</dd></div><div><dt>Itens</dt><dd>${r.itens.length}</dd></div>${comCusto && total ? `<div><dt>Total informado</dt><dd>${fmtMoeda(total)}</dd></div>` : ""}</dl>
+      <ul class="est-receb-lista">${r.itens.map((i) => `<li class="est-receb-rev est-receb-${i.estado ?? "novo"}"><span class="est-item-nome">${E(nomeInsumo(i.insumo_id))}</span>
+        <span>${E(i.quantidade)} ${E(i.unidade || st.saldos.itens.find((x) => x.insumo_id === i.insumo_id)?.unidade || "")}${comCusto && custoNum(i.custo_unitario) != null ? ` · ${fmtMoeda(custoNum(i.custo_unitario))}/un` : ""}</span>
+        <span class="est-tag ${i.estado === "ok" ? "est-tag-contado" : i.estado === "erro" ? "est-tag-warn" : ""}">${i.estado === "ok" ? "registrado" : i.estado === "erro" ? E(i.msg ?? "não enviado") : "a enviar"}</span></li>`).join("")}</ul>
+      <div class="est-barra-acao">${faltam === r.itens.length ? `<button type="button" class="c2-btn c2-btn-sec" data-receb-voltar>Voltar e editar</button>` : ""}
+        <button type="button" class="c2-btn est-btn-grande" data-receb-confirmar>${faltam === r.itens.length ? "Confirmar recebimento" : `Reenviar ${faltam} pendente(s)`}</button></div>`;
+    return;
+  }
+  c.innerHTML = `<header class="c2-cab"><div><h1 class="c2-h1">Receber mercadoria</h1><p class="c2-dado-sec">Vários insumos no mesmo recebimento. O rascunho fica neste aparelho até você confirmar.</p></div>
+      <button type="button" class="c2-btn c2-btn-sec c2-btn-p" data-receb-limpar>Novo recebimento</button></header>
+    <form data-form="receb" class="est-form est-folha">
+      <div class="est-par"><label class="c2-campo"><span>Fornecedor</span><select name="fornecedor_id"><option value="">Sem fornecedor</option>${forn.map((f) => `<option value="${E(f.id)}" ${f.id === r.fornecedor_id ? "selected" : ""}>${E(f.nome)}</option>`).join("")}</select></label>
+        <label class="c2-campo"><span>Tipo</span><select name="tipo"><option value="entrada_fornecedor" ${r.tipo === "entrada_fornecedor" ? "selected" : ""}>Compra</option><option value="entrada_manual" ${r.tipo === "entrada_manual" ? "selected" : ""}>Avulsa</option></select></label></div>
+      <h2 class="est-grupo">Insumos recebidos</h2>
+      <ol class="est-receb-lista">${r.itens.map((i, n) => `<li class="est-receb-item">
+        <label class="c2-campo"><span>Insumo ${n + 1}</span><select name="insumo_id" required><option value="">Escolha</option>${st.saldos.itens.map((x) => `<option value="${E(x.insumo_id)}" ${x.insumo_id === i.insumo_id ? "selected" : ""}>${E(x.nome)} (${E(x.unidade)})</option>`).join("")}</select></label>
+        <div class="est-par${comCusto ? " est-trio" : ""}"><label class="c2-campo"><span>Quantidade</span><input name="quantidade" inputmode="decimal" enterkeyhint="next" required autocomplete="off" value="${E(i.quantidade)}" /></label>
+          <label class="c2-campo"><span>Unidade</span><select name="unidade">${opcoesUn(i.unidade)}</select></label>
+          ${comCusto ? `<label class="c2-campo"><span>Custo/un. (R$)</span><input name="custo_unitario" inputmode="decimal" autocomplete="off" placeholder="opcional" value="${E(i.custo_unitario)}" /></label>` : ""}</div>
+        ${r.itens.length > 1 ? `<button type="button" class="est-remover" data-receb-remover="${n}" aria-label="Remover insumo ${n + 1}">Remover</button>` : ""}</li>`).join("")}</ol>
+      <button type="button" class="c2-btn c2-btn-sec est-btn-grande" data-receb-add>+ Adicionar insumo</button>
+      <h2 class="est-grupo">Documento</h2>
+      <div class="est-par"><label class="c2-campo"><span>Nota / documento</span><input name="documento" maxlength="120" autocomplete="off" value="${E(r.documento)}" /></label>
+        <label class="c2-campo"><span>Recebido em</span><input type="datetime-local" name="data_evento" value="${E(r.data_evento)}" /></label></div>
+      <label class="c2-campo"><span>Guardar em</span><select name="local_id" required>${locais.map((l) => `<option value="${E(l.id)}" ${l.id === r.local_id ? "selected" : ""}>${E(l.nome)}</option>`).join("")}</select></label>
+      <div class="est-barra-acao"><button class="c2-btn est-btn-grande" type="submit">Revisar recebimento</button></div></form>
+    ${locais.length > 1 ? formTransferencia() : ""}`;
+}
+
+async function confirmarRecebimento() {
+  const r = recebAtual();
+  if (st.ocupado) return;
+  st.ocupado = true;
+  const base = { tipo: r.tipo, local_id: r.local_id, fornecedor_id: r.fornecedor_id || undefined, documento: r.documento || undefined,
+    data_evento: r.data_evento ? new Date(r.data_evento).toISOString() : null };
+  let caiu = false;
+  try {
+    for (const [n, i] of r.itens.entries()) {
+      if (i.estado === "ok") continue;
+      const body = { ...base, insumo_id: i.insumo_id, quantidade: i.quantidade, unidade: i.unidade || undefined, chave: `${r.chave}.${n + 1}` };
+      if (custoNum(i.custo_unitario) != null) body.custo_unitario = i.custo_unitario;
+      try { await api.estLancar(body); i.estado = "ok"; i.msg = null; }
+      catch (e) { i.estado = "erro"; i.msg = falhaDeRede(e) ? "sem conexão" : (e.message ?? "recusado"); if (falhaDeRede(e)) { caiu = true; break; } }
+      guardarReceb();
+    }
+  } finally { st.ocupado = false; guardarReceb(); }
+  const pend = r.itens.filter((i) => i.estado !== "ok").length;
+  if (!pend) {
+    toast(`Recebimento registrado: ${r.itens.length} insumo(s).`);
+    st.receb = null; gravarRascunho("receb", null);
+    st.saldos = await api.estSaldos().catch(() => st.saldos);
+  } else toast(caiu ? "Conexão caiu: o que faltou ficou guardado. Toque em Reenviar." : `${pend} item(ns) recusado(s): veja o motivo na lista.`);
+  return pintarRecebimento();
+}
+
 const formTransferencia = () => `<h2 class="c2-h2">Transferência entre locais</h2><form data-form="transferir" class="est-form est-grade">
   <label class="c2-campo"><span>Insumo</span><select name="insumo_id" required>${opcoesInsumo()}</select></label>
   <label class="c2-campo"><span>De</span><select name="origem_id" required>${opcoesLocal()}</select></label>
@@ -463,6 +561,17 @@ async function aoClicar(ev) {
     linha.querySelector("input").focus();
     return;
   }
+  // recebimento
+  const fr = t.closest('form[data-form="receb"]'); if (fr) lerFormReceb(fr);
+  if (t.hasAttribute("data-receb-add")) { recebAtual().itens.push({ insumo_id: "", quantidade: "", unidade: "", custo_unitario: "" }); guardarReceb(); pintarRecebimento();
+    const ult = [...document.querySelectorAll(".est-receb-item select[name=insumo_id]")].pop(); ult?.focus(); ult?.scrollIntoView({ block: "center" }); return; }
+  if (t.dataset.recebRemover != null) { recebAtual().itens.splice(Number(t.dataset.recebRemover), 1); guardarReceb(); return pintarRecebimento(); }
+  if (t.hasAttribute("data-receb-voltar")) { recebAtual().etapa = "editar"; guardarReceb(); return pintarRecebimento(); }
+  if (t.hasAttribute("data-receb-confirmar")) return confirmarRecebimento();
+  if (t.hasAttribute("data-receb-limpar")) {
+    const r = recebAtual(); if (r.itens.some((i) => i.estado === "ok")) return toast("Parte deste recebimento já foi registrada: termine o reenvio.");
+    st.receb = recebNovo(); guardarReceb(); return pintarRecebimento();
+  }
   if (t.dataset.filtroInv) { st.filtroInv = t.dataset.filtroInv; return pintarInventario(); }
   if (t.dataset.passo) {
     const f = t.closest("form"); const campo = f?.querySelector("[name=quantidade]"); if (!campo) return;
@@ -553,6 +662,21 @@ async function aoEnviar(ev) {
     if (r) { girarChave(`estorno-${f.dataset.mov}`); st.saldos = await api.estSaldos().catch(() => st.saldos); return pintarMovs(); }
     return;
   }
+  if (tipo === "receb") {
+    const r = lerFormReceb(f);
+    const ruim = r.itens.findIndex((i) => !i.insumo_id || !(custoNum(i.quantidade) > 0));
+    if (ruim >= 0) { toast(`Insumo ${ruim + 1}: escolha o insumo e uma quantidade maior que zero.`); f.querySelectorAll(".est-receb-item")[ruim]?.querySelector(r.itens[ruim].insumo_id ? "[name=quantidade]" : "[name=insumo_id]")?.focus(); return; }
+    if (!r.local_id) return toast("Escolha onde guardar.");
+    r.etapa = "revisar"; guardarReceb(); pintarRecebimento(); conteudo()?.scrollIntoView({ block: "start" }); return;
+  }
+  if (tipo === "saida") {
+    let s;
+    try { s = saidaDoMotivo(d.motivo, d.detalhe); } catch (e) { toast(e.message); f.querySelector("[name=detalhe]")?.focus(); return; }
+    const body = { tipo: s.tipo, justificativa: s.justificativa, insumo_id: d.insumo_id, local_id: d.local_id, quantidade: d.quantidade, unidade: d.unidade || undefined, chave: chave("saida") };
+    const r = await executar(() => api.estLancar(body), "Saída registrada.").catch((e) => { if (falhaDeRede(e)) toast("Sem conexão: a saída NÃO foi registrada. Toque de novo quando voltar (não duplica)."); return null; });
+    if (r) { girarChave("saida"); st.motivo = d.motivo; f.querySelector("[name=quantidade]").value = ""; f.querySelector("[name=detalhe]").value = ""; st.saldos = await api.estSaldos().catch(() => st.saldos); }
+    return;
+  }
   if (tipo === "filtro-mov") { st.filtroMov = Object.fromEntries(Object.entries(d).filter(([, v]) => v)); return pintarMovs(); }
   if (tipo === "novo-inv") {
     const escopo = {};
@@ -598,6 +722,7 @@ export function recontarResumo(itens) {
 
 function aoDigitar(ev) {
   if (ev.target.closest('form[data-form="contar"]')) return rascunharContagem(ev.target.closest("form"));
+  if (ev.target.closest('form[data-form="receb"]')) return lerFormReceb(ev.target.closest("form"));
   if (!ev.target.matches("[data-busca]")) return;
   st.busca = ev.target.value;
   const pos = ev.target.selectionStart;
@@ -605,5 +730,7 @@ function aoDigitar(ev) {
   const b = document.querySelector("[data-busca]"); if (b) { b.focus(); b.setSelectionRange(pos, pos); }
 }
 function aoMudar(ev) {
+  if (ev.target.name === "motivo") { st.motivo = ev.target.value; const sp = ev.target.closest("form").querySelector("[name=detalhe]")?.closest("label")?.querySelector("span"); if (sp) sp.textContent = `Detalhe${st.motivo === "outra" ? " (obrigatório)" : " (opcional)"}`; return; }
+  if (ev.target.closest('form[data-form="receb"]')) { lerFormReceb(ev.target.closest("form")); return; }
   if (ev.target.closest('form[data-form="contar"]')) rascunharContagem(ev.target.closest("form"));
 }
