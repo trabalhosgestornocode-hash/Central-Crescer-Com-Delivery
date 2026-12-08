@@ -3,12 +3,16 @@
 // só aparecem pela leitura SENSÍVEL (ação própria + motivo + registro da consulta); sem ela, a tela mostra "•••".
 import { competencia as nomeCompetencia, dataBR, esc, moeda } from "./formatar.js";
 
+// Fase 3 (08/12): o acompanhamento salarial (gestão diária) vem primeiro; o perfil abre pela tabela (não fica na barra).
 export const SECOES_COLABORADORES = Object.freeze([
+  ["gestao", "Acompanhamento salarial"], ["painel", "Painel gerencial"], ["fechamento", "Fechamento mensal"],
   ["visao-geral", "Visão Geral"], ["cadastro", "Cadastro de Colaboradores"], ["ponto", "Ponto Eletrônico"], ["adicionais", "Adicionais e Horas Extras"],
   ["folha", "Folha de Pagamento"], ["beneficios", "Benefícios"], ["integracoes", "Integrações"],
 ]);
+export const SECAO_PADRAO_COLABORADORES = "gestao";
 /** Seção → endpoint de consulta (relativo a /api/fv2). */
 export const ENDPOINT_COLABORADORES = Object.freeze({
+  gestao: "colaboradores/gestao", perfil: "colaboradores/perfil", fechamento: "colaboradores/fechamento", painel: "colaboradores/painel",
   "visao-geral": "colaboradores", cadastro: "colaboradores", ponto: "colaboradores/ponto", adicionais: "colaboradores/adicionais",
   folha: "colaboradores/folha", beneficios: "colaboradores/beneficios", integracoes: "colaboradores/integracoes",
 });
@@ -52,7 +56,7 @@ const formAcao = ({ url, titulo, campos, aviso, rotulo }) => `<details class="ca
 <button type="submit" class="botao botao--primario">${esc(rotulo)}</button><p class="resultado-acao" role="status" aria-live="polite"></p></form></details>`;
 
 /** Barra de filtros (empresa = unidade da sessão; unidade de lotação, colaborador, busca). A competência é a do cabeçalho. */
-function filtros(f, ctx, colaboradores = []) {
+function filtros(f, ctx, colaboradores = [], secao = "") {
   const opcoes = (lista, atual) => lista.map(([v, t]) => `<option value="${esc(v)}"${v === (atual ?? "") ? " selected" : ""}>${esc(t)}</option>`).join("");
   const unidades = [...new Map(colaboradores.flatMap((c) => [c.lotacao, ...(c.outrasLotacoes ?? [])]).filter(Boolean).map((l) => [l.unidadeLotacaoId, l.unidadeLotacaoNome ?? l.unidadeLotacaoId])).entries()];
   return `<form class="filtros" data-filtro-local="colaboradores" aria-label="Filtros de Colaboradores">
@@ -60,6 +64,7 @@ function filtros(f, ctx, colaboradores = []) {
 <label>Unidade de lotação <select name="unidade"><option value="">Todas</option>${opcoes(unidades, f.unidade)}</select></label>
 <label>Colaborador <select name="colaborador"><option value="">Todos</option>${opcoes(colaboradores.map((c) => [c.id, c.nome]), f.colaborador)}</select></label>
 <label>Busca <input type="search" name="busca" value="${esc(f.busca ?? "")}" maxlength="80"></label>
+${secao === "fechamento" ? `<label>Relatório <select name="escopo"><option value="UNIDADE"${f.escopo !== "CNPJ" ? " selected" : ""}>Por unidade de lotação</option><option value="CNPJ"${f.escopo === "CNPJ" ? " selected" : ""}>Consolidado por CNPJ empregador</option></select></label><label>CNPJ empregador <input name="cnpj" inputmode="numeric" maxlength="18" value="${esc(f.cnpj ?? "")}" placeholder="só no consolidado"></label>` : ""}
 <button type="submit" class="botao">Filtrar</button></form>`;
 }
 
@@ -198,14 +203,157 @@ function integracoes(r, ctx) {
 <div class="tabela-rolagem"><table class="tabela"><caption>Sincronizações</caption><thead><tr><th>Quando</th><th>Fornecedor</th><th>Modo</th><th>Período</th><th>Situação</th><th>Resumo</th></tr></thead><tbody>${syncs || '<tr><td colspan="6">Nenhuma sincronização.</td></tr>'}</tbody></table></div>${sinc}`;
 }
 
+// ── Fase 3 (0041): gestão salarial contínua ─────────────────────────────────────────────────────────────────────────────
+const STATUS_FIN = {
+  SEM_PREVISAO: ["Sem previsão", "neutro"], PREVISTO: ["Previsto", "info"], AGUARDANDO_FOLHA_OFICIAL: ["Aguardando folha oficial", "alerta"],
+  FOLHA_EM_CONFERENCIA: ["Folha em conferência", "alerta"], FOLHA_APROVADA: ["Folha aprovada", "ok"], OBRIGACAO_GERADA: ["Conta gerada", "info"],
+  PAGO_PARCIAL: ["Pago em parte", "alerta"], PAGO: ["Pago", "ok"], VENCIDO: ["Vencido", "erro"],
+};
+const SITUACAO_PROV = { COMPLETA: ["Completa", "ok"], PARCIAL: ["Parcial", "alerta"], SEM_SALARIO: ["Sem salário", "erro"], SEM_VINCULO: ["Sem vínculo", "neutro"] };
+const STATUS_COMP = { CONFIRMADO: ["Confirmado", "ok"], ESTIMADO: ["Estimado", "info"], DESCONHECIDO: ["Pendente", "alerta"] };
+const NATUREZA_IND = { ESTIMADO: ["Estimado", "info"], REALIZADO: ["Realizado", "ok"], CADASTRO: ["Cadastro", "neutro"], PENDENTE: ["Pendente", "alerta"], APURADO: ["Apurado no ponto", "info"] };
+const FONTE_VINC = { RELATORIO_EVENTOS: "relatório de eventos", FOLHA_FORTES: "folha do Fortes", GESTAO: "informado pela gestão", DOCUMENTO_INDIVIDUAL: "documento individual" };
+const TIPO_EVENTO = { FERIAS: "Férias", AFASTAMENTO: "Afastamento", ATESTADO: "Atestado", FALTA: "Falta", ATRASO: "Atraso", QUEBRA_DE_CAIXA: "Quebra de caixa", GRATIFICACAO: "Gratificação", BONIFICACAO: "Bonificação", OBSERVACAO: "Observação" };
+const MOTIVO_PEND = { SEM_PONTO_IMPORTADO: "sem ponto importado", SEM_MATRICULA: "sem matrícula do DP", EMPRESA_EMPREGADORA_PENDENTE: "empresa empregadora não confirmada", EMPRESA_EMPREGADORA_DIVERGENTE: "empresas divergentes entre as fontes" };
+const COMPONENTE = { SALARIO: "Salário", HORAS_VARIAVEIS: "Horas extras e adicional noturno", DSR_SOBRE_VARIAVEIS: "DSR sobre variáveis", DSR_SOBRE_FALTAS: "DSR perdido pelas faltas", INSS_IRRF_EMPREGADO: "INSS e IRRF do empregado", ENCARGOS_PATRONAIS: "Encargos patronais", ADICIONAL_NOTURNO: "Adicional noturno", FALTAS: "Faltas", ATRASOS: "Atrasos", ADIANTAMENTO: "Adiantamento", FERIAS: "Férias (pagas à parte)", AFASTAMENTO: "Afastamento", ...TIPO_EVENTO };
+const nomeComp = (c) => COMPONENTE[c] ?? (String(c).startsWith("HORA_EXTRA_") ? `Hora extra ${String(c).slice(11).replace("_", ",")}%` : String(c).startsWith("ENCARGO_") ? `Encargo ${String(c).slice(8)}` : c);
+/** Dinheiro: restrito (•••) quando a pessoa não tem a ação sensível; dado que falta aparece como PENDENTE, nunca zero. */
+const dinheiro = (v, restrito) => (v === null || v === undefined ? (restrito ? valor(null) : '<span class="selo selo--alerta">Pendente</span>') : valor(v));
+const horasOuPend = (seg) => (seg === null || seg === undefined ? '<span class="nota">pendente</span>' : esc(hseg(seg)));
+const pct = (bp) => (bp == null ? "?" : `${String(bp).slice(0, -2) || "0"}${bp % 100 ? `,${String(bp % 100).padStart(2, "0")}` : ""}%`);
+
+function empresaCelula(e) {
+  if (!e || e.situacao === "NAO_INFORMADO") return '<span class="selo selo--alerta">Não informada</span>';
+  if (e.situacao === "CONFIRMADO") return `${esc(e.nome ?? "")}<br><span class="nota">${cnpjFmt(e.cnpj)}</span>${e.divergente ? `<br>${selo(["Outra fonte diverge", "alerta"])}` : ""}`;
+  const inf = (e.informados ?? []).map((i) => `<li>${esc(i.nome)} · ${cnpjFmt(i.cnpj)} <span class="nota">(${esc(i.fontes.map((f) => FONTE_VINC[f] ?? f).join(", "))})</span></li>`).join("");
+  return `${selo([e.divergente ? "Divergente — confirmar" : "A confirmar", e.divergente ? "erro" : "alerta"])}<ul class="mini">${inf}</ul>`;
+}
+
+function gestao(r, ctx) {
+  const t = r.totais ?? {};
+  const restrito = r.sensivelDisponivel === false;
+  const v = r.vencimentoDaCompetencia;
+  const he = (l) => (l.horasExtrasPorPercentual ?? []).length ? l.horasExtrasPorPercentual.map((x) => `${pct(x.percentualBp)}: ${esc(hseg(x.segundos))}`).join("<br>") : (l.horasExtrasPorPercentual === null ? '<span class="nota">sem ponto</span>' : "—");
+  const linhas = (r.colaboradores ?? []).map((l) => `<tr>
+${td("Colaborador", `<button type="button" class="botao-link" data-secao-colab="perfil" data-colaborador="${esc(l.colaboradorId)}">${esc(l.nome)}</button>`, "esquerda")}
+${td("Unidade", l.unidade ? esc(l.unidade.nome ?? "—") : '<span class="selo selo--alerta">Sem lotação</span>')}${td("Empresa empregadora", empresaCelula(l.empresa), "esquerda")}${td("Cargo", esc(l.cargo ?? "—"))}${td("Situação", esc(l.situacao))}
+${td("Salário contratual", dinheiro(l.salarioContratualCentavos, restrito))}${td("Carga mensal", l.cargaMensalHoras ? `${esc(String(l.cargaMensalHoras))} h` : '<span class="nota">pendente</span>')}
+${td("Horas trabalhadas", horasOuPend(l.horasTrabalhadasSeg))}${td("Horas extras", he(l))}${td("Adicional noturno", l.noturnoReduzidoSeg == null ? '<span class="nota">pendente</span>' : `${esc(hseg(l.noturnoRelogioSeg))} relógio<br>${esc(hseg(l.noturnoReduzidoSeg))} reduzidas`)}
+${td("Adicionais (estimado)", dinheiro(l.adicionaisEstimadosCentavos, restrito))}${td("Benefícios", dinheiro(l.beneficiosCentavos, restrito))}${td("Descontos e adiantamentos", dinheiro(l.descontosEAdiantamentosCentavos, restrito))}
+${td("Bruto previsto", `${dinheiro(l.brutoPrevistoCentavos, restrito)}<br>${selo(SITUACAO_PROV[l.situacaoProvisao] ?? [l.situacaoProvisao, "neutro"])}`)}
+${td("Líquido previsto", `${dinheiro(l.liquidoPrevistoCentavos, restrito)}${l.liquidoParcial ? '<br><span class="nota">sem INSS/IRRF (vêm da folha oficial)</span>' : ""}`)}
+${td("Folha oficial", l.folhaOficialCentavos != null ? valor(l.folhaOficialCentavos) : l.folhaOficialEstado ? selo(ESTADO_FOLHA[l.folhaOficialEstado] ?? [l.folhaOficialEstado, "neutro"]) : (restrito && l.folhaOficialEstado ? valor(null) : '<span class="nota">não importada</span>'))}
+${td("Próximo vencimento", l.proximoVencimento ? `${esc(dataBR(l.proximoVencimento))}${l.dataOperacional && l.dataOperacional !== l.proximoVencimento ? `<br><span class="nota">pagar em ${esc(dataBR(l.dataOperacional))}</span>` : ""}` : "—")}
+${td("Status financeiro", selo(STATUS_FIN[l.statusFinanceiro] ?? [l.statusFinanceiro, "neutro"]))}</tr>`).join("");
+  const atualizar = pode(ctx, "colaboradores_conferir") ? formAcao({ url: "/colaboradores/provisao/gerar", titulo: "Atualizar a provisão salarial agora", rotulo: "Atualizar provisão", aviso: "Recalcula a previsão de todos os vínculos da competência (a rotina automática faz o mesmo de hora em hora). Não cria conta a pagar.", campos: oculto("competencia", ctx.competencia) }) : "";
+  const gerir = pode(ctx, "colaboradores_gerir") ? [
+    formAcao({ url: "/colaboradores/evento", titulo: "Lançar evento do colaborador", rotulo: "Lançar evento", aviso: "Entra na previsão na hora e vai para o relatório de eventos da contabilidade.",
+      campos: `${campo("Id do colaborador", "colaborador", { obrigatorio: true })}<label>Evento <select name="tipo">${Object.entries(TIPO_EVENTO).map(([k, t2]) => `<option value="${k}">${esc(t2)}</option>`).join("")}</select></label>${oculto("competencia", ctx.competencia)}${campo("Data (ou início)", "inicio", { tipo: "date" })}${campo("Fim (férias/afastamento)", "fim", { tipo: "date" })}${campo("Atraso (hh:mm)", "horas", { extra: 'placeholder="0:30"' })}${campo("Valor (R$) — quebra de caixa, gratificação, bonificação", "valor", { extra: 'inputmode="decimal"' })}${campo("Descrição / observação", "descricao")}${oculto("chave", chaveNova("ev"))}` }),
+    formAcao({ url: "/colaboradores/vinculo/confirmar", titulo: "Confirmar empresa empregadora (documento individual)", rotulo: "Confirmar", aviso: "As informações das fontes continuam registradas; a divergência segue visível.",
+      campos: `${campo("Id do colaborador", "colaborador", { obrigatorio: true })}${campo("CNPJ", "cnpj", { obrigatorio: true, extra: 'inputmode="numeric"' })}${campo("Razão social", "nome", { obrigatorio: true })}${campo("Vínculo desde", "vigenciaInicio", { tipo: "date", obrigatorio: true })}${campo("Documento conferido (contrato, CTPS digital, eSocial)", "documentoReferencia", { obrigatorio: true })}${campo("Justificativa", "justificativa", { obrigatorio: true })}` }),
+  ].join("") : "";
+  return `<p class="aviso aviso--info">Previsão de quanto cada colaborador está acumulando na competência. Valores com selo <strong>Pendente</strong> dependem de dado ou regra que ainda não existe — nunca são tratados como zero. A folha oficial do DP é a referência do fechamento.</p>
+<section class="grade-cards" aria-label="Resumo da competência">
+<article class="card card--sec"><h3>Colaboradores com vínculo</h3><p><span class="valor">${esc(String(t.colaboradores ?? 0))}</span></p><p class="nota">${esc(String(t.parciais ?? 0))} com previsão parcial · ${esc(String(t.semSalario ?? 0))} sem salário cadastrado</p></article>
+<article class="card card--sec"><h3>Folha bruta prevista</h3><p>${dinheiro(t.brutoPrevistoCentavos, restrito)}</p><p class="nota">Acumulado até hoje: ${restrito ? "•••" : esc(moeda(t.acumuladoAteHojeCentavos ?? 0))}</p></article>
+<article class="card card--sec"><h3>Líquido previsto</h3><p>${dinheiro(t.liquidoPrevistoCentavos, restrito)}</p><p class="nota">Antes de INSS/IRRF do empregado</p></article>
+<article class="card card--sec"><h3>Vencimento do salário</h3><p><span class="valor">${v?.vencimentoLegal ? esc(dataBR(v.vencimentoLegal)) : "—"}</span></p><p class="nota">${esc(v?.memoria ?? "")}${v?.regra?.padraoDeLei ? " · padrão da CLT (art. 459)" : ""}</p></article>
+<article class="card card--sec"><h3>Empresa empregadora</h3><p><span class="valor">${esc(String(t.empresaPendente ?? 0))}</span> a confirmar</p><p class="nota">${esc(String(t.empresaDivergente ?? 0))} com fontes divergentes (nenhuma substitui a outra)</p></article>
+</section>
+<p class="nota">Provisão gravada: ${esc(String(r.provisao?.gravadas ?? 0))} colaborador(es)${r.provisao?.ultimaAtualizacao ? ` · atualizada em ${esc(dataBR(r.provisao.ultimaAtualizacao))}` : " · ainda não gerada (a tabela abaixo é o cálculo ao vivo)"}.</p>
+<div class="tabela-rolagem tabela-rolagem--larga"><table class="tabela tabela--gestao"><caption>Acompanhamento salarial — ${esc(nomeCompetencia(r.competencia ?? ctx.competencia))}</caption><thead><tr>
+<th>Colaborador</th><th>Unidade</th><th>Empresa empregadora</th><th>Cargo</th><th>Situação</th><th>Salário contratual</th><th>Carga mensal</th><th>Horas trabalhadas</th><th>Horas extras</th><th>Adicional noturno</th><th>Adicionais (estimado)</th><th>Benefícios</th><th>Descontos e adiantamentos</th><th>Bruto previsto</th><th>Líquido previsto</th><th>Folha oficial</th><th>Próximo vencimento</th><th>Status financeiro</th>
+</tr></thead><tbody>${linhas || '<tr><td colspan="18">Nenhum colaborador com vínculo nesta competência.</td></tr>'}</tbody></table></div>${atualizar}${gerir}`;
+}
+
+function perfil(r, ctx) {
+  if (!r?.cadastro) return '<p class="nota">Escolha um colaborador na tabela do Acompanhamento salarial.</p>';
+  const restrito = r.sensivelDisponivel === false;
+  const p = r.provisao ?? {};
+  const comps = (p.componentes ?? []).map((c) => `<tr>${td("Componente", esc(nomeComp(c.codigo)), "esquerda")}${td("Natureza", esc(c.natureza))}${td("Valor", dinheiro(c.valorCentavos, restrito && c.status !== "DESCONHECIDO"))}${td("Situação", selo(STATUS_COMP[c.status] ?? [c.status, "neutro"]))}${td("Memória / motivo", esc(c.memoria ?? c.motivo ?? ""), "esquerda")}</tr>`).join("");
+  const cal = (r.calendario ?? []).map((d) => `<li class="cal-col__dia${d.eventos.length ? " cal-col__dia--evento" : ""}${d.marcacoes ? " cal-col__dia--ponto" : ""}" title="${esc(`${dataBR(d.dia)} · ${d.marcacoes} marcação(ões)${d.eventos.length ? ` · ${d.eventos.map((e) => TIPO_EVENTO[e] ?? e).join(", ")}` : ""}`)}"><span>${Number(d.dia.slice(8))}</span>${d.trabalhadosSeg != null ? `<small>${esc(hseg(d.trabalhadosSeg))}</small>` : ""}${d.extrasSeg ? `<small class="cal-col__he">+${esc(hseg(d.extrasSeg))}</small>` : ""}${d.eventos.length ? `<small>${esc(d.eventos.map((e) => TIPO_EVENTO[e] ?? e).join(", "))}</small>` : ""}</li>`).join("");
+  const evol = r.evolucao ? r.evolucao.filter((x, i, a) => i === a.length - 1 || Number(x.dia.slice(8)) % 5 === 0).map((x) => `<li><span>${esc(dataBR(x.dia))}</span>${valor(x.acumuladoCentavos)}</li>`).join("") : "";
+  const tabela = (cap, cab, linhas, vazio) => `<div class="tabela-rolagem"><table class="tabela"><caption>${esc(cap)}</caption><thead><tr>${cab.map((h) => `<th>${esc(h)}</th>`).join("")}</tr></thead><tbody>${linhas || `<tr><td colspan="${cab.length}">${esc(vazio)}</td></tr>`}</tbody></table></div>`;
+  return `<p><button type="button" class="botao-link" data-secao-colab="gestao">‹ Voltar ao acompanhamento</button></p>
+<header class="perfil-cab"><h3>${esc(r.cadastro.nome)}</h3><p class="nota">${esc(r.cadastro.situacao)} · admissão ${r.cadastro.admissao ? esc(dataBR(r.cadastro.admissao)) : "não informada"}${r.cadastro.desligamento ? ` · desligamento ${esc(dataBR(r.cadastro.desligamento))}` : ""} · ${(r.cadastro.identificadores ?? []).map((i) => `${esc(i.tipo)} ${esc(i.valor)}`).join(" · ") || "sem identificadores"}</p></header>
+<section class="grade-cards">
+<article class="card card--sec"><h3>Acumulado no mês</h3><p>${dinheiro(p.acumuladoAteHojeCentavos, restrito)}</p><p class="nota">Bruto previsto: ${restrito ? "•••" : esc(moeda(p.brutoPrevistoCentavos ?? 0))} ${selo(SITUACAO_PROV[p.situacao] ?? [p.situacao ?? "—", "neutro"])}</p></article>
+<article class="card card--sec"><h3>Líquido previsto</h3><p>${dinheiro(p.liquidoPrevistoCentavos, restrito)}</p><p class="nota">${p.oficial ? `Folha oficial: ${esc(moeda(p.oficial.liquidoCentavos))}` : "Folha oficial ainda não importada"}</p></article>
+<article class="card card--sec"><h3>Vencimento</h3><p><span class="valor">${p.vencimento?.vencimentoLegal ? esc(dataBR(p.vencimento.vencimentoLegal)) : "—"}</span></p><p class="nota">${esc(p.vencimento?.memoria ?? "")}</p></article>
+<article class="card card--sec"><h3>Empresa empregadora</h3>${empresaCelula(r.empresa)}</article>
+</section>
+${evol ? `<details open><summary>Evolução da remuneração no mês</summary><ul class="lista-simples">${evol}</ul></details>` : ""}
+${tabela("Composição da previsão", ["Componente", "Natureza", "Valor", "Situação", "Memória / motivo"], comps, "Sem previsão.")}
+<h3>Calendário individual</h3><ol class="cal-col" aria-label="Dias da competência">${cal}</ol>
+${tabela("Contratos e histórico salarial", ["Vigência", "Cargo", "Salário", "Carga", "Fonte"], (r.contratos ?? []).map((k) => `<tr>${td("Vigência", `${esc(dataBR(k.vigenciaInicio))}${k.vigenciaFim ? ` a ${esc(dataBR(k.vigenciaFim))}` : " em diante"}`)}${td("Cargo", esc(k.cargo))}${td("Salário", dinheiro(k.salarioBaseCentavos, restrito))}${td("Carga", k.cargaMensalHoras ? `${esc(String(k.cargaMensalHoras))} h` : "—")}${td("Fonte", esc(k.fonte ?? ""), "esquerda")}</tr>`).join(""), "Sem contrato cadastrado.")}
+${tabela("Lotação e centro de custo", ["Unidade", "Centro de custo", "Principal", "Vigência"], (r.lotacoes ?? []).map((l) => `<tr>${td("Unidade", esc(l.unidadeLotacaoNome ?? l.unidadeLotacaoId))}${td("Centro de custo", esc(l.centroCusto ?? "—"))}${td("Principal", l.principal ? "Sim" : `Não${l.percentualRateioBp != null ? ` (${pct(l.percentualRateioBp)})` : ""}`)}${td("Vigência", `${esc(dataBR(l.vigenciaInicio))}${l.vigenciaFim ? ` a ${esc(dataBR(l.vigenciaFim))}` : ""}`)}</tr>`).join(""), "Sem lotação.")}
+${tabela("Jornadas e escalas", ["Vigência", "Horas por dia (dom→sáb)", "Escala"], (r.jornadas ?? []).map((j) => `<tr>${td("Vigência", `${esc(dataBR(j.vigenciaInicio))}${j.vigenciaFim ? ` a ${esc(dataBR(j.vigenciaFim))}` : ""}`)}${td("Horas", (j.minutosPorDiaSemana ?? []).map((m) => horas(m)).join(" · "))}${td("Escala", esc(j.escala ?? "—"))}</tr>`).join(""), "Sem jornada cadastrada.")}
+<p class="nota">Ponto na competência: ${esc(String(r.ponto?.marcacoes ?? 0))} marcação(ões), ${esc(String(r.ponto?.ajustes ?? 0))} ajuste(s). ${(r.ponto?.consolidados ?? []).map((c) => `${esc(ORIGEM[c.origem] ?? c.origem)}: ${esc(hseg(c.totais?.trabalhadosSeg ?? 0))} trabalhadas, noturno ${esc(hseg(c.totais?.noturnosRelogioSeg))} relógio / ${esc(hseg(c.totais?.noturnosReduzidosSeg))} reduzidas`).join(" · ")}</p>
+${tabela("Histórico mensal de remuneração", ["Competência", "Previsto (bruto)", "Previsto (líquido)", "Oficial (líquido)", "Estado"], (r.historicoMensal ?? []).map((h) => `<tr>${td("Competência", esc(nomeCompetencia(h.competencia)))}${td("Bruto", dinheiro(h.brutoPrevistoCentavos, restrito))}${td("Líquido", dinheiro(h.liquidoPrevistoCentavos, restrito))}${td("Oficial", h.oficialLiquidoCentavos != null ? valor(h.oficialLiquidoCentavos) : '<span class="nota">—</span>')}${td("Estado", esc(h.estado === "CONVERTIDA" ? "Virou conta a pagar" : h.estado === "PREVISTA" ? "Previsão" : h.estado))}</tr>`).join(""), "Nenhuma provisão gravada.")}
+${tabela("Folhas originais e retificadas", ["Competência", "Origem", "Versão", "Estado", "Líquido"], (r.folhas ?? []).map((f) => `<tr>${td("Competência", esc(nomeCompetencia(f.competencia)))}${td("Origem", esc(ORIGEM[f.origem] ?? f.origem))}${td("Versão", `${esc(String(f.versaoFolha))}${f.retificada ? " (retificada)" : ""}`)}${td("Estado", selo(ESTADO_FOLHA[f.estado] ?? [f.estado, "neutro"]))}${td("Líquido", dinheiro(f.liquidoCentavos, restrito))}</tr>`).join(""), "Nenhuma folha com este colaborador.")}
+${tabela("Benefícios e adiantamentos", ["Competência", "Tipo", "Valor", "Conta a pagar"], (r.beneficios ?? []).map((b) => `<tr>${td("Competência", esc(nomeCompetencia(b.competencia)))}${td("Tipo", esc(b.tipo))}${td("Valor", dinheiro(b.valorCentavos, restrito))}${td("Conta", b.obrigacaoId ? selo(["Vinculado", "ok"]) : "—")}</tr>`).join(""), "Nada registrado.")}
+${tabela("Eventos", ["Evento", "Período", "Valor / horas", "Descrição", "Situação"], (r.eventos ?? []).map((e) => `<tr>${td("Evento", esc(TIPO_EVENTO[e.tipo] ?? e.tipo))}${td("Período", e.inicio ? `${esc(dataBR(e.inicio))}${e.fim ? ` a ${esc(dataBR(e.fim))}` : ""}` : esc(nomeCompetencia(e.competencia)))}${td("Valor / horas", e.segundos ? esc(hseg(e.segundos)) : e.valorCentavos !== undefined && (e.valorCentavos !== null || restrito) ? dinheiro(e.valorCentavos, restrito) : "—")}${td("Descrição", esc(e.descricao ?? ""), "esquerda")}${td("Situação", esc(e.situacao))}</tr>`).join(""), "Nenhum evento.")}
+${tabela("Histórico de pagamentos", ["Data", "Competência", "Valor"], (r.pagamentos ?? []).map((g) => `<tr>${td("Data", esc(dataBR(g.data)))}${td("Competência", esc(g.competencia ? nomeCompetencia(g.competencia) : "—"))}${td("Valor", dinheiro(g.valorCentavos, restrito))}</tr>`).join(""), "Nenhum pagamento registrado pela folha.")}
+${tabela("Divergências e regularizações", ["Competência", "Rubrica", "Origem", "Diferença", "Situação"], [...(r.divergencias ?? []).map((d) => `<tr>${td("Competência", esc(nomeCompetencia(d.competencia)))}${td("Rubrica", esc(d.rubrica))}${td("Origem", esc(d.origem === "AUDITORIA_DO_DOCUMENTO" ? "Auditoria do documento" : ORIGEM[d.origem] ?? d.origem))}${td("Diferença", d.diferencaMinutos != null ? `${esc(String(d.diferencaMinutos))} min` : dinheiro(d.diferencaCentavos, restrito))}${td("Situação", d.emRevisao ? selo(["Em revisão (sem correção automática)", "alerta"]) : d.justificativa ? esc(d.justificativa) : selo(["Sem justificativa", "alerta"]))}</tr>`), ...(r.regularizacoes ?? []).map((g) => `<tr>${td("Competência", esc(nomeCompetencia(g.competencia)))}${td("Rubrica", esc(g.rubrica))}${td("Origem", "Ajuste retroativo")}${td("Diferença", dinheiro(g.diferencaCentavos, restrito))}${td("Situação", esc(g.situacao))}</tr>`)].join(""), "Nada pendente.")}
+${(r.vinculosInformados ?? []).length ? `<details><summary>Empresa empregadora — o que cada fonte informou (${r.vinculosInformados.length})</summary><ul class="mini">${r.vinculosInformados.map((x) => `<li>${esc(x.nome)} · ${cnpjFmt(x.cnpj)} · ${esc(FONTE_VINC[x.fonte] ?? x.fonte)} · ${esc(x.situacao)}${x.documentoReferencia ? ` · ${esc(x.documentoReferencia)}` : ""}</li>`).join("")}</ul></details>` : ""}`;
+}
+
+function fechamento(r, ctx) {
+  const campos = r.campos ?? [];
+  const HORA = new Set(["horasNormais", "horasExtras50", "horasExtras70", "horasExtras100", "horasExtrasOutras", "adicionalNoturno", "atrasos"]);
+  const DIN = new Set(["salarioContratual", "quebraDeCaixa", "gratificacoes", "bonificacoes", "beneficios", "adiantamentos"]);
+  const cel = (c, v) => (v === null || v === undefined ? "—" : HORA.has(c) ? esc(hseg(v)) : DIN.has(c) ? esc(moeda(v)) : esc(String(v)));
+  const linhas = (r.linhas ?? []).map((l) => `<tr>${td("Unidade", esc(l.unidade ?? "—"))}${campos.map((c) => td(c.rotulo, cel(c.campo, l[c.campo]), c.campo === "nome" || c.campo === "observacoes" ? "esquerda" : "")).join("")}</tr>`).join("");
+  const pend = (r.pendencias ?? []).map((p) => `<li>${esc(p.nome ?? "")}: ${esc(MOTIVO_PEND[p.motivo] ?? p.motivo)}</li>`).join("");
+  const modelos = r.modelos ?? [];
+  const exportar = pode(ctx, "colaboradores_conferir") ? `<form class="acao" data-acao="/api/fv2/acoes/colaboradores/fechamento/exportar" data-baixar-resultado>
+${oculto("competencia", r.competencia)}${oculto("escopo", r.escopo)}${oculto("lotacao", r.lotacao ?? "")}${oculto("cnpj", r.cnpj ?? "")}
+<label>Formato <select name="formato"><option value="XLSX">Excel (.xlsx)</option><option value="CSV">CSV</option><option value="PDF">PDF</option></select></label>
+<label>Modelo <select name="modelo"><option value="">Padrão (modelo North Shopping, ampliado)</option>${modelos.map((m) => `<option value="${esc(m.id)}">${esc(m.nome)}</option>`).join("")}</select></label>
+<label class="caixa-marcar"><input type="checkbox" name="confirmar" required> Gerar o arquivo (fica registrado: versão, impressão digital e quem gerou).</label>
+<button type="submit" class="botao botao--primario">Gerar e baixar</button><p class="resultado-acao" role="status" aria-live="polite"></p></form>` : "";
+  const modelo = pode(ctx, "colaboradores_conferir") ? formAcao({ url: "/colaboradores/fechamento/modelo", titulo: "Configurar modelo de exportação da contabilidade", rotulo: "Salvar modelo", aviso: "O modelo escolhe as colunas e a ordem; os valores vêm sempre do sistema.",
+    campos: `${campo("Nome do modelo", "nome", { obrigatorio: true })}<label>Colunas (separadas por vírgula, na ordem) <input name="colunas" required value="${esc(campos.map((c) => c.campo).join(","))}"></label><label>Separador do CSV <select name="separadorCsv"><option value=";">Ponto e vírgula (;)</option><option value=",">Vírgula (,)</option></select></label><p class="nota">Campos: ${esc(campos.map((c) => `${c.campo} (${c.rotulo})`).join(", "))}</p>` }) : "";
+  const hist = (r.exportacoes ?? []).map((x) => `<tr>${td("Versão", esc(String(x.versao)))}${td("Formato", esc(x.formato))}${td("Relatório", esc(x.escopo === "CNPJ" ? `CNPJ ${x.filtro?.cnpj ?? "todos"}` : x.filtro?.lotacao ? "unidade" : "todas as unidades"))}${td("Linhas", esc(String(x.linhas ?? "—")))}${td("Gerado em", esc(dataBR(x.geradaEm)))}${td("Impressão digital", `<code>${esc(String(x.sha256).slice(0, 12))}…</code>`)}</tr>`).join("");
+  return `<p class="aviso aviso--info">Relatório mensal de eventos para a contabilidade: gerar → enviar → importar a folha oficial (Fortes) → conferir → aprovar → contas a pagar → conciliar → DRE. Pendências aparecem antes do envio.</p>
+${pend ? `<div class="aviso aviso--alerta"><p>${esc(String(r.pendencias.length))} pendência(s) antes de enviar</p><ul class="mini">${pend}</ul></div>` : ""}
+<div class="tabela-rolagem tabela-rolagem--larga"><table class="tabela"><caption>Eventos de ${esc(nomeCompetencia(r.competencia ?? ctx.competencia))} — ${r.escopo === "CNPJ" ? `consolidado por CNPJ ${r.cnpj ? cnpjFmt(r.cnpj) : "(informe o CNPJ)"}` : "por unidade de lotação"}</caption><thead><tr><th>Unidade</th>${campos.map((c) => `<th>${esc(c.rotulo)}</th>`).join("")}</tr></thead><tbody>${linhas || `<tr><td colspan="${campos.length + 1}">Nenhum colaborador neste recorte.</td></tr>`}</tbody></table></div>
+${exportar}${modelo}
+<div class="tabela-rolagem"><table class="tabela"><caption>Histórico de exportações</caption><thead><tr><th>Versão</th><th>Formato</th><th>Relatório</th><th>Linhas</th><th>Gerado em</th><th>Impressão digital</th></tr></thead><tbody>${hist || '<tr><td colspan="6">Nenhum arquivo gerado nesta competência.</td></tr>'}</tbody></table></div>`;
+}
+
+function painel(r, ctx) {
+  const i = r.indicadores ?? {};
+  const restrito = r.sensivelDisponivel === false;
+  const ind = (titulo, x, extra = "") => `<article class="card card--sec"><h3>${esc(titulo)}</h3><p>${x?.valorCentavos === undefined ? "—" : dinheiro(x.valorCentavos, restrito)}</p><p class="nota">${selo(NATUREZA_IND[x?.natureza] ?? [x?.natureza ?? "—", "neutro"])} ${extra}</p></article>`;
+  const cs = i.custoSobreFaturamento ?? {};
+  const evol = (r.evolucao ?? []).map((e) => `<tr>${td("Competência", esc(nomeCompetencia(e.competencia)))}${td("Previsto", dinheiro(e.previstoCentavos, restrito))}${td("Oficial", e.oficialCentavos != null ? valor(e.oficialCentavos) : restrito ? valor(null) : '<span class="nota">—</span>')}${td("Custo da empresa", e.custoEmpresaCentavos != null ? valor(e.custoEmpresaCentavos) : restrito ? valor(null) : '<span class="nota">—</span>')}${td("Colaboradores", esc(String(e.colaboradores)))}</tr>`).join("");
+  const rank = (r.rankingHorasExtras ?? []).map((x, k) => `<li><span>${k + 1}. ${esc(x.nome)} · ${esc(hseg(x.segundos))}</span>${dinheiro(x.valorCentavos, restrito)}</li>`).join("");
+  const des = (r.desembolsoPrevisto ?? []).map((d) => `<li><span>${esc(dataBR(d.data))} · ${esc(String(d.colaboradores))} colaborador(es)${d.parcial ? " · parcial" : ""}</span>${dinheiro(d.liquidoPrevistoCentavos, restrito)}</li>`).join("");
+  const dv = r.divergenciasPendentes ?? {};
+  return `<section class="grade-cards" aria-label="Indicadores de pessoal">
+${ind("Folha contratual", i.folhaContratual, "salários vigentes")}${ind("Folha prevista", i.folhaPrevista, `${esc(String(i.folhaPrevista?.parciais ?? 0))} parcial(is)`)}${ind("Folha oficial", i.folhaOficial, i.folhaOficial?.estado ? esc(ESTADO_FOLHA[i.folhaOficial.estado]?.[0] ?? i.folhaOficial.estado) : "")}
+<article class="card card--sec"><h3>Horas extras</h3><p><span class="valor">${esc(hseg(i.horasExtras?.segundos ?? 0))}</span></p><p class="nota">${selo(NATUREZA_IND.APURADO)}</p></article>
+${ind("Custo das horas extras", i.custoHorasExtras)}${ind("Adicional noturno", i.adicionalNoturno)}${ind("Benefícios", i.beneficios)}${ind("Encargos patronais", i.encargosPatronais)}${ind("Custo total de pessoal", i.custoTotalPessoal)}
+<article class="card card--sec"><h3>Pessoal sobre faturamento</h3><p><span class="valor">${cs.pontosBase != null ? esc(pct(cs.pontosBase)) : "—"}</span></p><p class="nota">${selo(NATUREZA_IND[cs.natureza] ?? [cs.natureza ?? "—", "neutro"])} ${cs.motivo === "SEM_FATURAMENTO" ? "sem faturamento apurado na competência" : cs.motivo === "RESTRITO" ? "restrito ao seu perfil" : ""}</p></article>
+</section>
+<div class="aviso ${Object.values(dv).some((x) => x > 0) ? "aviso--alerta" : "aviso--info"}"><p>Divergências pendentes</p><ul class="mini"><li>Folha: ${esc(String(dv.folha ?? 0))} sem justificativa</li><li>Auditoria do documento (referência × valor): ${esc(String(dv.auditoriaDoDocumento ?? 0))} em revisão</li><li>Empresa empregadora: ${esc(String(dv.empresaNaoConfirmada ?? 0))} a confirmar, ${esc(String(dv.empresaEmpregadora ?? 0))} com fontes divergentes</li><li>Sem salário cadastrado: ${esc(String(dv.semSalario ?? 0))}</li></ul></div>
+<div class="grade-2">
+<section class="card"><h3>Ranking de horas extras</h3>${rank ? `<ol class="lista-simples">${rank}</ol>` : '<p class="nota">Sem horas extras apuradas.</p>'}</section>
+<section class="card"><h3>Desembolso salarial previsto</h3>${des ? `<ul class="lista-simples">${des}</ul>` : '<p class="nota">Sem vencimentos previstos.</p>'}</section>
+</div>
+<div class="tabela-rolagem"><table class="tabela"><caption>Evolução mensal (estimado × realizado)</caption><thead><tr><th>Competência</th><th>Previsto</th><th>Oficial</th><th>Custo da empresa</th><th>Colaboradores</th></tr></thead><tbody>${evol}</tbody></table></div>`;
+}
+
 /** Tela #/colaboradores. `dados` = resposta da seção; `listaBase` = lista de colaboradores (para os filtros), quando já carregada. */
 export function colaboradores(dados, f = {}, ctx = {}) {
-  const secao = ENDPOINT_COLABORADORES[f.secao] ? f.secao : "visao-geral";
-  if (dados?.desligado) return `${cabecalho(secao, ctx)}<p class="aviso aviso--info">${esc(dados.motivo)}</p>`;
+  const secao = ENDPOINT_COLABORADORES[f.secao] ? f.secao : SECAO_PADRAO_COLABORADORES;
+  if (dados?.desligado) return `${cabecalho(secao, ctx)}<p class="aviso aviso--info">${esc(dados.motivo)}</p>${["gestao", "painel", "fechamento", "perfil"].includes(secao) ? '<p><button type="button" class="botao" data-secao-colab="visao-geral">Abrir a Visão Geral</button></p>' : ""}`;
   const sensivel = (ctx.permissoes ?? []).includes("financeiro_v2.colaboradores_sensivel");
   if (!(ctx.permissoes ?? []).includes("financeiro_v2.colaboradores_ver")) return `${cabecalho(secao, ctx)}<p class="aviso aviso--alerta">Seu perfil não tem acesso a Colaboradores. Peça a permissão “Colaboradores — ver” ao administrador financeiro.</p>`;
-  const corpo = { "visao-geral": visaoGeral, cadastro, ponto, adicionais, folha, beneficios, integracoes }[secao](dados ?? {}, ctx);
-  return `${cabecalho(secao, { ...ctx, sensivelDisponivel: sensivel })}${filtros(f, ctx, ctx.listaBase ?? dados?.colaboradores ?? [])}<section class="colaboradores-corpo">${corpo}</section>`;
+  const corpo = { gestao, perfil, fechamento, painel, "visao-geral": visaoGeral, cadastro, ponto, adicionais, folha, beneficios, integracoes }[secao](dados ?? {}, ctx);
+  const base = ctx.listaBase?.length ? ctx.listaBase : (dados?.colaboradores ?? []).map((c) => (c.id ? c : { id: c.colaboradorId, nome: c.nome, lotacao: c.unidade ? { unidadeLotacaoId: c.unidade.id, unidadeLotacaoNome: c.unidade.nome } : null }));
+  return `${cabecalho(secao, { ...ctx, sensivelDisponivel: sensivel })}${secao === "perfil" ? "" : filtros(f, ctx, base, secao)}<section class="colaboradores-corpo">${corpo}</section>`;
 }
 
 /** Prévia da folha do Fortes + formulário de confirmação (reusa o MESMO arquivo; nada é gravado até confirmar). */

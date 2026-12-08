@@ -332,8 +332,8 @@ function consultaDaRota() {
     case "despesas-compartilhadas": return `/api/fv2/despesas-compartilhadas?${qs({ competencia: undefined })}`;
     case "colaboradores": {
       // 07/12 (0040): uma consulta por seção; a competência é a do cabeçalho; filtros de unidade de lotação, colaborador e busca.
-      const secao = colab.ENDPOINT_COLABORADORES[f.secao] ? f.secao : "visao-geral";
-      return `/api/fv2/${colab.ENDPOINT_COLABORADORES[secao]}?${qs({ lotacao: f.unidade, colaborador: f.colaborador, busca: f.busca })}`;
+      const secao = colab.ENDPOINT_COLABORADORES[f.secao] ? f.secao : colab.SECAO_PADRAO_COLABORADORES;
+      return `/api/fv2/${colab.ENDPOINT_COLABORADORES[secao]}?${qs({ lotacao: f.unidade, colaborador: f.colaborador, busca: f.busca, ...(secao === "fechamento" ? { escopo: f.escopo, cnpj: f.cnpj } : {}) })}`;
     }
     case "conferencias": {
       const secao = ENDPOINT_DA_SECAO[f.secao] ? f.secao : "resumo";
@@ -941,6 +941,17 @@ async function executarAcao(form) {
   saida.innerHTML = conf.resultadoDaAcao(r);
   saida.dataset.estado = r.ok ? "ok" : "erro";
   if (!r.ok) { botao.disabled = false; return; }
+  // Fase 3: arquivo gerado no servidor (relatório de eventos) vem em base64 — baixa aqui, sem outra ida ao servidor.
+  if (form.hasAttribute("data-baixar-resultado") && r.dados?.arquivoBase64) {
+    const bin = atob(r.dados.arquivoBase64); const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+    const url = URL.createObjectURL(new Blob([bytes], { type: r.dados.tipoMime || "application/octet-stream" }));
+    const a = Object.assign(document.createElement("a"), { href: url, download: r.dados.nomeArquivo || "relatorio" });
+    document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    saida.textContent = `Versão ${r.dados.versao}${r.dados.repetida ? " (mesmo arquivo da versão já registrada)" : ""} · ${r.dados.linhas} linha(s)${r.dados.pendencias ? ` · ${r.dados.pendencias} pendência(s)` : ""} · baixado.`;
+    botao.disabled = false;
+    return;
+  }
   if (form.dataset.renderizar && colab.PREVIAS[form.dataset.renderizar]) { // prévia de importação/distribuição: desenha abaixo, nada recarrega
     if (corpo.arquivoBase64 || corpo.texto) estado.arquivoDaPrevia = Object.fromEntries(Object.entries({ arquivoBase64: corpo.arquivoBase64, nomeArquivo: corpo.nomeArquivo, texto: corpo.texto }).filter(([, v]) => v));
     const alvo = form.parentElement.querySelector("[data-previa]");
@@ -1188,7 +1199,8 @@ document.addEventListener("click", (e) => {
   if (baixar) { arquivoDoDocumento(baixar.dataset.documentoBaixar, "baixar", baixar); return; }
   const secaoColab = e.target.closest("[data-secao-colab]");
   if (secaoColab) {
-    estado.filtros.colaboradores = { ...(estado.filtros.colaboradores ?? {}), secao: secaoColab.dataset.secaoColab };
+    // Fase 3: a linha da tabela abre o PERFIL daquele colaborador (o filtro de colaborador vai junto).
+    estado.filtros.colaboradores = { ...(estado.filtros.colaboradores ?? {}), secao: secaoColab.dataset.secaoColab, ...(secaoColab.dataset.colaborador ? { colaborador: secaoColab.dataset.colaborador } : {}) };
     carregar().then(() => document.querySelector(`nav [data-secao-colab="${secaoColab.dataset.secaoColab}"]`)?.focus());
     return;
   }

@@ -8,8 +8,9 @@ const TUDO = [...VER, "financeiro_v2.colaboradores_sensivel", "financeiro_v2.col
 const lista = { competencia: "2026-11", colaboradores: [{ id: "c1", nome: "Pessoa <Sintética>", nomeNormalizado: "PESSOA", situacao: "ATIVO", documentoMascarado: "***.456.789-**", cargo: "Atendente", lotacao: { unidadeLotacaoId: "u2", unidadeLotacaoNome: "Loja 2", centroCusto: "CC2" }, outrasLotacoes: [{ unidadeLotacaoId: "u1", unidadeLotacaoNome: "Loja 1" }], identificadores: [{ tipo: "PONTO_EXTERNO", fonte: "SINTETICO", valor: "ext-1" }] }],
   resumo: { ativos: 1, afastados: 0, desligados: 0, semLotacao: 0, semVinculoPonto: 0, comInconsistencias: 0, folha: { id: "f", estado: "DIVERGENTE", versao: 2, divergencias: 3, pendentes: 1 } } };
 
-test("COL-F1: sete seções no menu e um endpoint por seção", () => {
-  assert.deepEqual(SECOES_COLABORADORES.map(([, t]) => t), ["Visão Geral", "Cadastro de Colaboradores", "Ponto Eletrônico", "Adicionais e Horas Extras", "Folha de Pagamento", "Benefícios", "Integrações"]);
+test("COL-F1: acompanhamento salarial primeiro (fase 3), dez seções no menu e um endpoint por seção (perfil abre pela tabela)", () => {
+  assert.deepEqual(SECOES_COLABORADORES.map(([, t]) => t), ["Acompanhamento salarial", "Painel gerencial", "Fechamento mensal", "Visão Geral", "Cadastro de Colaboradores", "Ponto Eletrônico", "Adicionais e Horas Extras", "Folha de Pagamento", "Benefícios", "Integrações"]);
+  assert.equal(ENDPOINT_COLABORADORES.perfil, "colaboradores/perfil");
   for (const [k] of SECOES_COLABORADORES) assert.ok(ENDPOINT_COLABORADORES[k], k);
 });
 
@@ -33,7 +34,7 @@ test("COL-F3: escapa nomes, mascara salário sem a permissão sensível e não m
 });
 
 test("COL-F4: filtros por unidade de lotação (inclui outras unidades) e colaborador; visão geral mostra estado da folha", () => {
-  const html = colaboradores(lista, {}, { permissoes: VER, competencia: "2026-11" });
+  const html = colaboradores(lista, { secao: "visao-geral" }, { permissoes: VER, competencia: "2026-11" });
   assert.match(html, /data-filtro-local="colaboradores"/);
   assert.match(html, /<option value="u2">Loja 2<\/option>/);
   assert.match(html, /<option value="u1">Loja 1<\/option>/);
@@ -104,4 +105,100 @@ test("prévia de eventos: vazio aparece como — e zero como 0h00; totais das li
   assert.match(h, /Não presumir desconto/);
   assert.match(h, /name="competenciaConfirmada"[^>]*value="2026-11"/);
   assert.match(h, /Aba fora do formato/);
+});
+
+// ── Fase 3 (0041): acompanhamento salarial, perfil, fechamento, painel e a folha no calendário ────────────────────────────
+import { diaDoCalendario, calendario } from "../financeiro-v2/telasTesouraria.js";
+
+const linhaG = (extra = {}) => ({ colaboradorId: "c1", nome: "Pessoa <Sintética>", situacao: "ATIVO", cargo: "Atendente", unidade: { id: "u1", nome: "Loja 1" },
+  empresa: { situacao: "PENDENTE_CONFIRMACAO", cnpj: null, divergente: true, informados: [{ cnpj: "11111111000191", nome: "EMPRESA A", fontes: ["RELATORIO_EVENTOS"] }, { cnpj: "22222222000100", nome: "EMPRESA B", fontes: ["FOLHA_FORTES"] }] },
+  salarioContratualCentavos: 180000, cargaMensalHoras: 220, horasTrabalhadasSeg: null, horasExtrasPorPercentual: null, noturnoRelogioSeg: null, noturnoReduzidoSeg: null,
+  adicionaisEstimadosCentavos: 0, beneficiosCentavos: 0, descontosEAdiantamentosCentavos: 0, brutoPrevistoCentavos: 180000, liquidoPrevistoCentavos: 180000, acumuladoAteHojeCentavos: 90000,
+  folhaOficialCentavos: null, folhaOficialEstado: null, proximoVencimento: "2026-12-05", dataOperacional: "2026-12-04", statusFinanceiro: "PREVISTO", situacaoProvisao: "PARCIAL", desconhecidos: ["HORAS_VARIAVEIS"], liquidoParcial: true, valoresRestritos: false, ...extra });
+const gestaoDados = { competencia: "2026-11", sensivelDisponivel: true, colaboradores: [linhaG()], totais: { colaboradores: 1, brutoPrevistoCentavos: 180000, liquidoPrevistoCentavos: 180000, acumuladoAteHojeCentavos: 90000, parciais: 1, semSalario: 0, empresaPendente: 1, empresaDivergente: 1 },
+  provisao: { gravadas: 1, ultimaAtualizacao: "2026-11-15T12:00:00Z" }, vencimentoDaCompetencia: { vencimentoLegal: "2026-12-05", memoria: "5º dia útil de 2026-12, sábado conta", regra: { padraoDeLei: true } } };
+
+test("COL-F3a: acompanhamento salarial abre por padrão; tabela com as 18 colunas; nome abre o perfil; pendente nunca vira zero; empresa divergente visível", () => {
+  const html = colaboradores(gestaoDados, {}, { permissoes: TUDO, competencia: "2026-11" });
+  assert.match(html, /Acompanhamento salarial — novembro/i);
+  for (const c of ["Unidade", "Empresa empregadora", "Salário contratual", "Carga mensal", "Horas trabalhadas", "Horas extras", "Adicional noturno", "Benefícios", "Descontos e adiantamentos", "Bruto previsto", "Líquido previsto", "Folha oficial", "Próximo vencimento", "Status financeiro"]) assert.ok(html.includes(`<th>${c}</th>`), c);
+  assert.match(html, /data-secao-colab="perfil" data-colaborador="c1">Pessoa &lt;Sintética&gt;/);
+  assert.match(html, /Divergente — confirmar/);
+  assert.match(html, /EMPRESA A.*relatório de eventos/s);
+  assert.match(html, /pagar em 04\/12\/2026/);
+  assert.ok(!/<td data-rotulo="Horas trabalhadas">0h00/.test(html), "sem ponto: pendente, não 0h00");
+  assert.match(html, /colaboradores\/provisao\/gerar/);
+  assert.match(html, /colaboradores\/vinculo\/confirmar/);
+});
+
+test("COL-F3b: sem a ação sensível a tabela mostra ••• (não 'pendente') nos valores e não oferece formulários de gestão", () => {
+  const dados = { ...gestaoDados, sensivelDisponivel: false, colaboradores: [linhaG({ salarioContratualCentavos: null, brutoPrevistoCentavos: null, liquidoPrevistoCentavos: null, adicionaisEstimadosCentavos: null, beneficiosCentavos: null, descontosEAdiantamentosCentavos: null, valoresRestritos: true })], totais: { ...gestaoDados.totais, brutoPrevistoCentavos: null, liquidoPrevistoCentavos: null, acumuladoAteHojeCentavos: null } };
+  const html = colaboradores(dados, { secao: "gestao" }, { permissoes: VER, competencia: "2026-11" });
+  assert.ok(!html.includes("1.800,00"));
+  assert.match(html, /valor--desconhecido/);
+  assert.ok(!/provisao\/gerar|vinculo\/confirmar/.test(html));
+});
+
+test("COL-F3c: perfil com composição (memória e situação), calendário individual, evolução, divergência EM REVISÃO e fontes da empresa", () => {
+  const perfil = { competencia: "2026-11", sensivelDisponivel: true, cadastro: { nome: "Pessoa Sintética", situacao: "ATIVO", admissao: "2026-01-10", identificadores: [{ tipo: "MATRICULA_DP", valor: "900041" }] },
+    empresa: { situacao: "CONFIRMADO", cnpj: "22222222000100", nome: "EMPRESA B", divergente: true, informados: [] },
+    vinculosInformados: [{ cnpj: "11111111000191", nome: "EMPRESA A", fonte: "RELATORIO_EVENTOS", situacao: "INFORMADO" }],
+    provisao: { situacao: "PARCIAL", componentes: [{ codigo: "HORA_EXTRA_50", natureza: "PROVENTO", valorCentavos: 43271, status: "ESTIMADO", memoria: "salário ÷ 180h × 31h00min × (1 + 5000/10000)" }, { codigo: "INSS_IRRF_EMPREGADO", natureza: "DESCONTO", valorCentavos: null, status: "DESCONHECIDO", motivo: "DESCONTOS_LEGAIS_CALCULADOS_PELO_DP" }], brutoPrevistoCentavos: 210771, liquidoPrevistoCentavos: 210771, acumuladoAteHojeCentavos: 100000, vencimento: { vencimentoLegal: "2026-12-05", memoria: "5º dia útil" } },
+    evolucao: [{ dia: "2026-11-05", acumuladoCentavos: 30000 }, { dia: "2026-11-10", acumuladoCentavos: 60000 }],
+    calendario: [{ dia: "2026-11-02", marcacoes: 2, eventos: ["FALTA"], trabalhadosSeg: 28800, extrasSeg: 3600 }],
+    contratos: [{ cargo: "Atendente", salarioBaseCentavos: 167500, cargaMensalHoras: 180, vigenciaInicio: "2026-01-10", vigenciaFim: null, fonte: "Contrato" }], lotacoes: [], jornadas: [], ponto: { marcacoes: 2, ajustes: 0, consolidados: [] },
+    historicoMensal: [{ competencia: "2026-11", estado: "PREVISTA", brutoPrevistoCentavos: 210771, liquidoPrevistoCentavos: 210771, oficialLiquidoCentavos: null }], folhas: [], beneficios: [], eventos: [], pagamentos: [], obrigacoes: [],
+    divergencias: [{ competencia: "2026-11", rubrica: "HORA_EXTRA_50", origem: "AUDITORIA_DO_DOCUMENTO", diferencaCentavos: 42839, diferencaMinutos: null, emRevisao: true }], regularizacoes: [] };
+  const html = colaboradores(perfil, { secao: "perfil" }, { permissoes: TUDO, competencia: "2026-11" });
+  assert.match(html, /Hora extra 50%/);
+  assert.match(html, /salário ÷ 180h/);
+  assert.match(html, /INSS e IRRF do empregado[\s\S]*Pendente/);
+  assert.match(html, /Em revisão \(sem correção automática\)/);
+  assert.match(html, /\+1h00/);
+  assert.match(html, /Evolução da remuneração no mês/);
+  assert.match(html, /EMPRESA A · 11\.111\.111\/0001-91 · relatório de eventos/);
+  assert.ok(!/data-filtro-local/.test(html), "o perfil não repete a barra de filtros");
+});
+
+test("COL-F3d: fechamento mostra pendências antes do envio, exporta XLSX/CSV/PDF com modelo e lista o histórico versionado", () => {
+  const f = { competencia: "2026-11", escopo: "UNIDADE", lotacao: null, cnpj: null, campos: [{ campo: "nome", rotulo: "Nome" }, { campo: "horasExtras50", rotulo: "Horas extras 50%" }, { campo: "quebraDeCaixa", rotulo: "Quebra de caixa" }],
+    linhas: [{ unidade: "Loja 1", nome: "Pessoa", horasExtras50: 111600, quebraDeCaixa: 8000 }], pendencias: [{ nome: "Pessoa", motivo: "SEM_PONTO_IMPORTADO" }],
+    exportacoes: [{ versao: 2, formato: "CSV", escopo: "UNIDADE", filtro: {}, sha256: "a".repeat(64), linhas: 1, geradaEm: "2026-12-01T10:00:00Z" }], modelos: [{ id: "m1", nome: "Contabilidade X", colunas: [] }] };
+  const html = colaboradores(f, { secao: "fechamento" }, { permissoes: TUDO, competencia: "2026-11" });
+  assert.match(html, /1 pendência\(s\) antes de enviar/);
+  assert.match(html, /sem ponto importado/);
+  assert.match(html, /31h00/);
+  assert.match(html, /R\$\s?80,00/);
+  assert.match(html, /data-baixar-resultado/);
+  assert.match(html, /<option value="PDF">PDF<\/option>/);
+  assert.match(html, /<option value="m1">Contabilidade X<\/option>/);
+  assert.match(html, /<code>aaaaaaaaaaaa…<\/code>/);
+  assert.match(html, /name="escopo"/, "o filtro do fechamento escolhe unidade ou CNPJ");
+});
+
+test("COL-F3e: painel distingue estimado × realizado e mostra divergências pendentes", () => {
+  const p = { competencia: "2026-11", sensivelDisponivel: true, indicadores: { folhaContratual: { valorCentavos: 100, natureza: "CADASTRO" }, folhaPrevista: { valorCentavos: 200, natureza: "ESTIMADO", parciais: 1 }, folhaOficial: { valorCentavos: null, natureza: "PENDENTE", motivo: "SEM_FOLHA_OFICIAL" }, horasExtras: { segundos: 36000, natureza: "APURADO" }, custoHorasExtras: { valorCentavos: 12273, natureza: "ESTIMADO" }, adicionalNoturno: { valorCentavos: 0, natureza: "ESTIMADO" }, beneficios: { valorCentavos: 0, natureza: "CADASTRO" }, encargosPatronais: { valorCentavos: 0, natureza: "ESTIMADO" }, custoTotalPessoal: { valorCentavos: 300, natureza: "ESTIMADO" }, custoSobreFaturamento: { pontosBase: 1850, natureza: "ESTIMADO" } },
+    evolucao: [{ competencia: "2026-10", previstoCentavos: 100, oficialCentavos: 110, custoEmpresaCentavos: 120, colaboradores: 1 }], rankingHorasExtras: [{ nome: "Pessoa", segundos: 36000, valorCentavos: 12273 }], desembolsoPrevisto: [{ data: "2026-12-05", colaboradores: 1, liquidoPrevistoCentavos: 200, parcial: true }], divergenciasPendentes: { folha: 0, auditoriaDoDocumento: 1, empresaEmpregadora: 1, empresaNaoConfirmada: 1, semSalario: 0 } };
+  const html = colaboradores(p, { secao: "painel" }, { permissoes: TUDO, competencia: "2026-11" });
+  assert.match(html, /Estimado/); assert.match(html, /Realizado|Pendente/);
+  assert.match(html, /18,50%/);
+  assert.match(html, /1\. Pessoa · 10h00/);
+  assert.match(html, /Auditoria do documento \(referência × valor\): 1 em revisão/);
+});
+
+test("COL-F3f: calendário — marcador e bloco FOLHA DE PAGAMENTO por empresa/unidade; previsão sem 'Dar baixa'; valores ocultos sem permissão", () => {
+  const folha = { data: "2026-12-05", titulo: "FOLHA DE PAGAMENTO — COMPETÊNCIA 11/2026", estimativa: true, colaboradores: 1, valoresVisiveis: false,
+    grupos: [{ empresa: { situacao: "PENDENTE_CONFIRMACAO", cnpj: null, nome: null }, unidade: { id: "u1", nome: "Loja 1" }, colaboradores: 1, previstoCentavos: null, itens: [{ colaborador: "Pessoa", competencia: "2026-11", vencimento: "2026-12-05", dataOperacional: "2026-12-04", status: "PREVISTO", previstoCentavos: null }] }] };
+  const dia = { data: "2026-12-05", titulos: [], pagamentos: [], recorrentes: [], folhaDePagamento: folha };
+  const html = diaDoCalendario(dia, {});
+  assert.match(html, /FOLHA DE PAGAMENTO — COMPETÊNCIA 11\/2026/);
+  assert.match(html, /empresa a confirmar/);
+  assert.match(html, /não é conta a pagar/);
+  assert.ok(!/Dar baixa/.test(html));
+  assert.ok(!/Nada vence nem foi pago/.test(html));
+  assert.match(html, /valor--desconhecido/);
+  const dias = Array.from({ length: 31 }, (_, i) => ({ data: `2026-12-${String(i + 1).padStart(2, "0")}`, diaDaSemana: (i + 2) % 7, hoje: false, titulos: [], pagamentos: [], recorrentes: [], aVencer: { quantidade: 0, saldoCentavos: 0 }, vencidas: { quantidade: 0 }, pagas: { quantidade: 0 }, recorrentesPrevistas: { quantidade: 0 }, emAbertoCentavos: 0, ...(i === 4 ? { folhaDePagamento: folha } : {}) }));
+  const grade = calendario({ mes: "2026-12", dataBase: "2026-11-15", dias, totais: { aVencerCentavos: 0, vencidoCentavos: 0, pagoCentavos: 0, emAbertoCentavos: 0, recorrentePrevistoCentavos: 0, titulos: 0 } });
+  assert.match(grade, /cal-chip--folha/);
+  assert.match(grade, /folha de pagamento \(colaboradores\)/);
 });

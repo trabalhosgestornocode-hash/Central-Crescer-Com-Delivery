@@ -431,6 +431,21 @@ function notaDoEntregador(t) {
   return `<span class="nota-chip nota-chip--${ok ? "ok" : "pendente"}" title="${ok ? "A nota fiscal desta semana já foi enviada" : "A nota fiscal desta semana ainda não foi enviada"}">${ok ? "Nota enviada" : "Nota pendente"}</span>`;
 }
 
+const STATUS_FOLHA_CAL = { PREVISTO: "Previsto", AGUARDANDO_FOLHA_OFICIAL: "Aguardando folha oficial", FOLHA_EM_CONFERENCIA: "Folha em conferência", FOLHA_APROVADA: "Folha aprovada", OBRIGACAO_GERADA: "Conta gerada", PAGO_PARCIAL: "Pago em parte", PAGO: "Pago", VENCIDO: "Vencido", SEM_PREVISAO: "Sem previsão" };
+/**
+ * 08/12 (Colaboradores, 0041): "FOLHA DE PAGAMENTO — COMPETÊNCIA MM/AAAA" no vencimento, por empresa e unidade, com a lista por
+ * colaborador. Previsão não é conta (não tem "Dar baixa"); valores por pessoa só para quem tem acesso a dados sensíveis.
+ */
+function folhaDoDia(f) {
+  if (!f) return "";
+  const v = (c) => (f.valoresVisiveis ? (c == null ? '<span class="nota">—</span>' : esc(moeda(c))) : '<span class="valor valor--desconhecido" title="Visível só com a permissão de dados sensíveis">•••</span>');
+  const grupos = f.grupos.map((g) => `<details class="folha-grupo"><summary><strong>${esc(g.empresa?.nome ?? "Empresa a confirmar")}</strong>${g.empresa?.cnpj ? ` · ${esc(g.empresa.cnpj.replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/, "$1.$2.$3/$4-$5"))}` : g.empresa?.situacao !== "CONFIRMADO" ? ' <span class="selo selo--alerta">empresa a confirmar</span>' : ""} · ${esc(g.unidade?.nome ?? "sem lotação")} · ${g.colaboradores} colaborador(es)${f.valoresVisiveis && g.previstoCentavos != null ? ` · previsto ${esc(moeda(g.previstoCentavos))}` : ""}</summary>
+<div class="tabela-rolagem"><table class="tabela"><thead><tr><th>Colaborador</th><th>Previsto</th><th>Oficial</th><th>Aprovado</th><th>Pago</th><th>Saldo</th><th>Competência</th><th>Vencimento</th><th>Status</th></tr></thead><tbody>
+${g.itens.map((i) => `<tr><td data-rotulo="Colaborador" class="esquerda">${esc(i.colaborador)}${i.parcial ? ' <span class="nota">(parcial)</span>' : ""}</td><td data-rotulo="Previsto">${v(i.previstoCentavos)}</td><td data-rotulo="Oficial">${v(i.oficialCentavos)}</td><td data-rotulo="Aprovado">${v(i.aprovadoCentavos)}</td><td data-rotulo="Pago">${v(i.pagoCentavos)}</td><td data-rotulo="Saldo">${v(i.saldoCentavos)}</td><td data-rotulo="Competência">${esc(competencia(i.competencia))}</td><td data-rotulo="Vencimento">${esc(dataBR(i.vencimento))}${i.dataOperacional && i.dataOperacional !== i.vencimento ? `<br><span class="nota">pagar ${esc(dataBR(i.dataOperacional))}</span>` : ""}</td><td data-rotulo="Status">${esc(STATUS_FOLHA_CAL[i.status] ?? i.status)}</td></tr>`).join("")}
+</tbody></table></div></details>`).join("");
+  return `<section class="folha-do-dia"><h3>${esc(f.titulo)}</h3><p class="nota">${f.estimativa ? "Previsão salarial (não é conta a pagar: vira conta quando a folha oficial for aprovada)." : "Inclui contas geradas pela folha aprovada (a baixa é feita na conta, em Contas a Pagar)."} ${f.colaboradores} colaborador(es).</p>${grupos}</section>`;
+}
+
 export function diaDoCalendario(d, ctx = {}) {
   if (!d) return "";
   const dia = new Intl.DateTimeFormat("pt-BR", { weekday: "long", day: "numeric", month: "long", timeZone: "UTC" }).format(new Date(`${d.data}T12:00:00Z`));
@@ -446,8 +461,9 @@ export function diaDoCalendario(d, ctx = {}) {
 ${d.titulos.length ? `<ul class="contas-dia">${d.titulos.map(cartao).join("")}</ul>` : ""}
 ${d.titulos.filter((t) => t.saldoCentavos > 0).length > 1 ? barraAgrupada(podeVincular(ctx)) : ""}
 ${d.pagamentos.length ? `<h3>Pagamentos feitos no dia</h3><ul class="lista-simples">${pagamentosDoDia(d)}</ul>` : ""}
+${folhaDoDia(d.folhaDePagamento)}
 ${d.recorrentes.length ? `<h3>Recorrências previstas (estimadas)</h3><ul class="lista-simples">${d.recorrentes.map((x) => `<li><span>${esc(x.fornecedor ?? "")} · ${esc(descricaoLegivel(x.descricao))}</span>${valor(x.valorCentavos)}</li>`).join("")}</ul>` : ""}
-${d.titulos.length + d.pagamentos.length + d.recorrentes.length ? "" : nenhum("Nada vence nem foi pago neste dia.")}`;
+${d.titulos.length + d.pagamentos.length + d.recorrentes.length || d.folhaDePagamento ? "" : nenhum("Nada vence nem foi pago neste dia.")}`;
 }
 
 // ----------------------------------------------------------------------------------------------- contas a receber
@@ -648,12 +664,12 @@ ${abas("calendario")}
 </section>
 <div class="cal-layout">
 <div class="cal-bloco">
-<ul class="legenda legenda--cal">${rotuloLegenda("breve", `vencendo (até ${JANELA_VENCENDO_DIAS} dias)`)}${rotuloLegenda("erro", "vencidas")}${rotuloLegenda("info", `a vencer (mais de ${JANELA_VENCENDO_DIAS} dias)`)}${rotuloLegenda("ok", "pagamentos")}${rotuloLegenda("neutro", "recorrentes previstas")}${cal.dias.some((d) => d.entreEmpresas?.quantidade) ? rotuloLegenda("entre", "entre empresas (reembolso)") : ""}</ul>
+<ul class="legenda legenda--cal">${rotuloLegenda("breve", `vencendo (até ${JANELA_VENCENDO_DIAS} dias)`)}${rotuloLegenda("erro", "vencidas")}${rotuloLegenda("info", `a vencer (mais de ${JANELA_VENCENDO_DIAS} dias)`)}${rotuloLegenda("ok", "pagamentos")}${rotuloLegenda("neutro", "recorrentes previstas")}${cal.dias.some((d) => d.entreEmpresas?.quantidade) ? rotuloLegenda("entre", "entre empresas (reembolso)") : ""}${cal.dias.some((d) => d.folhaDePagamento) ? rotuloLegenda("folha", "folha de pagamento (colaboradores)") : ""}</ul>
 <div class="calendario" role="grid" aria-label="Dias de ${esc(competencia(cal.mes))}">
   ${SEMANA.map((s, i) => `<div class="cal-cab${i > 4 ? " cal-cab--fim" : ""}" role="columnheader">${s}</div>`).join("")}
   ${'<div class="cal-vazio" aria-hidden="true"></div>'.repeat(deslocamento)}
   ${cal.dias.map((d) => {
-    const algo = d.titulos.length + d.pagamentos.length + d.recorrentes.length;
+    const algo = d.titulos.length + d.pagamentos.length + d.recorrentes.length + (d.folhaDePagamento?.colaboradores ?? 0);
     const fimDeSemana = d.diaDaSemana === 0 || d.diaDaSemana === 6;
     const faltam = diasEntre(cal.dataBase, d.data);
     const vencendo = faltam >= 0 && faltam <= JANELA_VENCENDO_DIAS ? d.aVencer.quantidade : 0;
@@ -662,7 +678,7 @@ ${abas("calendario")}
     return `<button type="button" role="gridcell" class="cal-dia${d.hoje ? " cal-dia--hoje" : ""}${algo ? ` cal-dia--${situacaoDoDia(d, vencendo)}` : " cal-dia--livre"}${fimDeSemana ? " cal-dia--fim" : ""}${d.data === selecionado ? " cal-dia--sel" : ""}" data-dia="${esc(d.data)}" aria-pressed="${d.data === selecionado}" aria-label="${esc(dataBR(d.data))}${d.hoje ? " (hoje)" : ""}: ${d.aVencer.quantidade} vencendo, ${d.vencidas.quantidade} vencida(s), ${d.pagas.quantidade} pagamento(s), ${d.recorrentesPrevistas.quantidade} recorrente(s)${d.emAbertoCentavos ? `, em aberto ${moeda(d.emAbertoCentavos)}` : ""}${vencendo ? `; atenção: ${rotuloVencendo}` : ""}">
       <span class="cal-num">${Number(d.data.slice(8))}</span>
       ${d.emAbertoCentavos ? `<span class="cal-valor">${esc(moeda(d.emAbertoCentavos))}</span>` : ""}
-      <span class="cal-marcas">${marca(d.vencidas.quantidade, "erro", "vencida(s)")}${marca(vencendo, "breve", `vencendo · ${rotuloVencendo}`)}${marca(longe, "info", "a vencer")}${marca(d.pagas.quantidade, "ok", "pagamento(s)")}${marca(d.recorrentesPrevistas.quantidade, "neutro", "recorrente(s) prevista(s)")}${marca(d.entreEmpresas?.quantidade ?? 0, "entre", "conta(s) entre empresas (reembolso)")}</span>
+      <span class="cal-marcas">${marca(d.vencidas.quantidade, "erro", "vencida(s)")}${marca(vencendo, "breve", `vencendo · ${rotuloVencendo}`)}${marca(longe, "info", "a vencer")}${marca(d.pagas.quantidade, "ok", "pagamento(s)")}${marca(d.recorrentesPrevistas.quantidade, "neutro", "recorrente(s) prevista(s)")}${marca(d.entreEmpresas?.quantidade ?? 0, "entre", "conta(s) entre empresas (reembolso)")}${marca(d.folhaDePagamento?.colaboradores ?? 0, "folha", d.folhaDePagamento?.estimativa ? "colaborador(es) na folha prevista" : "colaborador(es) na folha de pagamento")}</span>
     </button>`;
   }).join("")}
 </div>
