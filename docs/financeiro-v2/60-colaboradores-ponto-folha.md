@@ -78,10 +78,10 @@ Adicional noturno (janela, percentual, duração da hora noturna, prorrogação)
 - No banco, ler qualquer tabela da 0040 exige `colaboradores_ver` (RLS restritiva), além da sessão operacional; gravar exige a ação da tabela.
 - CPF, nascimento e dados bancários: AES-256-GCM com chave do servidor (`FV2_COLABORADORES_CHAVE_DADOS`, 32 bytes base64). Sem a chave, esses campos **não são aceitos**. Busca/duplicidade por HMAC.
 - Sem `colaboradores_sensivel`: CPF mascarado, salário e valores por colaborador como `•••`. Com ela, revelar exige motivo e grava `CONSULTA_SENSIVEL`.
-- Retenção: `retencao_ate` = desligamento + 5 anos. A rotina de anonimização é separada e **não está incluída**.
+- Retenção (fase 2): **sem prazo genérico automático**. No desligamento, `retencao_ate` fica vazio e `retencao_situacao = A_DEFINIR` até a política jurídica definir prazos por tipo de dado. A rotina de anonimização é separada e **não está incluída**.
 - Credenciais do ponto: só no servidor; o transporte não guarda nem loga cabeçalhos; `semSegredos` limpa logs.
 
-## 9. Contrato do ponto (versão `ponto-v1`)
+## 9. Contrato do ponto (versão `ponto-v2`; `ponto-v1` ainda aceito)
 
 Todo adaptador de fornecedor devolve páginas `{ itens, proximoCursor, marcaIncremental? }` para cada recurso; o conector normaliza para:
 
@@ -95,6 +95,8 @@ EVENTOS        { idExterno, colaboradorExterno, data, tipo FALTA|ATRASO|SAIDA_AN
 TOTAIS         { colaboradorExterno, competencia, trabalhadosMin?, noturnosMin?, noturnosReduzidosMin?, extrasMin?,
                  faltasDias?, valorInformadoCentavos? (só informativo), revisao }
 ```
+
+**ponto-v2 (fase 2):** a documentação pública do fornecedor (SwaggerHub) usa **segundos inteiros**; o contrato guarda segundos sem perder precisão (`trabalhadosSeg`, `noturnosRelogioSeg`, `noturnosReduzidosSeg` — hora noturna real e reduzida separadas, arredondamento único —, `extras: [{ percentualBp, segundos }]` por percentual, sem percentual repetido). Campos em minutos do v1 são convertidos ×60. Marcação que cruza a meia-noite ou o mês conta no `diaDeReferencia` da entrada. A sincronização devolve `completo`; o cursor incremental **só avança** se a leitura foi completa e sem erro (`marcaLida` registra o que foi visto).
 
 Registro inválido não derruba o lote: vira erro por registro na sincronização. Marcação de colaborador sem vínculo (`IDENTIFICADOR_EXTERNO` tipo `PONTO_EXTERNO` com a fonte = nome do fornecedor) é recusada e listada.
 
@@ -114,7 +116,18 @@ Com isso: escrever `integracao/ponto/adaptador<Fornecedor>.js` (só traduz para 
 
 Financeiro → Controle financeiro → **Colaboradores** (`#/colaboradores`), visível só com `colaboradores_ver`. Seções: Visão Geral, Cadastro, Ponto Eletrônico, Adicionais e Horas Extras, Folha de Pagamento, Benefícios, Integrações. Filtros: empresa (unidade da sessão), competência (cabeçalho), unidade de lotação, colaborador, busca.
 
-## 12. Para homologar (nada disso foi feito)
+## 12. Fase 2 — importação real, auditoria, multiunidade (08/12)
+
+- **Importador Fortes Pessoal (PDF)**: leitura por coordenadas (colunas evento/referência/provento/desconto), cabeçalho (empresa, CNPJ, competência, emissão, versão), blocos por colaborador, ocorrências impressas acima do cabeçalho (pertencem ao colaborador seguinte), FGTS/líquido e Total Geral. Totalizadores **recalculados das linhas** e comparados com o impresso; diferença de horas ≤ 30 s por linha passa como *arredondamento de impressão*. Prévia → confirmação explícita (CNPJ e competência conferidos pela pessoa, correspondências confirmadas); idempotente pelo SHA-256 do arquivo; nova versão exige justificativa; o original vai para o cofre como documento.
+- **Importador de eventos do DP (Excel/CSV/tabela colada)**: uma aba por empresa; **vazio ≠ zero**; horas em fração de dia convertidas para segundos; competência pedida quando o documento não traz; abas sem nomes ou fora do formato são listadas e não importadas; faltas citadas em observação com horas zeradas e atestado sem dias viram alerta; pedido de desligamento sem data efetiva **não** desliga ninguém.
+- **Correspondências**: CONFIRMADA (identificador já vinculado), SUGERIDA/AMBÍGUA (por nome; exige confirmação), SEM_CADASTRO. Nada é criado sem confirmação; o vínculo confirmado vira `IDENTIFICADOR_EXTERNO` (`MATRICULA_DP` ou `NOME_NO_DOCUMENTO`). Matrícula/código de ponto nunca são inventados.
+- **Auditoria referência × valor**: para HE e adicional noturno, valor esperado = salário/divisor × fator × referência, a partir das **regras cadastradas** (sem regra, sem fator, sem auditoria). Diferença acima de 2 centavos vira **alerta** com memória de cálculo e hipóteses de conversão (referência em minutos × centesimal; valor-hora exato × truncado) e lista de reflexos dependentes (DSR, férias, 13º, FGTS, INSS). **Nunca corrige sozinho.**
+- **Distribuição por lotação**: custo da folha rateado pelas lotações vigentes (maior resto, centavo exato); sem lotação confirmada ou rateio ≠ 100% → pendência.
+- **Financeiro**: nada lançado; DRE inalterada; geração de obrigações/pagamentos segue bloqueada (só prévia).
+
+## 13. Para homologar
+
+Feito em banco **isolado** (cluster local de testes, chave de cifra gerada só para o ambiente): 0040 aplicada pelo pacote, regressão PostgreSQL, e jornada no navegador (login com segundo fator → Colaboradores → Folha → prévia do Fortes e dos eventos com documentos reais mantidos fora do repositório; celular sem estouro horizontal). Pendente:
 
 1. Revisar e aprovar a migração 0040; aplicar em ambiente de homologação; conceder as 5 ações a quem for testar.
 2. Gerar `FV2_COLABORADORES_CHAVE_DADOS` no servidor (cofre de segredos) e ligar `FV2_COLABORADORES=1` só em homologação.
