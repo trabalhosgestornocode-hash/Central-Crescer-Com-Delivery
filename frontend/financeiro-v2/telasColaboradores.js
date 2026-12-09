@@ -899,13 +899,36 @@ function formResolucao(q, a, colaboradorId) {
 <button type="submit" class="botao botao--primario">Registrar e recalcular</button><p class="resultado-acao" role="status" aria-live="polite"></p></form></details>`;
 }
 
+
+const CATEGORIA_CS = { CONTABILIDADE: "Contabilidade", GESTAO: "Gestão", CADASTRO: "Cadastro" };
+const CLASSE_EVENTO_CS = { CONFERIVEL: "Eventos conferíveis (podem seguir para a sua conferência)", ESTIMATIVA: "Eventos estimados (dependem de resposta; não são definitivos)", BLOQUEADO: "Eventos bloqueados" };
+
+/** Perguntas à contabilidade (com pessoas e valores), quem está sem apuração (evidências e documentos) e eventos por classe: tudo vem do cálculo do sistema. */
+function paineisDaResolucao(r, restrito) {
+  const res = r.resumoResolucao; if (!res) return "";
+  const r$ = (v) => dinheiro(restrito ? null : (v ?? null), restrito);
+  const crit = res.criterios.map((c) => `<details class="cs-questao"><summary><strong>${esc(c.titulo)}</strong> · ${esc(CATEGORIA_CS[c.categoria] ?? c.categoria)}<span class="cs-valor">Em jogo ${r$(c.valorCentavos)} · ${c.pessoas.length} pessoa(s)</span></summary>
+<p class="cs-pergunta">${esc(c.pergunta)}</p><ul>${c.pessoas.map((p) => `<li>${esc(p.nome)} · ${r$(p.valorCentavos)}${p.rubricas.length ? ` <small>(${p.rubricas.map((x) => esc(ROTULO_RUBRICA_CS[x.rubrica] ?? x.rubrica)).join(", ")})</small>` : ""}</li>`).join("")}</ul>
+<p class="nota">Os valores dos critérios se sobrepõem (a mesma rubrica pode depender de mais de um): não some as linhas. Ao responder, o critério é cadastrado com fonte e vigência e os eventos são recalculados.</p></details>`).join("");
+  const sem = res.semApuracao.map((p) => `<details class="cs-questao"><summary><strong>${esc(p.nome)}</strong> · sem valor calculado</summary><p class="cs-pergunta">${esc(p.texto)}</p>
+<h4>Evidências disponíveis</h4><ul>${(p.evidencias ?? []).map((x) => `<li>${esc(x)}</li>`).join("")}</ul>
+<h4>Documentos ou confirmações que faltam</h4><ul>${(p.documentosFaltantes ?? []).map((x) => `<li>${esc(x)}</li>`).join("") || "<li>—</li>"}</ul>
+<p class="nota">Ausência de marcação não é tratada como ausência de trabalho, e a dispensa de controle de jornada não é presumida.</p></details>`).join("");
+  const eventos = ["CONFERIVEL", "ESTIMATIVA", "BLOQUEADO"].map((k) => { const xs = res.eventos[k] ?? []; if (!xs.length) return ""; return `<details class="cs-questao"${k === "CONFERIVEL" ? " open" : ""}><summary><strong>${esc(CLASSE_EVENTO_CS[k])}</strong><span class="cs-valor">${xs.length} evento(s) · ${r$(res.totaisPorClasse[k])}</span></summary>
+<div class="tabela-rolagem"><table class="tabela"><thead><tr><th>Colaborador</th><th>Rubrica</th><th>Valor recalculado</th><th>Valor original</th>${k === "CONFERIVEL" ? "" : "<th>Motivos</th>"}</tr></thead><tbody>${xs.map((x) => `<tr><td>${esc(x.nome)}</td><td>${esc(ROTULO_RUBRICA_CS[x.rubrica] ?? x.rubrica)}</td><td class="num">${r$(x.valorCentavos)}</td><td class="num">${r$(x.originalCentavos)}</td>${k === "CONFERIVEL" ? "" : `<td><small>${esc((x.motivos ?? []).join(", "))}</small></td>`}</tr>`).join("")}</tbody></table></div></details>`; }).join("");
+  const semDados = (res.eventos.SEM_DADOS ?? []).length ? `<p class="nota">${res.eventos.SEM_DADOS.length} evento(s) sem dados suficientes (sem valor): ${[...new Set(res.eventos.SEM_DADOS.map((x) => x.nome))].map(esc).join(", ")}.</p>` : "";
+  return `<section class="cs-central" aria-labelledby="cs-ev-t"><h3 id="cs-ev-t">Eventos para a contabilidade</h3>${eventos}${semDados}</section>
+<section class="cs-central" aria-labelledby="cs-crit-t"><h3 id="cs-crit-t">Perguntas à contabilidade</h3>${crit || '<p class="nota">Nenhum critério pendente.</p>'}</section>
+<section class="cs-central" aria-labelledby="cs-sem-t"><h3 id="cs-sem-t">Colaboradores sem apuração</h3>${sem || '<p class="nota">Todos os colaboradores têm valor calculado.</p>'}</section>`;
+}
+
 function centralDeResolucao(r, ctx, restrito) {
   const linhas = r.linhas ?? [];
   const itens = linhas.flatMap((l) => (l.resolucao?.questoes ?? []).map((q) => ({ ...q, colaboradorId: l.colaboradorId })));
   const auto = linhas.flatMap((l) => (l.resolucao?.resolvidasPeloSistema ?? []).map((x) => ({ nome: l.nome, ...x })));
   const hist = linhas.flatMap((l) => (l.resolucao?.historico ?? []).map((x) => ({ nome: l.nome, ...x })));
   const podeResolver = pode(ctx, "colaboradores_gerir");
-  const r$ = (v) => dinheiro(v ?? null, restrito);
+  const r$ = (v) => dinheiro(restrito ? null : (v ?? null), restrito);
   const rubricas = (xs) => (xs ?? []).map((x) => `${esc(ROTULO_RUBRICA_CS[x.rubrica] ?? x.rubrica)} ${r$(x.valorCentavos)}`).join(" · ") || "—";
   const cartoes = itens.map((q) => `<details class="cs-questao"><summary><strong>${esc(q.nome)}</strong> · ${esc(dataCurta(q.dia))} · ${esc(TIPO_QUESTAO_CS[q.tipo] ?? q.tipo)}<span class="cs-valor">Valor do dia ${r$(q.valorDoDiaCentavos)}</span></summary>
 <dl class="cs-detalhe-lista"><dt>Colaborador</dt><dd>${esc(q.nome)}</dd><dt>Unidade</dt><dd>${esc(q.unidade ?? "—")}</dd><dt>Data</dt><dd>${esc(dataCurta(q.dia))}</dd>
@@ -944,7 +967,7 @@ ${td("Exportar", `<button type="button" class="btn btn--sec" data-exportar-confe
   const exportar = `<div class="cx-acoes">${["XLSX", "PDF", "CSV"].map((f) => `<button type="button" class="btn" data-exportar-conferencia="${f}" data-escopo="UNIDADE">Exportar ${f === "XLSX" ? "Excel" : f} (contabilidade)</button>`).join(" ")}<span class="nota" data-exportar-saida role="status"></span></div>`;
   const corpo = `<div class="cx-estado cx-estado--aviso"><ul>${(r.avisos ?? []).map((a) => `<li>${esc(a)}</li>`).join("")}</ul>${r.folhaOriginal ? `<p class="nota">Folha original: versão ${esc(String(r.folhaOriginal.versao))} (${esc(r.folhaOriginal.estado)}) — permanece intacta.</p>` : (t.comValor && (t.originalCentavos ?? 0) > 0 ? '<p class="nota">A folha original desta unidade não está importada; os valores originais vêm da folha da empresa empregadora, lida na unidade de origem de cada pessoa.</p>' : '<p class="nota">Sem folha original importada nesta competência: não há valor original para comparar.</p>')}${r.semAcessoOutrasEmpresas ? `<p class="nota">${esc(String(r.semAcessoOutrasEmpresas))} empresa(s) do grupo sem acesso para você: não aparecem aqui.</p>` : ""}</div>
 ${restrito ? '<p class="nota">Valores em reais exigem a permissão de dados sensíveis; as horas e as situações aparecem normalmente.</p>' : ""}
-${centralDeResolucao(r, ctx, restrito)}${cards}<p class="nota">${esc(String(t.colaboradores ?? (r.linhas ?? []).length))} colaborador(es) pela lotação na competência (inclui desligados no mês) · ${sit}</p>${exportar}
+${centralDeResolucao(r, ctx, restrito)}${paineisDaResolucao(r, restrito)}${cards}<p class="nota">${esc(String(t.colaboradores ?? (r.linhas ?? []).length))} colaborador(es) pela lotação na competência (inclui desligados no mês) · ${sit}</p>${exportar}
 ${tabela(`Conferência salarial — ${nomeCompetencia(r.competencia)}`, ["Colaborador", "Situação", "HE 50%", "HE 100%", "Adic. noturno (reduzido)", "DSR", "Original (adicionais)", "Recalculado", "Diferença", "Exportar"], linhas, "Nenhum colaborador lotado nesta unidade na competência.", "tabela--cs")}`;
   return { corpo };
 }

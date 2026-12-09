@@ -90,7 +90,7 @@ test("exportação: mesmos números da tela, valor desconhecido vazio, separando
   assert.ok(enc && qs, "abas de encaminhamento e de questões/documentos");
   assert.ok(enc.linhas.every((r) => /^(Pronto para encaminhar|Estimativa|Bloqueado)/.test(r[0])));
   assert.ok(enc.linhas.filter((r) => r[0].startsWith("Pronto")).every((r) => !r[6].includes("CRITERIO_DE_FERIADO_A_VALIDAR")), "o que tem critério pendente nunca sai como pronto");
-  assert.ok(qs.linhas.some((r) => r[0] === "COMPROVANTES_DE_PAGAMENTO") && qs.linhas.some((r) => r[0] === "CCT_DA_UNIDADE"));
+  assert.ok(qs.linhas.some((r) => r[0] === "COMPROVANTES_DE_PAGAMENTO") && qs.linhas.some((r) => r[0] === "REGRAS_NAO_HOMOLOGADAS") && qs.linhas.some((r) => r[0] === "SEM_APURACAO"));
   const xlsx = arquivoDaConferencia(conf, { formato: "XLSX" }); assert.equal(Buffer.from(xlsx.bytes.slice(0, 2)).toString(), "PK");
   const pdf = arquivoDaConferencia(conf, { formato: "PDF" }); assert.equal(Buffer.from(pdf.bytes.slice(0, 5)).toString(), "%PDF-");
   const csv = Buffer.from(arquivoDaConferencia(conf, { formato: "CSV" }).bytes).toString("utf8"); assert.ok(csv.includes("Ana Fictícia"));

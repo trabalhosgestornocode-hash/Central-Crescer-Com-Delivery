@@ -489,3 +489,27 @@ test("COL-CS-4: a Visão geral usa os MESMOS totais da Conferência salarial (co
   const custo = html.split("Custo total de pessoal")[1].split("</article>")[0];
   assert.ok(custo.includes("Pendente") && !custo.includes("R$ 0,00"));
 });
+
+test("COL-CS-5: Central de resolução — pergunta expansível com evidências e formulários de ajuste; painéis de eventos, perguntas à contabilidade e sem apuração; sem a permissão sensível nenhum valor", () => {
+  const q = { id: "c1:2026-11-04", colaboradorId: "c1", nome: "Pessoa Fictícia", unidade: "Loja Fictícia", dia: "2026-11-04", tipo: "BATIDA_FALTANTE", motivos: ["CLUSTER_COM_BATIDA_FALTANTE_OU_SOBRANDO"],
+    marcacoes: [{ id: "m1", momento: "2026-11-04T13:00:00.000Z", dia: "2026-11-04", hora: "10:00", mais1: false }, { id: "m2", momento: "2026-11-04T17:00:00.000Z", dia: "2026-11-04", hora: "14:00", mais1: false }, { id: "m3", momento: "2026-11-04T22:00:00.000Z", dia: "2026-11-04", hora: "19:00", mais1: false }],
+    escala: { tipo: "work", previstoSeg: 28800 }, evidencias: ["Marcações: 10:00 · 14:00 · 19:00", "Escala: escala de trabalho de 8h00"], valorDoDiaCentavos: 1500, rubricasDoDia: [{ rubrica: "HORA_EXTRA_50", valorCentavos: 1500 }], valorBloqueadoPorEsta: [{ rubrica: "HORA_EXTRA_50", valorCentavos: 5000 }],
+    pergunta: "Pessoa Fictícia, dia 2026-11-04: temos 3 marcações. Qual foi o horário efetivo do retorno do intervalo?", informacaoNecessaria: "Horário real do retorno do intervalo.",
+    acoes: [{ acao: "INCLUIR", rotulo: "Informar o retorno do intervalo", tipoMarcacao: "ENTRADA", sugestaoHora: "15:00", dia: "2026-11-04" }, { acao: "DESCONSIDERAR", rotulo: "Desconsiderar a marcação de 19:00", marcacaoId: "m3", horaAtual: "19:00" }, { acao: "CONFIRMAR", rotulo: "Confirmar as marcações como estão", marcacaoId: "m1", momento: "2026-11-04T13:00:00.000Z" }] };
+  const base = confCs();
+  const conf = { ...base, resumoResolucao: { pendenciasDeGestao: 1, totaisPorClasse: { CONFERIVEL: 4000, ESTIMATIVA: 9000, BLOQUEADO: 0 },
+    criterios: [{ codigo: "CRITERIO_DE_FERIADO_A_VALIDAR", categoria: "CONTABILIDADE", titulo: "Feriados", pergunta: "Feriado trabalhado: pagar em dobro?", valorCentavos: 9000, pessoas: [{ colaboradorId: "c1", nome: "Pessoa Fictícia", valorCentavos: 9000, rubricas: [{ rubrica: "HORA_EXTRA_100", valorCentavos: 9000 }] }] }],
+    semApuracao: [{ colaboradorId: "c2", nome: "Sem Marcação Fictícia", texto: "Há 20 dia(s) de trabalho na escala e nenhuma marcação.", evidencias: ["Admissão em 01/10/2026"], documentosFaltantes: ["Confirmação da gestão"] }],
+    eventos: { CONFERIVEL: [{ nome: "Pessoa Fictícia", rubrica: "HORA_EXTRA_50", valorCentavos: 4000, originalCentavos: 3800, motivos: [] }], ESTIMATIVA: [{ nome: "Pessoa Fictícia", rubrica: "HORA_EXTRA_100", valorCentavos: 9000, originalCentavos: 8000, motivos: ["CRITERIO_DE_FERIADO_A_VALIDAR"] }], BLOQUEADO: [], SEM_DADOS: [{ nome: "Sem Marcação Fictícia", rubrica: "HORA_EXTRA_50", motivos: [] }] } },
+    linhas: base.linhas.map((l, i) => (i === 0 ? { ...l, colaboradorId: "c1", resolucao: { questoes: [q], resolvidasPeloSistema: [{ dia: "2026-11-06", criterio: "HABITUALIDADE", entrada: "12:00", saida: "01:10", duracao: "12h10", referencias: 5, toleranciaMin: 45 }], historico: [] } } : l)) };
+  const html = colaboradores(conf, { secao: "conferencia" }, { permissoes: ["financeiro_v2.colaboradores_ver", "financeiro_v2.colaboradores_sensivel", "financeiro_v2.colaboradores_gerir"], extras: {} });
+  assert.ok(html.includes("Central de resolução") && html.includes("1 pendência(s) de jornada aguardam a gestão"));
+  assert.ok(html.includes("Qual foi o horário efetivo do retorno do intervalo?") && html.includes("Marcações: 10:00 · 14:00 · 19:00"));
+  assert.ok(html.includes('data-acao="/api/fv2/acoes/colaboradores/ajuste-ponto"') && html.includes('name="horario"') && html.includes('value="15:00"') && html.includes('name="tipo" value="DESCONSIDERAR"') && html.includes('name="tipo" value="ALTERAR_HORARIO"'));
+  assert.ok(html.includes("jornada(s) resolvida(s) pelo sistema por habitualidade"));
+  assert.ok(html.includes("Eventos conferíveis") && html.includes("Eventos estimados") && html.includes("Perguntas à contabilidade") && html.includes("Colaboradores sem apuração") && html.includes("Confirmação da gestão"));
+  const semPerm = colaboradores(conf, { secao: "conferencia" }, { permissoes: ["financeiro_v2.colaboradores_ver"], extras: {} });
+  assert.ok(!semPerm.includes("ajuste-ponto"), "sem gerir: não registra");
+  const restr = colaboradores({ ...conf, valoresVisiveis: false }, { secao: "conferencia" }, { permissoes: ["financeiro_v2.colaboradores_ver"], extras: {} });
+  assert.ok(!/R\$\s?\d/.test(restr.split("<caption>")[0]), "Central, eventos e perguntas: nenhum R$ com número sem a permissão sensível");
+});

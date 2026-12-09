@@ -18,6 +18,7 @@ import {
   parearMarcacoes, previaDeObrigacoes, reconstruirJornadas, somenteDigitos, totaisDaFolha, validarItensDaFolha, validarRegra, vigenteEm,
 } from "../dominio/colaboradores.js";
 import { conferirColaborador, pacoteDaUnidade, totaisDaConferencia } from "../dominio/conferenciaSalarial.js";
+import { resumoDaResolucao } from "../dominio/resolucaoPendencias.js";
 import { CENARIOS, PACOTES } from "../dominio/pacoteRegrasTrabalhistas.js";
 import { RECURSO, VERSAO_CONTRATO_PONTO } from "../integracao/ponto/contrato.js";
 import { operacoesDeImportacaoDaFolha } from "./importacaoFolha.js";
@@ -702,11 +703,14 @@ export function operacoesDeColaboradores(b, { cifra = null, cofre = null } = {})
           contrato: vigenteEm(conts.filter((x) => x.colaboradorId === col.id), ref), folhaLeitura: (folha?.leitura?.colaboradores ?? folha?.leitura?.linhas ?? []).find((x) => x.colaboradorId === col.id) ?? null,
           marcacoes: marcacoes.filter((x) => x.momento.slice(0, 10) >= ini && x.momento.slice(0, 10) <= fim), ajustes, escalas: escalas.filter((e) => e.data >= ini && e.data <= fim),
           eventos: evs.filter((x) => x.colaboradorId === col.id), folhaItens: folha ? folha.itens.filter((i) => i.colaboradorId === col.id) : null, pacote: pk, cenarios: ids, podeVerValores: podeSensivel(c), unidadeNome: lot.principal?.unidadeLotacaoNome ?? null,
+          marcacoesIntervalo: marcacoes.length ? { primeira: marcacoes.reduce((a, b) => (a < b.momento ? a : b.momento), marcacoes[0].momento), ultima: marcacoes.reduce((a, b) => (a > b.momento ? a : b.momento), marcacoes[0].momento) } : null,
+          marcacoesPorMes: marcacoes.reduce((o, m) => { const k = String(m.momento).slice(0, 7); o[k] = (o[k] ?? 0) + 1; return o; }, {}),
         });
         linhas.push({ ...l, empregador: { nome: folha?.documento?.empresaNome ?? null, cnpj: folha?.documento?.empresaCnpj ?? null }, lotacao: lot.principal ? { unidadeLotacaoId: lot.principal.unidadeLotacaoId, unidadeLotacaoNome: lot.principal.unidadeLotacaoNome } : null, pacote: { id: pk.id, versao: pk.versao, atribuicao, homologacao: pk.homologacao } });
       }
       linhas.sort((x, y) => x.nome.localeCompare(y.nome, "pt-BR"));
       return {
+        resumoResolucao: resumoDaResolucao(linhas),
         competencia: comp, geradoPeloMotor: linhas[0]?.calculo.versaoMotor ?? null, cenarios: ids.map((id) => ({ id, nome: CENARIOS[id].nome })), pacotes: Object.values(PACOTES).map((x) => ({ id: x.id, versao: x.versao, abrangencia: x.abrangencia, homologacao: x.homologacao, regras: x.regras })),
         folhaOriginal: folha ? { id: folha.id, estado: folha.estado, versao: folha.versaoFolha, origem: folha.origem, empresaNome: folha.documento?.empresaNome ?? null, empresaCnpj: folha.documento?.empresaCnpj ?? null } : null, valoresVisiveis: podeSensivel(c), linhas, totais: podeSensivel(c) ? totaisDaConferencia(linhas) : { colaboradores: linhas.length, porSituacao: totaisDaConferencia(linhas).porSituacao },
         avisos: ["O sistema recalcula a partir das marcações, escalas, contratos e regras do pacote; a folha original da contabilidade permanece intacta.", "Regras ainda não homologadas: valores com critério pendente aparecem como ESTIMATIVA, com cenários lado a lado.", "Pagamentos comprovados e complemento líquido dependem de comprovantes e da validação da contabilidade."],

@@ -149,3 +149,82 @@ export function questoesDeResolucao({ competencia, colaborador, unidade = null, 
 
 const ROTULO_RUBRICA = { [RUBRICA.HE50]: "HE 50%", [RUBRICA.HE100]: "HE 100%", [RUBRICA.AN]: "Adicional noturno", [RUBRICA.DSR]: "DSR" };
 export const rotuloRubrica = (r) => ROTULO_RUBRICA[r] ?? r;
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// RESUMO DA RESOLUÇÃO: perguntas para a contabilidade (com pessoas e valores), funcionários sem apuração (evidências e documentos) e
+// eventos por classe. Fonte única da tela, da exportação em PDF/Excel e do encaminhamento: tudo derivado do cálculo do sistema.
+// ---------------------------------------------------------------------------------------------------------------------------------
+export const CRITERIOS = Object.freeze({
+  CRITERIO_DE_FERIADO_A_VALIDAR: { categoria: "CONTABILIDADE", titulo: "Feriados", pergunta: "Feriado trabalhado: pagar em dobro (Lei 605/49 art. 9º, Súmula 146 TST, CCT) ou houve folga compensatória no prazo da CCT (120 dias na CE001512/2026)? No 12x36, o art. 59-A da CLT considera o feriado compensado: a folha deve pagar HE 100% além do plantão? Qual critério a folha original adotou?" },
+  PRORROGACAO_NOTURNA_A_VALIDAR: { categoria: "CONTABILIDADE", titulo: "Prorrogação noturna", pergunta: "Prorrogação do adicional noturno em jornada que começa antes das 22h e cobre toda a janela noturna (Súmula 60 II TST) e no 12x36 (CLT art. 59-A, parágrafo único): a folha deve pagar? O sistema paga quando a jornada cobre a janela inteira." },
+  DSR_PROPORCIONAL_A_VALIDAR: { categoria: "CONTABILIDADE", titulo: "DSR proporcional", pergunta: "DSR em mês de admissão, férias ou desligamento: proporcional ao vínculo (critério do sistema) ou mês inteiro (folha original)?" },
+  SEMANA_PENDENTE: { categoria: "CONTABILIDADE", titulo: "Semana de borda", pergunta: "Semana que atravessa dois meses: pagar a HE na competência em que a semana fecha, na em que começa, ou proporcional? (o sistema consulta as marcações dos meses vizinhos, sem perder nem duplicar horas)" },
+  REGRAS_NAO_HOMOLOGADAS: { categoria: "CONTABILIDADE", titulo: "Convenção coletiva e divisores", pergunta: "Confirmar a convenção aplicável a cada unidade (Teresina/PI; Fortaleza/CE — CE001512/2026 fast food × CE001453/2026 restaurantes e lanchonetes) e os divisores documentados." },
+  HA_JORNADA_INCOMPLETA: { categoria: "GESTAO", titulo: "Jornadas incompletas", pergunta: "Responder na Central de resolução: horário efetivo da marcação que falta ou sobra." },
+  JORNADA_COM_ASSOCIACAO_A_CONFERIR: { categoria: "GESTAO", titulo: "Associação de batidas", pergunta: "Responder na Central de resolução: confirmar ou corrigir as marcações associadas." },
+  SEM_SALARIO_OU_DIVISOR: { categoria: "CADASTRO", titulo: "Salário ou divisor", pergunta: "Informar salário contratual e divisor da pessoa (contrato ou folha original)." },
+  REGIME_NAO_DEFINIDO: { categoria: "CADASTRO", titulo: "Regime de jornada", pergunta: "Definir o regime de jornada do contrato (44h, 12x36, 6x1)." },
+});
+
+const hojeFolga = (e) => e && e.tipo !== "work";
+
+/** Diagnóstico de quem está sem apuração: motivo exato, evidências disponíveis e documentos que faltam. Nunca presume ausência de trabalho nem dispensa de ponto. */
+export function diagnosticoSemApuracao({ competencia, colaborador, vinculo, contrato, escalas, marcacoesPorMes = {}, marcacoesNaCompetencia = 0, marcacoesIntervalo = null, folhaLeitura = null, original = null, salarioConhecido, divisorConhecido }) {
+  const trabalho = escalas.filter((e) => e.data.startsWith(competencia) && e.tipo === "work").length;
+  const folgas = escalas.filter((e) => e.data.startsWith(competencia) && hojeFolga(e)).length;
+  const ult = (() => { const [a, m] = competencia.split("-").map(Number); return new Date(Date.UTC(a, m, 0)).toISOString().slice(0, 10); })();
+  const adm = vinculo?.inicio ?? null;
+  const diasDeCasa = adm ? Math.round((Date.parse(`${ult}T00:00:00Z`) - Date.parse(`${adm}T00:00:00Z`)) / 86400000) : null;
+  const outrosMeses = Object.entries(marcacoesPorMes).filter(([mes]) => mes !== competencia).map(([mes, n]) => `${mes}: ${n} marcação(ões)`);
+  const dataLocal = (iso) => new Date(Date.parse(iso) - 180 * 60000).toISOString().slice(0, 10).split("-").reverse().join("/");
+  const depois = Object.values(marcacoesPorMes).reduce((s, n) => s + n, 0) - marcacoesNaCompetencia;
+  const evidencias = [
+    adm ? `Admissão em ${adm.split("-").reverse().join("/")}${diasDeCasa != null && diasDeCasa < 45 ? " (admissão recente)" : ""}` : "Admissão não informada",
+    `Escala recebida da origem: ${trabalho} dia(s) de trabalho e ${folgas} de folga/sem escala em ${competencia}`,
+    `Marcações de ponto em ${competencia}: ${marcacoesNaCompetencia}${outrosMeses.length ? ` (${outrosMeses.join("; ")}${marcacoesIntervalo?.primeira ? `; primeira em ${dataLocal(marcacoesIntervalo.primeira)}, última em ${dataLocal(marcacoesIntervalo.ultima)}` : ""})` : ""}`,
+    `Salário ${salarioConhecido ? "informado" : "NÃO informado"} e divisor ${divisorConhecido ? "informado" : "NÃO informado"}`,
+    original ? `Folha original da contabilidade: ${Object.values(original).some((v) => v > 0) ? "tem adicionais lançados" : "sem adicionais lançados"}` : "Sem folha original importada para esta pessoa",
+  ];
+  const docs = []; let motivo; let texto;
+  if (!salarioConhecido || !divisorConhecido) { motivo = "SEM_SALARIO_OU_DIVISOR"; texto = "Não há salário ou divisor para valorar as horas."; docs.push("Contrato de trabalho ou folha com salário e divisor"); }
+  else if (marcacoesNaCompetencia === 0) {
+    motivo = "SEM_MARCACOES";
+    if (depois > 0) { texto = `Nenhuma marcação em ${competencia}, mas há ${depois} marcação(ões) em outros meses${marcacoesIntervalo?.primeira ? ` (a primeira em ${dataLocal(marcacoesIntervalo.primeira)})` : ""}: o registro de ponto começou depois. Novembro sem registro não significa que a pessoa não trabalhou.`; docs.push("Confirmação da gestão: a pessoa trabalhou em novembro? Em quais dias e horários (escala da gestão, espelho ou ponto manual)", "Desde quando o cadastro no relógio estava ativo"); }
+    else if (trabalho > 0 && (diasDeCasa == null || diasDeCasa >= 45)) { texto = `Há ${trabalho} dia(s) de trabalho na escala e nenhuma marcação em ${competencia}: ausência de marcação não é ausência de trabalho; pode ser falha de cadastro/biometria no relógio ou trabalho sem registro.`; docs.push("Confirmação da gestão: a pessoa trabalhou nos dias da escala?", "Se trabalhou: horários efetivos (ponto manual) ou espelho do período"); }
+    else if (diasDeCasa != null && diasDeCasa < 45) { texto = "Admissão recente e nenhuma marcação no mês: confirmar o início real e se o cadastro no relógio foi feito."; docs.push("Data real de início (contrato/registro)", "Confirmação de que o cadastro no relógio foi feito e desde quando"); }
+    else { texto = "Sem escala de trabalho e sem marcações no mês: pode haver função sem controle de jornada (CLT art. 62), que NÃO é presumida."; docs.push("Contrato/enquadramento que comprove a função sem controle de jornada (CLT art. 62) ou escala de trabalho", "Ou: marcações do período, se a pessoa deveria registrar ponto"); }
+  } else { motivo = "SEM_VALOR"; texto = "Sem valor calculável."; }
+  return { motivo, texto, evidencias, documentosFaltantes: docs, escala: { trabalho, folgas }, marcacoesNaCompetencia, admissao: adm };
+}
+
+/** Resumo para a tela e a exportação. Não calcula nada novo: agrupa o que o motor já devolveu por linha. */
+export function resumoDaResolucao(linhas) {
+  const criterios = new Map();
+  for (const l of linhas) for (const r of l.calculo?.rubricas ?? []) for (const m of r.motivos ?? []) {
+    const c = CRITERIOS[m]; if (!c) continue;
+    const o = criterios.get(m) ?? { codigo: m, ...c, pessoas: new Map() };
+    const p = o.pessoas.get(l.colaboradorId) ?? { colaboradorId: l.colaboradorId, nome: l.nome, valorCentavos: null, rubricas: [] };
+    if (r.valorCentavos != null) { p.valorCentavos = (p.valorCentavos ?? 0) + r.valorCentavos; p.rubricas.push({ rubrica: r.rubrica, valorCentavos: r.valorCentavos }); }
+    o.pessoas.set(l.colaboradorId, p); criterios.set(m, o);
+  }
+  const lista = [...criterios.values()].map((o) => {
+    const pessoas = [...o.pessoas.values()].sort((a, b) => (b.valorCentavos ?? 0) - (a.valorCentavos ?? 0));
+    const tem = pessoas.some((p) => p.valorCentavos != null);
+    return { codigo: o.codigo, categoria: o.categoria, titulo: o.titulo, pergunta: o.pergunta, pessoas, valorCentavos: tem ? pessoas.reduce((s, p) => s + (p.valorCentavos ?? 0), 0) : null };
+  }).sort((a, b) => (b.valorCentavos ?? 0) - (a.valorCentavos ?? 0));
+  const semApuracao = linhas.filter((l) => l.calculo?.totalAdicionaisCentavos == null).map((l) => ({ colaboradorId: l.colaboradorId, nome: l.nome, situacao: l.situacao, ...(l.diagnostico ?? { motivo: "SEM_VALOR", texto: "Sem valor calculável.", evidencias: [], documentosFaltantes: [] }) }));
+  const eventos = { CONFERIVEL: [], ESTIMATIVA: [], BLOQUEADO: [], SEM_DADOS: [] };
+  for (const l of linhas) {
+    const orig = l.original ?? {};
+    const chave = { HORA_EXTRA_50: "HE50", HORA_EXTRA_100: "HE100", ADICIONAL_NOTURNO: "AN", DSR: "DSR" };
+    for (const r of l.calculo?.rubricas ?? []) {
+      if (r.natureza !== "PROVENTO") continue;
+      if (r.valorCentavos == null) { if (r.quantidadeSeg !== 0) eventos.SEM_DADOS.push({ colaboradorId: l.colaboradorId, nome: l.nome, rubrica: r.rubrica, motivos: r.motivos ?? [] }); continue; }
+      const ev = { colaboradorId: l.colaboradorId, nome: l.nome, rubrica: r.rubrica, quantidadeSeg: r.quantidadeSeg ?? null, valorCentavos: r.valorCentavos, originalCentavos: l.original ? (orig[chave[r.rubrica]] ?? 0) : null, motivos: (r.motivos ?? []).filter((m) => m !== "REGRAS_NAO_HOMOLOGADAS") };
+      (eventos[r.situacao] ?? eventos.ESTIMATIVA).push(ev);
+    }
+  }
+  const soma = (xs) => xs.reduce((s, x) => s + x.valorCentavos, 0);
+  return { criterios: lista, semApuracao, eventos, totaisPorClasse: { CONFERIVEL: soma(eventos.CONFERIVEL), ESTIMATIVA: soma(eventos.ESTIMATIVA), BLOQUEADO: soma(eventos.BLOQUEADO) },
+    pendenciasDeGestao: linhas.reduce((s, l) => s + (l.resolucao?.questoes?.length ?? 0), 0) };
+}

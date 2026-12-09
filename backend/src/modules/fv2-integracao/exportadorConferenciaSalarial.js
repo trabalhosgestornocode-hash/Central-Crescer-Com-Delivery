@@ -3,6 +3,7 @@
 // e bloqueado. Nenhuma dependência nova (o PDF é o mínimo de texto em tabela do exportador de eventos).
 import XLSX from "xlsx";
 import { caber, pdfTexto } from "./exportadorEventos.js";
+import { resumoDaResolucao } from "../financeiro-v2/dominio/resolucaoPendencias.js";
 
 const hhmm = (s) => (s == null ? "" : `${Math.trunc(s / 3600)}:${String(Math.trunc((s % 3600) / 60)).padStart(2, "0")}`);
 const reais = (c) => (c == null ? "" : `${c < 0 ? "-" : ""}${Math.trunc(Math.abs(c) / 100)},${String(Math.abs(c) % 100).padStart(2, "0")}`);
@@ -41,25 +42,15 @@ export function tabelasDaConferencia(conf) {
   const ROT = { CONFERIVEL: "Pronto para encaminhar", ESTIMATIVA: "Estimativa (não encaminhar como definitivo)", BLOQUEADO: "Bloqueado (sem valor)" };
   const encaminhamento = { titulo: "Eventos corrigidos para a contabilidade (separados por situação)", colunas: ["Situação", "Colaborador", "Rubrica", "Quantidade", "Valor recalculado", "Valor original", "Motivos / pendência"],
     linhas: ["CONFERIVEL", "ESTIMATIVA", "BLOQUEADO"].flatMap((s) => L.flatMap((l) => l.calculo.rubricas.filter((r) => r.natureza === "PROVENTO" && r.rubrica !== "ATRASOS" && r.situacao === s && (r.quantidadeSeg || r.valorCentavos != null || s === "BLOQUEADO")).map((r) => { const o = l.comparacao.linhas.find((x) => x.rubrica === r.rubrica); return [ROT[s], l.nome, NOME_RUBRICA[r.rubrica] ?? r.rubrica, hhmm(r.quantidadeSeg), reais(r.valorCentavos), reais(o?.originalCentavos ?? null), r.motivos.filter((m) => m !== "REGRAS_NAO_HOMOLOGADAS").join(", ")]; }))) };
-  const PERGUNTA = {
-    CRITERIO_DE_FERIADO_A_VALIDAR: "Feriado trabalhado: pagar em dobro (Lei 605/49 art. 9º, Súm. 146 TST, CCT) ou há folga compensatória no prazo da CCT? Qual o critério da folha original?",
-    SEMANA_PENDENTE: "Semana que cruza o mês: pagar a HE no mês em que a semana fecha ou proporcional? (depende das marcações do mês vizinho)",
-    PRORROGACAO_NOTURNA_A_VALIDAR: "Prorrogação do adicional noturno em jornada mista ou 12x36 (Súm. 60 II TST × CLT art. 59-A parágrafo único): a folha deve pagar?",
-    DSR_PROPORCIONAL_A_VALIDAR: "DSR em mês de admissão, férias ou desligamento: proporcional ao vínculo (sistema) ou mês inteiro (folha original)?",
-    JORNADA_COM_ASSOCIACAO_A_CONFERIR: "Jornada com batidas a associar (turno improvável ou ímpar): conferir com o ponto do AvanteOne.",
-    HA_JORNADA_INCOMPLETA: "Jornada incompleta (batida faltando ou sobrando): ponto a regularizar antes de valorar.",
-    REGRAS_NAO_HOMOLOGADAS: "Homologar o pacote de regras (fonte, vigência, abrangência) — enquadramento sindical da unidade.",
-    SEM_SALARIO_OU_DIVISOR: "Informar salário contratual e divisor da pessoa.", SEM_MARCACOES: "Sem marcações no mês: ponto dispensado, ausência, férias ou falha de registro?",
-    REGIME_NAO_DEFINIDO: "Definir o regime de jornada (44h, 12x36, 6x1) do contrato.",
-  };
-  const porMotivo = new Map();
-  for (const l of L) for (const r of l.calculo.rubricas) for (const m of r.motivos) { if (!PERGUNTA[m]) continue; const o = porMotivo.get(m) ?? { pessoas: new Set(), valor: 0 }; o.pessoas.add(l.nome); if (r.valorCentavos != null) o.valor += r.valorCentavos; porMotivo.set(m, o); }
-  const questoes = { titulo: "Questões a confirmar e documentos faltantes", colunas: ["Código", "Questão / documento necessário", "Pessoas", "Valor em jogo (rubricas afetadas)", "Quem"],
-    linhas: [...porMotivo.entries()].map(([m, o]) => [m, PERGUNTA[m], String(o.pessoas.size), reais(o.valor), [...o.pessoas].join("; ")]).concat([
-      ["COMPROVANTES_DE_PAGAMENTO", "Comprovantes e natureza dos PIX/pagamentos de novembro (salário, adiantamento, benefício): o complemento líquido segue PENDENTE.", "", "", ""],
-      ["CONTROLE_DE_JORNADA", "Jornada dos sócios/supervisores sem ponto: documento que comprove a dispensa do controle (CLT 62) — não presumida.", "", "", ""],
-      ["CCT_DA_UNIDADE", "Confirmar o enquadramento sindical de cada unidade (Teresina/PI e Fortaleza/CE — CE001512/2026 fast food) e o texto aplicável.", "", "", ""]]) };
-  return [resumo, rubricas, memoria, jornadas, cenarios, pendencias, regras, encaminhamento, questoes];
+  const res = conf.resumoResolucao ?? resumoDaResolucao(L);
+  const CAT = { CONTABILIDADE: "Contabilidade", GESTAO: "Gestão (Central de resolução)", CADASTRO: "Cadastro" };
+  const questoes = { titulo: "Questões a confirmar e documentos faltantes", colunas: ["Código", "Quem responde", "Questão / documento necessário", "Pessoas", "Valor em jogo (rubricas afetadas)", "Quem (valor por pessoa)"],
+    linhas: res.criterios.map((c) => [c.codigo, CAT[c.categoria] ?? c.categoria, c.pergunta, String(c.pessoas.length), reais(c.valorCentavos), c.pessoas.map((p) => `${p.nome} ${reais(p.valorCentavos)}`).join("; ")])
+      .concat(res.semApuracao.map((p) => ["SEM_APURACAO", "Gestão / DP", `${p.nome}: ${p.texto} Evidências: ${(p.evidencias ?? []).join(" | ")}. Faltam: ${(p.documentosFaltantes ?? []).join("; ") || "—"}`, "1", "", p.nome]))
+      .concat([["COMPROVANTES_DE_PAGAMENTO", "Contabilidade / DP", "Comprovantes e natureza dos PIX/pagamentos do mês (salário, adiantamento, benefício): o complemento líquido segue PENDENTE.", "", "", ""]]) };
+  const central = { titulo: "Central de resolução (perguntas por dia à gestão)", colunas: ["Colaborador", "Unidade", "Data", "Marcações", "Escala", "Tipo", "Valor do dia", "Rubricas em estimativa por esta pendência", "Pergunta", "Informação necessária"],
+    linhas: L.flatMap((l) => (l.resolucao?.questoes ?? []).map((q) => [q.nome, q.unidade ?? "", q.dia, q.marcacoes.map((m) => m.hora + (m.mais1 ? "(+1)" : "")).join(" "), q.escala ? (q.escala.tipo === "work" ? "trabalho" : q.escala.tipo) : "sem escala", q.tipo, reais(q.valorDoDiaCentavos), (q.valorBloqueadoPorEsta ?? []).map((x) => `${NOME_RUBRICA[x.rubrica] ?? x.rubrica} ${reais(x.valorCentavos)}`).join("; "), q.pergunta, q.informacaoNecessaria])) };
+  return [resumo, rubricas, memoria, jornadas, cenarios, pendencias, regras, encaminhamento, questoes, central];
 }
 
 export function gerarCsvDaConferencia(conf) {
@@ -71,7 +62,7 @@ export function gerarCsvDaConferencia(conf) {
 export function gerarXlsxDaConferencia(conf) {
   const wb = XLSX.utils.book_new();
   wb.Props = { Title: `Conferência salarial ${mes(conf.competencia)}`, CreatedDate: new Date(`${conf.competencia}-01T00:00:00Z`), ModifiedDate: new Date(`${conf.competencia}-01T00:00:00Z`) };
-  const nomes = ["Resumo", "Rubricas", "Memória", "Jornadas", "Cenários", "Pendências", "Regras", "Encaminhamento", "Questões"];
+  const nomes = ["Resumo", "Rubricas", "Memória", "Jornadas", "Cenários", "Pendências", "Regras", "Encaminhamento", "Questões", "Central de resolução"];
   tabelasDaConferencia(conf).forEach((t, i) => {
     const ws = XLSX.utils.aoa_to_sheet([[t.titulo], [], t.colunas, ...t.linhas]);
     ws["!cols"] = t.colunas.map((c, k) => ({ wch: k === 0 ? 34 : /Como foi|Descrição|Fonte|Motivos|Sinais/.test(c) ? 70 : 16 }));
