@@ -398,9 +398,12 @@ ${kpi("Pagamentos", linhasG.length ? `${esc(String(pagos))}<small> de ${esc(Stri
 ${kpi("A pagar (previsto)", restrito ? valor(null) : aPagar == null || (semConciliar && !(r.desembolsoPrevisto ?? []).length) || (aPagar === 0 && semConciliar) ? '<span class="selo selo--alerta">Pendente</span>' : (r.desembolsoPrevisto ?? []).length ? esc(moeda(aPagar)) : '<span class="cx-nd">—</span>', { nota: semConciliar && !(r.desembolsoPrevisto ?? []).length ? `${esc(String(semConciliar))} sem pagamento conciliado: valor a pagar ainda não apurado (não é R$ 0,00)` : (r.desembolsoPrevisto ?? []).length ? `vencimento ${esc(dataBR(r.desembolsoPrevisto[0].data))}` : "sem vencimento previsto" })}
 ${kpi("Custo total de pessoal", dinheiro(i.custoTotalPessoal?.valorCentavos, restrito), { nota: `${naturezaDe(i.custoTotalPessoal?.natureza)}${i.custoSobreFaturamento?.pontosBase != null && i.custoSobreFaturamento.pontosBase < 10000 ? ` ${esc(pct(i.custoSobreFaturamento.pontosBase))} do faturamento` : ""}` })}
 </div>`;
+  // Composição e custos de adicionais saem do MESMO resultado da Conferência salarial (todas as pessoas lotadas na unidade, de qualquer empresa do grupo).
+  const cfC = complementar(x, "conferencia");
+  const rubCf = (...ks) => { if (!cfC?.valoresVisiveis) return null; const vs = (cfC.linhas ?? []).flatMap((l) => (l.calculo?.rubricas ?? []).filter((r) => ks.includes(r.rubrica)).map((r) => r.valorCentavos)).filter((v) => v != null); return vs.length ? vs.reduce((t, v) => t + v, 0) : null; };
   const composicao = barraSegmentada([
-    { rotulo: "Salários", valor: i.folhaContratual?.valorCentavos ?? null }, { rotulo: "Horas extras", valor: i.custoHorasExtras?.valorCentavos ?? null },
-    { rotulo: "Adicional noturno", valor: i.adicionalNoturno?.valorCentavos ?? null }, { rotulo: "Benefícios", valor: i.beneficios?.valorCentavos ?? null },
+    { rotulo: "Salários", valor: i.folhaContratual?.valorCentavos ?? null }, { rotulo: "Horas extras (recalculado)", valor: rubCf("HORA_EXTRA_50", "HORA_EXTRA_100") ?? i.custoHorasExtras?.valorCentavos ?? null },
+    { rotulo: "Adicional noturno (recalculado)", valor: rubCf("ADICIONAL_NOTURNO") ?? i.adicionalNoturno?.valorCentavos ?? null }, { rotulo: "DSR (recalculado)", valor: rubCf("DSR") }, { rotulo: "Benefícios", valor: i.beneficios?.valorCentavos ?? null },
     { rotulo: "Encargos", valor: i.encargosPatronais?.valorCentavos ?? null },
   ], { titulo: "Composição do custo com pessoal", restrito });
   const evolucao = colunasMensais((r.evolucao ?? []).map((e) => ({ rotulo: nomeCompetencia(e.competencia).slice(0, 3), valores: [e.previstoCentavos ?? null, e.oficialCentavos ?? null] })), { series: ["Previsto", "Folha oficial"], titulo: "Evolução mensal do custo com pessoal", restrito });
