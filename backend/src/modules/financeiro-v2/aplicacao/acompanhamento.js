@@ -182,14 +182,15 @@ export function operacoesDeAcompanhamento(b, { consultarConferenciaSalarial, reg
     return `${r.tipo} - ${nome} | Período: ${dBR(a)} a ${dBR(z)}/${z.slice(0, 4)} | Dias contemplados: ${ds.map((d) => d.slice(8)).join(", ")} | ${n} dia(s)${diario ? ` x R$ ${(diario / 100).toFixed(2).replace(".", ",")}` : ""}`.slice(0, 480); };
   async function montarPrevia(tx, c, { competencia, periodo }) {
     const cp = comp(competencia); const p = periodoDe({ competencia: cp, ...periodo }); const marca = p.marca;
-    const [regs, cols] = await Promise.all([lista(tx, c, TIPO.BENEFICIO_COLABORADOR), lista(tx, c, TIPO.COLABORADOR)]);
+    const [regs, cols, obrs] = await Promise.all([lista(tx, c, TIPO.BENEFICIO_COLABORADOR), lista(tx, c, TIPO.COLABORADOR), lista(tx, c, TIPO.OBRIGACAO)]);
+    const obrPor = new Map(obrs.map((o) => [o.id, o]));
     const nomes = new Map(cols.map((x) => [x.id, x.nome]));
     const doPeriodo = regs.filter((r) => r.competencia === cp && ["VR", "VT"].includes(r.tipo) && String(r.descricao ?? "").includes(marca) && r.situacao !== "CANCELADO");
     const manuais = await manuaisDe(tx, c, cp, cols.map((x) => ({ id: x.id, nome: x.nome })), []);
     const itens = []; const pendencias = [];
     for (const r of doPeriodo) {
       const nome = nomes.get(r.colaboradorId) ?? "?";
-      if (r.obrigacaoId) { itens.push({ beneficioId: r.id, colaboradorId: r.colaboradorId, nome, tipo: r.tipo, valorCentavos: r.valorCentavos, acao: "JA_GERADA", obrigacaoId: r.obrigacaoId }); continue; }
+      if (r.obrigacaoId) { itens.push({ beneficioId: r.id, colaboradorId: r.colaboradorId, nome, tipo: r.tipo, valorCentavos: r.valorCentavos, acao: "JA_GERADA", obrigacaoId: r.obrigacaoId, situacao: obrPor.get(r.obrigacaoId)?.situacao ?? null, saldoCentavos: obrPor.get(r.obrigacaoId)?.saldoCentavos ?? null, liquidadoCentavos: obrPor.get(r.obrigacaoId)?.liquidadoCentavos ?? null, vencimento: obrPor.get(r.obrigacaoId)?.vencimento ?? null }); // pagamento e conciliação acompanhados na própria prévia continue; }
       if (!Array.isArray(r.dias) || !r.dias.length || !r.periodoInicio) { pendencias.push({ beneficioId: r.id, nome, tipo: r.tipo, motivo: "Benefício registrado sem os dias contemplados (registro antigo): não é possível descrever a obrigação." }); continue; }
       const conflito = manuais.achadas.find((a) => a.colaboradorId === r.colaboradorId && a.tipo === r.tipo && r.dias.some((d) => d >= a.inicio && d <= a.fim));
       if (conflito) { pendencias.push({ beneficioId: r.id, nome, tipo: r.tipo, motivo: `Já há conta a pagar de ${r.tipo} cobrindo dias deste benefício (${dBR(conflito.inicio)} a ${dBR(conflito.fim)}, ${conflito.descricao.slice(0, 80)}). Recalcule o período para excluir os dias já lançados.`, obrigacaoExistenteId: conflito.obrigacaoId }); continue; }
