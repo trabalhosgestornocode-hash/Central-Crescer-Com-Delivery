@@ -170,3 +170,18 @@ test("planilha da gestão (.xlsx real): formato matriz e longo; nome parcial exi
   await assert.rejects(() => n.aprovarEscalaGestao(A, { escalaId: c.id }), /conflito/);
   const v = await n.validarEscalaGestao(A, { escalaId: c.id }); assert.equal(v.erros[0].codigo, "SOBREPOSICAO_DE_TURNOS");
 });
+
+test("aprovação: cobertura é alerta e não bloqueia; alerta trabalhista (descanso < 11h) exige ciência registrada; conflito impede", async () => {
+  const n = montar({ cifraDeDadosPessoais: cifra }).nucleo;
+  const mk = async (nome) => { const p = await n.cadastrarColaborador(A, { nome, chave: nome, admissao: "2026-01-05" }); await n.registrarLotacao(A, { colaboradorId: p.id, unidadeLotacaoId: UNI_A, unidadeLotacaoNome: "Loja Fictícia A", vigenciaInicio: "2026-01-05", justificativa: "Lotação fictícia" }); return p; };
+  const a = await mk("Ana Descanso Fictícia");
+  const g = { [a.id]: { "2026-12-01": { tipo: "TRABALHO", entrada: "14:00", saida: "23:00" }, "2026-12-02": { tipo: "TRABALHO", entrada: "07:00", saida: "12:00" } } }; // 8h de descanso entre os turnos; quase todos os dias sem cobertura
+  const e = await n.criarEscalaGestao(A, { competencia: "2026-12", grade: g });
+  const v = await n.validarEscalaGestao(A, { escalaId: e.id });
+  assert.ok(v.avisos.some((x) => x.codigo === "DIA_SEM_COBERTURA" && x.natureza === "OPERACIONAL")); assert.ok(v.avisos.some((x) => x.codigo === "INTERSTICIO_MENOR_QUE_11H" && x.natureza === "TRABALHISTA"));
+  await assert.rejects(() => n.aprovarEscalaGestao(A, { escalaId: e.id }), /ciência/);
+  const ok = await n.aprovarEscalaGestao(A, { escalaId: e.id, cienciaTrabalhista: "Plantão excepcional combinado com o colaborador" });
+  assert.equal(ok.estado, "APROVADA");
+  const h = await n.historico?.(A, { tipo: "ESCALA_GESTAO", id: e.id }).catch(() => null);
+  if (h) assert.match(JSON.stringify(h), /Ciência dos alertas trabalhistas/);
+});

@@ -275,15 +275,15 @@ export function validarEscala(grade, competencia, { vigencias = {}, ausencias = 
     let seguidos = 0;
     for (const d of dias) {
       const x = porDia[d]; seguidos = x?.tipo === TIPO_DIA.TRABALHO ? seguidos + 1 : 0;
-      if (seguidos === 7) avisos.push({ codigo: "MAIS_DE_6_DIAS_SEGUIDOS", colaboradorId: col, data: d, mensagem: "Sete dias seguidos de trabalho (descanso semanal): confira." });
+      if (seguidos === 7) avisos.push({ natureza: "TRABALHISTA", codigo: "MAIS_DE_6_DIAS_SEGUIDOS", colaboradorId: col, data: d, mensagem: "Sete dias seguidos de trabalho (descanso semanal): confira." });
       if (x?.tipo === TIPO_DIA.TRABALHO) {
         const v = vigencias[col];
         if (v?.admissao && d < v.admissao) erros.push({ codigo: "ANTES_DA_ADMISSAO", colaboradorId: col, data: d, mensagem: `Trabalho escalado antes da admissão (${v.admissao}).` });
         if (v?.desligamento && d > v.desligamento) erros.push({ codigo: "APOS_O_DESLIGAMENTO", colaboradorId: col, data: d, mensagem: `Trabalho escalado após o desligamento (${v.desligamento}).` });
         const aus = ausencias.find((a) => a.colaboradorId === col && a.inicio <= d && (a.fim ?? d) >= d);
-        if (aus) avisos.push({ codigo: "TRABALHO_EM_AUSENCIA", colaboradorId: col, data: d, mensagem: `Escalado em dia de ${aus.tipo === "FERIAS" ? "férias" : "afastamento"} cadastrado(a).` });
+        if (aus) avisos.push({ natureza: "OPERACIONAL", codigo: "TRABALHO_EM_AUSENCIA", colaboradorId: col, data: d, mensagem: `Escalado em dia de ${aus.tipo === "FERIAS" ? "férias" : "afastamento"} cadastrado(a).` });
         const dur = absFim(d, x) - absIni(d, x);
-        if (dur > 12 * 60) avisos.push({ codigo: "JORNADA_ACIMA_DE_12H", colaboradorId: col, data: d, mensagem: `Jornada prevista de ${Math.floor(dur / 60)}h${String(dur % 60).padStart(2, "0")}: alerta (não é erro automático).` });
+        if (dur > 12 * 60) avisos.push({ natureza: "TRABALHISTA", codigo: "JORNADA_ACIMA_DE_12H", colaboradorId: col, data: d, mensagem: `Jornada prevista de ${Math.floor(dur / 60)}h${String(dur % 60).padStart(2, "0")}: alerta (não é erro automático).` });
         if (dur < 60) erros.push({ codigo: "JORNADA_MUITO_CURTA", colaboradorId: col, data: d, mensagem: "Jornada prevista menor que 1 hora." });
       }
     }
@@ -291,11 +291,11 @@ export function validarEscala(grade, competencia, { vigencias = {}, ausencias = 
       const a = trabalhos[i]; const b = trabalhos[i + 1];
       const folgaMin = absIni(b, porDia[b]) - absFim(a, porDia[a]);
       if (folgaMin < 0) erros.push({ codigo: "SOBREPOSICAO_DE_TURNOS", colaboradorId: col, data: b, mensagem: `O turno de ${b} começa antes do fim do turno de ${a} (plantão que atravessa a meia-noite).` });
-      else if (folgaMin < 11 * 60) avisos.push({ codigo: "INTERSTICIO_MENOR_QUE_11H", colaboradorId: col, data: b, mensagem: `Menos de 11h entre o fim do turno de ${a} e o início de ${b}.` });
+      else if (folgaMin < 11 * 60) avisos.push({ natureza: "TRABALHISTA", codigo: "INTERSTICIO_MENOR_QUE_11H", colaboradorId: col, data: b, mensagem: `Menos de 11h entre o fim do turno de ${a} e o início de ${b}.` });
     }
   }
   const ids = ativos ?? Object.keys(grade ?? {});
-  for (const c of coberturaPorDia(grade, competencia, ids)) if (ids.length && c.trabalhando < coberturaMinima) avisos.push({ codigo: "DIA_SEM_COBERTURA", data: c.data, mensagem: `Cobertura de ${c.trabalhando} pessoa(s) em ${c.data} (mínimo ${coberturaMinima}).` });
+  for (const c of coberturaPorDia(grade, competencia, ids)) if (ids.length && c.trabalhando < coberturaMinima) avisos.push({ natureza: "OPERACIONAL", codigo: "DIA_SEM_COBERTURA", data: c.data, mensagem: `Cobertura de ${c.trabalhando} pessoa(s) em ${c.data} (mínimo ${coberturaMinima}).` });
   return { erros, avisos };
 }
 
@@ -383,4 +383,21 @@ export function lerPlanilhaDeEscala({ abas, competencia, colaboradores, mapeamen
   for (const n of naoEncontrados) erros.push({ mensagem: `“${n}” não corresponde a nenhum colaborador desta unidade (nada foi presumido).` });
   for (const [n, p] of Object.entries(parciais)) erros.push({ mensagem: `“${n}” pode ser ${p.nome}: confirme o mapeamento para usar.`, mapeamentoSugerido: { nome: n, colaboradorId: p.colaboradorId } });
   return { grade, erros, avisos, linhasLidas, pessoas: Object.keys(grade).length, dias: Object.values(grade).reduce((s, d) => s + Object.keys(d).length, 0), naoEncontrados: [...naoEncontrados], sugestoes: Object.entries(parciais).map(([nome, p]) => ({ nome, ...p })) };
+}
+
+// ── Ligação com o motor trabalhista ────────────────────────────────────────────────────────────────────────────
+/**
+ * A escala APROVADA pela gestão vira a escala que o motor trabalhista lê (mesmo formato da escala do ponto: work | day_off, previsto líquido em segundos,
+ * início previsto em instante com o fuso fixo −03:00). Por dia, a da gestão PREVALECE; dia sem escala da gestão mantém a do ponto (nada se perde).
+ * Não altera marcações originais nem a escala original do AvanteOne: só decide qual referência o cálculo usa.
+ */
+export function escalasDoMotor({ gestao, ponto = [] }) {
+  const porData = new Map(ponto.map((e) => [e.data, e]));
+  for (const [data, d] of Object.entries(gestao ?? {})) {
+    if (d.tipo === TIPO_DIA.TRABALHO) {
+      const { liquidoMin } = cargaDoDia(d);
+      porData.set(data, { data, tipo: "work", previstoSeg: liquidoMin * 60, intervalos: [{ start_at: `${data}T${d.entrada}:00-03:00` }], fonte: "GESTAO" });
+    } else porData.set(data, { data, tipo: "day_off", previstoSeg: 0, fonte: "GESTAO", situacaoDia: d.tipo });
+  }
+  return [...porData.values()].sort((a, b) => (a.data < b.data ? -1 : 1));
 }

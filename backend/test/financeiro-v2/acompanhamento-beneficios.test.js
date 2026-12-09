@@ -163,3 +163,21 @@ test("anti-duplicidade: lançamento manual SEM período na descrição bloqueia 
   await n.registrarObrigacao(A, { contraparteNova: { tipo: "OUTRO", nome: "Funcionários — Vale-transporte" }, valorOriginalCentavos: 800, categoria: "VALE_TRANSPORTE", descricao: "VT - Ana Manual Fictícia", competencia: "2026-12", dataEmissao: "2026-12-01", vencimento: "2026-12-01" });
   await assert.rejects(() => n.aprovarBeneficiosDiarios(A, { competencia: "2026-12", periodo: { tipo: "MENSAL" }, justificativa: "Conferido" }), /não informam o período/);
 });
+
+test("a escala APROVADA alimenta o motor trabalhista (HE e atraso mudam com a escala) e aprovar não altera as marcações originais", async () => {
+  const { escalasDoMotor } = await import("../../src/modules/financeiro-v2/dominio/escalasGestao.js");
+  assert.deepEqual(escalasDoMotor({ gestao: { "2026-12-01": trab, "2026-12-02": { tipo: "FOLGA" } }, ponto: [{ data: "2026-12-02", tipo: "work", previstoSeg: 1 }, { data: "2026-12-03", tipo: "work", previstoSeg: 28800 }] }).map((e) => [e.data, e.tipo, e.previstoSeg]), [["2026-12-01", "work", 9 * 3600], ["2026-12-02", "day_off", 0], ["2026-12-03", "work", 28800]]); // gestão prevalece por dia; o ponto segue valendo onde a gestão não escalou
+  const n = montar({ cifraDeDadosPessoais: cifra }).nucleo;
+  const p = await pessoa(n, "Motor Fictícia", "mm1", 220000);
+  const marcas = [["2026-12-01", "08:45"], ["2026-12-01", "17:45"]]; // chegou 45 min depois do início que a gestão escalou (08:00)
+  await n.importarMarcacoes(A, { fonte: "SINTETICO", registros: marcas.map(([d, h], i) => ({ idExterno: `mm-${i}`, colaboradorExterno: "mm1", momento: `${d}T${h}:00-03:00`, tipo: "INDEFINIDA", revisao: "1" })) });
+  const antes = (await n.consultarConferenciaSalarial(A, { competencia: "2026-12", cenarios: ["BASE"] })).linhas[0];
+  const marcacoesAntes = JSON.stringify(await n.consultarPontoDoColaborador?.(A, { colaboradorId: p.id, competencia: "2026-12" }) ?? null);
+  const e = await n.criarEscalaGestao(A, { competencia: "2026-12", grade: { [p.id]: { "2026-12-01": { tipo: "TRABALHO", entrada: "08:00", saida: "17:00", saidaIntervalo: "12:00", retornoIntervalo: "13:00" } } } });
+  await n.aprovarEscalaGestao(A, { escalaId: e.id });
+  const depois = (await n.consultarConferenciaSalarial(A, { competencia: "2026-12", cenarios: ["BASE"] })).linhas[0];
+  const jd = (l) => l.calculo.memoria.jornadas.find((j) => j.dia === "2026-12-01");
+  assert.ok(jd(depois), "jornada apurada");
+  assert.equal(antes.calculo.horas.atrasoSeg, 0); assert.ok(depois.calculo.horas.atrasoSeg >= 45 * 60, `atraso apurado contra a escala aprovada: ${depois.calculo.horas.atrasoSeg}`); assert.notDeepEqual(JSON.stringify(antes.calculo.horas), JSON.stringify(depois.calculo.horas), "a escala aprovada muda o previsto usado pelo cálculo (não é só exibição)");
+  assert.equal(JSON.stringify(await n.consultarPontoDoColaborador?.(A, { colaboradorId: p.id, competencia: "2026-12" }) ?? null), marcacoesAntes); // marcações originais intactas
+});

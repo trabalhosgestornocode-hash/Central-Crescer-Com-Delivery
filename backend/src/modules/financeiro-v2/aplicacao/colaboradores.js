@@ -24,6 +24,7 @@ import { RECURSO, VERSAO_CONTRATO_PONTO } from "../integracao/ponto/contrato.js"
 import { operacoesDeImportacaoDaFolha } from "./importacaoFolha.js";
 import { operacoesDeGestaoSalarial } from "./gestaoSalarial.js";
 import { operacoesDeEscalasGestao } from "./escalasGestao.js";
+import { escalasDoMotor } from "../dominio/escalasGestao.js";
 import { operacoesDeAcompanhamento } from "./acompanhamento.js";
 import { operacoesDeIntegracaoDoPonto } from "./integracaoPonto.js";
 
@@ -301,7 +302,8 @@ export function operacoesDeColaboradores(b, { cifra = null, cofre = null } = {})
     // Inclui o último dia do mês anterior e o primeiro do seguinte: jornada que atravessa a meia-noite é do dia da ENTRADA.
     const [a, m] = competencia.split("-").map(Number);
     const ini = new Date(Date.UTC(a, m - 1, 0)).toISOString().slice(0, 10); const fim = new Date(Date.UTC(a, m, 2)).toISOString().slice(0, 10);
-    return { marcacoes: marcacoes.filter((x) => x.momento.slice(0, 10) >= ini && x.momento.slice(0, 10) <= fim), ajustes, jornadas, escalas: escalas.filter((e) => e.data.slice(0, 7) === competencia) };
+    const grade = (await lista(tx, c, TIPO.ESCALA_GESTAO, { competencia })).find((e) => e.estado === "APROVADA")?.grade?.[colaboradorId] ?? null; // escala aprovada pela gestão alimenta o motor
+    return { marcacoes: marcacoes.filter((x) => x.momento.slice(0, 10) >= ini && x.momento.slice(0, 10) <= fim), ajustes, jornadas, escalas: escalasDoMotor({ gestao: grade, ponto: escalas.filter((e) => e.data.slice(0, 7) === competencia) }) };
   }
 
   /** Consolida horas da competência (por colaborador) e grava/atualiza CONSOLIDADO_HORAS — sempre recalculável, com versão. */
@@ -696,6 +698,7 @@ export function operacoesDeColaboradores(b, { cifra = null, cofre = null } = {})
       const folha = await folhaAtual(tx, c, comp);
       const alvo = unidadeLotacaoId ?? c.unidadeId;
       const doMes = cols.filter((x) => (x.situacao !== "DESLIGADO" || (x.desligamento ?? "") >= `${comp}-01`) && (!colaboradorId || x.id === colaboradorId));
+      const gradeAprovada = (await lista(tx, c, TIPO.ESCALA_GESTAO, { competencia: comp })).find((e) => e.estado === "APROVADA")?.grade ?? null;
       const linhas = []; const vistos = new Set();
       for (const col of doMes) {
         const ls = lots.filter((l) => l.colaboradorId === col.id);
@@ -707,7 +710,7 @@ export function operacoesDeColaboradores(b, { cifra = null, cofre = null } = {})
         const l = conferirColaborador({
           competencia: comp, colaborador: { id: col.id, nome: col.nome, situacao: col.situacao, admissao: col.admissao ?? null, desligamento: col.desligamento ?? null },
           contrato: vigenteEm(conts.filter((x) => x.colaboradorId === col.id), ref), folhaLeitura: (folha?.leitura?.colaboradores ?? folha?.leitura?.linhas ?? []).find((x) => x.colaboradorId === col.id) ?? null,
-          marcacoes: marcacoes.filter((x) => x.momento.slice(0, 10) >= ini && x.momento.slice(0, 10) <= fim), ajustes, escalas: escalas.filter((e) => e.data >= ini && e.data <= fim),
+          marcacoes: marcacoes.filter((x) => x.momento.slice(0, 10) >= ini && x.momento.slice(0, 10) <= fim), ajustes, escalas: escalasDoMotor({ gestao: gradeAprovada?.[col.id] ?? null, ponto: escalas.filter((e) => e.data >= ini && e.data <= fim) }),
           eventos: evs.filter((x) => x.colaboradorId === col.id), folhaItens: folha ? folha.itens.filter((i) => i.colaboradorId === col.id) : null, pacote: pk, cenarios: ids, podeVerValores: podeSensivel(c), unidadeNome: lot.principal?.unidadeLotacaoNome ?? null,
           marcacoesIntervalo: marcacoes.length ? { primeira: marcacoes.reduce((a, b) => (a < b.momento ? a : b.momento), marcacoes[0].momento), ultima: marcacoes.reduce((a, b) => (a > b.momento ? a : b.momento), marcacoes[0].momento) } : null,
           marcacoesPorMes: marcacoes.reduce((o, m) => { const k = String(m.momento).slice(0, 7); o[k] = (o[k] ?? 0) + 1; return o; }, {}),

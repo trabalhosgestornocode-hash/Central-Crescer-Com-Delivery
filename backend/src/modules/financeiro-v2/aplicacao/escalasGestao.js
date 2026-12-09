@@ -127,13 +127,16 @@ export function operacoesDeEscalasGestao(b) {
     });
   }
 
-  async function aprovarEscalaGestao(ctx, { escalaId, justificativa = "Aprovada pela gestão" }) {
+  async function aprovarEscalaGestao(ctx, { escalaId, justificativa = "Aprovada pela gestão", cienciaTrabalhista = null }) {
     return b.executar(ctx, ACAO.COLABORADORES_GERIR, async (c, tx) => {
       const e = await rascunhoOuFalhar(tx, c, escalaId);
       if (!Object.keys(e.grade ?? {}).length) falhar(CODIGO.OPERACAO_INVALIDA, "A escala está vazia: não há o que aprovar.", { motivo: "ESCALA_VAZIA" });
       const vv = await contextoDeValidacao(tx, c, e.competencia); const val = validarEscala(e.grade, e.competencia, { vigencias: vv.vigencias, ausencias: vv.ausencias });
       if (val.erros.length) falhar(CODIGO.OPERACAO_INVALIDA, `A escala tem ${val.erros.length} conflito(s) que impedem a aprovação (ex.: ${val.erros[0].mensagem})`, { motivo: "ESCALA_COM_CONFLITOS", erros: val.erros.slice(0, 20) });
-      const just = exigirTexto(justificativa, "justificativa", { max: 500 });
+      // Conflito impede; falta de cobertura é só alerta; alerta TRABALHISTA (descanso < 11h, 7 dias seguidos, jornada > 12h) não passa em silêncio: exige ciência registrada.
+      const trab = val.avisos.filter((x) => x.natureza === "TRABALHISTA");
+      if (trab.length && !String(cienciaTrabalhista ?? "").trim()) falhar(CODIGO.OPERACAO_INVALIDA, `A escala tem ${trab.length} alerta(s) trabalhista(s) (ex.: ${trab[0].mensagem}) Registre a ciência da gestão para aprovar.`, { motivo: "CIENCIA_TRABALHISTA_NECESSARIA", alertas: trab.slice(0, 20) });
+      const just = exigirTexto(trab.length ? `${justificativa} | Ciência dos alertas trabalhistas (${trab.length}): ${String(cienciaTrabalhista).trim().slice(0, 240)}` : justificativa, "justificativa", { max: 500 });
       for (const a of (await daCompetencia(tx, c, e.competencia)).filter((x) => x.estado === ESTADO_ESCALA.APROVADA)) await b.alterar(tx, c, TIPO.ESCALA_GESTAO, a, { estado: ESTADO_ESCALA.SUBSTITUIDA }, EVENTO_HISTORICO.SUBSTITUICAO, `Substituída pela v${e.numero}`);
       return resumo(await b.alterar(tx, c, TIPO.ESCALA_GESTAO, e, { estado: ESTADO_ESCALA.APROVADA }, EVENTO_HISTORICO.MUDANCA_ESTADO, just));
     });
