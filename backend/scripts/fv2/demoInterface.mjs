@@ -212,12 +212,16 @@ export async function criarDemo({ relogio = () => new Date("2026-11-12T15:00:00Z
       // 08D: opções do formulário "Registrar conta a pagar": categorias lançáveis que não são receita (inclui "a classificar") e fornecedores.
       const cats = (await nucleo.consultarRegistros(ctx, { tipo: "CATEGORIA" })).filter((c) => c.aceitaLancamento && c.ativa !== false && c.natureza !== "RECEITA").map((c) => ({ codigo: c.codigo, nome: c.nome })).sort((a, b2) => a.nome.localeCompare(b2.nome, "pt-BR"));
       const fornecedores = (await nucleo.consultarRegistros(ctx, { tipo: "CONTRAPARTE" })).map((c) => ({ id: c.id, nome: c.nome })).sort((a, b2) => a.nome.localeCompare(b2.nome, "pt-BR"));
-      return { ...r, opcoesDeRegistro: { categorias: cats, fornecedores } };
+      // 08/12 (Colaboradores fase 3): conta salarial identificada pelo nome só para quem tem acesso (o mesmo enriquecimento da plataforma).
+      const nomes = r.itens?.some((t) => t.colaboradorId) && typeof nucleo.nomesDosColaboradores === "function" ? await nucleo.nomesDosColaboradores(ctx).catch(() => ({})) : {};
+      const itens = Object.keys(nomes).length ? r.itens.map((t) => (t.colaboradorId && nomes[t.colaboradorId] ? { ...t, colaborador: { id: t.colaboradorId, nome: nomes[t.colaboradorId] } } : t)) : r.itens;
+      return { ...r, itens, opcoesDeRegistro: { categorias: cats, fornecedores } };
     },
     "/api/fv2/contas-a-receber": (ctx, p) => nucleo.consultarContasAReceber(ctx, filtro(p, ["competencia", "previstoDe", "previstoAte", "processador", "canal", "tipo", "situacao", "pagina", "tamanho"], ["pagina", "tamanho"])),
     "/api/fv2/caixa-e-bancos": (ctx, p) => nucleo.consultarCaixaEBancos(ctx, filtro(p, ["inicio", "fim", "contaId", "pagina", "tamanho"], ["pagina", "tamanho"])),
     "/api/fv2/fluxo-de-caixa": (ctx, p) => nucleo.consultarFluxoDeCaixa(ctx, filtro(p, ["inicio", "fim", "granularidade"])),
-    "/api/fv2/calendario": (ctx, p) => nucleo.consultarCalendarioFinanceiro(ctx, filtro(p, ["mes"])),
+    // 08/12 (Colaboradores fase 3): a MESMA consulta da plataforma (inclui o bloco da folha quando a provisão está ligada).
+    "/api/fv2/calendario": (ctx, p) => CONSULTAS["/calendario"](nucleo, ctx, filtro(p, ["mes"])),
     // 08D: o detalhe leva as contas ativas (para o formulário de pagamento) — só nome e referência opaca.
     "/api/fv2/conta-a-pagar": async (ctx, p) => ({
       ...(await nucleo.detalharContaAPagar(ctx, { id: reverso.get(p.id) ?? NENHUM })),

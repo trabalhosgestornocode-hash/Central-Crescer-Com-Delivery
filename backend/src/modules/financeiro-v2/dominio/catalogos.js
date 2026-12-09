@@ -19,6 +19,8 @@ export const TIPO = enumerar(
   "COLABORADOR", "IDENTIFICADOR_EXTERNO", "CONTRATO_COLABORADOR", "LOTACAO_COLABORADOR", "JORNADA_PREVISTA", "MARCACAO_PONTO",
   "AJUSTE_PONTO", "CONSOLIDADO_HORAS", "REGRA_TRABALHISTA", "RUBRICA_FOLHA", "FOLHA_COMPETENCIA", "AJUSTE_RETROATIVO",
   "BENEFICIO_COLABORADOR", "SINCRONIZACAO_PONTO", "CONSULTA_SENSIVEL",
+  // Financeiro 3.0 (0041): COLABORADORES fase 3 — empresa empregadora por fonte, eventos, provisão salarial e exportações.
+  "VINCULO_EMPREGATICIO", "EVENTO_COLABORADOR", "PROVISAO_SALARIAL", "EXPORTACAO_EVENTOS",
 );
 
 /** Conta financeira = onde o dinheiro DA EMPRESA está. Processadores (Stone, iFood, vales) NÃO são contas: geram recebíveis. */

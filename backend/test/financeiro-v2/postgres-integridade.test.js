@@ -68,14 +68,14 @@ test("migrações: aplicam do zero num banco vazio, são idempotentes e não ace
   assert.equal((await dono.query("select count(*)::int as n from information_schema.tables where table_schema = 'public' and table_name like 'fv2\\_%'")).rows[0].n, 0);
   const tabelas = (await dono.query("select table_name from information_schema.tables where table_schema = 'financeiro_v2' and table_name like 'fv2\\_%' order by 1")).rows.map((r) => r.table_name);
   assert.deepEqual(tabelas, [
-    // 0040 (Colaboradores): 15 tabelas
+    // 0040 (Colaboradores): 15 tabelas; 0041 (gestão salarial): 4
     "fv2_abertura", "fv2_administrador_corporativo", "fv2_administrador_corporativo_historico", "fv2_ajuste", "fv2_ajuste_ponto", "fv2_ajuste_retroativo", "fv2_atribuicao_pendencia", "fv2_auditoria_concessao", "fv2_autorizacao_vinculada", "fv2_beneficio_colaborador",
     "fv2_canal_processador", "fv2_categoria", "fv2_cobranca_compartilhada", "fv2_colaborador", "fv2_competencia", "fv2_concessao", "fv2_configuracao_unidade", "fv2_consolidado_horas", "fv2_consulta_sensivel", "fv2_conta",
-    "fv2_contraparte", "fv2_contrato_colaborador", "fv2_correspondencia", "fv2_divergencia_fonte", "fv2_documento", "fv2_envelope_caixa", "fv2_escopo", "fv2_estorno", "fv2_extra_entregador", "fv2_fechamento_caixa",
+    "fv2_contraparte", "fv2_contrato_colaborador", "fv2_correspondencia", "fv2_divergencia_fonte", "fv2_documento", "fv2_envelope_caixa", "fv2_escopo", "fv2_estorno", "fv2_evento_colaborador", "fv2_exportacao_eventos", "fv2_extra_entregador", "fv2_fechamento_caixa",
     "fv2_fechamento_entregador", "fv2_folha_competencia", "fv2_historico", "fv2_identificador_externo", "fv2_importacao", "fv2_intercompany", "fv2_jornada_prevista", "fv2_lancamento", "fv2_liberacao", "fv2_liberacao_historico",
-    "fv2_liquidacao", "fv2_lotacao_colaborador", "fv2_marcacao_ponto", "fv2_migracao", "fv2_movimentacao", "fv2_movimento_cofre", "fv2_obrigacao", "fv2_pagamento_venda", "fv2_proposta", "fv2_provisionamento_inicial",
+    "fv2_liquidacao", "fv2_lotacao_colaborador", "fv2_marcacao_ponto", "fv2_migracao", "fv2_movimentacao", "fv2_movimento_cofre", "fv2_obrigacao", "fv2_pagamento_venda", "fv2_proposta", "fv2_provisao_salarial", "fv2_provisionamento_inicial",
     "fv2_recebivel", "fv2_registro_fonte", "fv2_regra_trabalhista", "fv2_relacao_compartilhada", "fv2_rubrica_folha", "fv2_saldo_conta", "fv2_sangria_caixa", "fv2_semana_entregadores", "fv2_sessao_banco", "fv2_sessao_caixa",
-    "fv2_sincronizacao_ponto", "fv2_transferencia", "fv2_venda", "fv2_versao_fechamento", "fv2_vinculo_documental",
+    "fv2_sincronizacao_ponto", "fv2_transferencia", "fv2_venda", "fv2_versao_fechamento", "fv2_vinculo_documental", "fv2_vinculo_empregaticio",
   ]);
   assert.deepEqual((await dono.query("select nome, sha256 from fv2_migracao order by 1")).rows, listarMigracoes().map((m) => ({ nome: m.nome, sha256: m.sha256 })));
   // hash do texto EFETIVAMENTE aplicado (search_path adaptado) também fica registrado e é reproduzível
@@ -95,7 +95,7 @@ test("migrações: aplicam do zero num banco vazio, são idempotentes e não ace
   // 09B: liberação por empresa/unidade e o histórico dela também são guardadas (só funções do guardião; 0021).
   const GUARDADAS = ["fv2_administrador_corporativo", "fv2_administrador_corporativo_historico", "fv2_auditoria_concessao", "fv2_liberacao", "fv2_liberacao_historico", "fv2_provisionamento_inicial", "fv2_sessao_banco"];
   const rls = (await dono.query("select relname, relrowsecurity, relforcerowsecurity from pg_class where relkind = 'r' and relname like 'fv2\\_%' and relname <> 'fv2_migracao' and relname <> all($1::text[])", [GUARDADAS])).rows;
-  assert.equal(rls.length, 57); // 15 de Colaboradores (0040) + relação e cobrança compartilhadas (0039) + envelope, cofre e sangria (0038) + 19 da 0001 + 2 da 0002 + concessão (0003) + proposta e divergência (0004) + saldo e sessão de caixa (0006) + versão, atribuição, canal/processador e configuração (0009) + abertura (0022) + fechamento manual de caixa (0025) + contas entre empresas e autorização vinculada (0034)
+  assert.equal(rls.length, 61); // 4 da gestão salarial (0041) + 15 de Colaboradores (0040) + relação e cobrança compartilhadas (0039) + envelope, cofre e sangria (0038) + 19 da 0001 + 2 da 0002 + concessão (0003) + proposta e divergência (0004) + saldo e sessão de caixa (0006) + versão, atribuição, canal/processador e configuração (0009) + abertura (0022) + fechamento manual de caixa (0025) + contas entre empresas e autorização vinculada (0034)
   assert.deepEqual(rls.filter((x) => !x.relrowsecurity || !x.relforcerowsecurity), []);
   const privilegios = (await dono.query("select table_name, privilege_type from information_schema.role_table_grants where grantee = 'fv2_app'")).rows;
   assert.deepEqual(privilegios.filter((x) => ["DELETE", "TRUNCATE", "REFERENCES", "TRIGGER"].includes(x.privilege_type)), []);

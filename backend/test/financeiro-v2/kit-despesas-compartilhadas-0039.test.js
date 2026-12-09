@@ -6,6 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { ACOES_0039, reversaoDa0039 } from "../../scripts/fv2/reversao0039.mjs";
 import { reversaoDa0040 } from "../../scripts/fv2/reversao0040.mjs";
+import { reversaoDa0041 } from "../../scripts/fv2/reversao0041.mjs";
 import { atualizar, BASE_INSTALADA } from "../../scripts/fv2/pacoteProducao.mjs";
 import { motivoParaPular, repositorioPostgresDeTeste } from "./helpers/postgres.js";
 import { ESCOPOS_PADRAO } from "./helpers/cenario.js";
@@ -44,6 +45,7 @@ test("KIT-0039 ensaio: reversão exata para a 0038, ida e volta idêntica, recus
       (select json_agg(conname || ':' || pg_get_constraintdef(oid) order by conname) from pg_constraint where connamespace = 'financeiro_v2'::regnamespace) restricoes,
       (select json_agg(relname order by relname) from pg_class where relnamespace = 'financeiro_v2'::regnamespace and relkind = 'r') tabelas`)).rows[0];
   await comoMigrador(`begin;
+${reversaoDa0041()}
 ${reversaoDa0040()}
 commit;`); // 0040 (Colaboradores) por cima: revertida primeiro
   const com39 = await retrato();

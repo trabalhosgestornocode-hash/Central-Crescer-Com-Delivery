@@ -5,6 +5,12 @@
 import { criarCifraDeDadosPessoais, criarConectorDePonto } from "../financeiro-v2/index.js";
 
 export const colaboradoresLigados = () => process.env.FV2_COLABORADORES === "1";
+// Fase 3 (0041) — chaves INDEPENDENTES (ambas exigem o módulo ligado):
+//   FV2_COLABORADORES_PROVISAO=1        provisão salarial, tabela gerencial, perfil, fechamento, painel e a folha no calendário
+//   FV2_COLABORADORES_CONTABILIZACAO=1  converter a folha APROVADA em contas a pagar reais (lançamento definitivo)
+//   FV2_COLABORADORES_PROVISAO_AGENDADOR=1 + FV2_COLABORADORES_PROVISAO_UNIDADES=org:unidade:identidade[,...]  rotina automática
+export const provisaoLigada = () => colaboradoresLigados() && process.env.FV2_COLABORADORES_PROVISAO === "1";
+export const contabilizacaoLigada = () => colaboradoresLigados() && process.env.FV2_COLABORADORES_CONTABILIZACAO === "1";
 let cifraEmCache = null;
 export function cifraDoAmbiente() {
   const chave = process.env.FV2_COLABORADORES_CHAVE_DADOS;
