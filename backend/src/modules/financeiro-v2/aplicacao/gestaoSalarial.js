@@ -352,8 +352,17 @@ export function operacoesDeGestaoSalarial(b, { folhaAtual }) {
       // Evolução da remuneração no mês: acumulado até cada dia (mesmo cálculo, com "hoje" = o dia).
       const evolucao = sensivel ? diasDaCompetencia(comp).filter((dia) => dia <= (hoje < diasDaCompetencia(comp).at(-1) ? hoje : diasDaCompetencia(comp).at(-1))).map((dia) => ({ dia, acumuladoCentavos: calcular(d, col, comp, dia).acumuladoAteHojeCentavos })) : null;
       const folhasCol = todasFolhas.filter((f) => f.itens.some((i) => i.colaboradorId === col.id)).sort((x, y) => y.competencia.localeCompare(x.competencia) || y.versaoFolha - x.versaoFolha);
+      // Documentos reais ligados à pessoa: folha oficial (cofre) e comprovantes vinculados às contas dela. Só metadados; o arquivo continua no cofre.
+      const obrIds = new Set([...minhas.map((o) => o.id), ...d.bens.filter((x) => x.colaboradorId === col.id && x.obrigacaoId).map((x) => x.obrigacaoId)]);
+      const vincs = obrIds.size ? (await lista(tx, c, TIPO.VINCULO_DOCUMENTAL, { registroTipo: TIPO.OBRIGACAO })).filter((x) => obrIds.has(x.registroId)) : [];
+      const docIdsFolha = new Map(folhasCol.filter((f) => f.documento?.documentoId).map((f) => [f.documento.documentoId, f]));
+      const todosDocs = docIdsFolha.size || vincs.length ? await lista(tx, c, TIPO.DOCUMENTO) : [];
+      const documentos = [
+        ...todosDocs.filter((x) => docIdsFolha.has(x.id)).map((x) => { const f = docIdsFolha.get(x.id); return { id: x.id, origem: "FOLHA_OFICIAL", competencia: f.competencia, versao: f.versaoFolha, tipo: x.tipo, descricao: x.descricao ?? null, recebidoEm: x.recebidoEm ?? null, hashCurto: String(x.hashSha256 ?? "").slice(0, 8) }; }),
+        ...vincs.map((vc) => { const x = todosDocs.find((k) => k.id === vc.documentoId); if (!x) return null; const o = obrs.find((k) => k.id === vc.registroId) ?? null; return { id: x.id, origem: "COMPROVANTE", competencia: x.competencia ?? o?.competencia ?? null, versao: x.versaoDocumento ?? 1, tipo: x.tipo, descricao: x.descricao ?? null, recebidoEm: x.recebidoEm ?? null, hashCurto: String(x.hashSha256 ?? "").slice(0, 8), obrigacaoId: vc.registroId }; }).filter(Boolean),
+      ];
       return {
-        colaboradorIdDaConsulta: col.id, competencia: comp, sensivelDisponivel: sensivel,
+        colaboradorIdDaConsulta: col.id, competencia: comp, sensivelDisponivel: sensivel, documentos,
         cadastro: { ...mascararColaborador(col, false), identificadores: ids.map((i) => ({ tipo: i.tipo, fonte: i.fonte, valor: i.tipo === "PIS" ? "•••" : i.valor })) },
         empresa: p.empregador,
         vinculosInformados: d.vincs.filter((x) => x.colaboradorId === col.id).map((x) => ({ id: x.id, cnpj: x.cnpj, nome: x.nome, fonte: x.fonte, situacao: x.situacao, vigenciaInicio: x.vigenciaInicio, vigenciaFim: x.vigenciaFim, documentoReferencia: x.documentoReferencia ?? null })),

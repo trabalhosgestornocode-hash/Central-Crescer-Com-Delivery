@@ -3,13 +3,14 @@
 // só aparecem pela leitura SENSÍVEL (ação própria + motivo + registro da consulta); sem ela, a tela mostra "•••".
 import { competencia as nomeCompetencia, dataBR, esc, moeda } from "./formatar.js";
 import { escalasDaGestao, hojeNaOperacao } from "./telasEscalas.js";
+import { acompanhamentoFinanceiro, beneficiosDiarios, fluxoDoFechamento } from "./telasAcompanhamento.js";
 import { barraSegmentada, barrasHorizontais, colunasMensais, hhmm, iniciais, jornadasDoServidor, linhaAcumulada, quatroMarcacoes, reguaDaJornada } from "./colaboradoresVisual.js";
 
 // 09/12 — COLABORADORES 2.0: CINCO áreas (Visão geral, Equipe, Ponto e jornada, Folha e benefícios, Integrações). Cada visão
 // usa UMA consulta principal e, em paralelo, consultas COMPLEMENTARES já existentes (nenhuma rota nova no servidor). Uma
 // complementar que falha não derruba a tela: o bloco dela explica.
 export const AREAS_COLABORADORES = Object.freeze([
-  ["visao", "Visão geral"], ["equipe", "Equipe"], ["escalas", "Escalas"], ["ponto", "Ponto e jornada"], ["folha", "Folha e benefícios"], ["integracoes", "Integrações"],
+  ["visao", "Visão geral"], ["equipe", "Equipe"], ["escalas", "Escalas"], ["ponto", "Ponto e jornada"], ["beneficios", "Benefícios"], ["fechamento", "Fechamento mensal"], ["integracoes", "Integrações"],
 ]);
 /** Visões de cada área (a primeira é a padrão da área). */
 export const VISOES_COLABORADORES = Object.freeze({
@@ -17,7 +18,8 @@ export const VISOES_COLABORADORES = Object.freeze({
   equipe: [["equipe", "Equipe"]],
   escalas: [["escalas", "Editor de escalas"]],
   ponto: [["calendario", "Calendário individual"], ["horas", "Horas da equipe"], ["comparativo", "AvanteOne × apuração"]],
-  folha: [["acompanhamento", "Acompanhamento salarial"], ["conferencia", "Conferência salarial"], ["fechamento", "Fechamento do mês"], ["folha", "Folha oficial"], ["beneficios", "Benefícios"]],
+  beneficios: [["vrvt", "VR/VT automático"], ["beneficios", "Benefícios registrados"]],
+  fechamento: [["fluxo", "Fluxo do fechamento"], ["conferencia", "Conferência salarial"], ["fechamento", "Fechamento do mês"], ["acompanhamento", "Acompanhamento salarial"], ["folha", "Folha oficial"]],
   integracoes: [["integracoes", "AvanteOne"]],
 });
 export const SECAO_PADRAO_COLABORADORES = "visao";
@@ -25,7 +27,7 @@ export const SECAO_PADRAO_COLABORADORES = "visao";
 export const ENDPOINT_COLABORADORES = Object.freeze({
   visao: "colaboradores/painel", equipe: "colaboradores", perfil: "colaboradores/perfil", calendario: "colaboradores/ponto", horas: "colaboradores/gestao",
   comparativo: "colaboradores/adicionais", acompanhamento: "colaboradores/gestao", conferencia: "colaboradores/conferencia-salarial", fechamento: "colaboradores/fechamento", folha: "colaboradores/folha",
-  beneficios: "colaboradores/beneficios", integracoes: "colaboradores/integracoes", escalas: "colaboradores/escalas",
+  beneficios: "colaboradores/beneficios", integracoes: "colaboradores/integracoes", escalas: "colaboradores/escalas", vrvt: "colaboradores/beneficios-diarios", fluxo: "colaboradores/fluxo-fechamento",
 });
 /** Endereços de antes do 2.0 → visão nova (ligações e filtros guardados continuam funcionando). */
 const SECAO_ANTIGA = Object.freeze({ gestao: "acompanhamento", painel: "visao", "visao-geral": "visao", cadastro: "equipe", ponto: "calendario", adicionais: "horas" });
@@ -40,7 +42,8 @@ export function consultaPrincipalDeColaboradores(f = {}) {
   const comPessoa = PRECISA_DE_PESSOA.has(secao) ? { colaborador: f.colaborador, ...(f.origem ? { origem: f.origem } : {}) } : {};
   const escopo = secao === "fechamento" ? { escopo: f.escopo, cnpj: f.cnpj, lotacao: f.unidade } : secao === "equipe" && f.lotacao === "todas" ? { lotacao: "todas" } : {};
   const escala = secao === "escalas" && f.escala ? { escala: f.escala } : {};
-  return [ENDPOINT_COLABORADORES[secao], { ...comPessoa, ...escopo, ...escala }];
+  const vrvt = secao === "vrvt" ? Object.fromEntries(["tipo", "referencia", "quinzena", "inicio", "fim", "ajustes"].filter((n) => f[n]).map((n) => [n, f[n]])) : {};
+  return [ENDPOINT_COLABORADORES[secao], { ...comPessoa, ...escopo, ...escala, ...vrvt }];
 }
 
 /** Consultas complementares da visão: { nome: [endpoint, parâmetros] } (todas já existentes e só de leitura). */
@@ -52,10 +55,12 @@ export function consultasComplementaresDeColaboradores(f = {}, competencia = "")
   const fim = a && m ? `${competencia}-${String(new Date(Date.UTC(a, m, 0)).getUTCDate()).padStart(2, "0")}` : null;
   const jornada = col && fim ? { jornada: ["colaboradores/jornada", { colaborador: col, inicio: `${competencia}-01`, fim, ...org }] } : {};
   switch (secao) {
-    case "visao": return { hoje: ["colaboradores/operacao-dia", {}], resumo: ["colaboradores", {}], gestao: ["colaboradores/gestao", {}], integracoes: ["colaboradores/integracoes", {}], externas: ["colaboradores/de-outras-empresas", {}], conferencia: ["colaboradores/conferencia-salarial", {}] };
+    case "visao": return { hoje: ["colaboradores/operacao-dia", {}], financeiro: ["colaboradores/acompanhamento-financeiro", {}], resumo: ["colaboradores", {}], gestao: ["colaboradores/gestao", {}], integracoes: ["colaboradores/integracoes", {}], externas: ["colaboradores/de-outras-empresas", {}], conferencia: ["colaboradores/conferencia-salarial", {}] };
     case "escalas": return { lista: ["colaboradores", {}] };
+    case "vrvt": return { config: ["colaboradores/config-beneficios", {}], obrigacoes: ["colaboradores/beneficios-diarios/obrigacoes", Object.fromEntries(["tipo", "referencia", "quinzena", "inicio", "fim"].filter((n) => f[n]).map((n) => [n, f[n]]))] };
+    case "fluxo": return {};
     case "equipe": return { gestao: ["colaboradores/gestao", {}], externas: ["colaboradores/de-outras-empresas", {}] };
-    case "perfil": return col ? { ponto: ["colaboradores/ponto", { colaborador: col, ...org }], ...jornada } : {};
+    case "perfil": return col ? { ponto: ["colaboradores/ponto", { colaborador: col, ...org }], financeiro: ["colaboradores/acompanhamento-financeiro", {}], escala: ["colaboradores/escalas", {}], ...jornada } : {};
     case "calendario": return col ? { perfil: ["colaboradores/perfil", { colaborador: col, ...org }], ...jornada } : {};
     case "horas": return { adicionais: ["colaboradores/adicionais", {}], fechamento: ["colaboradores/fechamento", {}] };
     case "comparativo": return { integracoes: ["colaboradores/integracoes", {}], gestao: ["colaboradores/gestao", {}] };
@@ -454,6 +459,7 @@ ${kpi("Sem valor calculável", `${esc(String(tt.semValor))}`, { nota: "sem marca
 </div><p class="cs-resumo-a">${irPara("conferencia", "Abrir a Conferência salarial")}</p></section>` : "";
   return `<div class="cx-painel">
 ${hojeNaOperacao(complementar(x, "hoje"), { erro: x?.hoje?.erro ?? null })}
+${acompanhamentoFinanceiro(complementar(x, "financeiro"), { erro: x?.financeiro?.erro ?? null, semPermissao: ctx.sensivelDisponivel === false })}
 ${kpis}
 ${blocoMotor}
 <div class="cx-grade cx-grade--2-1">${bloco("Composição do custo com pessoal", composicao, { sub: "Componentes da competência; o que ainda não tem regra ou dado aparece como pendente." })}${bloco("Central de pendências", pendencias, { classe: "cb--pend" })}</div>
@@ -1002,7 +1008,8 @@ ${tabela(`Conferência salarial — ${nomeCompetencia(r.competencia)}`, ["Colabo
   return { corpo };
 }
 
-const ABAS_PERFIL = [["resumo", "Resumo"], ["contrato", "Contrato"], ["salarial", "Acompanhamento salarial"], ["ponto", "Ponto e escala"], ["beneficios", "Benefícios"], ["folhas", "Folhas e pagamentos"], ["historico", "Histórico"]];
+const NOME_VERBA = { HORA_EXTRA_50: "Horas extras 50%", HORA_EXTRA_100: "Horas extras 100%", ADICIONAL_NOTURNO: "Adicional noturno", DSR: "DSR (estimado)", ATRASOS: "Atrasos (desconto)", INTERVALO_SUPRIMIDO: "Intervalo suprimido" };
+const ABAS_PERFIL = [["resumo", "Resumo"], ["contrato", "Contrato"], ["salarial", "Acompanhamento salarial"], ["ponto", "Ponto e escala"], ["beneficios", "Benefícios"], ["folhas", "Folhas e pagamentos"], ["adicionais", "Adicionais do mês"], ["ausencias", "Férias e afastamentos"], ["justificativas", "Justificativas e documentos"], ["historico", "Histórico"]];
 const tabela = (cap, cab, linhas, vazio, classe = "") => `<div class="tabela-rolagem"><table class="tabela${classe ? ` ${classe}` : ""}"><caption>${esc(cap)}</caption><thead><tr>${cab.map((h) => `<th>${esc(h)}</th>`).join("")}</tr></thead><tbody>${linhas || `<tr><td colspan="${cab.length}" class="cx-vazio">${esc(vazio)}</td></tr>`}</tbody></table></div>`;
 
 /** Composição do salário como EQUAÇÃO: base + extras + noturno + DSR + gratificações + demais − descontos. Termo sem valor = pendente. */
@@ -1021,7 +1028,18 @@ function equacaoDoSalario(componentes, restrito) {
   return `<ol class="eq">${termos.map(([rot, t], k) => `<li class="eq-termo${t.n ? "" : " eq-termo--vazio"}${k === termos.length - 1 ? " eq-termo--menos" : ""}"><span class="eq-op" aria-hidden="true">${k === 0 ? "" : k === termos.length - 1 ? "−" : "+"}</span><span class="eq-rot">${esc(rot)}</span><span class="eq-val">${t.n ? fmt(t) : '<span class="cx-zero">—</span>'}</span>${st(t) ? `<span class="eq-st eq-st--${st(t)}">${esc(st(t))}</span>` : ""}</li>`).join("")}</ol>`;
 }
 
-function perfilPessoa(r, ctx, x) {
+/** Tudo que é "do período" respeita a competência escolhida; contratos, vínculos e lotações (histórico contratual) nunca são filtrados. */
+export function perfilDaCompetencia(r, cp) {
+  if (!cp) return r;
+  const noMes = (e) => e.competencia === cp || (e.inicio && e.inicio.slice(0, 7) <= cp && (e.fim ?? e.inicio).slice(0, 7) >= cp);
+  return { ...r,
+    beneficios: (r.beneficios ?? []).filter((b2) => b2.competencia === cp), folhas: (r.folhas ?? []).filter((f) => f.competencia === cp), pagamentos: (r.pagamentos ?? []).filter((g) => g.competencia === cp),
+    eventos: (r.eventos ?? []).filter(noMes), divergencias: (r.divergencias ?? []).filter((d) => d.competencia === cp), documentos: (r.documentos ?? []).filter((d) => d.competencia === cp),
+    obrigacoes: (r.obrigacoes ?? []).filter((o) => o.competencia === cp), historicoMensal: (r.historicoMensal ?? []).filter((h) => h.competencia <= cp), regularizacoes: (r.regularizacoes ?? []).filter((g) => g.competencia === cp) };
+}
+
+function perfilPessoa(r0, ctx, x) {
+  const r = perfilDaCompetencia(r0, ctx.competencia);
   if (!r.cadastro) return { corpo: escolherPessoa(r, "perfil", "Escolha um colaborador para abrir o perfil.") };
   const restrito = r.sensivelDisponivel === false;
   const p = r.provisao ?? {};
@@ -1031,7 +1049,8 @@ function perfilPessoa(r, ctx, x) {
   const contrato = vig(r.contratos); const lot = vig((r.lotacoes ?? []).filter((l) => l.principal !== false)); const jor = vig(r.jornadas);
   const regime = jor ? `${jor.escala ?? "jornada"}${contrato?.cargaMensalHoras ? ` · ${contrato.cargaMensalHoras} h/mês` : ""}` : contrato?.cargaMensalHoras ? `${contrato.cargaMensalHoras} h/mês` : null;
   const comps = p.componentes ?? [];
-  const cab = `<header class="pf-cab">${trocarPessoa(ctx, cad.id ?? ctx.colaboradorId, "perfil")}
+  const seletorCompetencia = `<div class="pf-comp" role="group" aria-label="Competência do perfil"><button type="button" class="cx-ir" data-mes="-1" aria-label="Competência anterior">‹</button><strong>${esc(nomeCompetencia(ctx.competencia))}</strong><button type="button" class="cx-ir" data-mes="1" aria-label="Próxima competência">›</button><small>Todas as abas respeitam esta competência; o histórico contratual não é filtrado.</small></div>`;
+  const cab = `<header class="pf-cab">${trocarPessoa(ctx, cad.id ?? ctx.colaboradorId, "perfil")}${seletorCompetencia}
 <div class="pf-id">${avatar(cad.nome, cad.situacao === "DESLIGADO" ? "neutro" : "")}<div><h3>${esc(cad.nome)}</h3><p>${esc(contrato?.cargo ?? "Função não cadastrada")} ${seloPessoa(cad.situacao)}</p></div></div>
 <dl class="pf-ficha"><div><dt>Empresa empregadora</dt><dd>${empresaCurta(r.empresa)}</dd></div><div><dt>Unidade</dt><dd>${lot ? esc(lot.unidadeLotacaoNome ?? lot.unidadeLotacaoId) : '<span class="selo selo--alerta">Sem lotação</span>'}</dd></div>
 <div><dt>Regime</dt><dd>${regime ? esc(regime) : '<span class="cx-nd">pendente</span>'}</dd></div><div><dt>Admissão</dt><dd>${cad.admissao ? esc(dataBR(cad.admissao)) : '<span class="cx-nd">não informada</span>'}${cad.desligamento ? `<small>desligamento ${esc(dataBR(cad.desligamento))}</small>` : ""}</dd></div></dl></header>`;
@@ -1059,15 +1078,22 @@ ${(r.vinculosInformados ?? []).length ? bloco("Empresa empregadora: o que cada f
   const salarial = tabela("Composição da previsão", ["Componente", "Natureza", "Valor", "Situação", "Memória de cálculo"], comps.map((c) => `<tr>${td("Componente", esc(nomeComp(c.codigo)), "esquerda")}${td("Natureza", esc(NATUREZA_ROT[c.natureza] ?? c.natureza))}${td("Valor", dinheiro(c.valorCentavos, restrito && c.status !== "DESCONHECIDO"), "num")}${td("Situação", selo(STATUS_COMP[c.status] ?? [c.status, "neutro"]))}${td("Memória de cálculo", esc(c.memoria ?? c.motivo ?? ""), "esquerda pf-memoria")}</tr>`).join(""), "Sem previsão para a competência.");
   const pontoX = complementar(x, "ponto"); const jornX = complementar(x, "jornada");
   const dias = pontoX ? diasDoCalendario({ comp: ctx.competencia, ponto: pontoX, jornada: jornX, perfil: r, hoje }) : [];
-  const pontoAba = pontoX ? `${totaisDoMes(dias)}<div class="cc-cal">${legendaDosDias(dias)}${calendarioMensal(dias, { prefixo: "pdia" })}</div>${dias.map((d) => painelDoDia(d, { ctx, colaboradorId: cad.id, fonteMarcacoes: (pontoX.marcacoesBrutas ?? [])[0]?.fonte }).replace(`id="cg-dia-${d.dia}"`, `id="cg-pdia-${d.dia}"`).replace(`id="cg-dia-${d.dia}-t"`, `id="cg-pdia-${d.dia}-t"`).replace(`aria-labelledby="cg-dia-${d.dia}-t"`, `aria-labelledby="cg-pdia-${d.dia}-t"`)).join("")}`
-    : `${erroComplementar(x, "ponto", "Marcações indisponíveis") || '<p class="cx-vazio">Sem marcações para a competência.</p>'}`;
+  const escLinha = complementar(x, "escala")?.aprovada?.linhas?.find((l2) => l2.colaboradorId === cad.id) ?? null;
+  const escalaDoMes = tabela(`Escala aprovada pela gestão — ${nomeCompetencia(ctx.competencia)}`, ["Dia", "Tipo", "Entrada", "Saída"], Object.entries(escLinha?.dias ?? {}).sort(([a], [z]) => a.localeCompare(z)).map(([dia2, dd]) => `<tr>${td("Dia", esc(dataBR(dia2)))}${td("Tipo", esc({ TRABALHO: "Trabalho", FOLGA: "Folga", FERIAS: "Férias", AFASTAMENTO: "Afastamento" }[dd.tipo] ?? dd.tipo))}${td("Entrada", esc(dd.entrada ?? "—"))}${td("Saída", esc(dd.saida ?? "—"))}</tr>`), "Sem escala aprovada para esta pessoa nesta competência.");
+  const pontoAba = pontoX ? `${escalaDoMes}${totaisDoMes(dias)}<div class="cc-cal">${legendaDosDias(dias)}${calendarioMensal(dias, { prefixo: "pdia" })}</div>${dias.map((d) => painelDoDia(d, { ctx, colaboradorId: cad.id, fonteMarcacoes: (pontoX.marcacoesBrutas ?? [])[0]?.fonte }).replace(`id="cg-dia-${d.dia}"`, `id="cg-pdia-${d.dia}"`).replace(`id="cg-dia-${d.dia}-t"`, `id="cg-pdia-${d.dia}-t"`).replace(`aria-labelledby="cg-dia-${d.dia}-t"`, `aria-labelledby="cg-pdia-${d.dia}-t"`)).join("")}`
+    : `${escalaDoMes}${erroComplementar(x, "ponto", "Marcações indisponíveis") || '<p class="cx-vazio">Sem marcações para a competência.</p>'}`;
   const beneficiosAba = tabela("Benefícios e adiantamentos", ["Competência", "Tipo", "Valor", "Conta a pagar"], (r.beneficios ?? []).map((b2) => `<tr>${td("Competência", esc(nomeCompetencia(b2.competencia)))}${td("Tipo", esc(ROTULO_BENEFICIO[b2.tipo] ?? b2.tipo))}${td("Valor", dinheiro(b2.valorCentavos, restrito), "num")}${td("Conta", b2.obrigacaoId ? selo(["Vinculado", "ok"]) : '<span class="cx-nd">sem conta</span>')}</tr>`).join(""), "Nada registrado.");
   const folhasAba = `${tabela("Folhas originais e retificadas", ["Competência", "Origem", "Versão", "Estado", "Líquido"], (r.folhas ?? []).map((f) => `<tr>${td("Competência", esc(nomeCompetencia(f.competencia)))}${td("Origem", esc(ORIGEM[f.origem] ?? f.origem))}${td("Versão", `${esc(String(f.versaoFolha))}${f.retificada ? " (retificada)" : ""}`)}${td("Estado", selo(ESTADO_FOLHA[f.estado] ?? [f.estado, "neutro"]))}${td("Líquido", dinheiro(f.liquidoCentavos, restrito), "num")}</tr>`).join(""), "Nenhuma folha com este colaborador.")}
 ${tabela("Pagamentos identificados", ["Data", "Competência", "Valor"], (r.pagamentos ?? []).map((g) => `<tr>${td("Data", esc(dataBR(g.data)))}${td("Competência", esc(g.competencia ? nomeCompetencia(g.competencia) : "—"))}${td("Valor", dinheiro(g.valorCentavos, restrito), "num")}</tr>`).join(""), "Nenhum pagamento identificado pela folha.")}`;
   const historicoAba = `${tabela("Histórico mensal de remuneração", ["Competência", "Previsto (bruto)", "Previsto (líquido)", "Oficial (líquido)", "Estado"], hist.map((h) => `<tr>${td("Competência", esc(nomeCompetencia(h.competencia)))}${td("Bruto", dinheiro(h.brutoPrevistoCentavos, restrito), "num")}${td("Líquido", dinheiro(h.liquidoPrevistoCentavos, restrito), "num")}${td("Oficial", h.oficialLiquidoCentavos != null ? valor(h.oficialLiquidoCentavos) : '<span class="cx-nd">—</span>', "num")}${td("Estado", esc(h.estado === "CONVERTIDA" ? "Virou conta a pagar" : h.estado === "PREVISTA" ? "Previsão" : h.estado ?? "—"))}</tr>`).join(""), "Nenhuma provisão gravada.")}
 ${tabela("Eventos", ["Evento", "Período", "Valor ou horas", "Descrição", "Situação"], (r.eventos ?? []).map((e) => `<tr>${td("Evento", esc(TIPO_EVENTO[e.tipo] ?? e.tipo))}${td("Período", e.inicio ? `${esc(dataBR(e.inicio))}${e.fim ? ` a ${esc(dataBR(e.fim))}` : ""}` : esc(nomeCompetencia(e.competencia)))}${td("Valor ou horas", e.segundos ? esc(hseg(e.segundos)) : e.valorCentavos !== undefined && (e.valorCentavos !== null || restrito) ? dinheiro(e.valorCentavos, restrito) : "—")}${td("Descrição", esc(e.descricao ?? ""), "esquerda")}${td("Situação", esc(e.situacao === "ATIVO" ? "Válido" : e.situacao ?? "—"))}</tr>`).join(""), "Nenhum evento registrado.")}
 ${tabela("Divergências e regularizações", ["Competência", "Rubrica", "Origem", "Diferença", "Situação"], (r.divergencias ?? []).map((d) => `<tr>${td("Competência", esc(nomeCompetencia(d.competencia)))}${td("Rubrica", esc(d.rubrica))}${td("Origem", esc(d.origem === "AUDITORIA_DO_DOCUMENTO" ? "Auditoria do documento" : ORIGEM[d.origem] ?? d.origem))}${td("Diferença", d.diferencaMinutos != null ? `${esc(String(d.diferencaMinutos))} min` : dinheiro(d.diferencaCentavos, restrito))}${td("Situação", d.emRevisao ? selo(["Em revisão (sem correção automática)", "alerta"]) : d.justificativa ? `Justificada: ${esc(d.justificativa)}` : selo(["Sem justificativa", "alerta"]))}</tr>`).join(""), "Nada pendente.")}`;
-  const paineis = { resumo, contrato: contratoAba, salarial, ponto: pontoAba, beneficios: beneficiosAba, folhas: folhasAba, historico: historicoAba };
+  const fin = complementar(x, "financeiro")?.linhas?.find((l2) => l2.colaboradorId === cad.id);
+  const adicionaisAba = fin ? `<p class="ho-aviso">Competência ${esc(nomeCompetencia(ctx.competencia))} — estimativa do motor trabalhista único (não depende da folha oficial). Memória de cálculo por verba na Visão geral.</p>${tabela("Adicionais acumulados", ["Verba", "Horas", "Valor", "Situação"], (fin.rubricas ?? []).map((q) => `<tr>${td("Verba", esc(NOME_VERBA[q.rubrica] ?? q.rubrica))}${td("Horas", esc(hseg(q.quantidadeSeg)))}${td("Valor", dinheiro(q.valorCentavos, restrito))}${td("Situação", esc(q.situacao ?? "—"))}</tr>`))}${tabela("Resumo", ["Item", "Valor"], [["Salário-base", fin.salarioBaseCentavos], ["VR acumulado", fin.beneficios?.vrAcumuladoCentavos], ["VT acumulado", fin.beneficios?.vtAcumuladoCentavos], ["Remuneração bruta estimada", fin.remuneracaoBrutaEstimadaCentavos], ["Custo acumulado", fin.custoAcumuladoCentavos], ["Projeção do mês", fin.projecaoMensalCentavos]].map(([n2, v2]) => `<tr>${td("Item", esc(n2))}${td("Valor", dinheiro(v2, restrito))}</tr>`))}` : '<p class="cx-vazio">Adicionais indisponíveis para esta pessoa agora (sem permissão a valores sensíveis ou sem dados na competência).</p>';
+  const ausencias = (r.eventos ?? []).filter((e) => ["FERIAS", "AFASTAMENTO", "ATESTADO", "FALTA"].includes(e.tipo));
+  const ausenciasAba = tabela("Férias, afastamentos, atestados e faltas", ["Tipo", "Período", "Descrição", "Situação"], ausencias.map((e) => `<tr>${td("Tipo", esc(TIPO_EVENTO[e.tipo] ?? e.tipo))}${td("Período", e.inicio ? `${esc(dataBR(e.inicio))}${e.fim ? ` a ${esc(dataBR(e.fim))}` : ""}` : "—")}${td("Descrição", esc(e.descricao ?? "—"))}${td("Situação", esc(e.situacao ?? "—"))}</tr>`));
+  const justificativasAba = `${tabela("Justificativas registradas", ["Evento", "Justificativa"], (r.eventos ?? []).filter((e) => e.justificativa).map((e) => `<tr>${td("Evento", esc(TIPO_EVENTO[e.tipo] ?? e.tipo))}${td("Justificativa", esc(e.justificativa))}</tr>`))}${tabela("Documentos do período (folha oficial e comprovantes das contas desta pessoa)", ["Documento", "Origem", "Competência", "Recebido em", "Versão", "Impressão"], (r.documentos ?? []).map((d2) => `<tr>${td("Documento", esc(d2.descricao ?? d2.tipo ?? "Documento"))}${td("Origem", esc(d2.origem === "FOLHA_OFICIAL" ? "Folha oficial" : "Comprovante de conta"))}${td("Competência", esc(d2.competencia ? nomeCompetencia(d2.competencia) : "—"))}${td("Recebido em", esc(d2.recebidoEm ? dataBR(d2.recebidoEm) : "—"))}${td("Versão", esc(String(d2.versao ?? 1)))}${td("Impressão", esc(d2.hashCurto ?? "—"))}</tr>`), "Nenhum documento vinculado a esta pessoa na competência. Os arquivos ficam no cofre; aqui aparecem só os vinculados.")}`;
+  const paineis = { adicionais: adicionaisAba, ausencias: ausenciasAba, justificativas: justificativasAba, resumo, contrato: contratoAba, salarial, ponto: pontoAba, beneficios: beneficiosAba, folhas: folhasAba, historico: historicoAba };
   return {
     corpo: `${cab}<nav class="pf-abas" role="tablist" aria-label="Seções do perfil">${ABAS_PERFIL.map(([k, t], i) => `<button type="button" role="tab" id="pf-aba-${k}" aria-controls="pf-${k}" aria-selected="${i === 0}" data-colab-aba="${k}"${i ? ' tabindex="-1"' : ""}>${esc(t)}</button>`).join("")}</nav>
 ${ABAS_PERFIL.map(([k], i) => `<section class="pf-painel" role="tabpanel" id="pf-${k}" aria-labelledby="pf-aba-${k}"${i ? " hidden" : ""}>${paineis[k]}</section>`).join("")}`,
@@ -1092,7 +1118,7 @@ export function colaboradores(dados, f = {}, ctx = {}) {
   const mapa = {
     visao: () => ({ corpo: visao(r, c, x) }), equipe: () => equipe(r, c, x), perfil: () => perfilPessoa(semPessoa ? {} : r, c, x),
     calendario: () => (semPessoa ? { corpo: escolherPessoa(r, "calendario", "Escolha um colaborador para ver o calendário de ponto do mês.") } : calendario(r, c, x)),
-    escalas: () => escalasDaGestao(r, f, c), horas: () => horasDaEquipe(r, c, x), comparativo: () => comparativo(r, c, x), acompanhamento: () => acompanhamento(r, c, x), conferencia: () => conferenciaSalarial(r, c), fechamento: () => fechamentoGuiado(r, c, x),
+    escalas: () => escalasDaGestao(r, f, c), vrvt: () => ({ corpo: beneficiosDiarios(r, f, { permissoes: ctx.permissoes ?? [], config: complementar(x, "config"), obrigacoes: complementar(x, "obrigacoes"), erroObrigacoes: x?.obrigacoes?.erro ?? null }) }), fluxo: () => ({ corpo: fluxoDoFechamento(r) }), horas: () => horasDaEquipe(r, c, x), comparativo: () => comparativo(r, c, x), acompanhamento: () => acompanhamento(r, c, x), conferencia: () => conferenciaSalarial(r, c), fechamento: () => fechamentoGuiado(r, c, x),
     folha: () => folhaOficial(r, c), beneficios: () => beneficiosArea(r, c), integracoes: () => integracoesArea(r, c),
   };
   const v = (semPessoa && secao === "perfil") ? { corpo: escolherPessoa(r, "perfil", "Escolha um colaborador para abrir o perfil.") } : mapa[secao]();

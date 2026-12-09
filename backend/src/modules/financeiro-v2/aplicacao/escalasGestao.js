@@ -10,7 +10,7 @@ import { ACAO, autorizar } from "../dominio/contexto.js";
 import { presencaNaUnidade } from "../dominio/colaboradores.js";
 import { exigirTexto, exigirUuid } from "../dominio/validacao.js";
 import {
-  ESTADO_ESCALA, ORIGEM_ESCALA, aplicarEmMassa, localDe, situacaoDoDia, compararComPonto, coberturaPorDia, diasDaCompetencia, duplicarGrade, gerarModelo, resumoPorPessoa, trocarPlantao, validarGrade,
+  ESTADO_ESCALA, ORIGEM_ESCALA, aplicarEmMassa, lerPlanilhaDeEscala, localDe, situacaoDoDia, validarEscala, compararComPonto, coberturaPorDia, diasDaCompetencia, duplicarGrade, gerarModelo, resumoPorPessoa, trocarPlantao, validarGrade,
 } from "../dominio/escalasGestao.js";
 
 const COMP = /^[0-9]{4}-(0[1-9]|1[0-2])$/;
@@ -56,9 +56,11 @@ export function operacoesDeEscalasGestao(b) {
       const ponto = {};
       for (const e of doPonto) if (e.colaboradorId) (ponto[e.colaboradorId] ??= {})[e.data] = diaDoPonto(e);
       const grade = alvo?.grade ?? {};
+      const vc = alvo ? await contextoDeValidacao(tx, c, cp) : null;
       return {
         competencia: cp, dias: diasDaCompetencia(cp), versoes: todas.map(resumo), aprovadaId: aprovada?.id ?? null, atual: alvo ? { ...resumo(alvo), linhas: linhasDe(grade) } : null,
-        cobertura: coberturaPorDia(grade, cp), resumoPessoas: resumoPorPessoa(grade, cp),
+        aprovada: aprovada ? { ...resumo(aprovada), linhas: linhasDe(aprovada.grade) } : null, cobertura: coberturaPorDia(grade, cp), resumoPessoas: resumoPorPessoa(grade, cp),
+        validacao: alvo ? validarEscala(grade, cp, { vigencias: vc.vigencias, ausencias: vc.ausencias, ativos: vc.ativos.map((x) => x.id) }) : null,
         comparacaoComPonto: alvo ? compararComPonto(grade, ponto, cp).total : null, temEscalaDoPonto: doPonto.length > 0,
         aviso: "A escala aprovada pela gestão é a referência operacional. A escala do AvanteOne é só comparação; dia sem registro é SEM ESCALA (nada é inferido).",
       };
@@ -116,7 +118,7 @@ export function operacoesDeEscalasGestao(b) {
           texto = `Modelo ${acao.modelo?.modelo} aplicado a ${(acao.colaboradores ?? []).length} pessoa(s)`;
         } else if (acao?.tipo === "MASSA") { grade = aplicarEmMassa(grade, { colaboradores: acao.colaboradores ?? [], datas: acao.datas ?? [], dia: acao.dia ?? null }); texto = "Edição em massa"; }
         else if (acao?.tipo === "TROCA") { grade = trocarPlantao(grade, { a: acao.a, b: acao.b, dataA: acao.dataA, dataB: acao.dataB ?? null, motivo: acao.motivo ?? null }); texto = "Troca de plantão"; }
-        else if (acao?.tipo === "LIMPAR_PESSOA") { for (const col of acao.colaboradores ?? []) delete grade[col]; texto = "Escala da pessoa removida do rascunho"; }
+        else if (acao?.tipo === "LIMPAR_PESSOA") { grade = Object.fromEntries(Object.entries(grade ?? {}).filter(([col]) => !(acao.colaboradores ?? []).includes(col))); texto = "Escala da pessoa removida do rascunho"; }
         else if (acao?.tipo === "NOME") { patch.nome = exigirTexto(acao.nome, "nome", { max: 120 }); texto = "Nome alterado"; }
         else falhar(CODIGO.ENTRADA_INVALIDA, "Ação de edição inválida.", { campo: "acao" });
         if (acao.tipo !== "NOME") patch.grade = validarGrade(grade, e.competencia);
@@ -125,36 +127,93 @@ export function operacoesDeEscalasGestao(b) {
     });
   }
 
-  async function aprovarEscalaGestao(ctx, { escalaId, justificativa = "Aprovada pela gestão" }) {
+  async function aprovarEscalaGestao(ctx, { escalaId, justificativa = "Aprovada pela gestão", cienciaTrabalhista = null }) {
     return b.executar(ctx, ACAO.COLABORADORES_GERIR, async (c, tx) => {
       const e = await rascunhoOuFalhar(tx, c, escalaId);
       if (!Object.keys(e.grade ?? {}).length) falhar(CODIGO.OPERACAO_INVALIDA, "A escala está vazia: não há o que aprovar.", { motivo: "ESCALA_VAZIA" });
-      const just = exigirTexto(justificativa, "justificativa", { max: 500 });
+      const vv = await contextoDeValidacao(tx, c, e.competencia); const val = validarEscala(e.grade, e.competencia, { vigencias: vv.vigencias, ausencias: vv.ausencias });
+      if (val.erros.length) falhar(CODIGO.OPERACAO_INVALIDA, `A escala tem ${val.erros.length} conflito(s) que impedem a aprovação (ex.: ${val.erros[0].mensagem})`, { motivo: "ESCALA_COM_CONFLITOS", erros: val.erros.slice(0, 20) });
+      // Conflito impede; falta de cobertura é só alerta; alerta TRABALHISTA (descanso < 11h, 7 dias seguidos, jornada > 12h) não passa em silêncio: exige ciência registrada.
+      const trab = val.avisos.filter((x) => x.natureza === "TRABALHISTA");
+      if (trab.length && !String(cienciaTrabalhista ?? "").trim()) falhar(CODIGO.OPERACAO_INVALIDA, `A escala tem ${trab.length} alerta(s) trabalhista(s) (ex.: ${trab[0].mensagem}) Registre a ciência da gestão para aprovar.`, { motivo: "CIENCIA_TRABALHISTA_NECESSARIA", alertas: trab.slice(0, 20) });
+      const just = exigirTexto(trab.length ? `${justificativa} | Ciência dos alertas trabalhistas (${trab.length}): ${String(cienciaTrabalhista).trim().slice(0, 240)}` : justificativa, "justificativa", { max: 500 });
       for (const a of (await daCompetencia(tx, c, e.competencia)).filter((x) => x.estado === ESTADO_ESCALA.APROVADA)) await b.alterar(tx, c, TIPO.ESCALA_GESTAO, a, { estado: ESTADO_ESCALA.SUBSTITUIDA }, EVENTO_HISTORICO.SUBSTITUICAO, `Substituída pela v${e.numero}`);
       return resumo(await b.alterar(tx, c, TIPO.ESCALA_GESTAO, e, { estado: ESTADO_ESCALA.APROVADA }, EVENTO_HISTORICO.MUDANCA_ESTADO, just));
     });
   }
 
-  /** Quem está escalado, presente, em serviço, atrasado ou sem marcação no dia (escala APROVADA; sem ela, a do AvanteOne, sinalizada). */
-  async function consultarOperacaoDoDia(ctx, { dia, agora }) {
+  /** Quem está escalado, presente, em serviço, atrasado ou com marcação faltante no dia (escala APROVADA; sem ela, a do AvanteOne, sinalizada). Mostra a última sincronização do ponto. */
+  async function consultarOperacaoDoDia(ctx, { dia, agora, regras = {} }) {
     return ler(ctx, async (c, tx) => {
       if (!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(String(dia ?? ""))) falhar(CODIGO.ENTRADA_INVALIDA, "Dia no formato AAAA-MM-DD.", { campo: "dia" });
+      const soma = (d, n) => new Date(Date.parse(`${d}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
+      const ontem = soma(dia, -1); const amanha = soma(dia, 1);
       const cp = dia.slice(0, 7);
-      const [cols, lots, escalasG, escalasP] = await Promise.all([lista(tx, c, TIPO.COLABORADOR), lista(tx, c, TIPO.LOTACAO_COLABORADOR), daCompetencia(tx, c, cp), lista(tx, c, TIPO.ESCALA_PONTO)]);
-      const aprovada = escalasG.find((x) => x.estado === ESTADO_ESCALA.APROVADA) ?? null;
+      const [cols, lots, escalasP, conexoes] = await Promise.all([lista(tx, c, TIPO.COLABORADOR), lista(tx, c, TIPO.LOTACAO_COLABORADOR), lista(tx, c, TIPO.ESCALA_PONTO), lista(tx, c, TIPO.CONEXAO_PONTO)]);
+      const aprovadas = new Map();
+      for (const k of new Set([cp, ontem.slice(0, 7)])) aprovadas.set(k, (await daCompetencia(tx, c, k)).find((x) => x.estado === ESTADO_ESCALA.APROVADA) ?? null);
+      const aprovada = aprovadas.get(cp);
       const ativos = cols.filter((x) => x.situacao === "ATIVO" && presencaNaUnidade(lots.filter((l) => l.colaboradorId === x.id), c.unidadeId, cp).aparece);
+      const escalaDe = (colId, d) => {
+        const doG = aprovadas.get(d.slice(0, 7))?.grade?.[colId]?.[d] ?? null; if (doG) return { escala: doG, fonte: "GESTAO" };
+        const doP = escalasP.find((e) => e.colaboradorId === colId && e.data === d); const pd = doP ? diaDoPonto(doP) : null;
+        if (pd?.tipo === "work" && pd.entrada) return { escala: { tipo: "TRABALHO", entrada: pd.entrada, saida: pd.saida, saidaIntervalo: pd.saidaIntervalo ?? undefined, retornoIntervalo: pd.retornoIntervalo ?? undefined }, fonte: "AVANTEONE" };
+        return pd?.tipo === "day_off" ? { escala: { tipo: "FOLGA" }, fonte: "AVANTEONE" } : { escala: null, fonte: null };
+      };
       const pessoas = [];
       for (const col of ativos) {
-        const doG = aprovada?.grade?.[col.id]?.[dia] ?? null;
-        const doP = doG ? null : escalasP.find((e) => e.colaboradorId === col.id && e.data === dia);
-        const pontoDia = doP ? diaDoPonto(doP) : null;
-        const escala = doG ?? (pontoDia?.tipo === "work" && pontoDia.entrada ? { tipo: "TRABALHO", entrada: pontoDia.entrada, saida: pontoDia.saida, saidaIntervalo: pontoDia.saidaIntervalo ?? undefined, retornoIntervalo: pontoDia.retornoIntervalo ?? undefined } : pontoDia?.tipo === "day_off" ? { tipo: "FOLGA" } : null);
-        const marcas = (await lista(tx, c, TIPO.MARCACAO_PONTO, { colaboradorId: col.id })).filter((m) => m.situacao !== "DESCARTADA" && [localDe(m.momento).data].includes(dia)).map((m) => m.momento);
-        pessoas.push({ id: col.id, nome: col.nome, escala, escalaFonte: doG ? "GESTAO" : escala ? "AVANTEONE" : null, marcacoes: marcas });
+        const hoje = escalaDe(col.id, dia); const ant = escalaDe(col.id, ontem);
+        const marcas = (await lista(tx, c, TIPO.MARCACAO_PONTO, { colaboradorId: col.id })).filter((m) => m.situacao !== "DESCARTADA" && [ontem, dia, amanha].includes(localDe(m.momento).data)).map((m) => m.momento);
+        pessoas.push({ id: col.id, nome: col.nome, escala: hoje.escala, escalaFonte: hoje.fonte, escalaAnterior: ant.escala, marcacoes: marcas });
       }
-      return { ...situacaoDoDia({ dia, agora: agora ?? new Date().toISOString(), pessoas }), escalaAprovadaId: aprovada?.id ?? null, aviso: aprovada ? null : "Sem escala aprovada pela gestão neste mês: quando existe, usa-se a escala recebida do AvanteOne (sinalizada em cada pessoa)." };
+      const ems = conexoes.flatMap((x) => [x.ultimaConsulta?.em, ...Object.values(x.ultimaSincronizacaoCompleta ?? {}).map((v) => v?.em)]).filter(Boolean).sort();
+      return {
+        ...situacaoDoDia({ dia, agora: agora ?? new Date().toISOString(), pessoas, regras }), escalaAprovadaId: aprovada?.id ?? null,
+        ultimaSincronizacao: { conexoes: conexoes.length, ultimaConsultaEm: ems.at(-1) ?? null, porRecurso: Object.assign({}, ...conexoes.map((x) => x.ultimaSincronizacaoCompleta ?? {})) },
+        aviso: aprovada ? null : "Sem escala aprovada pela gestão neste mês: quando existe, usa-se a escala recebida do AvanteOne (sinalizada em cada pessoa).",
+      };
     });
   }
 
-  return { consultarEscalasGestao, consultarOperacaoDoDia, compararEscalaGestao, criarEscalaGestao, importarEscalaDoPonto, duplicarEscalaGestao, editarEscalaGestao, aprovarEscalaGestao };
+
+  const contextoDeValidacao = async (tx, c, cp) => {
+    const [cols, lots, evs] = await Promise.all([lista(tx, c, TIPO.COLABORADOR), lista(tx, c, TIPO.LOTACAO_COLABORADOR), lista(tx, c, TIPO.EVENTO_COLABORADOR)]);
+    const ativos = cols.filter((x) => (x.situacao === "ATIVO" || (x.desligamento ?? "") >= `${cp}-01`) && presencaNaUnidade(lots.filter((l) => l.colaboradorId === x.id), c.unidadeId, cp).aparece);
+    return { ativos, vigencias: Object.fromEntries(cols.map((x) => [x.id, { admissao: x.admissao ?? null, desligamento: x.desligamento ?? null }])), ausencias: evs.filter((e) => ["FERIAS", "AFASTAMENTO", "ATESTADO"].includes(e.tipo) && e.inicio).map((e) => ({ colaboradorId: e.colaboradorId, inicio: e.inicio, fim: e.fim ?? e.inicio, tipo: e.tipo === "FERIAS" ? "FERIAS" : "AFASTAMENTO" })) };
+  };
+  /** Validação da escala (conflitos, vigências, noturnas, cobertura). Somente leitura. */
+  async function validarEscalaGestao(ctx, { escalaId, coberturaMinima = 1 }) {
+    return ler(ctx, async (c, tx) => {
+      const e = await b.obterOuFalhar(tx, c, TIPO.ESCALA_GESTAO, exigirUuid(escalaId, "escalaId"), "Escala");
+      const v = await contextoDeValidacao(tx, c, e.competencia);
+      return { escalaId: e.id, competencia: e.competencia, ...validarEscala(e.grade, e.competencia, { vigencias: v.vigencias, ausencias: v.ausencias, coberturaMinima: Math.max(0, Math.min(50, Number(coberturaMinima) || 1)), ativos: v.ativos.map((x) => x.id) }) };
+    });
+  }
+  const lerPlanilha = async (c, tx, { competencia, abas, mapeamentos }) => {
+    const cp = comp(competencia); const v = await contextoDeValidacao(tx, c, cp);
+    const lido = lerPlanilhaDeEscala({ abas, competencia: cp, colaboradores: v.ativos.map((x) => ({ id: x.id, nome: x.nome })), mapeamentos: mapeamentos ?? {} });
+    const val = validarEscala(lido.grade, cp, { vigencias: v.vigencias, ausencias: v.ausencias, ativos: v.ativos.map((x) => x.id) });
+    const nomes = new Map(v.ativos.map((x) => [x.id, x.nome]));
+    return { cp, lido, val, nomes, v };
+  };
+  /** Prévia da planilha da gestão (.xlsx/.csv): nada é gravado. Mostra o que foi entendido, erros e avisos por linha. */
+  async function previaPlanilhaDeEscala(ctx, { competencia, abas, mapeamentos = {} }) {
+    return ler(ctx, async (c, tx) => {
+      const { cp, lido, val, nomes } = await lerPlanilha(c, tx, { competencia, abas, mapeamentos });
+      const erros = [...lido.erros, ...val.erros];
+      return { competencia: cp, linhasLidas: lido.linhasLidas, pessoas: lido.pessoas, dias: lido.dias, erros, avisos: [...lido.avisos, ...val.avisos].slice(0, 200), sugestoes: lido.sugestoes, podeImportar: erros.length === 0 && lido.pessoas > 0,
+        resumoPessoas: resumoPorPessoa(lido.grade, cp).map((r) => ({ ...r, nome: nomes.get(r.colaboradorId) ?? null })), cobertura: coberturaPorDia(lido.grade, cp), aviso: "A escala importada entra como RASCUNHO; só vale como referência depois de aprovada." };
+    });
+  }
+  /** Importa a planilha como RASCUNHO (origem IMPORTACAO). Com erros, nada é criado. */
+  async function importarPlanilhaDeEscala(ctx, { competencia, abas, mapeamentos = {}, nome = null }) {
+    return b.executar(ctx, ACAO.COLABORADORES_GERIR, async (c, tx) => {
+      const { cp, lido, val } = await lerPlanilha(c, tx, { competencia, abas, mapeamentos });
+      const erros = [...lido.erros, ...val.erros];
+      if (erros.length || !lido.pessoas) falhar(CODIGO.OPERACAO_INVALIDA, erros.length ? `A planilha tem ${erros.length} erro(s): corrija e envie de novo (nada foi criado).` : "A planilha não trouxe nenhuma escala.", { motivo: "PLANILHA_COM_ERROS", erros: erros.slice(0, 30) });
+      return { ...resumo(await nova(tx, c, { competencia: cp, nome: nome ?? `Planilha da gestão (${cp})`, grade: lido.grade, origem: ORIGEM_ESCALA.IMPORTACAO })), avisos: val.avisos.length };
+    });
+  }
+
+  return { validarEscalaGestao, previaPlanilhaDeEscala, importarPlanilhaDeEscala, consultarEscalasGestao, consultarOperacaoDoDia, compararEscalaGestao, criarEscalaGestao, importarEscalaDoPonto, duplicarEscalaGestao, editarEscalaGestao, aprovarEscalaGestao };
 }

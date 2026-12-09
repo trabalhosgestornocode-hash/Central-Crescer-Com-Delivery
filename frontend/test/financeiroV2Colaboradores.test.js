@@ -8,8 +8,8 @@ const TUDO = [...VER, "financeiro_v2.colaboradores_sensivel", "financeiro_v2.col
 const lista = { competencia: "2026-11", colaboradores: [{ id: "c1", nome: "Pessoa <Sintética>", nomeNormalizado: "PESSOA", situacao: "ATIVO", documentoMascarado: "***.456.789-**", cargo: "Atendente", lotacao: { unidadeLotacaoId: "u2", unidadeLotacaoNome: "Loja 2", centroCusto: "CC2" }, outrasLotacoes: [{ unidadeLotacaoId: "u1", unidadeLotacaoNome: "Loja 1" }], identificadores: [{ tipo: "PONTO_EXTERNO", fonte: "SINTETICO", valor: "ext-1" }] }],
   resumo: { ativos: 1, afastados: 0, desligados: 0, semLotacao: 0, semVinculoPonto: 0, comInconsistencias: 0, folha: { id: "f", estado: "DIVERGENTE", versao: 2, divergencias: 3, pendentes: 1 } } };
 
-test("COL-F1 (2.0): seis áreas (3.0: Escalas), visões por área, um endpoint por visão; seções antigas continuam abrindo (links salvos)", () => {
-  assert.deepEqual(AREAS_COLABORADORES.map(([, t]) => t), ["Visão geral", "Equipe", "Escalas", "Ponto e jornada", "Folha e benefícios", "Integrações"]);
+test("COL-F1 (2.0): sete áreas (3.0), visões por área, um endpoint por visão; seções antigas continuam abrindo (links salvos)", () => {
+  assert.deepEqual(AREAS_COLABORADORES.map(([, t]) => t), ["Visão geral", "Equipe", "Escalas", "Ponto e jornada", "Benefícios", "Fechamento mensal", "Integrações"]);
   for (const [k] of AREAS_COLABORADORES) for (const [v] of VISOES_COLABORADORES[k]) assert.ok(ENDPOINT_COLABORADORES[v], v);
   assert.equal(ENDPOINT_COLABORADORES.perfil, "colaboradores/perfil");
   assert.equal(normalizarSecao("gestao"), "acompanhamento");
@@ -21,7 +21,7 @@ test("COL-F1 (2.0): seis áreas (3.0: Escalas), visões por área, um endpoint p
   // perfil/calendário sem pessoa: a consulta principal vira a lista (nunca "Colaborador não encontrado" prendendo a tela)
   assert.equal(consultaPrincipalDeColaboradores({ secao: "calendario" })[0], "colaboradores");
   assert.equal(consultaPrincipalDeColaboradores({ secao: "perfil", colaborador: "c1" })[0], "colaboradores/perfil");
-  assert.deepEqual(Object.keys(consultasComplementaresDeColaboradores({ secao: "visao" }, "2026-11")).sort(), ["conferencia", "externas", "gestao", "hoje", "integracoes", "resumo"]);
+  assert.deepEqual(Object.keys(consultasComplementaresDeColaboradores({ secao: "visao" }, "2026-11")).sort(), ["conferencia", "externas", "financeiro", "gestao", "hoje", "integracoes", "resumo"]);
 });
 
 test("COL-F1b: falha da consulta principal mantém áreas e visões na tela (navegação nunca some)", () => {
@@ -460,9 +460,9 @@ const linhaCs = (extra = {}) => ({
 const confCs = (o = {}) => ({ competencia: "2026-11", valoresVisiveis: true, avisos: ["Aviso A"], folhaOriginal: { versao: 1, estado: "IMPORTADA" }, totais: { colaboradores: 2, originalCentavos: 10000, recalculadoCentavos: 13182, diferencaCentavos: 3182, porClasse: { CONFERIVEL: 0, ESTIMATIVA: 13182, BLOQUEADO: 0 }, semValor: 1, porSituacao: { COM_PENDENCIAS: 1, SEM_PONTO_NA_COMPETENCIA: 1 } },
   linhas: [linhaCs(), linhaCs({ colaboradorId: "c2", nome: "Sem Salário Fictícia", situacao: "BLOQUEADO_SEM_SALARIO_OU_DIVISOR", contrato: { salarioBaseCentavos: null, divisor: null, horaNormalCentavos: null, regime: null }, calculo: { ...linhaCs().calculo, totalAdicionaisCentavos: null, rubricas: [rubricaCs("HORA_EXTRA_100", 28800, null, "BLOQUEADO")] }, comparacao: { linhas: [], totalOriginalCentavos: null, diferencaTotalCentavos: null } })], ...o });
 
-test("COL-CS-1: a Conferência salarial é uma visão de Folha e benefícios (não um módulo novo) e usa a rota própria", () => {
-  assert.ok(VISOES_COLABORADORES.folha.some(([k, t]) => k === "conferencia" && /Conferência salarial/.test(t)));
-  assert.equal(areaDaSecao("conferencia"), "folha"); assert.equal(normalizarSecao("conferencia"), "conferencia");
+test("COL-CS-1: a Conferência salarial é uma visão de Fechamento mensal (não um módulo novo) e usa a rota própria", () => {
+  assert.ok(VISOES_COLABORADORES.fechamento.some(([k, t]) => k === "conferencia" && /Conferência salarial/.test(t)));
+  assert.equal(areaDaSecao("conferencia"), "fechamento"); assert.equal(normalizarSecao("conferencia"), "conferencia");
   assert.equal(consultaPrincipalDeColaboradores({ secao: "conferencia" })[0], "colaboradores/conferencia-salarial");
 });
 
@@ -528,7 +528,39 @@ test("COL-3.0: editor de escalas desenha a grade, bloqueia edição fora do rasc
   assert.match(rasc, /data-editavel="1"/); assert.match(rasc, /data-escala-aprovar/);
   const semPermissao = escalasDaGestao({ ...base, atual: { id: "e2", numero: 2, nome: "Rasc", estado: "RASCUNHO", origem: "EDITOR", linhas: [] } }, {}, { ...ctx, permissoes: ["financeiro_v2.colaboradores_ver"] }).corpo;
   assert.match(semPermissao, /data-editavel="0"/); assert.ok(!semPermissao.includes("data-escala-aprovar"));
-  const hoje = hojeNaOperacao({ dia: "2026-12-09", totais: { ativos: 3, escalados: 2, presentes: 1, emServico: 1, noIntervalo: 0, folgas: 0, ferias: 0, afastamentos: 0, atrasos: 0, semMarcacao: 1, semEscala: 1, marcouSemEscala: 0, trabalhadoMin: 330 }, linhas: [{ colaboradorId: "a", nome: "A", situacao: "SEM_MARCACAO", marcacoes: 0, trabalhadoMin: 0, entrada: "11:00", saida: "20:00", escalaFonte: "GESTAO" }], aviso: null });
-  assert.match(hoje, /5h30/); assert.match(hoje, /Sem marcação/); assert.match(hoje, /pessoa\(s\) sem escala hoje/);
+  const hoje = hojeNaOperacao({ dia: "2026-12-09", totais: { ativos: 3, escalados: 2, presentes: 1, emServico: 1, noIntervalo: 0, folgas: 0, ferias: 0, afastamentos: 0, atrasos: 0, semEntrada: 0, marcacaoFaltante: 1, semEscala: 1, marcouSemEscala: 0, trabalhadoMin: 330 }, regras: { toleranciaOperacionalMin: 0 }, ultimaSincronizacao: { ultimaConsultaEm: "2026-12-09T15:00:00Z" }, linhas: [{ colaboradorId: "a", nome: "A", situacao: "MARCACAO_FALTANTE", marcacoes: 0, trabalhadoMin: 0, entrada: "11:00", saida: "20:00", escalaFonte: "GESTAO" }], aviso: null });
+  assert.match(hoje, /5h30/); assert.match(hoje, /Marcação faltante/); assert.match(hoje, /Última sincronização do AvanteOne/); assert.match(hoje, /sem tolerância fixa/); assert.match(hoje, /pessoa\(s\) sem escala hoje/);
   assert.match(hojeNaOperacao(null, { erro: "falhou" }), /falhou/);
+});
+
+test("COL-3.0: acompanhamento financeiro, VR/VT e fluxo do fechamento — pendente nunca vira zero, memória de cálculo com dias, aprovação sem conta a pagar", async () => {
+  const { acompanhamentoFinanceiro, beneficiosDiarios, fluxoDoFechamento } = await import("../financeiro-v2/telasAcompanhamento.js");
+  const linha = { colaboradorId: "c1", nome: "Pessoa Fictícia", salarioBaseCentavos: 200000, divisor: 220, horas: { trabalhadasSeg: 36000, he50Seg: 3600, he100Seg: 0, noturnasReduzidasSeg: 0, atrasoSeg: 0 }, valores: { he50Centavos: 1364, he100Centavos: null, adicionalNoturnoCentavos: null, dsrCentavos: null }, faltas: { confirmadas: 0, escaladoSemMarcacaoAteHoje: 1 }, beneficios: { vrAcumuladoCentavos: 1500, vtAcumuladoCentavos: 800 }, remuneracaoBrutaEstimadaCentavos: null, custoAcumuladoCentavos: null, projecaoMensalCentavos: null, rubricas: [{ rubrica: "HORA_EXTRA_50", quantidadeSeg: 3600, valorCentavos: 1364, situacao: "ESTIMATIVA", parcelas: [{ dia: "2026-12-03", seg: 3600, mult: "× 1,5", valorCentavos: 1364, descricao: "1h acima da jornada" }] }], memoriaJornadas: [], detalheBeneficios: [{ data: "2026-12-03", vr: 1500, vt: 800, motivo: "Trabalhou" }] };
+  const d = { competencia: "2026-12", ateODia: "2026-12-09", aviso: "Estimativa do motor trabalhista.", valoresBeneficio: { vrCentavos: 1500, vtCentavos: 800, atribuicao: "CONFIGURADO_POR_UNIDADE" }, totais: { colaboradores: 1, comSalario: 1, semSalario: 0, salariosBaseCentavos: 200000, trabalhadasSeg: 36000, he50Seg: 3600, he50Centavos: 1364, he100Seg: 0, he100Centavos: null, noturnasSeg: 0, adicionalNoturnoCentavos: null, dsrCentavos: null, atrasoSeg: 0, faltasConfirmadas: 0, escaladoSemMarcacao: 1, vrAcumuladoCentavos: 1500, vtAcumuladoCentavos: 800, vrMesCentavos: 6000, vtMesCentavos: 3200, remuneracaoBrutaEstimadaCentavos: null, custoAcumuladoCentavos: null, projecaoMensalCentavos: null }, linhas: [linha] };
+  const html = acompanhamentoFinanceiro(d);
+  assert.match(html, /Consolidado por colaborador/); assert.match(html, /data-ac-verba="c1\|HORA_EXTRA_50"/); assert.match(html, /03\/12/); assert.match(html, /pendente/); assert.doesNotMatch(html, /R\$ 0,00/);
+  assert.match(acompanhamentoFinanceiro(null, { semPermissao: true }), /dados sensíveis/);
+  const b = { competencia: "2026-12", periodo: { tipo: "SEMANAL", rotulo: "Semana", inicio: "2026-12-07", fim: "2026-12-13", codigo: 1 }, regraInicial: "VT por dia trabalhado.", valores: { vrCentavos: 1500, vtCentavos: 800, atribuicao: "PELO_NOME_DA_UNIDADE_A_CONFIRMAR" }, totais: { pessoas: 1, pessoasComRevisao: 0, vrCentavos: 1500, vtCentavos: 800, totalCentavos: 2300, registradoNoPeriodoCentavos: 0, aGerarCentavos: 2300 }, linhas: [{ colaboradorId: "c1", nome: "Pessoa Fictícia", diasContemplados: 1, vrCentavos: 1500, vtCentavos: 800, totalCentavos: 2300, registradoNoPeriodoCentavos: 0, registradoForaDoPeriodoCentavos: 0, aGerarVrCentavos: 1500, aGerarVtCentavos: 800, revisoes: [], detalhe: [{ data: "2026-12-08", tipo: "TRABALHO", vr: 1500, vt: 800, motivo: "Escala aprovada" }] }] };
+  const hb = beneficiosDiarios({ ...b, configurado: true }, {}, { permissoes: ["financeiro_v2.colaboradores_gerir"], config: { configuracoes: [] } });
+  assert.match(hb, /Semanal/); assert.match(hb, /Aprovar não gera conta a pagar/); assert.match(hb, /Valores de VR e VT/); assert.match(hb, /data-cfg-salvar/);
+  const ob = beneficiosDiarios(b, {}, { permissoes: ["financeiro_v2.colaboradores_gerir", "financeiro_v2.registrar"], config: { configuracoes: [] }, obrigacoes: { periodo: b.periodo, aviso: "Prévia: nada foi lançado.", totais: { aGerarCentavos: 2300, obrigacoesAGerar: 2, jaGeradas: 0, pendencias: 0 }, pendencias: [], itens: [{ acao: "CRIAR", nome: "Pessoa Fictícia", tipo: "VR", valorCentavos: 1500, descricao: "VR - Pessoa Fictícia | Período: 07/12 a 13/12/2026 | Dias contemplados: 08" }] } });
+  assert.match(ob, /Será criada/); assert.match(ob, /data-obr-gerar/); assert.match(ob, /não paga nem baixa/);
+  assert.doesNotMatch(beneficiosDiarios(b, {}, { permissoes: ["financeiro_v2.colaboradores_gerir"], obrigacoes: { periodo: b.periodo, aviso: "x", totais: { aGerarCentavos: 0, obrigacoesAGerar: 0, jaGeradas: 0, pendencias: 0 }, pendencias: [], itens: [] } }), /data-obr-gerar/); // sem permissão financeira não há botão de gerar assert.match(hb, /data-ben-ajuste/); assert.doesNotMatch(beneficiosDiarios(b, {}, { permissoes: [] }), /Aprovar e registrar/);
+  const fx = fluxoDoFechamento({ competencia: "2026-12", etapaAtual: "PENDENCIAS", independenteDaFolhaOficial: true, aviso: "Nada é executado sozinho.", etapas: ["APURACAO", "PENDENCIAS", "CONFERENCIA", "EXPORTACAO", "CONTABILIDADE", "FOLHA_OFICIAL", "PAGAMENTO"].map((id, i) => ({ id, titulo: id, estado: i === 0 ? "CONCLUIDA" : "AGUARDANDO_FOLHA", detalhe: "x" })) });
+  assert.match(fx, /Independe da folha oficial/); assert.equal((fx.match(/class="fx-et /g) ?? []).length, 7);
+  assert.equal(consultaPrincipalDeColaboradores({ secao: "vrvt", tipo: "QUINZENAL", quinzena: "1" })[0], "colaboradores/beneficios-diarios");
+  assert.deepEqual(consultaPrincipalDeColaboradores({ secao: "vrvt", tipo: "QUINZENAL", quinzena: "1" })[1], { tipo: "QUINZENAL", quinzena: "1" });
+  assert.equal(consultaPrincipalDeColaboradores({ secao: "fluxo" })[0], "colaboradores/fluxo-fechamento");
+});
+
+test("COL-3.0: perfil respeita a competência em todas as abas, preserva o histórico contratual e documentos têm origem real", async () => {
+  const { perfilDaCompetencia } = await import("../financeiro-v2/telasColaboradores.js");
+  const r = { contratos: [{ cargo: "Antigo" }], vinculosInformados: [{ id: 1 }], lotacoes: [{ unidadeLotacaoId: "u" }],
+    beneficios: [{ competencia: "2026-11", tipo: "VR" }, { competencia: "2026-12", tipo: "VR" }], folhas: [{ competencia: "2026-11" }], pagamentos: [{ competencia: "2026-12" }],
+    eventos: [{ tipo: "FERIAS", inicio: "2026-11-20", fim: "2026-12-05" }, { tipo: "FALTA", inicio: "2026-11-02" }], divergencias: [{ competencia: "2026-11" }],
+    documentos: [{ competencia: "2026-12", origem: "FOLHA_OFICIAL" }, { competencia: "2026-11", origem: "COMPROVANTE" }], obrigacoes: [{ competencia: "2026-12" }], historicoMensal: [{ competencia: "2026-10" }, { competencia: "2027-01" }] };
+  const d = perfilDaCompetencia(r, "2026-12");
+  assert.deepEqual([d.beneficios.length, d.folhas.length, d.pagamentos.length, d.eventos.length, d.divergencias.length, d.documentos.length, d.obrigacoes.length, d.historicoMensal.length], [1, 0, 1, 1, 0, 1, 1, 1]); // férias que atravessam o mês aparecem; falta de novembro não
+  assert.equal(d.contratos.length, 1); assert.equal(d.vinculosInformados.length, 1); assert.equal(d.lotacoes.length, 1); // histórico contratual intacto
+  assert.equal(perfilDaCompetencia(r, "").beneficios.length, 2);
 });
