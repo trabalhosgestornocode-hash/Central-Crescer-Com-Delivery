@@ -19,7 +19,7 @@ test("COL-F1 (2.0): cinco áreas, visões por área, um endpoint por visão; se�
   // perfil/calendário sem pessoa: a consulta principal vira a lista (nunca "Colaborador não encontrado" prendendo a tela)
   assert.equal(consultaPrincipalDeColaboradores({ secao: "calendario" })[0], "colaboradores");
   assert.equal(consultaPrincipalDeColaboradores({ secao: "perfil", colaborador: "c1" })[0], "colaboradores/perfil");
-  assert.deepEqual(Object.keys(consultasComplementaresDeColaboradores({ secao: "visao" }, "2026-11")).sort(), ["externas", "gestao", "integracoes", "resumo"]);
+  assert.deepEqual(Object.keys(consultasComplementaresDeColaboradores({ secao: "visao" }, "2026-11")).sort(), ["conferencia", "externas", "gestao", "integracoes", "resumo"]);
 });
 
 test("COL-F1b: falha da consulta principal mantém áreas e visões na tela (navegação nunca some)", () => {
@@ -477,4 +477,15 @@ test("COL-CS-2: tela mostra original × recalculado × diferença por pessoa, me
 test("COL-CS-3: sem a permissão sensível, nenhum valor em reais aparece e a tela explica", () => {
   const html = colaboradores(confCs({ valoresVisiveis: false, totais: { colaboradores: 2, porSituacao: {} }, linhas: [linhaCs({ contrato: { salarioBaseCentavos: null, divisor: 220, horaNormalCentavos: null, regime: "44H" }, calculo: { ...linhaCs().calculo, totalAdicionaisCentavos: null, rubricas: linhaCs().calculo.rubricas.map((r) => ({ ...r, valorCentavos: null, parcelas: r.parcelas.map((p) => ({ ...p, valorCentavos: null })) })) }, comparacao: { linhas: [], totalOriginalCentavos: null, diferencaTotalCentavos: null }, cenarios: [{ id: "BASE", nome: "Base", totalAdicionaisCentavos: null }] })] }), { secao: "conferencia" }, { permissoes: ["financeiro_v2.colaboradores_ver"], extras: {} });
   assert.ok(html.includes("permissão de dados sensíveis")); assert.ok(!/R\$\s?\d/.test(html), "nenhum R$ com número");
+});
+
+test("COL-CS-4: a Visão geral usa os MESMOS totais da Conferência salarial (conferível/estimativa/sem valor) e nunca mostra R$ 0,00 para o desconhecido", () => {
+  assert.ok(consultasComplementaresDeColaboradores({ secao: "visao" }, "2026-11").conferencia[0] === "colaboradores/conferencia-salarial");
+  const conf = { ...confCs(), totais: { colaboradores: 3, comValor: 2, semValor: 1, originalCentavos: 100000, recalculadoCentavos: 90000, diferencaCentavos: -10000, porClasse: { CONFERIVEL: 30000, ESTIMATIVA: 60000, BLOQUEADO: 0 }, porSituacao: {} } };
+  const painel = { indicadores: { folhaPrevista: { valorCentavos: null, natureza: "ESTIMADO" }, folhaContratual: { valorCentavos: null }, custoTotalPessoal: { valorCentavos: null, natureza: "ESTIMADO" } }, evolucao: [], desembolsoPrevisto: [], reconciliacao: {} };
+  const html = colaboradores({ competencia: "2026-11", colaboradores: [] }, { secao: "visao" }, { permissoes: ["financeiro_v2.colaboradores_ver", "financeiro_v2.colaboradores_sensivel"], extras: { painel: { dados: painel }, conferencia: { dados: conf } } });
+  assert.ok(html.includes("Adicionais recalculados pelo sistema") && html.includes("R$ 300,00") && html.includes("R$ 600,00") && html.includes("R$ 900,00") && html.includes("R$ 1.000,00"));
+  assert.ok(html.includes("Sem valor calculável") && html.includes("Abrir a Conferência salarial"));
+  const custo = html.split("Custo total de pessoal")[1].split("</article>")[0];
+  assert.ok(custo.includes("Pendente") && !custo.includes("R$ 0,00"));
 });

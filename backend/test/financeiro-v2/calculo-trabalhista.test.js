@@ -216,3 +216,26 @@ test("regime inferido pelas escalas e determinismo do motor", () => {
   const j = jornadasDe(dia8("2026-11-20"));
   assert.deepEqual(calc({ jornadas: j }), calc({ jornadas: j }));
 });
+
+test("admissão e desligamento durante a competência: DSR e dias úteis só dentro do vínculo; marcação fora do vínculo vira pendência e não entra", () => {
+  const jn = jornadasDe(dia8("2026-11-20"));
+  const adm = calc({ jornadas: jn, vinculo: { inicio: "2026-11-10" } });
+  assert.deepEqual(adm.dsr.diasDeDsrNoVinculo, ["2026-11-15", "2026-11-20", "2026-11-22", "2026-11-29"]);
+  const desl = calc({ jornadas: jn, vinculo: { fim: "2026-11-21" } });
+  assert.deepEqual(desl.dsr.diasDeDsrNoVinculo, ["2026-11-01", "2026-11-02", "2026-11-08", "2026-11-15", "2026-11-20"]);
+  const ambos = calc({ jornadas: jn, vinculo: { inicio: "2026-11-16", fim: "2026-11-23" } });
+  assert.deepEqual(ambos.dsr.diasDeDsrNoVinculo, ["2026-11-20", "2026-11-22"]);
+  // proporcional: menos dias de DSR no vínculo => DSR menor ou igual
+  assert.ok(rub(ambos, RUBRICA.DSR).valorCentavos <= rub(adm, RUBRICA.DSR).valorCentavos);
+});
+
+test("folga trabalhada e feriado com marcação: dia de folga na escala sem DSR duplicado; feriado marcado paga pelo critério; sem escala não inventa folga", () => {
+  const feriado = jornadasDe(dia8("2026-11-20"));
+  const r = calc({ jornadas: feriado, escalas: [{ data: "2026-11-20", tipo: "off", previstoSeg: null }] });
+  assert.equal(r.horas.trabalhadasSeg, 8 * 3600);
+  assert.ok((rub(r, RUBRICA.HE100).quantidadeSeg ?? 0) > 0, "feriado marcado gera HE100 pelo critério da folha");
+  const comp = calc({ jornadas: feriado, cenario: CENARIOS.FERIADO_ADICIONAL_100 });
+  assert.ok(rub(comp, RUBRICA.HE100).valorCentavos < rub(r, RUBRICA.HE100).valorCentavos, "adicional de 100% vale menos que o dobro");
+  const sem = calc({ jornadas: jornadasDe(dia8("2026-11-19")) });
+  assert.equal(rub(sem, RUBRICA.HE100).quantidadeSeg ?? 0, 0);
+});

@@ -49,7 +49,7 @@ export function consultasComplementaresDeColaboradores(f = {}, competencia = "")
   const fim = a && m ? `${competencia}-${String(new Date(Date.UTC(a, m, 0)).getUTCDate()).padStart(2, "0")}` : null;
   const jornada = col && fim ? { jornada: ["colaboradores/jornada", { colaborador: col, inicio: `${competencia}-01`, fim, ...org }] } : {};
   switch (secao) {
-    case "visao": return { resumo: ["colaboradores", {}], gestao: ["colaboradores/gestao", {}], integracoes: ["colaboradores/integracoes", {}], externas: ["colaboradores/de-outras-empresas", {}] };
+    case "visao": return { resumo: ["colaboradores", {}], gestao: ["colaboradores/gestao", {}], integracoes: ["colaboradores/integracoes", {}], externas: ["colaboradores/de-outras-empresas", {}], conferencia: ["colaboradores/conferencia-salarial", {}] };
     case "equipe": return { gestao: ["colaboradores/gestao", {}], externas: ["colaboradores/de-outras-empresas", {}] };
     case "perfil": return col ? { ponto: ["colaboradores/ponto", { colaborador: col, ...org }], ...jornada } : {};
     case "calendario": return col ? { perfil: ["colaboradores/perfil", { colaborador: col, ...org }], ...jornada } : {};
@@ -425,8 +425,18 @@ ${kpi("Custo total de pessoal", dinheiro(i.custoTotalPessoal?.valorCentavos, res
     const g = linhasG.find((l) => (h.colaboradorId ? l.colaboradorId === h.colaboradorId : l.nome === h.nome));
     return { rotulo: h.nome, valor: h.segundos, nota: g && g.salarioContratualCentavos == null && !restrito ? "valor pendente (sem salário)" : restrito ? "" : moeda(h.valorCentavos) };
   });
+  // Mesmos dados e resultados da Conferência salarial (motor único): adicionais recalculados × folha original, por situação.
+  const cf = complementar(x, "conferencia"); const tt = cf?.totais; const restritoCf = cf ? !cf.valoresVisiveis : true;
+  const blocoMotor = cf && tt ? `<section class="cs-resumo" aria-label="Adicionais recalculados pelo sistema"><h3 class="cs-resumo-t">Adicionais recalculados pelo sistema <small>(horas extras, adicional noturno e DSR — mesmos números da Conferência salarial)</small></h3><div class="ck-faixa">
+${kpi("Folha original (adicionais)", dinheiro(tt.comValor ? tt.originalCentavos : null, restritoCf), { nota: "da folha oficial, só de quem o sistema conseguiu calcular" })}
+${kpi("Recalculado pelo sistema", dinheiro(tt.comValor ? tt.recalculadoCentavos : null, restritoCf), { nota: `${esc(String(tt.comValor))} de ${esc(String(tt.colaboradores))} colaborador(es)` })}
+${kpi("Conferível", dinheiro(tt.comValor ? tt.porClasse?.CONFERIVEL : null, restritoCf), { nota: "sem pendência de critério" })}
+${kpi("Estimativa", dinheiro(tt.comValor ? tt.porClasse?.ESTIMATIVA : null, restritoCf), { nota: "depende de critério ou conferência de batidas", tom: "alerta" })}
+${kpi("Sem valor calculável", `${esc(String(tt.semValor))}`, { nota: "sem marcações, salário ou divisor: pendente, não é zero" })}
+</div><p class="cs-resumo-a">${irPara("conferencia", "Abrir a Conferência salarial")}</p></section>` : "";
   return `<div class="cx-painel">
 ${kpis}
+${blocoMotor}
 <div class="cx-grade cx-grade--2-1">${bloco("Composição do custo com pessoal", composicao, { sub: "Componentes da competência; o que ainda não tem regra ou dado aparece como pendente." })}${bloco("Central de pendências", pendencias, { classe: "cb--pend" })}</div>
 <div class="cx-grade cx-grade--2-1">${bloco("Evolução mensal", evolucao, { sub: "Previsto (provisão gravada) × folha oficial do DP. Mês sem provisão gravada aparece como sem dado." })}${bloco("Por unidade", unidades, { sub: "Bruto previsto da competência" })}</div>
 <div class="cx-grade cx-grade--3">${bloco("Horas extras", barrasHorizontais(rank, { formato: hhmm, vazio: "Sem horas extras apuradas." }), { acao: irPara("horas", "Ver horas") })}${bloco("Integração AvanteOne", integracao, { acao: irPara("integracoes", "Abrir") })}${bloco("Desembolso previsto", (r.desembolsoPrevisto ?? []).length ? `<ul class="cx-lista">${r.desembolsoPrevisto.map((d) => `<li><span>${esc(dataBR(d.data))}<small>${esc(String(d.colaboradores))} pessoa(s)${d.parcial ? " · parcial" : ""}</small></span>${dinheiro(d.liquidoPrevistoCentavos, restrito)}</li>`).join("")}</ul>` : '<p class="cx-vazio">Sem vencimentos previstos.</p>', { acao: irPara("acompanhamento", "Detalhar") })}</div>
