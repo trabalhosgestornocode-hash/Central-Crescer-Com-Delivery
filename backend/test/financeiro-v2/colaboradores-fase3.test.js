@@ -46,7 +46,7 @@ test("rotina: provisão por vínculo vigente sem depender do ponto; idempotente;
   // 09/12: lotada em OUTRA unidade não aparece na tabela desta unidade; pelo filtro explícito da lotação, aparece com o cálculo
   assert.equal(linha(t, dois.id), undefined, "lotação em outra unidade: fora da tabela desta unidade");
   assert.equal(linha(await n.consultarGestaoSalarial(A, { competencia: "2026-11", lotacao: LOJA_Y }), dois.id).brutoPrevistoCentavos, 39083, "7 dias de 1.675,00 (mês de 30)");
-  assert.deepEqual([linha(t, tres.id).situacaoProvisao, linha(t, tres.id).brutoPrevistoCentavos], ["SEM_SALARIO", 0]);
+  assert.deepEqual([linha(t, tres.id).situacaoProvisao, linha(t, tres.id).brutoPrevistoCentavos], ["SEM_SALARIO", null]); // sem salário conhecido o valor é desconhecido, nunca zero
   assert.ok(linha(t, um.id).desconhecidos.includes("HORAS_VARIAVEIS"), "sem ponto: componente desconhecido, não zero");
   assert.deepEqual([linha(t, um.id).proximoVencimento, linha(t, um.id).statusFinanceiro], ["2026-12-05", "PREVISTO"]);
   assert.equal(linha(t, um.id).unidade.nome, "Loja Sintética X");
