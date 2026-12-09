@@ -15,7 +15,7 @@ import {
   ESTADO_FOLHA, FOLHA_EDITAVEL, FOLHA_FECHADA, ORIGEM_VALOR, SITUACAO_MARCACAO, SITUACAO_SINCRONIZACAO, TIPO_AJUSTE_PONTO, TIPO_BENEFICIO,
   TIPO_IDENTIFICADOR, agruparPor, conferirFontes, consolidarHoras, cpfValido, diasDaCompetencia, diferencasEntreVersoes, estimarVerbas, exigirTransicaoDaFolha,
   exigirVigencia, impressaoDosItens, lotacaoEm, lotadoNaUnidadeNoPeriodo, marcacoesEfetivas, presencaNaUnidade, mascararColaborador, mascararContrato, mascararCpf, normalizarNome,
-  parearMarcacoes, previaDeObrigacoes, somenteDigitos, totaisDaFolha, validarItensDaFolha, validarRegra, vigenteEm,
+  parearMarcacoes, previaDeObrigacoes, reconstruirJornadas, somenteDigitos, totaisDaFolha, validarItensDaFolha, validarRegra, vigenteEm,
 } from "../dominio/colaboradores.js";
 import { RECURSO, VERSAO_CONTRATO_PONTO } from "../integracao/ponto/contrato.js";
 import { operacoesDeImportacaoDaFolha } from "./importacaoFolha.js";
@@ -567,7 +567,7 @@ export function operacoesDeColaboradores(b, { cifra = null, cofre = null } = {})
       const efetivas = marcacoesEfetivas(d.marcacoes, d.ajustes);
       const regras = await lista(tx, c, TIPO.REGRA_TRABALHISTA);
       const cons = consolidarHoras({ competencia: comp, ...d, regras });
-      return { competencia: comp, colaborador: mascararColaborador(col, false), marcacoesBrutas: d.marcacoes, ajustes: d.ajustes.filter((a) => a.competencia === comp), efetivas, pares: parearMarcacoes(efetivas).pares, consolidado: cons };
+      return { competencia: comp, colaborador: mascararColaborador(col, false), marcacoesBrutas: d.marcacoes, ajustes: d.ajustes.filter((a) => a.competencia === comp), efetivas, pares: parearMarcacoes(efetivas).pares, jornadas: reconstruirJornadas(efetivas).jornadas.map(({ pares: _p, ...j }) => j), consolidado: cons };
     }, true);
   }
 

@@ -96,28 +96,17 @@ export function local(momento, deslocamentoMin = -180) {
   return { dia: d.toISOString().slice(0, 10), min: d.getUTCHours() * 60 + d.getUTCMinutes(), iso: d.toISOString() };
 }
 /**
- * Marcações válidas → jornadas por DIA DE ENTRADA (a mesma regra da apuração: intervalo > 4 h abre nova jornada). Só para
- * desenhar: a jornada que passa da meia-noite continua no mesmo dia, com "+1" nas marcações do dia seguinte.
+ * 09/12/2026 — jornadas RECONSTRUÍDAS PELO SERVIDOR (motor único) → forma usada pelas telas. A tela NÃO reagrupa marcações por data civil nem
+ * por regra própria: só desenha o que o servidor entregou. Dia de referência = dia da primeira entrada; `mais1` = marcação depois da meia-noite.
  */
-export function jornadasPorDia(marcacoes, deslocamentoMin = -180) {
-  const validas = (marcacoes ?? []).filter((m) => m.situacao !== "REMOVIDA" && m.situacao !== "DESCONSIDERADA" && m.momento)
-    .map((m) => ({ ...m, l: local(m.momento, deslocamentoMin), t: Date.parse(m.momento) })).filter((m) => m.l).sort((a, b) => a.t - b.t);
+export function jornadasDoServidor(jornadas) {
   const mapa = new Map();
-  let atual = null;
-  let anterior = null;
-  for (const m of validas) {
-    // Nova jornada: descanso de mais de 4 h DEPOIS DE UMA SAÍDA, ou mais de 16 h desde a primeira entrada.
-    // Entre entrada e saída o tempo é trabalho (um turno de 8 h que atravessa a meia-noite continua inteiro no dia da entrada).
-    const descanso = anterior && anterior.tipo !== "ENTRADA" && m.t - atual.ultimo > 4 * 3600000;
-    if (!atual || descanso || m.t - atual.inicio > 16 * 3600000) {
-      atual = { dia: m.l.dia, inicio: m.t, ultimo: m.t, marcas: [] };
-      if (!mapa.has(atual.dia)) mapa.set(atual.dia, []);
-      mapa.get(atual.dia).push(atual);
-    }
-    atual.ultimo = m.t;
-    anterior = m;
-    const virouDia = m.l.dia !== atual.dia;
-    atual.marcas.push({ tipo: m.tipo, min: m.l.min + (virouDia ? 1440 : 0), hora: `${String(Math.floor(m.l.min / 60)).padStart(2, "0")}:${String(m.l.min % 60).padStart(2, "0")}`, mais1: virouDia, alterada: Boolean(m.alteradaNaOrigem), fonte: m.fonte, revisao: m.revisao });
+  for (const j of jornadas ?? []) {
+    const marcas = (j.marcacoes ?? []).map((m) => {
+      const [h, mi] = String(m.hora).split(":").map(Number);
+      return { id: m.id, tipo: m.papel === "SAIDA" || m.papel === "SAIDA_INTERVALO" ? "SAIDA" : "ENTRADA", papel: m.papel, min: h * 60 + mi + (m.mais1 ? 1440 : 0), hora: m.hora, mais1: Boolean(m.mais1), alterada: Boolean(m.alterada), ajustada: Boolean(m.ajustada), fonte: m.fonte, revisao: m.revisao };
+    });
+    (mapa.get(j.dia) ?? mapa.set(j.dia, []).get(j.dia)).push({ dia: j.dia, marcas, sinais: j.sinais ?? [], incompleta: Boolean(j.incompleta), atravessaMeiaNoite: Boolean(j.atravessaMeiaNoite), trabalhadoSeg: j.trabalhadoSeg ?? 0, intervaloSeg: j.intervaloSeg ?? 0 });
   }
   return mapa;
 }
@@ -148,6 +137,8 @@ export function reguaDaJornada(jornadas, { previsto = null, compacta = false } =
 export function quatroMarcacoes(jornada) {
   const nomes = ["Entrada", "Saída para intervalo", "Retorno", "Saída"];
   const ms = jornada?.marcas ?? [];
+  const PAPEL = { ENTRADA: "Entrada", SAIDA_INTERVALO: "Saída para intervalo", RETORNO: "Retorno", SAIDA: "Saída", SOLTA: "Marcação sem par" };
+  if (ms.some((m) => m.papel)) return `<ol class="q4">${ms.map((m) => `<li class="q4-item${m.alterada ? " q4-item--alterada" : ""}${m.papel === "SOLTA" ? " q4-item--falta" : ""}"><span class="q4-rot">${esc(PAPEL[m.papel] ?? "Marcação")}</span><span class="q4-hora">${esc(m.hora)}${m.mais1 ? "<sup>+1</sup>" : ""}</span>${m.alterada ? '<span class="q4-nota">alterada na origem</span>' : ""}${m.ajustada ? '<span class="q4-nota">horário ajustado</span>' : ""}</li>`).join("")}</ol>`;
   const usar = ms.length <= 4 ? nomes : ms.map((_, k) => (k % 2 ? "Saída" : "Entrada"));
   const n = Math.max(4, ms.length);
   return `<ol class="q4">${Array.from({ length: n }, (_, k) => {
