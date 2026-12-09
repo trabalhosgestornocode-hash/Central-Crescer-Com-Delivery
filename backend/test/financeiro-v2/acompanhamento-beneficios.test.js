@@ -75,3 +75,14 @@ test("acompanhamento financeiro: usa o motor existente, salário ausente é pend
   const semSens = { ...A, permissoes: A.permissoes.filter((x) => x !== "financeiro_v2.colaboradores_sensivel") };
   await assert.rejects(() => n.consultarAcompanhamentoFinanceiro(semSens, { competencia: "2026-12" }), /sens/i);
 });
+
+test("fluxo do fechamento: independente da folha oficial; etapas bloqueiam em ordem, nada é executado sozinho", async () => {
+  const n = montar({ cifraDeDadosPessoais: cifra }).nucleo;
+  const f0 = await n.consultarFluxoDoFechamento(A, { competencia: "2026-12", agora: "2026-12-10T15:00:00Z" });
+  assert.equal(f0.independenteDaFolhaOficial, true); assert.deepEqual(f0.etapas.map((e) => e.id), ["APURACAO", "PENDENCIAS", "CONFERENCIA", "EXPORTACAO", "CONTABILIDADE", "FOLHA_OFICIAL", "PAGAMENTO"]);
+  assert.equal(f0.etapas[0].estado, "SEM_DADOS"); assert.equal(f0.etapas.find((e) => e.id === "FOLHA_OFICIAL").estado, "AGUARDANDO_FOLHA"); assert.equal(f0.etapas.find((e) => e.id === "PAGAMENTO").estado, "AGUARDANDO_FOLHA");
+  const p = await pessoa(n, "Fluxo Fictícia", "f1", 200000);
+  await n.importarMarcacoes(A, { fonte: "SINTETICO", registros: [{ idExterno: "x1", colaboradorExterno: "f1", momento: "2026-12-02T11:00:00-03:00", tipo: "INDEFINIDA", revisao: "1" }] });
+  const f1 = await n.consultarFluxoDoFechamento(A, { competencia: "2026-12", agora: "2026-12-10T15:00:00Z" });
+  assert.equal(f1.etapas[0].estado, "EM_ANDAMENTO"); assert.notEqual(f1.etapas.find((e) => e.id === "EXPORTACAO").estado, "CONCLUIDA"); assert.ok(f1.etapaAtual);
+});

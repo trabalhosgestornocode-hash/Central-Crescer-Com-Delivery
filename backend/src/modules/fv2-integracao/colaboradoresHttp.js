@@ -167,6 +167,7 @@ export const CONSULTAS_COLABORADORES = Object.freeze({
   }),
   // Colaboradores 3.0 (0045) — escala da gestão
   "/colaboradores/escalas": se((n, c, p) => n.consultarEscalasGestao(c, { competencia: comp(p), ...(opc(p.escala) ? { escalaId: id(p.escala) } : {}) })),
+  "/colaboradores/fluxo-fechamento": se((n, c, p) => n.consultarFluxoDoFechamento(c, { competencia: comp(p) })),
   "/colaboradores/acompanhamento-financeiro": se((n, c, p) => n.consultarAcompanhamentoFinanceiro(c, { competencia: comp(p) })),
   "/colaboradores/beneficios-diarios": se((n, c, p) => n.calcularBeneficiosDiarios(c, { competencia: comp(p), periodo: periodoDaConsulta(p), ajustes: ajustesDe(p.ajustes) })),
   "/colaboradores/operacao-dia": se((n, c, p) => { const agora = new Date().toISOString(); const hojeLocal = new Date(Date.now() - 3 * 3600000).toISOString().slice(0, 10); return n.consultarOperacaoDoDia(c, { dia: /^\d{4}-\d{2}-\d{2}$/.test(String(p.dia ?? "")) ? p.dia : hojeLocal, agora, regras: { ...(opc(p.tolerancia) ? { toleranciaOperacionalMin: Math.max(0, Math.min(180, Number(p.tolerancia) || 0)) } : {}), ...(opc(p.margem) ? { margemEncerramentoMin: Math.max(0, Math.min(360, Number(p.margem) || 60)) } : {}) } }); }),

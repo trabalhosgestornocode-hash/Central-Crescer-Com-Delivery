@@ -14,7 +14,7 @@ const hojeLocal = (agora) => new Date(new Date(agora ?? Date.now()).getTime() - 
 const rub = (calc, k) => calc?.rubricas?.find((r) => r.rubrica === k) ?? null;
 const parcelaDoPeriodo = (p) => (p.tipo === "MENSAL" ? 1 : p.tipo === "QUINZENAL" ? p.codigo : p.tipo === "SEMANAL" ? 10 + p.codigo : 20 + Number(p.inicio.slice(8)));
 
-export function operacoesDeAcompanhamento(b, { consultarConferenciaSalarial, registrarBeneficio }) {
+export function operacoesDeAcompanhamento(b, { consultarConferenciaSalarial, registrarBeneficio, folhaAtual }) {
   const lista = (tx, c, tipo, onde) => tx.listar(c, tipo, onde ? { onde } : undefined);
   const pessoasDaUnidade = async (tx, c, cp) => {
     const [cols, lots] = await Promise.all([lista(tx, c, TIPO.COLABORADOR), lista(tx, c, TIPO.LOTACAO_COLABORADOR)]);
@@ -121,5 +121,38 @@ export function operacoesDeAcompanhamento(b, { consultarConferenciaSalarial, reg
     return { periodo: prop.periodo, criados, ignorados, totalCentavos: criados.reduce((s, x) => s + x.valorCentavos, 0), contaAPagar: { gerada: false, motivo: "A integração com Contas a Pagar depende de autorização expressa da gestão." } };
   }
 
-  return { consultarAcompanhamentoFinanceiro, calcularBeneficiosDiarios, aprovarBeneficiosDiarios };
+  /**
+   * Fluxo do fechamento mensal INDEPENDENTE da folha: apuração diária → resolução de pendências → conferência da gestão → exportação dos eventos →
+   * contabilidade → recebimento e conferência da folha oficial → pagamento e conciliação. A falta da folha oficial nunca trava as etapas anteriores.
+   */
+  async function consultarFluxoDoFechamento(ctx, { competencia, agora = null }) {
+    const cp = comp(competencia);
+    const conf = await consultarConferenciaSalarial(ctx, { competencia: cp, cenarios: ["BASE"] });
+    const extra = await b.consultar(ctx, async (c, tx) => {
+      autorizar(c, ACAO.COLABORADORES_VER);
+      const exps = (await lista(tx, c, TIPO.EXPORTACAO_EVENTOS)).filter((x) => x.competencia === cp && x.situacao !== "CANCELADA");
+      const folha = await folhaAtual(tx, c, cp);
+      const marcas = (await lista(tx, c, TIPO.MARCACAO_PONTO)).filter((m) => m.competencia === cp);
+      return { exps, folha, marcas: marcas.length, ultimaMarcacao: marcas.map((m) => m.momento).sort().at(-1) ?? null };
+    });
+    const dias = diasDaCompetencia(cp); const hoje = hojeLocal(agora);
+    const decorridos = hoje < dias[0] ? 0 : hoje > dias.at(-1) ? dias.length : Number(hoje.slice(8));
+    const pend = conf.linhas.reduce((s, l) => s + (l.resolucao?.questoes?.length ?? 0), 0);
+    const todasProntas = conf.linhas.length > 0 && conf.linhas.every((l) => l.situacao === "PRONTO");
+    const folhaEstado = extra.folha?.estado ?? null; const exportou = extra.exps.length > 0;
+    const etapa = (id, titulo, estado, detalhe, extras = {}) => ({ id, titulo, estado, detalhe, ...extras });
+    const etapas = [
+      etapa("APURACAO", "Apuração diária", extra.marcas ? (decorridos >= dias.length ? "CONCLUIDA" : "EM_ANDAMENTO") : "SEM_DADOS", extra.marcas ? `${decorridos} de ${dias.length} dias apurados · ${extra.marcas} marcação(ões) do AvanteOne (originais preservadas).` : "Nenhuma marcação recebida nesta competência.", { ultimaMarcacao: extra.ultimaMarcacao }),
+      etapa("PENDENCIAS", "Resolução de pendências", !extra.marcas ? "SEM_DADOS" : pend === 0 ? "CONCLUIDA" : "PENDENTE", pend === 0 ? "Nenhuma pergunta aberta." : `${pend} pergunta(s) objetiva(s) aguardando a gestão.`, { quantidade: pend }),
+      etapa("CONFERENCIA", "Conferência da gestão", !extra.marcas ? "SEM_DADOS" : todasProntas ? "CONCLUIDA" : "PENDENTE", todasProntas ? "Todas as pessoas estão prontas para exportar." : `${conf.linhas.filter((l) => l.situacao !== "PRONTO").length} de ${conf.linhas.length} pessoa(s) ainda não estão prontas (pendência, sem salário/divisor ou sem ponto).`),
+      etapa("EXPORTACAO", "Exportação dos eventos", exportou ? "CONCLUIDA" : todasProntas ? "PRONTA_PARA_EXPORTAR" : "BLOQUEADA", exportou ? `${extra.exps.length} exportação(ões) registrada(s) (a última: versão ${Math.max(...extra.exps.map((x) => x.versaoExportacao ?? 1))}).` : todasProntas ? "Pronta: gere o relatório de eventos para a contabilidade." : "Resolva as etapas anteriores para exportar sem pendência (ou exporte com ressalvas, se a gestão decidir)."),
+      etapa("CONTABILIDADE", "Contabilidade", folhaEstado ? "CONCLUIDA" : exportou ? "AGUARDANDO_RETORNO" : "AGUARDANDO_EXPORTACAO", folhaEstado ? "Retorno da contabilidade recebido." : exportou ? "Aguardando a folha oficial da contabilidade." : "Depende da exportação."),
+      etapa("FOLHA_OFICIAL", "Recebimento e conferência da folha oficial", !folhaEstado ? "AGUARDANDO_FOLHA" : ["CONFERIDA", "APROVADA", "CONTABILIZADA"].includes(folhaEstado) ? "CONCLUIDA" : "EM_CONFERENCIA", !folhaEstado ? "Folha oficial ainda não recebida: o acompanhamento segue normalmente com o cálculo do sistema." : `Folha oficial: ${folhaEstado.toLowerCase().replace("_", " ")}.`, { folhaEstado }),
+      etapa("PAGAMENTO", "Pagamento e conciliação", folhaEstado === "CONTABILIZADA" ? "A_CONFERIR" : "AGUARDANDO_FOLHA", folhaEstado === "CONTABILIZADA" ? "Contas geradas: confira os comprovantes e a conciliação em Contas a Pagar." : "Só depois da folha oficial contabilizada. Nenhum pagamento é feito por este fluxo."),
+    ];
+    const atual = etapas.findIndex((e) => !["CONCLUIDA"].includes(e.estado));
+    return { competencia: cp, etapaAtual: atual < 0 ? null : etapas[atual].id, etapas, independenteDaFolhaOficial: true, aviso: "Nenhuma etapa é executada automaticamente: exportar, contabilizar e pagar exigem ação e autorização próprias." };
+  }
+
+  return { consultarFluxoDoFechamento, consultarAcompanhamentoFinanceiro, calcularBeneficiosDiarios, aprovarBeneficiosDiarios };
 }

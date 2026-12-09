@@ -733,7 +733,7 @@ export function operacoesDeColaboradores(b, { cifra = null, cofre = null } = {})
     consultarColaboradores, consultarOrigensDeLotacao, consultarPonto, consultarAdicionais, consultarFolhas, consultarBeneficios, consultarConferenciaSalarial,
     ...integracaoDoPonto,
     ...operacoesDeEscalasGestao(b),
-    ...operacoesDeAcompanhamento(b, { consultarConferenciaSalarial, registrarBeneficio }),
+    ...operacoesDeAcompanhamento(b, { consultarConferenciaSalarial, registrarBeneficio, folhaAtual }),
     revelarDadosSensiveis, previaDeObrigacoesDaFolha,
   };
 }
