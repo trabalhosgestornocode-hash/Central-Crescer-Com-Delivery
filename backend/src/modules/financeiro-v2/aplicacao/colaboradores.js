@@ -701,7 +701,7 @@ export function operacoesDeColaboradores(b, { cifra = null, cofre = null } = {})
           competencia: comp, colaborador: { id: col.id, nome: col.nome, situacao: col.situacao, admissao: col.admissao ?? null, desligamento: col.desligamento ?? null },
           contrato: vigenteEm(conts.filter((x) => x.colaboradorId === col.id), ref), folhaLeitura: (folha?.leitura?.colaboradores ?? folha?.leitura?.linhas ?? []).find((x) => x.colaboradorId === col.id) ?? null,
           marcacoes: marcacoes.filter((x) => x.momento.slice(0, 10) >= ini && x.momento.slice(0, 10) <= fim), ajustes, escalas: escalas.filter((e) => e.data >= ini && e.data <= fim),
-          eventos: evs.filter((x) => x.colaboradorId === col.id), folhaItens: folha ? folha.itens.filter((i) => i.colaboradorId === col.id) : null, pacote: pk, cenarios: ids, podeVerValores: podeSensivel(c),
+          eventos: evs.filter((x) => x.colaboradorId === col.id), folhaItens: folha ? folha.itens.filter((i) => i.colaboradorId === col.id) : null, pacote: pk, cenarios: ids, podeVerValores: podeSensivel(c), unidadeNome: lot.principal?.unidadeLotacaoNome ?? null,
         });
         linhas.push({ ...l, empregador: { nome: folha?.documento?.empresaNome ?? null, cnpj: folha?.documento?.empresaCnpj ?? null }, lotacao: lot.principal ? { unidadeLotacaoId: lot.principal.unidadeLotacaoId, unidadeLotacaoNome: lot.principal.unidadeLotacaoNome } : null, pacote: { id: pk.id, versao: pk.versao, atribuicao, homologacao: pk.homologacao } });
       }

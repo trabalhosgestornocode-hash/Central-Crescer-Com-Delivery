@@ -443,3 +443,17 @@ body.cg-aberta { overflow: hidden; }
 .cx-estado--aviso ul { text-align: left; margin: 0 0 .5rem; padding-left: 1.25rem; }
 .cx-estado--aviso li { text-align: left; }
 .cx-estado--aviso .nota { text-align: left; }
+
+/* Central de resolução da Conferência salarial */
+.cs-central { margin: 1rem 0; }
+.cs-questao, .cs-auto, .cs-hist { border: 1px solid var(--cx-borda, #e4e7ec); border-radius: .75rem; padding: .6rem .9rem; margin: .5rem 0; background: var(--cx-fundo-cartao, #fff); }
+.cs-questao > summary { cursor: pointer; display: flex; gap: .5rem; align-items: baseline; flex-wrap: wrap; }
+.cs-valor { margin-left: auto; font-size: .85rem; color: var(--cx-texto-suave, #667085); }
+.cs-detalhe-lista { display: grid; grid-template-columns: minmax(160px, 240px) 1fr; gap: .25rem .9rem; margin: .6rem 0; }
+.cs-detalhe-lista dt { color: var(--cx-texto-suave, #667085); font-size: .85rem; }
+.cs-detalhe-lista dd { margin: 0; }
+.cs-marca { display: inline-block; padding: .1rem .5rem; border-radius: 999px; background: var(--cx-fundo-suave, #f2f4f7); font-variant-numeric: tabular-nums; }
+.cs-pergunta { font-weight: 600; margin: .6rem 0; }
+.cs-acao { margin: .35rem 0; }
+.cs-acao form { display: grid; gap: .5rem; max-width: 520px; margin-top: .4rem; }
+@media (max-width: 640px) { .cs-detalhe-lista { grid-template-columns: 1fr; } }

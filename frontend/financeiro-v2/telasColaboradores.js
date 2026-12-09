@@ -879,6 +879,51 @@ ${pend ? `<p class="nota">Pendências:</p><ul>${pend}</ul>` : ""}
 <p class="nota">Pagamentos comprovados: <span class="cx-nd">não informados</span> · complemento líquido: ${selo(["Pendente de validação", "alerta"])} <small>${esc(l.complemento.observacao)}</small></p></div>`;
 }
 
+
+const chaveR = (p) => `${p}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+const TIPO_QUESTAO_CS = { MARCACAO_ISOLADA: "Marcação isolada", BATIDA_FALTANTE: "Marcação faltando ou sobrando", JORNADA_LONGA: "Jornada acima de 12 h", INTERVALO_LONGO: "Intervalo acima de 2 h", ASSOCIACAO_DUVIDOSA: "Associação de jornadas a confirmar" };
+const ROTULO_RUBRICA_CS = { HORA_EXTRA_50: "HE 50%", HORA_EXTRA_100: "HE 100%", ADICIONAL_NOTURNO: "Adic. noturno", DSR: "DSR", INTERVALO_SUPRIMIDO: "Intervalo suprimido", ATRASO: "Atraso" };
+const dataCurta = (d) => String(d ?? "").split("-").reverse().join("/");
+
+/** Uma ação da Central de Resolução = um AJUSTE DE PONTO (nunca altera a marcação original): confirmar, corrigir horário, desconsiderar ou incluir. */
+function formResolucao(q, a, colaboradorId) {
+  const base = oculto("colaborador", colaboradorId) + oculto("chave", chaveR("res"));
+  const just = (padrao) => `<label>Justificativa <input type="text" name="justificativa" required maxlength="500" value="${esc(padrao ?? "")}"></label>`;
+  let campos; let titulo;
+  if (a.acao === "CONFIRMAR") { titulo = a.rotulo; campos = base + oculto("tipo", "ALTERAR_HORARIO") + oculto("marcacao", a.marcacaoId) + oculto("novoMomento", a.momento) + just("Marcações conferidas e confirmadas pela gestão"); }
+  else if (a.acao === "DESCONSIDERAR") { titulo = a.rotulo; campos = base + oculto("tipo", "DESCONSIDERAR") + oculto("marcacao", a.marcacaoId) + just(""); }
+  else if (a.acao === "ALTERAR_HORARIO") { const m = q.marcacoes.find((x) => x.id === a.marcacaoId); titulo = a.rotulo; campos = base + oculto("tipo", "ALTERAR_HORARIO") + oculto("marcacao", a.marcacaoId) + oculto("dia", m?.dia ?? q.dia) + `<label>Horário efetivo (HH:MM) <input type="time" name="horario" required value="${esc(a.horaAtual ?? "")}"></label>` + just(""); }
+  else { titulo = a.rotulo; campos = base + oculto("tipo", "INCLUIR") + oculto("dia", a.dia) + `<label>Horário (HH:MM) <input type="time" name="horario" required value="${esc(a.sugestaoHora ?? "")}"></label><label class="caixa-marcar"><input type="checkbox" name="diaSeguinte" value="true"> depois da meia-noite (dia seguinte)</label>` + (a.tipoMarcacao ? oculto("tipoMarcacao", a.tipoMarcacao) : `<label>Tipo <select name="tipoMarcacao"><option value="ENTRADA">Entrada ou retorno</option><option value="SAIDA">Saída</option></select></label>`) + just(""); }
+  return `<details class="cs-acao"><summary>${esc(titulo)}</summary><form class="acao" data-acao="/api/fv2/acoes/colaboradores/ajuste-ponto" data-recarregar="lista">${campos}
+<label class="caixa-marcar"><input type="checkbox" name="confirmar" required> Registrar como ajuste de ponto (a marcação original fica preservada, com histórico).</label>
+<button type="submit" class="botao botao--primario">Registrar e recalcular</button><p class="resultado-acao" role="status" aria-live="polite"></p></form></details>`;
+}
+
+function centralDeResolucao(r, ctx, restrito) {
+  const linhas = r.linhas ?? [];
+  const itens = linhas.flatMap((l) => (l.resolucao?.questoes ?? []).map((q) => ({ ...q, colaboradorId: l.colaboradorId })));
+  const auto = linhas.flatMap((l) => (l.resolucao?.resolvidasPeloSistema ?? []).map((x) => ({ nome: l.nome, ...x })));
+  const hist = linhas.flatMap((l) => (l.resolucao?.historico ?? []).map((x) => ({ nome: l.nome, ...x })));
+  const podeResolver = pode(ctx, "colaboradores_gerir");
+  const r$ = (v) => dinheiro(v ?? null, restrito);
+  const rubricas = (xs) => (xs ?? []).map((x) => `${esc(ROTULO_RUBRICA_CS[x.rubrica] ?? x.rubrica)} ${r$(x.valorCentavos)}`).join(" · ") || "—";
+  const cartoes = itens.map((q) => `<details class="cs-questao"><summary><strong>${esc(q.nome)}</strong> · ${esc(dataCurta(q.dia))} · ${esc(TIPO_QUESTAO_CS[q.tipo] ?? q.tipo)}<span class="cs-valor">Valor do dia ${r$(q.valorDoDiaCentavos)}</span></summary>
+<dl class="cs-detalhe-lista"><dt>Colaborador</dt><dd>${esc(q.nome)}</dd><dt>Unidade</dt><dd>${esc(q.unidade ?? "—")}</dd><dt>Data</dt><dd>${esc(dataCurta(q.dia))}</dd>
+<dt>Jornada</dt><dd>${q.marcacoes.map((m) => `<span class="cs-marca">${esc(m.hora)}${m.mais1 ? " (+1 dia)" : ""}</span>`).join(" ")}</dd>
+<dt>Valor do dia</dt><dd>${rubricas(q.rubricasDoDia)}</dd>
+<dt>Rubricas que ficam em estimativa por esta pendência</dt><dd>${rubricas(q.valorBloqueadoPorEsta)}</dd>
+<dt>Motivo</dt><dd>${esc(TIPO_QUESTAO_CS[q.tipo] ?? q.tipo)} <small>(${esc((q.motivos ?? []).join(", "))})</small></dd>
+<dt>Evidências</dt><dd><ul>${q.evidencias.map((x) => `<li>${esc(x)}</li>`).join("")}</ul></dd>
+<dt>Informação necessária</dt><dd>${esc(q.informacaoNecessaria)}</dd></dl>
+<p class="cs-pergunta">${esc(q.pergunta)}</p>
+${podeResolver ? q.acoes.map((a) => formResolucao(q, a, q.colaboradorId)).join("") : '<p class="nota">Registrar a resolução exige a permissão de gerir colaboradores.</p>'}</details>`).join("");
+  const autoHtml = auto.length ? `<details class="cs-auto"><summary>${auto.length} jornada(s) resolvida(s) pelo sistema por habitualidade</summary><ul>${auto.map((x) => `<li><strong>${esc(x.nome)}</strong> · ${esc(dataCurta(x.dia))}: início, fim e duração dentro de ${esc(String(x.toleranciaMin))} min do padrão da própria pessoa (${esc(x.entrada)}–${esc(x.saida)}, ${esc(x.duracao)}; ${esc(String(x.referencias))} outras jornadas). Se estiver errado, corrija com um ajuste de ponto.</li>`).join("")}</ul></details>` : "";
+  const histHtml = hist.length ? `<details class="cs-hist"><summary>Histórico de resoluções (${hist.length})</summary><ul>${hist.map((x) => `<li><strong>${esc(x.nome)}</strong> · ${esc(x.tipo)} · ${esc(x.justificativa)}${x.momento ? ` · ${esc(x.momento)}` : ""}</li>`).join("")}</ul></details>` : "";
+  return `<section class="cs-central" aria-labelledby="cs-central-t"><h3 id="cs-central-t">Central de resolução</h3>
+<p class="nota">${itens.length ? `${itens.length} pendência(s) de jornada aguardam a gestão. Cada resposta vira um ajuste de ponto com justificativa (a marcação original nunca é alterada) e os valores são recalculados na hora.` : "Nenhuma pendência de jornada aguardando a gestão nesta competência."}</p>
+${cartoes}${autoHtml}${histHtml}</section>`;
+}
+
 function conferenciaSalarial(r, ctx) {
   const restrito = r.valoresVisiveis === false;
   const t = r.totais ?? {};
@@ -899,7 +944,7 @@ ${td("Exportar", `<button type="button" class="btn btn--sec" data-exportar-confe
   const exportar = `<div class="cx-acoes">${["XLSX", "PDF", "CSV"].map((f) => `<button type="button" class="btn" data-exportar-conferencia="${f}" data-escopo="UNIDADE">Exportar ${f === "XLSX" ? "Excel" : f} (contabilidade)</button>`).join(" ")}<span class="nota" data-exportar-saida role="status"></span></div>`;
   const corpo = `<div class="cx-estado cx-estado--aviso"><ul>${(r.avisos ?? []).map((a) => `<li>${esc(a)}</li>`).join("")}</ul>${r.folhaOriginal ? `<p class="nota">Folha original: versão ${esc(String(r.folhaOriginal.versao))} (${esc(r.folhaOriginal.estado)}) — permanece intacta.</p>` : (t.comValor && (t.originalCentavos ?? 0) > 0 ? '<p class="nota">A folha original desta unidade não está importada; os valores originais vêm da folha da empresa empregadora, lida na unidade de origem de cada pessoa.</p>' : '<p class="nota">Sem folha original importada nesta competência: não há valor original para comparar.</p>')}${r.semAcessoOutrasEmpresas ? `<p class="nota">${esc(String(r.semAcessoOutrasEmpresas))} empresa(s) do grupo sem acesso para você: não aparecem aqui.</p>` : ""}</div>
 ${restrito ? '<p class="nota">Valores em reais exigem a permissão de dados sensíveis; as horas e as situações aparecem normalmente.</p>' : ""}
-${cards}<p class="nota">${esc(String(t.colaboradores ?? (r.linhas ?? []).length))} colaborador(es) pela lotação na competência (inclui desligados no mês) · ${sit}</p>${exportar}
+${centralDeResolucao(r, ctx, restrito)}${cards}<p class="nota">${esc(String(t.colaboradores ?? (r.linhas ?? []).length))} colaborador(es) pela lotação na competência (inclui desligados no mês) · ${sit}</p>${exportar}
 ${tabela(`Conferência salarial — ${nomeCompetencia(r.competencia)}`, ["Colaborador", "Situação", "HE 50%", "HE 100%", "Adic. noturno (reduzido)", "DSR", "Original (adicionais)", "Recalculado", "Diferença", "Exportar"], linhas, "Nenhum colaborador lotado nesta unidade na competência.", "tabela--cs")}`;
   return { corpo };
 }
