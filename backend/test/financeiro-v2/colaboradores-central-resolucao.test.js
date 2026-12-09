@@ -64,8 +64,15 @@ test("habitualidade: plantão de 12 h recorrente dentro do padrão da própria p
   const p = await pessoa(n, "Fabi Fictícia", "f1", [1, 3, 5, 7, 9, 11].flatMap(plantao));
   const l = await linhaDe(n, p.id);
   assert.equal(l.resolucao.questoes.length, 0, "nada a perguntar");
-  assert.equal(l.resolucao.resolvidasPeloSistema.length, 6);
-  assert.ok(l.resolucao.resolvidasPeloSistema.every((x) => x.criterio === "HABITUALIDADE" && x.referencias >= 5));
+  assert.equal(l.resolucao.inferidasPorHabitualidade.length, 6);
+  assert.ok(l.resolucao.inferidasPorHabitualidade.every((x) => x.criterio === "HABITUALIDADE" && x.inferencia === true && x.referencias >= 5));
+  // inferência não é comprovação: o valor que depende dela NUNCA é definitivo
+  for (const r of l.calculo.rubricas.filter((x) => x.valorCentavos != null && x.parcelas.length)) { assert.notEqual(r.situacao, "CONFERIVEL", r.rubrica); assert.ok(r.motivos.includes("JORNADA_INFERIDA_POR_HABITUALIDADE"), r.rubrica); }
+  // confirmar a jornada (ajuste sobre o mesmo horário) tira a inferência
+  const j1 = l.resolucao.inferidasPorHabitualidade[0];
+  await n.ajustarPonto(A, { colaboradorId: p.id, tipo: "ALTERAR_HORARIO", marcacaoId: j1.marcacoes[0].id, novoMomento: j1.marcacoes[0].momento, justificativa: "Confirmada pela gestão", chave: "t3" });
+  const dep = await linhaDe(n, p.id);
+  assert.equal(dep.resolucao.inferidasPorHabitualidade.length, 5); assert.ok(dep.resolucao.conferidasPelaGestao.includes(j1.dia));
   // um plantão que termina 3 h depois do habitual NÃO é habitual
   const q = await pessoa(n, "Gil Fictício", "g1", [1, 3, 5, 7, 9, 11].flatMap(plantao).slice(0, -4).concat([`${dia(11)}T12:00:00-03:00`, `${dia(11)}T18:00:00-03:00`, `${dia(11)}T19:00:00-03:00`, `${dia(12)}T03:30:00-03:00`]));
   const lg = await linhaDe(n, q.id);

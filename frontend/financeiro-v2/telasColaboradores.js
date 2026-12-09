@@ -925,7 +925,7 @@ function paineisDaResolucao(r, restrito) {
 function centralDeResolucao(r, ctx, restrito) {
   const linhas = r.linhas ?? [];
   const itens = linhas.flatMap((l) => (l.resolucao?.questoes ?? []).map((q) => ({ ...q, colaboradorId: l.colaboradorId })));
-  const auto = linhas.flatMap((l) => (l.resolucao?.resolvidasPeloSistema ?? []).map((x) => ({ nome: l.nome, ...x })));
+  const auto = linhas.flatMap((l) => (l.resolucao?.inferidasPorHabitualidade ?? []).map((x) => ({ nome: l.nome, colaboradorId: l.colaboradorId, ...x })));
   const hist = linhas.flatMap((l) => (l.resolucao?.historico ?? []).map((x) => ({ nome: l.nome, ...x })));
   const podeResolver = pode(ctx, "colaboradores_gerir");
   const r$ = (v) => dinheiro(restrito ? null : (v ?? null), restrito);
@@ -940,7 +940,10 @@ function centralDeResolucao(r, ctx, restrito) {
 <dt>Informação necessária</dt><dd>${esc(q.informacaoNecessaria)}</dd></dl>
 <p class="cs-pergunta">${esc(q.pergunta)}</p>
 ${podeResolver ? q.acoes.map((a) => formResolucao(q, a, q.colaboradorId)).join("") : '<p class="nota">Registrar a resolução exige a permissão de gerir colaboradores.</p>'}</details>`).join("");
-  const autoHtml = auto.length ? `<details class="cs-auto"><summary>${auto.length} jornada(s) resolvida(s) pelo sistema por habitualidade</summary><ul>${auto.map((x) => `<li><strong>${esc(x.nome)}</strong> · ${esc(dataCurta(x.dia))}: início, fim e duração dentro de ${esc(String(x.toleranciaMin))} min do padrão da própria pessoa (${esc(x.entrada)}–${esc(x.saida)}, ${esc(x.duracao)}; ${esc(String(x.referencias))} outras jornadas). Se estiver errado, corrija com um ajuste de ponto.</li>`).join("")}</ul></details>` : "";
+  const autoHtml = auto.length ? `<details class="cs-auto" open><summary><strong>${auto.length} jornada(s) inferida(s) pelo padrão da pessoa — NÃO são marcações comprovadas</strong></summary>
+<p class="nota">O sistema aceitou estas jornadas só porque início, fim e duração seguem o padrão habitual da própria pessoa. É uma evidência auxiliar: o valor que depende delas fica em <strong>estimativa</strong> até a gestão confirmar.</p>
+<ul>${auto.map((x) => `<li><strong>${esc(x.nome)}</strong> · ${esc(dataCurta(x.dia))} · ${x.marcacoes.map((m) => `<span class="cs-marca">${esc(m.hora)}${m.mais1 ? " (+1 dia)" : ""}</span>`).join(" ")} · ${esc(x.duracao)} (padrão ${esc(x.entrada)}–${esc(x.saida)} em ${esc(String(x.referencias))} outras jornadas)
+${podeResolver ? formResolucao({ marcacoes: x.marcacoes, dia: x.dia }, { acao: "CONFIRMAR", rotulo: "Confirmar esta jornada (deixa de ser inferência)", marcacaoId: x.marcacoes[0].id, momento: x.marcacoes[0].momento }, x.colaboradorId) : ""}</li>`).join("")}</ul></details>` : "";
   const histHtml = hist.length ? `<details class="cs-hist"><summary>Histórico de resoluções (${hist.length})</summary><ul>${hist.map((x) => `<li><strong>${esc(x.nome)}</strong> · ${esc(x.tipo)} · ${esc(x.justificativa)}${x.momento ? ` · ${esc(x.momento)}` : ""}</li>`).join("")}</ul></details>` : "";
   return `<section class="cs-central" aria-labelledby="cs-central-t"><h3 id="cs-central-t">Central de resolução</h3>
 <p class="nota">${itens.length ? `${itens.length} pendência(s) de jornada aguardam a gestão. Cada resposta vira um ajuste de ponto com justificativa (a marcação original nunca é alterada) e os valores são recalculados na hora.` : "Nenhuma pendência de jornada aguardando a gestão nesta competência."}</p>

@@ -70,7 +70,7 @@ export function conferirColaborador({ competencia, colaborador, contrato, folhaL
     cenarios: porCenario.map((c) => ({ id: c.cenario.id, nome: c.cenario.nome, totalAdicionaisCentavos: c.totalAdicionaisCentavos, rubricas: c.rubricas.map((r) => ({ rubrica: r.rubrica, quantidadeSeg: r.quantidadeSeg, valorCentavos: r.valorCentavos })) })),
     resolucao: {
       questoes: questoesDeResolucao({ competencia, colaborador: { id: colaborador.id, nome: colaborador.nome }, unidade: unidadeNome, jornadas: rec.jornadas, escalas: esc, calculo: principal, duplicadas: rec.duplicadas ?? [] }),
-      resolvidasPeloSistema: rec.jornadas.filter((j) => j.conferidaPorPadrao && j.dia.startsWith(competencia)).map((j) => ({ dia: j.dia, criterio: "HABITUALIDADE", ...j.conferidaPorPadrao })),
+      inferidasPorHabitualidade: rec.jornadas.filter((j) => j.conferidaPorPadrao && j.dia.startsWith(competencia)).map((j) => ({ dia: j.dia, criterio: "HABITUALIDADE", inferencia: true, ...j.conferidaPorPadrao, marcacoes: j.marcacoes.map((m) => ({ id: m.id, momento: m.momento, hora: m.hora, mais1: !!m.mais1 })), trabalhadoSeg: j.trabalhadoSeg })),
       conferidasPelaGestao: rec.jornadas.filter((j) => j.conferidaPelaGestao && j.dia.startsWith(competencia)).map((j) => j.dia),
       historico: (ajustes ?? []).filter((a) => a.situacao !== "CANCELADO" && a.competencia === competencia).map((a) => ({ id: a.id, tipo: a.tipo, justificativa: a.justificativa, criadoEm: a.criadoEm ?? null, criadoPor: a.criadoPor ?? null, momento: a.novoMomento ?? null })),
     },

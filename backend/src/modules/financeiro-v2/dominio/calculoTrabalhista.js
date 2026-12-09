@@ -192,6 +192,8 @@ export function calcularCompetencia({ competencia, colaborador = {}, jornadas = 
 
   // ── Rubricas, situação e totais ─────────────────────────────────────────────────────────────────
   const contaAmb = (k) => parcelas[k].some((p) => (p.sinais ?? []).includes("ASSOCIACAO_A_CONFERIR"));
+  const contaInf = (k) => parcelas[k].some((p) => (p.sinais ?? []).includes("INFERIDA_POR_HABITUALIDADE"));
+  const baseDoDsrInferida = [RUBRICA.HE50, RUBRICA.HE100, RUBRICA.AN].some(contaInf);
   const regraDe = { [RUBRICA.HE50]: [rHE50, rJOR ?? r12], [RUBRICA.HE100]: [rHE100], [RUBRICA.AN]: [rAN], [RUBRICA.DSR]: [rDSR], [RUBRICA.ATRASO]: [rTOL], [RUBRICA.INTERVALO]: [rINT] };
   const semanaPendente = semanas.some((s) => s.status.startsWith("PENDENTE"));
   const rubricas = Object.values(RUBRICA).map((k) => {
@@ -203,6 +205,7 @@ export function calcularCompetencia({ competencia, colaborador = {}, jornadas = 
     if (semMarcacoes) motivos.push("SEM_MARCACOES");
     if (incompletas.length) motivos.push("HA_JORNADA_INCOMPLETA");
     if (contaAmb(k)) motivos.push("JORNADA_COM_ASSOCIACAO_A_CONFERIR");
+    if (contaInf(k) || (k === RUBRICA.DSR && baseDoDsrInferida)) motivos.push("JORNADA_INFERIDA_POR_HABITUALIDADE"); // inferência pelo padrão da pessoa não é marcação comprovada
     if (k === RUBRICA.HE50 && semanaPendente) motivos.push("SEMANA_PENDENTE");
     if (k === RUBRICA.HE50 && !regime) motivos.push("REGIME_NAO_DEFINIDO");
     if (regimeInferido && (k === RUBRICA.HE50)) motivos.push("REGIME_INFERIDO_DAS_ESCALAS");

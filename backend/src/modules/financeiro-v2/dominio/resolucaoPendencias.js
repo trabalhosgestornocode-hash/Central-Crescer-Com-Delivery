@@ -4,6 +4,8 @@
 import { RUBRICA } from "./calculoTrabalhista.js";
 
 /** Sinais que dizem "confira", não "falta dado". Jornada COMPLETA tocada pela gestão (ajuste de ponto) deixa de carregá-los. */
+/** Marca a jornada cujo "ok" veio SÓ do padrão da pessoa: é INFERÊNCIA, não marcação comprovada; o valor que depende dela nunca é definitivo. */
+export const SINAL_INFERIDA = "INFERIDA_POR_HABITUALIDADE";
 export const SINAIS_DE_CONFERENCIA = Object.freeze(["ASSOCIACAO_A_CONFERIR", "TRABALHO_ACIMA_DE_12H", "INTERVALO_ACIMA_DE_2H"]);
 
 const ehAjuste = (m) => m.ajustada === true || String(m.id ?? "").startsWith("ajuste:");
@@ -41,7 +43,7 @@ export function aplicarHabitualidade(jornadas, { minReferencias = 5, toleranciaM
     const mi = mediana(refs.map(ini)); const mf = mediana(refs.map(fim)); const mt = mediana(refs.map(trab));
     const ok = Math.abs(ini(j) - mi) <= toleranciaMin && Math.abs(fim(j) - mf) <= toleranciaMin && Math.abs(trab(j) - mt) <= toleranciaMin && j.trabalhadoSeg <= 14 * 3600;
     if (!ok) return j;
-    return { ...j, sinais: sinais.filter((x) => !SINAIS_DE_CONFERENCIA.includes(x)), conferidaPorPadrao: { entrada: hhmm(mi), saida: hhmm(mf), duracao: hm(mt * 60), referencias: refs.length, toleranciaMin } };
+    return { ...j, sinais: [...sinais.filter((x) => !SINAIS_DE_CONFERENCIA.includes(x)), SINAL_INFERIDA], conferidaPorPadrao: { entrada: hhmm(mi), saida: hhmm(mf), duracao: hm(mt * 60), referencias: refs.length, toleranciaMin } };
   });
 }
 
@@ -161,6 +163,7 @@ export const CRITERIOS = Object.freeze({
   SEMANA_PENDENTE: { categoria: "CONTABILIDADE", titulo: "Semana de borda", pergunta: "Semana que atravessa dois meses: pagar a HE na competência em que a semana fecha, na em que começa, ou proporcional? (o sistema consulta as marcações dos meses vizinhos, sem perder nem duplicar horas)" },
   REGRAS_NAO_HOMOLOGADAS: { categoria: "CONTABILIDADE", titulo: "Convenção coletiva e divisores", pergunta: "Confirmar a convenção aplicável a cada unidade (Teresina/PI; Fortaleza/CE — CE001512/2026 fast food × CE001453/2026 restaurantes e lanchonetes) e os divisores documentados." },
   HA_JORNADA_INCOMPLETA: { categoria: "GESTAO", titulo: "Jornadas incompletas", pergunta: "Responder na Central de resolução: horário efetivo da marcação que falta ou sobra." },
+  JORNADA_INFERIDA_POR_HABITUALIDADE: { categoria: "GESTAO", titulo: "Jornadas inferidas pelo padrão", pergunta: "Jornadas longas aceitas só porque seguem o padrão habitual da pessoa (inferência, não marcação comprovada): confirmar na Central de resolução. Enquanto não confirmadas, o valor que depende delas fica em estimativa." },
   JORNADA_COM_ASSOCIACAO_A_CONFERIR: { categoria: "GESTAO", titulo: "Associação de batidas", pergunta: "Responder na Central de resolução: confirmar ou corrigir as marcações associadas." },
   SEM_SALARIO_OU_DIVISOR: { categoria: "CADASTRO", titulo: "Salário ou divisor", pergunta: "Informar salário contratual e divisor da pessoa (contrato ou folha original)." },
   REGIME_NAO_DEFINIDO: { categoria: "CADASTRO", titulo: "Regime de jornada", pergunta: "Definir o regime de jornada do contrato (44h, 12x36, 6x1)." },
