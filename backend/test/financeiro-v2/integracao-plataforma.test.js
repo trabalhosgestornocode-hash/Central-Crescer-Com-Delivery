@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { ACAO, CODIGO, criarConcessoesMemoria, criarNucleoFinanceiro } from "../../src/modules/financeiro-v2/index.js";
+import { ACAO, CODIGO, comHeranca, criarConcessoesMemoria, criarNucleoFinanceiro } from "../../src/modules/financeiro-v2/index.js";
 import { ACOES_COM_MFA_RECENTE, MOTIVO, avaliarAutenticacao, criarAdaptadorDaPlataforma, criarAutoridadeDaPlataforma } from "../../src/modules/financeiro-v2/integracao/plataforma.js";
 import { AGORA, ESCOPOS_PADRAO, ORG_A, ORG_B, UNI_A, UNI_A2, UNI_B, montar } from "./helpers/cenario.js";
 import { criarVerificadorDeMfa, verificadorHs256 } from "../../src/modules/financeiro-v2/integracao/provaDeAutenticacao.js";
@@ -58,7 +58,9 @@ const recusa = async (promessa, motivo) => assert.rejects(promessa, (e) => { ass
 test("1, 9 — sessão válida da plataforma vira contexto do v2 com o ATOR = pessoa operacional; papel/superadmin/permissões antigas não concedem nada", async () => {
   const r = await adaptador().contexto(sessao());
   assert.deepEqual([r.contexto.organizacaoId, r.contexto.unidadeId, r.contexto.usuarioId], [ORG_A, UNI_A, PESSOA]);
-  assert.deepEqual([...r.contexto.permissoes].sort(), [ACAO.HOMOLOGAR, ACAO.REGISTRAR, ACAO.VER].sort(), "só o que a concessão do v2 diz");
+  // 08/12 (0043): + as ações de Colaboradores HERDADAS das concedidas (nunca de papel/superadmin/permissão antiga)
+  assert.deepEqual([...r.contexto.permissoes].filter((p) => !p.includes("colaboradores_")).sort(), [ACAO.HOMOLOGAR, ACAO.REGISTRAR, ACAO.VER].sort(), "só o que a concessão do v2 diz");
+  assert.deepEqual([...r.contexto.permissoes].filter((p) => p.includes("colaboradores_")).sort(), comHeranca([ACAO.HOMOLOGAR, ACAO.REGISTRAR, ACAO.VER]).filter((p) => p.includes("colaboradores_")).sort());
   assert.deepEqual(r.ator, { perfilId: PESSOA, contaId: CONTA });
   assert.equal(r.origem.tipo, "PLATAFORMA");
   // 9 — administrador da empresa, superadmin, permissão "*" e módulo financeiro antigo: sem concessão do v2, nada.
