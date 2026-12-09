@@ -23,6 +23,7 @@ export const TIPO = enumerar(
   "VINCULO_EMPREGATICIO", "EVENTO_COLABORADOR", "PROVISAO_SALARIAL", "EXPORTACAO_EVENTOS",
   // Colaboradores 3.0 (0045): escala aprovada pela gestão (referência operacional; a do AvanteOne é só comparação).
   "ESCALA_GESTAO",
+  "CONFIG_BENEFICIO",
   // Financeiro 3.0 (0042): COLABORADORES fase 4 — conexão com o ponto (AvanteOne) por unidade e escala diária recebida.
   "CONEXAO_PONTO", "ESCALA_PONTO",
 );

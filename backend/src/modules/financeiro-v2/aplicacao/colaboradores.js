@@ -483,7 +483,7 @@ export function operacoesDeColaboradores(b, { cifra = null, cofre = null } = {})
    * só VINCULA a ela (`obrigacaoId`) — nunca cria outra. Uma linha por tipo+competência+colaborador (+ `parcela` para adiantamentos).
    */
   async function registrarBeneficio(ctx, e) {
-    semCamposDesconhecidos(e, ["colaboradorId", "tipo", "competencia", "valorCentavos", "obrigacaoId", "parcela", "descricao", "justificativa"], "beneficio");
+    semCamposDesconhecidos(e, ["colaboradorId", "tipo", "competencia", "valorCentavos", "obrigacaoId", "parcela", "descricao", "justificativa", "dias", "valorDiarioCentavos", "periodoInicio", "periodoFim"], "beneficio");
     return b.executar(ctx, ACAO.COLABORADORES_GERIR, async (c, tx) => {
       const col = await colaboradorOuFalhar(tx, c, e.colaboradorId);
       if (!TIPO_BENEFICIO[e.tipo]) falhar(CODIGO.ENTRADA_INVALIDA, "Tipo de benefício inválido.", { campo: "tipo" });
@@ -501,7 +501,7 @@ export function operacoesDeColaboradores(b, { cifra = null, cofre = null } = {})
         if (ja.valorCentavos !== e.valorCentavos) falhar(CODIGO.POSSIVEL_DUPLICIDADE, "Já existe este benefício na competência com outro valor: corrija o existente (com justificativa).", { beneficioId: ja.id });
         return ja;
       }
-      return b.criar(tx, c, TIPO.BENEFICIO_COLABORADOR, { chaveIdempotencia: chave, colaboradorId: col.id, tipo: e.tipo, competencia: e.competencia, valorCentavos: e.valorCentavos, obrigacaoId, parcela: e.parcela ?? 1, descricao: e.descricao ?? null, situacao: "ATIVO" }, e.justificativa ?? null);
+      return b.criar(tx, c, TIPO.BENEFICIO_COLABORADOR, { chaveIdempotencia: chave, colaboradorId: col.id, tipo: e.tipo, competencia: e.competencia, valorCentavos: e.valorCentavos, obrigacaoId, parcela: e.parcela ?? 1, descricao: e.descricao ?? null, ...(Array.isArray(e.dias) ? { dias: e.dias.slice(0, 31).map(String), valorDiarioCentavos: e.valorDiarioCentavos ?? null, periodoInicio: e.periodoInicio ?? null, periodoFim: e.periodoFim ?? null } : {}), situacao: "ATIVO" }, e.justificativa ?? null);
     });
   }
 

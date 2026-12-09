@@ -35,6 +35,11 @@ test("VR/VT: só dia de trabalho escalado; folga, férias, afastamento e sem esc
   assert.equal(sem.totais.totalCentavos, 0); assert.equal(sem.linhas[0].diasContemplados, 0);
 });
 
+const configurar = (n, { vr = 1500, vt = 800, inicio = "2026-12-01", c = A } = {}) => Promise.all([
+  n.configurarBeneficio(c, { escopo: "UNIDADE", tipo: "VR", valorCentavos: vr, vigenciaInicio: inicio, justificativa: "Valor confirmado pela gestão" }),
+  n.configurarBeneficio(c, { escopo: "UNIDADE", tipo: "VT", valorCentavos: vt, aplicaATodos: true, vigenciaInicio: inicio, justificativa: "Valor confirmado pela gestão" }),
+]);
+
 async function pessoa(n, nome, ext, salario) {
   const p = await n.cadastrarColaborador(A, { nome, chave: ext });
   await n.vincularIdentificador(A, { colaboradorId: p.id, tipo: "PONTO_EXTERNO", fonte: "SINTETICO", valor: ext });
@@ -46,6 +51,9 @@ async function pessoa(n, nome, ext, salario) {
 test("aplicação: proposta pela escala aprovada, aprovação registra sem duplicar e sem gerar conta a pagar; sem escala aprovada nada é calculado", async () => {
   const n = montar({ cifraDeDadosPessoais: cifra }).nucleo;
   const p = await pessoa(n, "Pessoa Um Fictícia", "b1", 200000);
+  const naoConfig = await n.calcularBeneficiosDiarios(A, { competencia: "2026-12", periodo: { tipo: "MENSAL" } });
+  assert.equal(naoConfig.configurado, false); assert.match(naoConfig.aviso, /Configure/);
+  await configurar(n);
   const sem = await n.calcularBeneficiosDiarios(A, { competencia: "2026-12", periodo: { tipo: "MENSAL" } });
   assert.equal(sem.totais.totalCentavos, 0); assert.ok(sem.aviso);
   const e = await n.criarEscalaGestao(A, { competencia: "2026-12", grade: { [p.id]: { "2026-12-01": trab, "2026-12-02": trab, "2026-12-03": { tipo: "FOLGA" } } } });
@@ -64,6 +72,9 @@ test("aplicação: proposta pela escala aprovada, aprovação registra sem dupli
 test("acompanhamento financeiro: usa o motor existente, salário ausente é pendente (não zero), VR/VT e projeção do mês", async () => {
   const n = montar({ cifraDeDadosPessoais: cifra }).nucleo;
   const a = await pessoa(n, "Com Salário Fictícia", "c1", 200000); const s = await pessoa(n, "Sem Salário Fictício", "c2", null);
+  const semCfg = await n.consultarAcompanhamentoFinanceiro(A, { competencia: "2026-12", agora: "2026-12-10T15:00:00Z" });
+  assert.equal(semCfg.linhas[0].beneficios.vrAcumuladoCentavos, null); assert.equal(semCfg.linhas[0].custoAcumuladoCentavos, null); assert.equal(semCfg.totais.vrAcumuladoCentavos, null); // sem configuração: pendente, nunca zero
+  await configurar(n);
   const e = await n.criarEscalaGestao(A, { competencia: "2026-12", grade: { [a.id]: { "2026-12-01": trab, "2026-12-02": trab }, [s.id]: { "2026-12-01": trab } } });
   await n.aprovarEscalaGestao(A, { escalaId: e.id });
   const r = await n.consultarAcompanhamentoFinanceiro(A, { competencia: "2026-12", agora: "2026-12-10T15:00:00Z" });
@@ -85,4 +96,70 @@ test("fluxo do fechamento: independente da folha oficial; etapas bloqueiam em or
   await n.importarMarcacoes(A, { fonte: "SINTETICO", registros: [{ idExterno: "x1", colaboradorExterno: "f1", momento: "2026-12-02T11:00:00-03:00", tipo: "INDEFINIDA", revisao: "1" }] });
   const f1 = await n.consultarFluxoDoFechamento(A, { competencia: "2026-12", agora: "2026-12-10T15:00:00Z" });
   assert.equal(f1.etapas[0].estado, "EM_ANDAMENTO"); assert.notEqual(f1.etapas.find((e) => e.id === "EXPORTACAO").estado, "CONCLUIDA"); assert.ok(f1.etapaAtual);
+});
+
+test("configuração por ID da unidade: vigência com histórico, individual vence a da unidade, VT só para elegíveis, isolamento entre unidades", async () => {
+  const n = montar({ cifraDeDadosPessoais: cifra }).nucleo;
+  const a = await pessoa(n, "Ana VT Fictícia", "v1", 200000); const b = await pessoa(n, "Bia Sem VT Fictícia", "v2", 200000); const cc = await pessoa(n, "Cris Fictícia", "v3", 200000);
+  await n.configurarBeneficio(A, { escopo: "UNIDADE", tipo: "VR", valorCentavos: 1500, vigenciaInicio: "2026-12-01", justificativa: "Valor da gestão" });
+  await n.configurarBeneficio(A, { escopo: "UNIDADE", tipo: "VT", valorCentavos: 800, aplicaATodos: false, vigenciaInicio: "2026-12-01", justificativa: "Valor da gestão" });
+  const g = (id) => ({ [id]: { "2026-12-01": trab, "2026-12-02": trab, "2026-12-15": trab, "2026-12-16": trab } });
+  const e = await n.criarEscalaGestao(A, { competencia: "2026-12", grade: { ...g(a.id), ...g(b.id), ...g(cc.id) } }); await n.aprovarEscalaGestao(A, { escalaId: e.id });
+  // VT sem elegibilidade configurada: não presume que todos têm direito
+  let r = await n.calcularBeneficiosDiarios(A, { competencia: "2026-12", periodo: { tipo: "MENSAL" } });
+  assert.equal(r.linhas[0].vtCentavos, 0); assert.ok(r.linhas[0].revisoes.some((x) => /elegibilidade ao VT/.test(x.motivo))); assert.equal(r.linhas[0].vrCentavos, 4 * 1500);
+  // individual: Ana tem VT (R$ 8,00 próprio, 2 deslocamentos), Bia explicitamente sem direito
+  await n.configurarBeneficio(A, { escopo: "COLABORADOR", colaboradorId: a.id, tipo: "VT", valorCentavos: 800, deslocamentosPorDia: 2, vigenciaInicio: "2026-12-01", justificativa: "Pega dois ônibus" });
+  await n.configurarBeneficio(A, { escopo: "COLABORADOR", colaboradorId: b.id, tipo: "VT", valorCentavos: 800, elegivel: false, vigenciaInicio: "2026-12-01", justificativa: "Mora perto" });
+  // vigência: a partir de 16/12 o VR da unidade muda; a anterior é encerrada em 15/12 e o histórico fica
+  await n.configurarBeneficio(A, { escopo: "UNIDADE", tipo: "VR", valorCentavos: 1700, vigenciaInicio: "2026-12-16", justificativa: "Reajuste" });
+  r = await n.calcularBeneficiosDiarios(A, { competencia: "2026-12", periodo: { tipo: "MENSAL" } });
+  const L = (id) => r.linhas.find((x) => x.colaboradorId === id);
+  assert.equal(L(a.id).vtCentavos, 4 * 1600); assert.equal(L(b.id).vtCentavos, 0); assert.ok(L(b.id).detalhe.some((d) => /Sem direito ao VT/.test(d.motivo)));
+  assert.equal(L(a.id).vrCentavos, 3 * 1500 + 1700); // vigência por dia (15/12 ainda na antiga)
+  const cfg = await n.consultarConfigBeneficios(A); const vr = cfg.configuracoes.filter((x) => x.escopo === "UNIDADE" && x.tipo === "VR");
+  assert.equal(vr.length, 2); assert.equal(vr.find((x) => x.valorCentavos === 1500).vigenciaFim, "2026-12-15");
+  await assert.rejects(() => n.configurarBeneficio(A, { escopo: "UNIDADE", tipo: "VR", valorCentavos: 1700, vigenciaInicio: "2026-12-16", justificativa: "x" }), /começando nesta data/);
+  // outra unidade não enxerga nem herda: sem configuração própria, fica pendente
+  const outra = ctx(undefined, "aaaaaaaa-0000-4000-8000-0000000000a2");
+  assert.equal((await n.consultarConfigBeneficios(outra)).configuracoes.length, 0);
+  const semPerm = { ...A, permissoes: A.permissoes.filter((x) => x !== "financeiro_v2.colaboradores_sensivel") };
+  await assert.rejects(() => n.configurarBeneficio(semPerm, { escopo: "UNIDADE", tipo: "VT", valorCentavos: 100, vigenciaInicio: "2026-12-20", justificativa: "x" }));
+  assert.equal((await n.consultarConfigBeneficios(semPerm)).configuracoes[0].valorCentavos, null); // valor oculto sem permissão salarial
+});
+
+test("Contas a Pagar: prévia sem gravar, geração tudo-ou-nada com permissão financeira, descrição com período e dias, idempotente; lançamento manual parcial não duplica", async () => {
+  const n = montar({ cifraDeDadosPessoais: cifra }).nucleo;
+  const a = await pessoa(n, "Ana Obrigação Fictícia", "o1", 200000); const b = await pessoa(n, "Bia Obrigação Fictícia", "o2", 200000);
+  await configurar(n);
+  const g = (id) => ({ [id]: Object.fromEntries(["01", "02", "03", "04", "05", "06"].map((d) => [`2026-12-${d}`, trab])) });
+  const e = await n.criarEscalaGestao(A, { competencia: "2026-12", grade: { ...g(a.id), ...g(b.id) } }); await n.aprovarEscalaGestao(A, { escalaId: e.id });
+  // a Bia já teve VR dos dias 01 a 03 lançado à mão (padrão do formulário) — parcialmente coincidente com a semana
+  await n.registrarObrigacao(A, { contraparteNova: { tipo: "OUTRO", nome: "Funcionários — Vale-refeição" }, valorOriginalCentavos: 4500, categoria: "VALE_REFEICAO", descricao: "VR - Bia Obrigação Fictícia | Período: 01/12 a 03/12/2026 | Dias trabalhados: 1, 2, 3 | 3 dias x R$ 15,00", competencia: "2026-12", dataEmissao: "2026-12-01", vencimento: "2026-12-01" });
+  const per = { tipo: "SEMANAL", referencia: "2026-12-01" };
+  const prop = await n.calcularBeneficiosDiarios(A, { competencia: "2026-12", periodo: per });
+  const Lb = prop.linhas.find((x) => x.colaboradorId === b.id); const La = prop.linhas.find((x) => x.colaboradorId === a.id);
+  assert.equal(La.vrCentavos, 6 * 1500); assert.equal(Lb.vrCentavos, 3 * 1500, "só os dias 04–06 (01–03 já lançados à mão)"); assert.equal(Lb.vtCentavos, 6 * 800);
+  assert.equal(prop.manuais.sobrepostos.length, 1);
+  await n.aprovarBeneficiosDiarios(A, { competencia: "2026-12", periodo: per, justificativa: "Conferido pela gestão" });
+  const previa = await n.previaObrigacoesBeneficios(A, { competencia: "2026-12", periodo: per });
+  assert.equal(previa.geraRealmente, false); assert.equal(previa.pendencias.length, 0); assert.equal(previa.itens.filter((i) => i.acao === "CRIAR").length, 4); // 2 pessoas × (VR + VT)
+  const iBiaVr = previa.itens.find((i) => i.colaboradorId === b.id && i.tipo === "VR"); assert.match(iBiaVr.descricao, /Período: 01\/12 a 06\/12\/2026/); assert.match(iBiaVr.descricao, /Dias contemplados: 04, 05, 06/); assert.equal(iBiaVr.valorCentavos, 4500);
+  const semFin = { ...A, permissoes: A.permissoes.filter((x) => x !== "financeiro_v2.registrar") };
+  await assert.rejects(() => n.gerarObrigacoesBeneficios(semFin, { competencia: "2026-12", periodo: per, justificativa: "x" }));
+  const ger = await n.gerarObrigacoesBeneficios(A, { competencia: "2026-12", periodo: per, vencimento: "2026-12-08", justificativa: "Autorizado pela gestão" });
+  assert.equal(ger.criadas.length, 4); assert.equal(ger.criadas.reduce((s, x) => s + x.valorCentavos, 0), 6 * 1500 + 4500 + 2 * 6 * 800);
+  const de_novo = await n.gerarObrigacoesBeneficios(A, { competencia: "2026-12", periodo: per, justificativa: "Autorizado pela gestão" });
+  assert.equal(de_novo.criadas.length, 0); assert.equal(de_novo.idempotente, true);
+  // depois de gerar, recalcular o mesmo período não propõe nada de novo (as contas geradas contam como já lançadas)
+  const apos = await n.calcularBeneficiosDiarios(A, { competencia: "2026-12", periodo: per });
+  assert.equal(apos.totais.totalCentavos, 0);
+});
+
+test("anti-duplicidade: lançamento manual SEM período na descrição bloqueia aprovar; só mexe em dezembro/benefícios da unidade", async () => {
+  const n = montar({ cifraDeDadosPessoais: cifra }).nucleo;
+  const a = await pessoa(n, "Ana Manual Fictícia", "m1", 200000); await configurar(n);
+  const e = await n.criarEscalaGestao(A, { competencia: "2026-12", grade: { [a.id]: { "2026-12-01": trab } } }); await n.aprovarEscalaGestao(A, { escalaId: e.id });
+  await n.registrarObrigacao(A, { contraparteNova: { tipo: "OUTRO", nome: "Funcionários — Vale-transporte" }, valorOriginalCentavos: 800, categoria: "VALE_TRANSPORTE", descricao: "VT - Ana Manual Fictícia", competencia: "2026-12", dataEmissao: "2026-12-01", vencimento: "2026-12-01" });
+  await assert.rejects(() => n.aprovarBeneficiosDiarios(A, { competencia: "2026-12", periodo: { tipo: "MENSAL" }, justificativa: "Conferido" }), /não informam o período/);
 });
