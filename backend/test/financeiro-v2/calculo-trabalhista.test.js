@@ -139,20 +139,49 @@ test("atraso acima da tolerância conta inteiro; dentro dela não conta; só qua
   assert.equal(rub(d, RUBRICA.ATRASO).valorCentavos, Math.round(167500 * 1200 / (220 * 3600)));
 });
 
-test("North/Fortaleza: pacote sem CCT — não herda regras de Teresina; horas apuradas, valores bloqueados", () => {
-  const r = calcularCompetencia({ competencia: "2026-11", pacote: PACOTE_FORTALEZA, feriados: FER, contrato: CT, jornadas: jornadasDe(dia8("2026-11-20")) });
+test("North/Fortaleza: usa SÓ a CCT de fast food CE001512/2026 (fonte, vigência, sem Teresina); fora da vigência ou sem regra, o valor fica PENDENTE e as horas continuam apuradas", () => {
+  const noite = jornadasDe(["2026-11-10T22:00:00-03:00", "2026-11-11T06:00:00-03:00"]);
+  const r = calcularCompetencia({ competencia: "2026-11", pacote: PACOTE_FORTALEZA, feriados: FER, contrato: CT, jornadas: noite });
   assert.equal(r.horas.trabalhadasSeg, 8 * 3600);
-  assert.ok(r.pendencias.some((p) => p.codigo === "SEM_REGRA_AN") && r.pendencias.some((p) => p.codigo === "SEM_REGRA_HE50"));
-  assert.equal(r.horas.noturnasRelogioSeg, null);
-  assert.ok(r.rubricas.filter((x) => [RUBRICA.AN, RUBRICA.HE50].includes(x.rubrica)).every((x) => x.motivos.includes("SEM_REGRA_VIGENTE")));
+  assert.ok(r.horas.noturnasRelogioSeg > 0);
+  const refs = JSON.stringify(PACOTE_FORTALEZA.regras);
+  assert.ok(refs.includes("CE001512/2026") && !refs.includes("PI000023") && !refs.includes("Teresina"));
+  assert.ok(PACOTE_FORTALEZA.regras.every((x) => x.id === "FER-NAC-2026" || x.id === "TOL-01" || x.vigenciaInicio >= "2026-07-01"));
+  assert.equal(PACOTE_FORTALEZA.homologacao, "PENDENTE");
+  const vazio = { id: "vazio", versao: "0", homologacao: "PENDENTE", regras: [] };
+  const v = calcularCompetencia({ competencia: "2026-11", pacote: vazio, feriados: FER, contrato: CT, jornadas: jornadasDe(dia8("2026-11-20")) });
+  assert.equal(v.horas.trabalhadasSeg, 8 * 3600);
+  assert.ok(v.pendencias.some((p) => p.codigo === "SEM_REGRA_AN") && v.pendencias.some((p) => p.codigo === "SEM_REGRA_HE50"));
+  assert.ok(v.rubricas.filter((x) => [RUBRICA.AN, RUBRICA.HE50].includes(x.rubrica)).every((x) => x.motivos.includes("SEM_REGRA_VIGENTE")));
+  // antes de 01/07/2026 a CCT de Fortaleza não vigora: sem regra vigente
+  const jun = calcularCompetencia({ competencia: "2026-06", pacote: PACOTE_FORTALEZA, feriados: [], contrato: CT, jornadas: jornadasDe(dia8("2026-06-10")) });
+  assert.ok(jun.pendencias.some((p) => p.codigo === "SEM_REGRA_HE50"));
 });
 
-test("prorrogação noturna (Súm. 60 II): plantão que começa às 18h NÃO tem; jornada iniciada às 22h tem; cenário SEMPRE força", () => {
+test("prorrogação noturna (Súm. 60 II): jornada mista que cobre 22h–05h TEM prorrogação (não se exclui pelo horário de entrada); cenário restritivo e jornada que não cobre a janela não têm", () => {
   const plantao = jornadasDe(["2026-11-10T18:00:00-03:00", "2026-11-11T00:00:00-03:00", "2026-11-11T01:00:00-03:00", "2026-11-11T06:00:00-03:00"]);
-  assert.equal(calc({ jornadas: plantao }).memoria.jornadas[0].prorrogacaoSeg, 0);
-  assert.equal(calc({ jornadas: plantao, cenario: CENARIOS.PRORROGACAO_SEMPRE }).memoria.jornadas[0].prorrogacaoSeg, 3600);
+  assert.equal(calc({ jornadas: plantao }).memoria.jornadas[0].prorrogacaoSeg, 3600);
+  assert.equal(calc({ jornadas: plantao, cenario: CENARIOS.PRORROGACAO_SO_ENTRADA_NO_NOTURNO }).memoria.jornadas[0].prorrogacaoSeg, 0);
+  const curta = jornadasDe(["2026-11-10T18:00:00-03:00", "2026-11-11T02:00:00-03:00"]); // termina antes das 05h: nada a prorrogar
+  assert.equal(calc({ jornadas: curta }).memoria.jornadas[0].prorrogacaoSeg, 0);
+  const nao_cobre = jornadasDe(["2026-11-10T23:00:00-03:00", "2026-11-11T06:00:00-03:00"]); // começa dentro da janela: tem (Súm. 60 II)
+  assert.equal(calc({ jornadas: nao_cobre }).memoria.jornadas[0].prorrogacaoSeg, 3600);
   const noite = jornadasDe(["2026-11-10T22:00:00-03:00", "2026-11-11T06:00:00-03:00"]);
   assert.equal(calc({ jornadas: noite }).memoria.jornadas[0].prorrogacaoSeg, 3600);
+  assert.equal(calc({ jornadas: plantao, cenario: CENARIOS.PRORROGACAO_SEMPRE }).memoria.jornadas[0].prorrogacaoSeg, 3600);
+});
+
+test("12x36 pelo art. 59-A: cenário LEI_59A_12X36 considera compensadas a prorrogação noturna e o feriado; o BASE não (comparação lado a lado, nada aprovado sozinho)", () => {
+  const plantao = jornadasDe(["2026-11-14T18:00:00-03:00", "2026-11-15T06:00:00-03:00"]); // 15/11 é feriado (início no dia 14)
+  const ct = { salarioBaseCentavos: 150000, divisor: 180, regime: "12X36" };
+  const base = calc({ jornadas: plantao, contrato: ct });
+  const lei = calc({ jornadas: plantao, contrato: ct, cenario: CENARIOS.LEI_59A_12X36 });
+  assert.equal(base.memoria.jornadas[0].prorrogacaoSeg, 3600);
+  assert.equal(lei.memoria.jornadas[0].prorrogacaoSeg, 0);
+  assert.ok(lei.totalAdicionaisCentavos <= base.totalAdicionaisCentavos);
+  const feriado = jornadasDe(["2026-11-15T07:00:00-03:00", "2026-11-15T19:00:00-03:00"]); // plantão no feriado
+  const f1 = calc({ jornadas: feriado, contrato: ct }); const f2 = calc({ jornadas: feriado, contrato: ct, cenario: CENARIOS.LEI_59A_12X36 });
+  assert.ok((rub(f1, RUBRICA.HE100).valorCentavos ?? 0) > 0); assert.equal(rub(f2, RUBRICA.HE100).valorCentavos ?? 0, 0);
 });
 
 test("férias/afastamento: sem DSR nos dias de ausência e sem dia útil na semana; sem marcações na competência = PENDENTE (null), nunca zero", () => {

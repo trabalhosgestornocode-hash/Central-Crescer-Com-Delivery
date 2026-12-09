@@ -70,9 +70,12 @@ export function calcularCompetencia({ competencia, colaborador = {}, jornadas = 
   const jornadasInfo = todas.map((j, idx) => {
     const base = { idx: idx + 1, dia: j.dia, inicioSeg: j.inicioSeg, fimSeg: j.fimSeg, nMarcacoes: j.marcacoes.length, entrada: j.marcacoes[0].momento, saida: j.marcacoes.at(-1).momento, marcacoes: j.marcacoes.map((m) => `${m.hora}${m.mais1 ? "+1" : ""}`), trabalhadoSeg: j.trabalhadoSeg, intervaloSeg: j.intervaloSeg, atravessaMeiaNoite: j.atravessaMeiaNoite, sinais: j.sinais };
     let relogio = 0; let prorrog = 0;
-    // Prorrogação (Súmula 60 II TST): só quando a jornada foi cumprida INTEGRALMENTE no período noturno (começa dentro da janela) — plantão que começa às 18h não tem.
+    // Prorrogação (Súmula 60 II TST): quando o período noturno foi cumprido INTEGRALMENTE. SUMULA_60_INTEGRAL (restritivo) = só se a jornada começa na janela; JANELA_COBERTA = também jornada mista que cobre 22h–05h; 12x36: CLT 59-A parágrafo único considera compensada (cenário).
     const tdia = ((j.inicioSeg % DIA) + DIA) % DIA; const comecaNoNoturno = hhIni != null && (hhIni > hhFim ? tdia >= hhIni || tdia < hhFim : tdia >= hhIni && tdia < hhFim);
-    const admiteProrrog = rAN && rAN.parametros.prorrogacao && (cen.prorrogacaoNoturna === "SEMPRE" || (cen.prorrogacaoNoturna === "SUMULA_60_INTEGRAL" && comecaNoNoturno));
+    // Jornada MISTA (começa antes das 22h) que cobre toda a janela noturna também cumpriu o período noturno integralmente: o direito à prorrogação não depende do horário de entrada.
+    const cobreJanela = hhIni != null && rAN && (() => { const dur = (hhFim - hhIni + DIA) % DIA; const ini0 = j.inicioSeg - tdia; for (const off of [-1, 0, 1]) { const wIni = ini0 + off * DIA + hhIni; if (j.inicioSeg <= wIni && j.fimSeg >= wIni + dur) return true; } return false; })();
+    const compensada12x36 = regime === "12X36" && cen.prorrogacao12x36 === "COMPENSADA";
+    const admiteProrrog = rAN && rAN.parametros.prorrogacao && !compensada12x36 && (cen.prorrogacaoNoturna === "SEMPRE" || (cen.prorrogacaoNoturna === "SUMULA_60_INTEGRAL" && comecaNoNoturno) || (cen.prorrogacaoNoturna === "JANELA_COBERTA" && (comecaNoNoturno || cobreJanela)));
     if (rAN) for (const p of j.pares) { relogio += minutosNaJanela(p.inicioSeg, p.fimSeg, hhIni, hhFim, DIA); if (admiteProrrog) prorrog += minutosProrrogados(p.inicioSeg, p.fimSeg, hhIni, hhFim, DIA); }
     const relogioTot = rAN ? relogio + prorrog : null;
     const reduzido = rAN ? (cen.horaNoturnaReduzida ? Math.round((relogioTot * 3600) / rAN.parametros.segundosHoraNoturna) : relogioTot) : null;

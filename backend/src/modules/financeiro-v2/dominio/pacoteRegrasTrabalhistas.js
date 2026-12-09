@@ -32,14 +32,26 @@ export const PACOTE_TERESINA = Object.freeze({
   ]),
 });
 
-/** Fortaleza/CE (North Shopping): sem instrumento coletivo lido. NÃO herda nada de Teresina. */
+/** Fortaleza/CE (North Shopping): CCT de FAST FOOD CE001512/2026 (texto integral lido no Mediador em 09/12/2026). NÃO herda nada de Teresina e NÃO mistura com a CCT de restaurantes/lanchonetes (CE001453/2026, texto não lido, não aplicada). */
+const FONTE_CE = "CCT 2026/2027 SINDIFAST FOOD-CE (Sind. dos Trabalhadores nas Empresas de Refeições Rápidas — Fast Food — de Fortaleza, CNPJ 22.229.233/0001-01) × SINDIREST-CE (CNPJ 07.577.039/0001-15), registro MTE CE001512/2026 (solicitação MR061863/2026, registrada em 29/09/2026), vigência 01/07/2026–30/06/2027, abrangência territorial Fortaleza/CE";
+const VI = "2026-07-01"; const VF = "2027-06-30";
 export const PACOTE_FORTALEZA = Object.freeze({
-  id: "fortaleza", versao: "fortaleza-2026-12-09.0",
-  abrangencia: Object.freeze({ cidade: "Fortaleza/CE", instrumento: "CCT do Ceará — NÃO LIDA", unidades: ["subway-north"] }),
+  id: "fortaleza", versao: "fortaleza-2026-12-09.1",
+  abrangencia: Object.freeze({ cidade: "Fortaleza/CE", categoria: "Empresas de refeições rápidas (fast food)", instrumento: FONTE_CE, aplicabilidade: "A_CONFIRMAR: categoria e base territorial coincidem com a loja; falta confirmar o enquadramento (CNAE da empresa e representação patronal pelo SINDIREST-CE) com a contabilidade", naoMisturar: "CE001453/2026 (restaurantes e lanchonetes, SINDGASTRO-CE × SINDIREST-CE) é outro instrumento: não lido e não aplicado", unidades: ["subway-north"] }),
   homologacao: "PENDENTE",
   regras: Object.freeze([
-    { id: "CCT-CE", tema: "Instrumento coletivo aplicável — CANDIDATOS (nenhum conferido no texto oficial; nenhum valor adotado)", referencia: "Candidato 1: CE001453/2026 (SINDGASTRO-CE × SINDIREST-CE, Fortaleza/CE, 01/07/2026–30/06/2027; Mediador MR058939/2026; cláusulas 7 hora extra, 8 noturno, 20 banco de horas, 21 jornada, 22 repouso, 44 domingos/feriados). Candidato 2: CE001630/2025 (SINDIFASTFOOD-CE × SINDIREST-CE, fast food, 01/07/2025–30/06/2026, vigência encerrada; 2026/2027 não localizada). Origem da pesquisa: índice de terceiros (Pontotel), sem o texto das cláusulas; ler o texto no Mediador/MTE e confirmar categoria da loja antes de adotar.", vigenciaInicio: null, vigenciaFim: null, situacaoFonte: SITUACAO_FONTE.PENDENTE, parametros: {} },
-    { id: "TOL-01", tema: "Tolerância de marcação", referencia: "CLT art. 58 §1º (vale em todo o país)", vigenciaInicio: "2001-06-19", vigenciaFim: null, situacaoFonte: SITUACAO_FONTE.CONFERIDA, parametros: { minutosPorMarcacao: 5, maximoDiarioMinutos: 10 } },
+    { id: "CCT-CE", tema: "Instrumento coletivo aplicável", referencia: FONTE_CE, vigenciaInicio: VI, vigenciaFim: VF, situacaoFonte: SITUACAO_FONTE.CONFERIDA, parametros: {}, obs: "Aplicabilidade à Subway North Shopping a confirmar (enquadramento)." },
+    { id: "AN-01", tema: "Adicional noturno", referencia: `${FONTE_CE} — cl. 8ª (mínimo 20% sobre a hora normal, 22h–05h); hora reduzida e prorrogação: a CCT é omissa, vale a CLT art. 73 §§1º e 5º e a Súmula 60 II do TST`, vigenciaInicio: VI, vigenciaFim: VF, situacaoFonte: SITUACAO_FONTE.CONFERIDA,
+      parametros: { inicio: "22:00", fim: "05:00", percentualBp: 2000, segundosHoraNoturna: 3150, prorrogacao: true }, obs: "Hora reduzida e prorrogação vêm da CLT/TST (CCT omissa): cenário configurável." },
+    { id: "HE-01", tema: "Hora extra — dias úteis", referencia: `${FONTE_CE} — cl. 7ª (50% nos dias úteis)`, vigenciaInicio: VI, vigenciaFim: VF, situacaoFonte: SITUACAO_FONTE.CONFERIDA, parametros: { percentualBp: 5000 } },
+    { id: "HE-02", tema: "Hora extra — domingos de folga, feriados e folgas não compensadas", referencia: `${FONTE_CE} — cl. 7ª (100%); cl. 20ª §3º (feriado trabalhado: dia em dobro OU folga compensatória em até 120 dias); cl. 43ª §3º`, vigenciaInicio: VI, vigenciaFim: VF, situacaoFonte: SITUACAO_FONTE.CONFERIDA, parametros: { percentualBp: 10000, compensacaoFeriadoDias: 120 },
+      obs: "Feriado compensado por folga no prazo não gera o dobro: depende de saber se a folga foi dada (escala). 12x36: CCT omissa, vale o art. 59-A da CLT (cenário LEI_59A_12X36)." },
+    { id: "JOR-44", tema: "Jornada semanal", referencia: `${FONTE_CE} — cl. 20ª (44 h semanais; excedente é hora extra); cl. 20ª §4º (10–12 h em até 2 dias por semana, excedente a 10 h compensado em 7 dias, em dobro); cl. 19ª (banco de horas individual não autorizado; exige acordo coletivo)`, vigenciaInicio: VI, vigenciaFim: "2026-12-15", situacaoFonte: SITUACAO_FONTE.CONFERIDA, parametros: { semanalSeg: 44 * 3600, diasDeTrabalhoNaSemana: 6, diariaSeg: 8 * 3600 },
+      obs: "A EC 141/2026 reduz para 42 h a partir de 16/12/2026 (informado, não conferido): competências posteriores exigem novo pacote." },
+    { id: "INT-01", tema: "Intervalo intrajornada", referencia: `${FONTE_CE} — cl. 20ª §1º (mínimo de 30 min se a refeição é no estabelecimento, em local apropriado; máximo de 4 h); CLT art. 71 §4º`, vigenciaInicio: VI, vigenciaFim: VF, situacaoFonte: SITUACAO_FONTE.CONFERIDA, parametros: { acimaDe6hMinimoMin: 30, clt71MinimoMin: 60, acrescimoBp: 5000 }, obs: "Redução a 30 min exige a refeição no estabelecimento (verificar)." },
+    { id: "TOL-01", tema: "Tolerância de marcação", referencia: "CLT art. 58 §1º (a CCT não trata)", vigenciaInicio: "2001-06-19", vigenciaFim: null, situacaoFonte: SITUACAO_FONTE.INFORMADA, parametros: { minutosPorMarcacao: 5, maximoDiarioMinutos: 10 } },
+    { id: "FER-NAC-2026", tema: "Feriados nacionais 2026", referencia: "Lei 662/1949, Lei 6.802/1980, Lei 14.759/2023 (não lidas)", vigenciaInicio: "2026-01-01", vigenciaFim: "2026-12-31", situacaoFonte: SITUACAO_FONTE.INFORMADA, parametros: PACOTE_TERESINA.regras.find((r) => r.id === "FER-NAC-2026").parametros,
+      obs: "Feriados estaduais (25/03) e municipais de Fortaleza (13/08) não entram em novembro; dependem de lei verificável." },
   ]),
 });
 
@@ -63,7 +75,8 @@ export const CENARIO_BASE = Object.freeze({
   feriadoCriterio: "DIA_DE_INICIO",             // DIA_DE_INICIO | DIA_CIVIL
   semanaDeBorda: "PENDENTE",                    // PENDENTE | PELO_FECHAMENTO
   horaNoturnaReduzida: true,
-  prorrogacaoNoturna: "SUMULA_60_INTEGRAL",    // SUMULA_60_INTEGRAL (só se a jornada começa no período noturno) | SEMPRE | NENHUMA
+  prorrogacaoNoturna: "JANELA_COBERTA",        // JANELA_COBERTA (começa na janela OU jornada mista que cobre 22h–05h) | SUMULA_60_INTEGRAL (só se começa na janela) | SEMPRE | NENHUMA
+  prorrogacao12x36: "IGUAL",                    // IGUAL | COMPENSADA (CLT 59-A, parágrafo único)
   dsr: true, intervaloSuprimidoMinimo: "CCT",   // CCT (30 min) | CLT (60 min) | DESLIGADO
   atrasos: "SO_QUANTIDADE",                     // SO_QUANTIDADE | DESCONTAR
 });
@@ -73,6 +86,8 @@ export const CENARIOS = Object.freeze({
   FERIADO_ADICIONAL_100: Object.freeze({ ...CENARIO_BASE, id: "FERIADO_ADICIONAL_100", nome: "Feriado: só o adicional de 100% (mensalista já recebe o dia)", feriado: "ADICIONAL_100" }),
   FERIADO_12X36_COMPENSADO: Object.freeze({ ...CENARIO_BASE, id: "FERIADO_12X36_COMPENSADO", nome: "Feriado no 12x36 compensado pela remuneração mensal", feriado12x36: "COMPENSADO" }),
   SEMANAL_SEM_DUPLICAR: Object.freeze({ ...CENARIO_BASE, id: "SEMANAL_SEM_DUPLICAR", nome: "Hora extra semanal sem duplicar o excedente diário", metodoHoraExtra44h: "SEMANAL_SEM_DUPLICAR" }),
+  PRORROGACAO_SO_ENTRADA_NO_NOTURNO: Object.freeze({ ...CENARIO_BASE, id: "PRORROGACAO_SO_ENTRADA_NO_NOTURNO", nome: "Prorrogação só se a jornada começa dentro de 22h–05h (restritivo)", prorrogacaoNoturna: "SUMULA_60_INTEGRAL" }),
+  LEI_59A_12X36: Object.freeze({ ...CENARIO_BASE, id: "LEI_59A_12X36", nome: "12x36 pelo art. 59-A da CLT: feriados e prorrogação noturna compensados pela remuneração mensal", feriado12x36: "COMPENSADO", prorrogacao12x36: "COMPENSADA" }),
   PRORROGACAO_SEMPRE: Object.freeze({ ...CENARIO_BASE, id: "PRORROGACAO_SEMPRE", nome: "Prorrogação noturna em toda jornada que passa das 5h", prorrogacaoNoturna: "SEMPRE" }),
   SEMANA_DE_BORDA_NO_FECHAMENTO: Object.freeze({ ...CENARIO_BASE, id: "SEMANA_DE_BORDA_NO_FECHAMENTO", nome: "Semana que cruza o mês paga no mês em que fecha", semanaDeBorda: "PELO_FECHAMENTO" }),
 });
