@@ -108,7 +108,7 @@ export function calcularCompetencia({ competencia, colaborador = {}, jornadas = 
     const tol = (rTOL?.parametros.maximoDiarioMinutos ?? 0) * 60;
     for (const j of naoFeriado) {
       const exc = j.trabalhadoSeg - r12.parametros.plantaoTrabalhadoSeg;
-      if (exc > tol) { j.he50Seg = exc; parcelas[RUBRICA.HE50].push({ ref: j.dia, dia: j.dia, seg: exc, mult: "1.5", valorCentavos: valorDe(exc, 3, 2), descricao: `Plantão 12x36 de ${j.dia}: ${hm(j.trabalhadoSeg)} trabalhadas − limite ${hm(r12.parametros.plantaoTrabalhadoSeg)} = ${hm(exc)} (tolerância ${rTOL?.parametros.maximoDiarioMinutos ?? 0} min)`, sinais: j.sinais }); }
+      if (exc > tol) { j.he50Seg = exc; parcelas[RUBRICA.HE50].push({ ref: j.dia, dia: j.dia, seg: exc, mult: "+50%", valorCentavos: valorDe(exc, 3, 2), descricao: `Plantão 12x36 de ${j.dia}: ${hm(j.trabalhadoSeg)} trabalhadas − limite ${hm(r12.parametros.plantaoTrabalhadoSeg)} = ${hm(exc)} (tolerância ${rTOL?.parametros.maximoDiarioMinutos ?? 0} min)`, sinais: j.sinais }); }
     }
   } else if (regime === "44H" && rJOR && cen.metodoHoraExtra44h !== "DIARIO_ESCALA") {
     const limiteSemanaPorDia = Math.round(rJOR.parametros.semanalSeg / rJOR.parametros.diasDeTrabalhoNaSemana);
@@ -136,7 +136,7 @@ export function calcularCompetencia({ competencia, colaborador = {}, jornadas = 
       else if (cruza && cen.semanaDeBorda === "PELO_FECHAMENTO" && !emComp(fim)) registro.status = "PAGA_NO_MES_SEGUINTE";
       semanas.push(registro);
       if ((registro.status === "APURADA" || (cruza && cen.semanaDeBorda === "PELO_FECHAMENTO" && emComp(fim))) && exc > 0 && rHE50) {
-        parcelas[RUBRICA.HE50].push({ ref: seg2, dia: fim, seg: exc, mult: "1.5", valorCentavos: valorDe(exc, 3, 2), semana: seg2,
+        parcelas[RUBRICA.HE50].push({ ref: seg2, dia: fim, seg: exc, mult: "+50%", valorCentavos: valorDe(exc, 3, 2), semana: seg2,
           descricao: `Semana ${seg2}–${fim}: ${hm(trabSeg)} em dias não feriados − limite ${hm(limite)} (${hm(limiteSemanaPorDia)} × ${uteis} dias úteis)${descontoDiario ? ` (excedente diário de ${hm(descontoDiario)} incluído uma única vez)` : ""} = ${hm(exc)}`, sinais: [] });
       }
     }
@@ -145,7 +145,7 @@ export function calcularCompetencia({ competencia, colaborador = {}, jornadas = 
     for (const j of naoFeriado) {
       if (j.previstoSeg == null) { nota("SEM_PREVISTO_NA_ESCALA", `${j.dia}: sem jornada prevista na escala — excedente diário não apurado.`, { dia: j.dia }); continue; }
       const exc = j.trabalhadoSeg - j.previstoSeg;
-      if (exc > tol) { j.he50Seg = exc; parcelas[RUBRICA.HE50].push({ ref: j.dia, dia: j.dia, seg: exc, mult: "1.5", valorCentavos: valorDe(exc, 3, 2), descricao: `${j.dia}: ${hm(j.trabalhadoSeg)} − previsto ${hm(j.previstoSeg)} = ${hm(exc)}`, sinais: j.sinais }); }
+      if (exc > tol) { j.he50Seg = exc; parcelas[RUBRICA.HE50].push({ ref: j.dia, dia: j.dia, seg: exc, mult: "+50%", valorCentavos: valorDe(exc, 3, 2), descricao: `${j.dia}: ${hm(j.trabalhadoSeg)} − previsto ${hm(j.previstoSeg)} = ${hm(exc)}`, sinais: j.sinais }); }
     }
   }
 
@@ -153,8 +153,8 @@ export function calcularCompetencia({ competencia, colaborador = {}, jornadas = 
   if (!rAN) nota("SEM_REGRA_AN", "Sem regra de adicional noturno vigente no pacote: horas noturnas e valor PENDENTES.");
   else for (const j of dosDaComp) {
     if (!j.reduzidoNoturnoSeg) continue;
-    parcelas[RUBRICA.AN].push({ ref: j.dia, dia: j.dia, seg: j.reduzidoNoturnoSeg, mult: "0.2", valorCentavos: valorDe(j.reduzidoNoturnoSeg, rAN.parametros.percentualBp, 10000),
-      descricao: `${j.dia}: ${hm(j.relogioNoturnoSeg)} de relógio${j.prorrogacaoSeg ? ` (inclui ${hm(j.prorrogacaoSeg)} de prorrogação)` : ""} → ${hm(j.reduzidoNoturnoSeg)} ${cen.horaNoturnaReduzida ? "reduzidas (52′30″)" : "sem redução"} × valor-hora × ${rAN.parametros.percentualBp / 100}%`, sinais: j.sinais });
+    parcelas[RUBRICA.AN].push({ ref: j.dia, dia: j.dia, seg: j.reduzidoNoturnoSeg, mult: "+20%", valorCentavos: valorDe(j.reduzidoNoturnoSeg, rAN.parametros.percentualBp, 10000),
+      descricao: `${j.dia}: ${hm(j.relogioNoturnoSeg)} de relógio${j.prorrogacaoSeg ? ` (inclui ${hm(j.prorrogacaoSeg)} de prorrogação)` : ""} → ${hm(j.reduzidoNoturnoSeg)} ${cen.horaNoturnaReduzida ? "reduzidas (52′30″)" : "sem redução"} × valor-hora × ${BigInt(rAN.parametros.percentualBp) / 100n}%`, sinais: j.sinais });
   }
 
   // ── Atrasos ─────────────────────────────────────────────────────────────────────────────────────
@@ -173,7 +173,7 @@ export function calcularCompetencia({ competencia, colaborador = {}, jornadas = 
       const quatro = j.nMarcacoes >= 4;
       if (j.trabalhadoSeg > 6 * 3600 && quatro && j.intervaloSeg < minSeg) {
         const falta = minSeg - j.intervaloSeg; j.intervaloSuprimidoSeg = falta;
-        parcelas[RUBRICA.INTERVALO].push({ ref: j.dia, dia: j.dia, seg: falta, mult: "1.5", valorCentavos: valorDe(falta, 3, 2), descricao: `${j.dia}: intervalo ${hm(j.intervaloSeg)} < mínimo ${hm(minSeg)}; período suprimido ${hm(falta)} + ${rINT.parametros.acrescimoBp / 100}% (CLT 71 §4º, indenizatório: sem INSS, FGTS ou DSR)`, sinais: j.sinais });
+        parcelas[RUBRICA.INTERVALO].push({ ref: j.dia, dia: j.dia, seg: falta, mult: "+50%", valorCentavos: valorDe(falta, 3, 2), descricao: `${j.dia}: intervalo ${hm(j.intervaloSeg)} < mínimo ${hm(minSeg)}; período suprimido ${hm(falta)} + ${BigInt(rINT.parametros.acrescimoBp) / 100n}% (CLT 71 §4º, indenizatório: sem INSS, FGTS ou DSR)`, sinais: j.sinais });
       }
     }
   }
