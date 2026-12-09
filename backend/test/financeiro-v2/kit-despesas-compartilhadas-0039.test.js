@@ -27,7 +27,7 @@ test("KIT-0039 o kit de produção é o gerado agora (nada editado à mão); con
 
 test("KIT-0039 pacote: a partir da base 0038, o atualizar.sql aplica SÓ a 0039; a reversão só toca a 0039", () => {
   // 08/12: a 0039 já está em produção (base instalada agora é 0039); o kit da 0039 continua reproduzível a partir da 0038
-  assert.equal(BASE_INSTALADA, "0039");
+  assert.equal(BASE_INSTALADA, "0044"); // base instalada em produção (conferida em 10/12): o kit atual aplica só 0045+
   const novo = atualizar();
   assert.doesNotMatch(novo, /values \('0039_/, "o pacote atual não reaplica a 0039");
   const sql = atualizar("0038", "0039");

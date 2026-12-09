@@ -531,7 +531,7 @@ if (executadoDireto && process.argv[2] === "--bootstrap") {
  * UMA transação: confere que as migrações já registradas são EXATAMENTE as do Git (nome + hash), aplica só as novas com as
  * mesmas adaptações da instalação (A3, A5) e aborta se qualquer pós-condição falhar. Não cria papéis nem toca no sistema atual.
  */
-export const BASE_INSTALADA = "0039"; // 08/12: 0039 (despesas compartilhadas) aplicada em produção em 07/12 02:51Z (hash 3882ed58… conferido só-leitura). 06/12: 0038 (caixa físico) em produção segundo o proprietário; a tela de caixa físico responde com envelopes e cofre (leitura). O atualizar.sql confere nome+hash de cada migração instalada e RECUSA se não bater (0037 aplicada em 28/11 06:07Z, hash d35d12cc…)
+export const BASE_INSTALADA = "0044"; // 10/12: produção conferida só-leitura em 44 migrações (última 0044_leitura_por_lotacao); o kit de atualização aplica só 0045+. Histórico:  // 08/12: 0039 (despesas compartilhadas) aplicada em produção em 07/12 02:51Z (hash 3882ed58… conferido só-leitura). 06/12: 0038 (caixa físico) em produção segundo o proprietário; a tela de caixa físico responde com envelopes e cofre (leitura). O atualizar.sql confere nome+hash de cada migração instalada e RECUSA se não bater (0037 aplicada em 28/11 06:07Z, hash d35d12cc…)
 export function atualizar(base = BASE_INSTALADA, ate = null) {
   // `ate` (só para ensaios de kits antigos): limita as novas até essa migração (ex.: ensaiar a 0035 sobre a 0034 sem a 0036)
   const ms = listarMigracoes().filter((m) => !ate || m.nome.slice(0, 4) <= ate);

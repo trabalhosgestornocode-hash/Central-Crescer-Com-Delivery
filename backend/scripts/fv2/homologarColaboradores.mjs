@@ -80,7 +80,7 @@ for (const cen of CENARIOS) {
     await ctx.route("**/*", (route) => { const u = route.request().url(); if (u.startsWith(srv.url)) return route.continue(); if (u.includes("cdn.jsdelivr.net")) return route.fulfill({ status: 200, contentType: "text/javascript", body: STUB }); if (u.includes("fonts.g")) return route.continue(); return route.abort(); });
     const page = await ctx.newPage(); const errosVp = [];
     page.on("pageerror", (e) => errosVp.push(`pageerror: ${e}`)); page.on("console", (m) => { if (m.type() === "error") errosVp.push(`console: ${m.text()}`); });
-    page.on("response", (r) => { if (r.status() >= 500 && r.url().startsWith(srv.url)) errosVp.push(`HTTP ${r.status()} ${r.url().replace(srv.url, "")}`); });
+    page.on("response", (r) => { if ((r.status() >= 500 || r.status() === 404) && r.url().startsWith(srv.url)) errosVp.push(`HTTP ${r.status()} ${r.url().replace(srv.url, "")}`); });
     const pronto = async () => { await page.waitForTimeout(150); await page.waitForFunction(() => document.documentElement.dataset.dados && document.documentElement.dataset.dados !== "carregando", null, { timeout: 20000 }).catch(() => {}); await page.waitForTimeout(350); };
     await page.goto(`${srv.url}/financeiro-v2/?modo=plataforma#/colaboradores?secao=visao`);
     if (cen === CENARIOS[0] && w === 1920) { await page.waitForTimeout(500); await page.screenshot({ path: join(dir, "00-carregando.png") }); } // estado de carregamento (operação do dia atrasada de propósito)
