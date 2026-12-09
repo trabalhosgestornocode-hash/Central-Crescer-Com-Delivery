@@ -423,3 +423,14 @@ body.cg-aberta { overflow: hidden; }
 .ci-vinc[open] > summary { margin-bottom: 8px; }
 .ci-vinc .acao--linha { min-width: 220px; }
 .ci h4 { margin: 18px 0 6px; }
+
+/* Conferência salarial (motor de cálculo): memória expansível e resumo na Visão geral */
+.cs-resumo { margin: 1.25rem 0; }
+.cs-resumo-t { font-size: 1rem; margin: 0 0 .5rem; }
+.cs-resumo-t small { font-weight: 400; color: var(--cx-texto-suave, #667085); }
+.cs-resumo-a { margin: .5rem 0 0; }
+.cs-detalhe > summary { cursor: pointer; font-weight: 600; }
+.cs-rubrica { border-top: 1px solid var(--cx-borda, #e4e7ec); padding: .5rem 0; }
+.cs-memoria { overflow-x: auto; font-size: .875rem; }
+.cs-memoria table { border-collapse: collapse; width: 100%; }
+.cs-memoria th, .cs-memoria td { padding: .25rem .5rem; text-align: left; white-space: nowrap; }

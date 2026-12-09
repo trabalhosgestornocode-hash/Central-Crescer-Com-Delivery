@@ -742,27 +742,30 @@ export function operacoesDeGestaoSalarial(b, { folhaAtual }) {
         return { col: x.col, p: { ...x.p, brutoPrevistoCentavos: k2(x.p.brutoPrevistoCentavos), encargosEstimadosCentavos: k2(x.p.encargosEstimadosCentavos), beneficiosCentavos: k2(x.p.beneficiosCentavos), componentes: x.p.componentes.map((c2) => ({ ...c2, valorCentavos: k2(c2.valorCentavos) })) } }; });
       const ultimo = diasDaCompetencia(comp).at(-1);
       const v = (x) => (sensivel ? x : null);
-      const soma = (fn) => provs.reduce((s, x) => s + (fn(x) ?? 0), 0);
+      // Desconhecido NUNCA vira zero: se ninguém tem valor, o indicador fica null (Pendente); com valores parciais, soma só o que se sabe (a tela marca parcial).
+      const somaN = (l) => { const k = l.filter((y) => y != null); return k.length ? k.reduce((s, y) => s + y, 0) : null; };
+      const soma = (fn) => somaN(provs.map((x) => fn(x)));
+      const sabe = (x, v) => (x.p.situacao === "SEM_SALARIO" ? null : v); // pessoa sem salário conhecido: o valor é desconhecido, não zero
       // Folha oficial na unidade = as linhas da folha das pessoas desta unidade, na fração delas (o documento não é alterado).
       const itensAqui = d.oficial ? d.oficial.itens.filter((i) => custoAqui(i.colaboradorId)).map((i) => { const f = fracao(i.colaboradorId); return f === 10000 ? i : { ...i, valorCentavos: fracaoDe(i.valorCentavos, f) }; }) : null;
       const tot = d.oficial ? totaisDaFolha(itensAqui) : null;
       const heComp = (x) => x.p.componentes.filter((k) => /^HORA_EXTRA/.test(k.codigo));
       const heSeg = soma((x) => heComp(x).reduce((s, k) => s + (k.segundos ?? 0), 0));
-      const heValor = soma((x) => heComp(x).reduce((s, k) => s + (k.valorCentavos ?? 0), 0));
-      const anValor = soma((x) => x.p.componentes.filter((k) => k.codigo === "ADICIONAL_NOTURNO").reduce((s, k) => s + (k.valorCentavos ?? 0), 0));
+      const heValor = soma((x) => sabe(x, somaN(heComp(x).map((k) => k.valorCentavos))));
+      const anValor = soma((x) => sabe(x, somaN(x.p.componentes.filter((k) => k.codigo === "ADICIONAL_NOTURNO").map((k) => k.valorCentavos))));
       const oficialRub = (re) => (tot ? itensAqui.filter((i) => i.natureza === "PROVENTO" && re.test(i.rubrica)).reduce((s, i) => s + i.valorCentavos, 0) : null);
-      const custoTotal = tot ? tot.custoEmpresaCentavos : soma((x) => x.p.brutoPrevistoCentavos + x.p.encargosEstimadosCentavos);
-      const contratual = soma((x) => vigenteEm(d.conts.filter((k) => k.colaboradorId === x.col.id), ultimo)?.salarioBaseCentavos ?? 0);
+      const custoTotal = tot ? tot.custoEmpresaCentavos : soma((x) => (sabe(x, x.p.brutoPrevistoCentavos) == null ? null : x.p.brutoPrevistoCentavos + (x.p.encargosEstimadosCentavos ?? 0)));
+      const contratual = soma((x) => vigenteEm(d.conts.filter((k) => k.colaboradorId === x.col.id), ultimo)?.salarioBaseCentavos ?? null);
       const ind = (valor, natureza, extra = {}) => ({ valorCentavos: v(valor), natureza, ...extra });
       const indicadores = {
-        folhaContratual: ind(contratual, "CADASTRO"), folhaPrevista: ind(soma((x) => x.p.brutoPrevistoCentavos), "ESTIMADO", { parciais: provs.filter((x) => x.p.situacao !== "COMPLETA").length }),
+        folhaContratual: ind(contratual, "CADASTRO"), folhaPrevista: ind(soma((x) => sabe(x, x.p.brutoPrevistoCentavos)), "ESTIMADO", { parciais: provs.filter((x) => x.p.situacao !== "COMPLETA").length }),
         folhaOficial: tot ? ind(tot.proventosCentavos, "REALIZADO", { estado: d.oficial.estado }) : ind(null, "PENDENTE", { motivo: "SEM_FOLHA_OFICIAL" }),
         horasExtras: { segundos: heSeg, natureza: "APURADO" }, custoHorasExtras: tot ? ind(oficialRub(/^HORA_EXTRA/), "REALIZADO") : ind(heValor, "ESTIMADO"),
         adicionalNoturno: tot ? ind(oficialRub(/^ADICIONAL_NOTURNO/), "REALIZADO") : ind(anValor, "ESTIMADO"),
-        beneficios: ind(soma((x) => x.p.beneficiosCentavos), "CADASTRO"),
-        encargosPatronais: tot ? ind(tot.encargosCentavos, "REALIZADO") : ind(soma((x) => x.p.encargosEstimadosCentavos), "ESTIMADO"),
+        beneficios: ind(soma((x) => sabe(x, x.p.beneficiosCentavos)), "CADASTRO"),
+        encargosPatronais: tot ? ind(tot.encargosCentavos, "REALIZADO") : ind(soma((x) => sabe(x, x.p.encargosEstimadosCentavos)), "ESTIMADO"),
         custoTotalPessoal: ind(custoTotal, tot ? "REALIZADO" : "ESTIMADO"),
-        custoSobreFaturamento: faturamentoCentavos && sensivel ? { pontosBase: Number((BigInt(custoTotal) * 10000n) / BigInt(faturamentoCentavos)), natureza: tot ? "REALIZADO" : "ESTIMADO", faturamentoCentavos } : { pontosBase: null, natureza: "PENDENTE", motivo: faturamentoCentavos ? "RESTRITO" : "SEM_FATURAMENTO" },
+        custoSobreFaturamento: faturamentoCentavos && sensivel && custoTotal != null ? { pontosBase: Number((BigInt(custoTotal) * 10000n) / BigInt(faturamentoCentavos)), natureza: tot ? "REALIZADO" : "ESTIMADO", faturamentoCentavos } : { pontosBase: null, natureza: "PENDENTE", motivo: !faturamentoCentavos ? "SEM_FATURAMENTO" : !sensivel ? "RESTRITO" : "CUSTO_INCOMPLETO" },
       };
       // Evolução mensal (provisões gravadas + folhas oficiais).
       const [todasProvs, todasFolhas] = await Promise.all([lista(tx, c, TIPO.PROVISAO_SALARIAL), lista(tx, c, TIPO.FOLHA_COMPETENCIA)]);

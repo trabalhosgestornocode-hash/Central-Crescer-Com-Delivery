@@ -15,14 +15,14 @@ export const VISOES_COLABORADORES = Object.freeze({
   visao: [["visao", "Painel"]],
   equipe: [["equipe", "Equipe"]],
   ponto: [["calendario", "Calendário individual"], ["horas", "Horas da equipe"], ["comparativo", "AvanteOne × apuração"]],
-  folha: [["acompanhamento", "Acompanhamento salarial"], ["fechamento", "Fechamento do mês"], ["folha", "Folha oficial"], ["beneficios", "Benefícios"]],
+  folha: [["acompanhamento", "Acompanhamento salarial"], ["conferencia", "Conferência salarial"], ["fechamento", "Fechamento do mês"], ["folha", "Folha oficial"], ["beneficios", "Benefícios"]],
   integracoes: [["integracoes", "AvanteOne"]],
 });
 export const SECAO_PADRAO_COLABORADORES = "visao";
 /** Seção → endpoint PRINCIPAL (relativo a /api/fv2). */
 export const ENDPOINT_COLABORADORES = Object.freeze({
   visao: "colaboradores/painel", equipe: "colaboradores", perfil: "colaboradores/perfil", calendario: "colaboradores/ponto", horas: "colaboradores/gestao",
-  comparativo: "colaboradores/adicionais", acompanhamento: "colaboradores/gestao", fechamento: "colaboradores/fechamento", folha: "colaboradores/folha",
+  comparativo: "colaboradores/adicionais", acompanhamento: "colaboradores/gestao", conferencia: "colaboradores/conferencia-salarial", fechamento: "colaboradores/fechamento", folha: "colaboradores/folha",
   beneficios: "colaboradores/beneficios", integracoes: "colaboradores/integracoes",
 });
 /** Endereços de antes do 2.0 → visão nova (ligações e filtros guardados continuam funcionando). */
@@ -49,7 +49,7 @@ export function consultasComplementaresDeColaboradores(f = {}, competencia = "")
   const fim = a && m ? `${competencia}-${String(new Date(Date.UTC(a, m, 0)).getUTCDate()).padStart(2, "0")}` : null;
   const jornada = col && fim ? { jornada: ["colaboradores/jornada", { colaborador: col, inicio: `${competencia}-01`, fim, ...org }] } : {};
   switch (secao) {
-    case "visao": return { resumo: ["colaboradores", {}], gestao: ["colaboradores/gestao", {}], integracoes: ["colaboradores/integracoes", {}], externas: ["colaboradores/de-outras-empresas", {}] };
+    case "visao": return { resumo: ["colaboradores", {}], gestao: ["colaboradores/gestao", {}], integracoes: ["colaboradores/integracoes", {}], externas: ["colaboradores/de-outras-empresas", {}], conferencia: ["colaboradores/conferencia-salarial", {}] };
     case "equipe": return { gestao: ["colaboradores/gestao", {}], externas: ["colaboradores/de-outras-empresas", {}] };
     case "perfil": return col ? { ponto: ["colaboradores/ponto", { colaborador: col, ...org }], ...jornada } : {};
     case "calendario": return col ? { perfil: ["colaboradores/perfil", { colaborador: col, ...org }], ...jornada } : {};
@@ -425,8 +425,18 @@ ${kpi("Custo total de pessoal", dinheiro(i.custoTotalPessoal?.valorCentavos, res
     const g = linhasG.find((l) => (h.colaboradorId ? l.colaboradorId === h.colaboradorId : l.nome === h.nome));
     return { rotulo: h.nome, valor: h.segundos, nota: g && g.salarioContratualCentavos == null && !restrito ? "valor pendente (sem salário)" : restrito ? "" : moeda(h.valorCentavos) };
   });
+  // Mesmos dados e resultados da Conferência salarial (motor único): adicionais recalculados × folha original, por situação.
+  const cf = complementar(x, "conferencia"); const tt = cf?.totais; const restritoCf = cf ? !cf.valoresVisiveis : true;
+  const blocoMotor = cf && tt ? `<section class="cs-resumo" aria-label="Adicionais recalculados pelo sistema"><h3 class="cs-resumo-t">Adicionais recalculados pelo sistema <small>(horas extras, adicional noturno e DSR — mesmos números da Conferência salarial)</small></h3><div class="ck-faixa">
+${kpi("Folha original (adicionais)", dinheiro(tt.comValor ? tt.originalCentavos : null, restritoCf), { nota: "da folha oficial, só de quem o sistema conseguiu calcular" })}
+${kpi("Recalculado pelo sistema", dinheiro(tt.comValor ? tt.recalculadoCentavos : null, restritoCf), { nota: `${esc(String(tt.comValor))} de ${esc(String(tt.colaboradores))} colaborador(es)` })}
+${kpi("Conferível", dinheiro(tt.comValor ? tt.porClasse?.CONFERIVEL : null, restritoCf), { nota: "sem pendência de critério" })}
+${kpi("Estimativa", dinheiro(tt.comValor ? tt.porClasse?.ESTIMATIVA : null, restritoCf), { nota: "depende de critério ou conferência de batidas", tom: "alerta" })}
+${kpi("Sem valor calculável", `${esc(String(tt.semValor))}`, { nota: "sem marcações, salário ou divisor: pendente, não é zero" })}
+</div><p class="cs-resumo-a">${irPara("conferencia", "Abrir a Conferência salarial")}</p></section>` : "";
   return `<div class="cx-painel">
 ${kpis}
+${blocoMotor}
 <div class="cx-grade cx-grade--2-1">${bloco("Composição do custo com pessoal", composicao, { sub: "Componentes da competência; o que ainda não tem regra ou dado aparece como pendente." })}${bloco("Central de pendências", pendencias, { classe: "cb--pend" })}</div>
 <div class="cx-grade cx-grade--2-1">${bloco("Evolução mensal", evolucao, { sub: "Previsto (provisão gravada) × folha oficial do DP. Mês sem provisão gravada aparece como sem dado." })}${bloco("Por unidade", unidades, { sub: "Bruto previsto da competência" })}</div>
 <div class="cx-grade cx-grade--3">${bloco("Horas extras", barrasHorizontais(rank, { formato: hhmm, vazio: "Sem horas extras apuradas." }), { acao: irPara("horas", "Ver horas") })}${bloco("Integração AvanteOne", integracao, { acao: irPara("integracoes", "Abrir") })}${bloco("Desembolso previsto", (r.desembolsoPrevisto ?? []).length ? `<ul class="cx-lista">${r.desembolsoPrevisto.map((d) => `<li><span>${esc(dataBR(d.data))}<small>${esc(String(d.colaboradores))} pessoa(s)${d.parcial ? " · parcial" : ""}</small></span>${dinheiro(d.liquidoPrevistoCentavos, restrito)}</li>`).join("")}</ul>` : '<p class="cx-vazio">Sem vencimentos previstos.</p>', { acao: irPara("acompanhamento", "Detalhar") })}</div>
@@ -826,6 +836,74 @@ function filtroDoRelatorio(r) {
 }
 
 // ── Perfil individual ───────────────────────────────────────────────────────────────────────────────────────────────────
+
+// ── Conferência salarial (Folha e benefícios) ─────────────────────────────────────────────────────────────────
+// O servidor recalcula (motor de cálculo trabalhista) a partir das marcações, escalas, contratos e regras; aqui só se desenha. Valor
+// desconhecido NUNCA aparece como R$ 0,00. A folha original da contabilidade fica intacta ao lado do recalculado.
+const NOME_RUBRICA_CS = Object.freeze({ HORA_EXTRA_50: "Hora extra 50%", HORA_EXTRA_100: "Hora extra 100%", ADICIONAL_NOTURNO: "Adicional noturno", DSR: "DSR", ATRASOS: "Atrasos", INTERVALO_SUPRIMIDO: "Intervalo suprimido (indenizatório)" });
+const SITUACAO_CS = Object.freeze({ PRONTO_PARA_CONTABILIDADE: ["Pronto para a contabilidade", "ok"], COM_PENDENCIAS: ["Com pendências", "alerta"], SEM_PONTO_NA_COMPETENCIA: ["Sem ponto na competência", "neutro"], BLOQUEADO_SEM_SALARIO_OU_DIVISOR: ["Sem salário ou divisor", "erro"] });
+const CLASSE_CS = Object.freeze({ CONFERIVEL: ["Conferível", "ok"], ESTIMATIVA: ["Estimativa", "alerta"], BLOQUEADO: ["Bloqueado", "erro"] });
+const MOTIVO_CS = Object.freeze({
+  SEM_SALARIO_OU_DIVISOR: "sem salário ou divisor documentado", SEM_MARCACOES: "sem marcações na competência", HA_JORNADA_INCOMPLETA: "há jornada incompleta (batida faltante)", JORNADA_COM_ASSOCIACAO_A_CONFERIR: "jornada com associação de batidas a conferir",
+  SEMANA_PENDENTE: "semana pendente (borda da competência ou incompleta)", REGIME_NAO_DEFINIDO: "regime de trabalho não definido", REGIME_INFERIDO_DAS_ESCALAS: "regime inferido das escalas (confirmar no contrato)", SEM_REGRA_VIGENTE: "sem regra vigente no pacote",
+  REGRA_NAO_CONFERIDA_NA_FONTE: "regra ainda não conferida na fonte", REGRAS_NAO_HOMOLOGADAS: "regras ainda não homologadas", CRITERIO_DE_FERIADO_A_VALIDAR: "critério de feriado a validar com a contabilidade",
+});
+const PEND_CS = Object.freeze({ SEM_SALARIO: "Sem salário-base documentado", SEM_DIVISOR: "Sem divisor documentado", JORNADA_INCOMPLETA: "Jornada incompleta", SEMANA_DE_BORDA: "Semana que atravessa a competência", SEMANA_COM_JORNADA_INCOMPLETA: "Semana com jornada incompleta", SEMANA_INCOMPLETA_NA_JANELA: "Semana fora da janela carregada",
+  SEM_MARCACOES_NA_COMPETENCIA: "Sem marcações na competência", REGIME_NAO_DEFINIDO: "Regime não definido", FERIADO_COMPENSADO: "Feriado tratado como compensado", SEM_REGRA_AN: "Sem regra de adicional noturno", SEM_REGRA_HE50: "Sem regra de hora extra", SEM_PREVISTO_NA_ESCALA: "Dia sem jornada prevista" });
+const horasPendCs = (s) => (s == null ? '<span class="cx-nd">pendente</span>' : esc(hhmm(s)));
+
+function memoriaDaConferencia(l, restrito) {
+  const c = l.calculo;
+  const rubricas = c.rubricas.filter((r) => r.parcelas.length || r.quantidadeSeg).map((r) => {
+    const cmp = l.comparacao.linhas.find((x) => x.rubrica === r.rubrica);
+    const parcelas = r.parcelas.map((p) => `<tr>${td("Referência", esc(String(p.ref)))}${td("Quantidade", p.seg == null ? "—" : esc(hhmm(p.seg)), "num")}${td("Valor", dinheiro(p.valorCentavos, restrito), "num")}${td("Como foi calculado", esc(p.descricao))}</tr>`).join("");
+    const regras = r.regras.map((g) => `<li><strong>${esc(g.id)}</strong> — ${esc(g.referencia)} <small>(${esc(g.situacaoFonte === "CONFERIDA_NA_FONTE" ? "conferida na fonte" : g.situacaoFonte === "INFORMADA_NAO_CONFERIDA" ? "informada, não conferida" : g.situacaoFonte)})</small></li>`).join("");
+    return `<details class="cs-rubrica"><summary><strong>${esc(NOME_RUBRICA_CS[r.rubrica] ?? r.rubrica)}</strong> · ${r.quantidadeSeg == null ? "" : `${esc(hhmm(r.quantidadeSeg))} · `}recalculado ${dinheiro(r.valorCentavos, restrito)} · original ${dinheiro(cmp?.originalCentavos ?? null, restrito)} · diferença ${dinheiro(cmp?.diferencaCentavos ?? null, restrito)} ${selo(CLASSE_CS[r.situacao] ?? [r.situacao, "neutro"])}</summary>
+${r.motivos.length ? `<p class="nota">Por que não é definitivo: ${r.motivos.map((m) => esc(MOTIVO_CS[m] ?? m)).join("; ")}.</p>` : ""}
+${tabela(`Parcelas de ${NOME_RUBRICA_CS[r.rubrica] ?? r.rubrica} (a soma das parcelas é o total da rubrica)`, ["Referência", "Quantidade", "Valor", "Como foi calculado"], parcelas, "Sem parcelas.")}
+${regras ? `<p class="nota">Regras e documentos que fundamentam:</p><ul>${regras}</ul>` : ""}</details>`;
+  }).join("");
+  const jornadas = c.memoria.jornadas.map((j) => `<tr>${td("Dia", esc(dataBR(j.dia)))}${td("Marcações", esc(j.marcacoes.join(" · ")))}${td("Trabalhado", esc(hhmm(j.trabalhadoSeg)), "num")}${td("Intervalo", esc(hhmm(j.intervaloSeg)), "num")}${td("Noturno (relógio → reduzido)", j.relogioNoturnoSeg == null ? "—" : `${esc(hhmm(j.relogioNoturnoSeg))} → ${esc(hhmm(j.reduzidoNoturnoSeg))}`, "num")}${td("Feriado", esc(j.feriadoNome ?? ""))}${td("Sinais", esc((j.sinais ?? []).join(", ")))}</tr>`).join("");
+  const semanas = c.memoria.semanas.map((w) => `<tr>${td("Semana", esc(`${dataBR(w.semanaInicio)} a ${dataBR(w.semanaFim)}`))}${td("Dias úteis", esc(String(w.diasUteis)), "num")}${td("Limite", esc(hhmm(w.limiteSeg)), "num")}${td("Trabalhado (sem feriado)", esc(hhmm(w.trabalhadoSeg)), "num")}${td("Excedente", esc(hhmm(w.excedenteSeg)), "num")}${td("Situação", esc(w.status))}</tr>`).join("");
+  const cen = l.cenarios.map((k) => `<tr>${td("Cenário", esc(k.nome))}${td("Total de adicionais", dinheiro(k.totalAdicionaisCentavos, restrito), "num")}</tr>`).join("");
+  const pend = [...c.pendencias.map((p) => `<li><strong>${esc(PEND_CS[p.codigo] ?? p.codigo)}</strong>: ${esc(p.texto)}</li>`), ...l.jornadasIncompletas.map((j) => `<li><strong>Jornada incompleta</strong> em ${esc(dataBR(j.dia))}: ${esc(j.sinais.join(", "))}</li>`)].join("");
+  return `<div class="cs-memoria">
+<p class="nota">Base do cálculo: ${l.contrato.salarioBaseCentavos == null && !restrito ? "salário pendente" : `salário ${dinheiro(l.contrato.salarioBaseCentavos, restrito)}`} ÷ divisor ${l.contrato.divisor ?? "pendente"}${l.contrato.divisor ? ` (${esc(l.contrato.origemDivisor === "CADASTRO" ? "do cadastro" : "da folha original — confirmar no contrato")})` : ""} = valor da hora ${dinheiro(l.contrato.horaNormalCentavos, restrito)} · regime ${esc(l.contrato.regime ?? "pendente")}${l.contrato.regimeInferido ? " (inferido das escalas)" : ""} · pacote ${esc(l.pacote?.versao ?? "—")} (${esc(l.pacote?.atribuicao === "INFORMADO" ? "informado" : "atribuído pelo nome da unidade — confirmar")}).</p>
+<p class="nota">Horas: ${esc(hhmm(c.horas.trabalhadasSeg))} trabalhadas · ${esc(hhmm(c.horas.normaisSeg))} normais · HE 50% ${esc(hhmm(c.horas.he50Seg))} · HE 100% ${esc(hhmm(c.horas.he100Seg))} · noturnas ${c.horas.noturnasRelogioSeg == null ? "pendente" : `${esc(hhmm(c.horas.noturnasRelogioSeg))} de relógio / ${esc(hhmm(c.horas.noturnasReduzidasSeg))} reduzidas`} · atrasos ${esc(hhmm(c.horas.atrasoSeg))} · ${c.horas.jornadasCompletas} jornada(s) completa(s), ${c.horas.jornadasIncompletas} incompleta(s), ${c.horas.jornadasAConferir} a conferir.</p>
+${rubricas || '<p class="nota">Nenhuma rubrica com horas ou valor nesta competência.</p>'}
+<p class="nota">DSR: ${c.dsr.diasDeDsrNoVinculo.length} dia(s) (domingos e feriados no vínculo) sobre ${c.dsr.diasUteisMes} dias úteis.</p>
+${tabela("Jornadas consideradas (dia de referência = dia da entrada)", ["Dia", "Marcações", "Trabalhado", "Intervalo", "Noturno (relógio → reduzido)", "Feriado", "Sinais"], jornadas, "Nenhuma jornada completa.")}
+${semanas ? tabela("Semanas (hora extra 50% pelo regime de 44 h)", ["Semana", "Dias úteis", "Limite", "Trabalhado (sem feriado)", "Excedente", "Situação"], semanas, "") : ""}
+${tabela("Cenários lado a lado — nada vira definitivo sem a decisão trabalhista", ["Cenário", "Total de adicionais"], cen, "")}
+${pend ? `<p class="nota">Pendências:</p><ul>${pend}</ul>` : ""}
+<p class="nota">Pagamentos comprovados: <span class="cx-nd">não informados</span> · complemento líquido: ${selo(["Pendente de validação", "alerta"])} <small>${esc(l.complemento.observacao)}</small></p></div>`;
+}
+
+function conferenciaSalarial(r, ctx) {
+  const restrito = r.valoresVisiveis === false;
+  const t = r.totais ?? {};
+  const linhas = (r.linhas ?? []).map((l) => {
+    const q = (k) => l.calculo.rubricas.find((x) => x.rubrica === k);
+    const cel = (k, rot) => { const x = q(k); return td(rot, `${horasPendCs(x?.quantidadeSeg)}<small class="cx-sub-num">${dinheiro(x?.valorCentavos ?? null, restrito)}</small>`, "num"); };
+    return `<tr>
+<td class="ce-pessoa" data-rotulo="Colaborador"><strong>${esc(l.nome)}</strong><small class="cx-sub-num">${esc(l.lotacao?.unidadeLotacaoNome ?? "")}${l.situacaoColaborador === "DESLIGADO" ? " · desligado" : ""}${l.empregador?.nome ? ` · ${esc(l.empregador.nome)}` : ""}</small></td>
+${td("Situação", selo(SITUACAO_CS[l.situacao] ?? [l.situacao, "neutro"]))}
+${cel("HORA_EXTRA_50", "HE 50%")}${cel("HORA_EXTRA_100", "HE 100%")}${cel("ADICIONAL_NOTURNO", "Adic. noturno (reduzido)")}${td("DSR", dinheiro(q("DSR")?.valorCentavos ?? null, restrito), "num")}
+${td("Original (adicionais)", dinheiro(l.comparacao.totalOriginalCentavos, restrito), "num")}${td("Recalculado", dinheiro(l.calculo.totalAdicionaisCentavos, restrito), "num ca-destaque")}${td("Diferença", dinheiro(l.comparacao.diferencaTotalCentavos, restrito), "num")}
+${td("Exportar", `<button type="button" class="btn btn--sec" data-exportar-conferencia="XLSX" data-escopo="COLABORADOR" data-colaborador-id="${esc(l.colaboradorId)}">Excel</button> <button type="button" class="btn btn--sec" data-exportar-conferencia="PDF" data-escopo="COLABORADOR" data-colaborador-id="${esc(l.colaboradorId)}">PDF</button>`)}
+</tr><tr class="cs-detalhe"><td colspan="10"><details><summary>Memória de cálculo de ${esc(l.nome)}</summary>${memoriaDaConferencia(l, restrito)}</details></td></tr>`;
+  }).join("");
+  const sit = Object.entries(t.porSituacao ?? {}).map(([k, n]) => `${selo(SITUACAO_CS[k] ?? [k, "neutro"])} ${esc(String(n))}`).join(" · ");
+  const cards = restrito ? "" : `<div class="cx-cartoes"><div class="cx-cartao"><span>Folha original (adicionais)</span><strong>${valor(t.originalCentavos ?? null)}</strong></div><div class="cx-cartao"><span>Recalculado pelo sistema</span><strong>${valor(t.recalculadoCentavos ?? null)}</strong></div><div class="cx-cartao"><span>Diferença</span><strong>${valor(t.diferencaCentavos ?? null)}</strong></div>
+<div class="cx-cartao"><span>Conferível · Estimativa · Bloqueado</span><strong>${valor(t.porClasse?.CONFERIVEL ?? null)} · ${valor(t.porClasse?.ESTIMATIVA ?? null)} · ${valor(t.porClasse?.BLOQUEADO ?? null)}</strong></div><div class="cx-cartao"><span>Sem valor calculável (pendente, não é zero)</span><strong>${esc(String(t.semValor ?? 0))}</strong></div></div>`;
+  const exportar = `<div class="cx-acoes">${["XLSX", "PDF", "CSV"].map((f) => `<button type="button" class="btn" data-exportar-conferencia="${f}" data-escopo="UNIDADE">Exportar ${f === "XLSX" ? "Excel" : f} (contabilidade)</button>`).join(" ")}<span class="nota" data-exportar-saida role="status"></span></div>`;
+  const corpo = `<div class="cx-estado cx-estado--aviso"><ul>${(r.avisos ?? []).map((a) => `<li>${esc(a)}</li>`).join("")}</ul>${r.folhaOriginal ? `<p class="nota">Folha original: versão ${esc(String(r.folhaOriginal.versao))} (${esc(r.folhaOriginal.estado)}) — permanece intacta.</p>` : '<p class="nota">Sem folha original importada nesta competência: não há valor original para comparar.</p>'}${r.semAcessoOutrasEmpresas ? `<p class="nota">${esc(String(r.semAcessoOutrasEmpresas))} empresa(s) do grupo sem acesso para você: não aparecem aqui.</p>` : ""}</div>
+${restrito ? '<p class="nota">Valores em reais exigem a permissão de dados sensíveis; as horas e as situações aparecem normalmente.</p>' : ""}
+${cards}<p class="nota">${esc(String(t.colaboradores ?? (r.linhas ?? []).length))} colaborador(es) pela lotação na competência (inclui desligados no mês) · ${sit}</p>${exportar}
+${tabela(`Conferência salarial — ${nomeCompetencia(r.competencia)}`, ["Colaborador", "Situação", "HE 50%", "HE 100%", "Adic. noturno (reduzido)", "DSR", "Original (adicionais)", "Recalculado", "Diferença", "Exportar"], linhas, "Nenhum colaborador lotado nesta unidade na competência.", "tabela--cs")}`;
+  return { corpo };
+}
+
 const ABAS_PERFIL = [["resumo", "Resumo"], ["contrato", "Contrato"], ["salarial", "Acompanhamento salarial"], ["ponto", "Ponto e escala"], ["beneficios", "Benefícios"], ["folhas", "Folhas e pagamentos"], ["historico", "Histórico"]];
 const tabela = (cap, cab, linhas, vazio, classe = "") => `<div class="tabela-rolagem"><table class="tabela${classe ? ` ${classe}` : ""}"><caption>${esc(cap)}</caption><thead><tr>${cab.map((h) => `<th>${esc(h)}</th>`).join("")}</tr></thead><tbody>${linhas || `<tr><td colspan="${cab.length}" class="cx-vazio">${esc(vazio)}</td></tr>`}</tbody></table></div>`;
 
@@ -916,7 +994,7 @@ export function colaboradores(dados, f = {}, ctx = {}) {
   const mapa = {
     visao: () => ({ corpo: visao(r, c, x) }), equipe: () => equipe(r, c, x), perfil: () => perfilPessoa(semPessoa ? {} : r, c, x),
     calendario: () => (semPessoa ? { corpo: escolherPessoa(r, "calendario", "Escolha um colaborador para ver o calendário de ponto do mês.") } : calendario(r, c, x)),
-    horas: () => horasDaEquipe(r, c, x), comparativo: () => comparativo(r, c, x), acompanhamento: () => acompanhamento(r, c, x), fechamento: () => fechamentoGuiado(r, c, x),
+    horas: () => horasDaEquipe(r, c, x), comparativo: () => comparativo(r, c, x), acompanhamento: () => acompanhamento(r, c, x), conferencia: () => conferenciaSalarial(r, c), fechamento: () => fechamentoGuiado(r, c, x),
     folha: () => folhaOficial(r, c), beneficios: () => beneficiosArea(r, c), integracoes: () => integracoesArea(r, c),
   };
   const v = (semPessoa && secao === "perfil") ? { corpo: escolherPessoa(r, "perfil", "Escolha um colaborador para abrir o perfil.") } : mapa[secao]();

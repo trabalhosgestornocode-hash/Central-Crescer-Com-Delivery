@@ -1,7 +1,7 @@
 // 07/12 — tela Colaboradores (funções puras). Dados SINTÉTICOS.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { AREAS_COLABORADORES, ENDPOINT_COLABORADORES, VISOES_COLABORADORES, colaboradores, colaboradoresComErro, consultaPrincipalDeColaboradores, consultasComplementaresDeColaboradores, normalizarSecao, blocoApuracaoDoFornecedor } from "../financeiro-v2/telasColaboradores.js";
+import { AREAS_COLABORADORES, areaDaSecao, ENDPOINT_COLABORADORES, VISOES_COLABORADORES, colaboradores, colaboradoresComErro, consultaPrincipalDeColaboradores, consultasComplementaresDeColaboradores, normalizarSecao, blocoApuracaoDoFornecedor } from "../financeiro-v2/telasColaboradores.js";
 
 const VER = ["financeiro_v2.ver", "financeiro_v2.colaboradores_ver"];
 const TUDO = [...VER, "financeiro_v2.colaboradores_sensivel", "financeiro_v2.colaboradores_gerir", "financeiro_v2.colaboradores_conferir", "financeiro_v2.colaboradores_aprovar_folha"];
@@ -19,7 +19,7 @@ test("COL-F1 (2.0): cinco áreas, visões por área, um endpoint por visão; se�
   // perfil/calendário sem pessoa: a consulta principal vira a lista (nunca "Colaborador não encontrado" prendendo a tela)
   assert.equal(consultaPrincipalDeColaboradores({ secao: "calendario" })[0], "colaboradores");
   assert.equal(consultaPrincipalDeColaboradores({ secao: "perfil", colaborador: "c1" })[0], "colaboradores/perfil");
-  assert.deepEqual(Object.keys(consultasComplementaresDeColaboradores({ secao: "visao" }, "2026-11")).sort(), ["externas", "gestao", "integracoes", "resumo"]);
+  assert.deepEqual(Object.keys(consultasComplementaresDeColaboradores({ secao: "visao" }, "2026-11")).sort(), ["conferencia", "externas", "gestao", "integracoes", "resumo"]);
 });
 
 test("COL-F1b: falha da consulta principal mantém áreas e visões na tela (navegação nunca some)", () => {
@@ -442,4 +442,50 @@ test("COL-2.1b: caso real da Maria — jornada 15:03→00:11 aparece COMPLETA no
   assert.deepEqual(d2.jornadas[0].marcas.map((x) => [x.hora, x.papel, x.mais1]), [["15:03", "ENTRADA", false], ["18:00", "SAIDA_INTERVALO", false], ["19:12", "RETORNO", false], ["00:11", "SAIDA", true]]);
   assert.equal(d3.marcas, 0); assert.notEqual(d3.estado, "incompleta");
   assert.equal(dias.filter((d) => d.estado === "incompleta").length, 0);
+});
+
+// ── Conferência salarial (Folha e benefícios) ────────────────────────────────────────────────────────────
+const rubricaCs = (rubrica, quantidadeSeg, valorCentavos, situacao = "ESTIMATIVA", parcelas = []) => ({ rubrica, natureza: "PROVENTO", quantidadeSeg, valorCentavos, situacao, motivos: ["REGRAS_NAO_HOMOLOGADAS"], parcelas, regras: [{ id: "HE-02", referencia: "CCT sintética cl. 9ª", situacaoFonte: "CONFERIDA_NA_FONTE" }] });
+const linhaCs = (extra = {}) => ({
+  colaboradorId: "c1", nome: "Pessoa Fictícia", situacao: "COM_PENDENCIAS", situacaoColaborador: "ATIVO", lotacao: { unidadeLotacaoNome: "Loja A" }, empregador: { nome: "Empresa Fictícia" },
+  contrato: { salarioBaseCentavos: 167500, divisor: 220, origemDivisor: "CADASTRO", horaNormalCentavos: 761, regime: "44H", regimeInferido: false }, pacote: { versao: "teresina-x", atribuicao: "PELO_NOME_DA_UNIDADE_A_CONFIRMAR" },
+  calculo: { horas: { trabalhadasSeg: 28800, normaisSeg: 0, he50Seg: 0, he100Seg: 28800, noturnasRelogioSeg: 0, noturnasReduzidasSeg: 0, atrasoSeg: 0, jornadasCompletas: 1, jornadasIncompletas: 0, jornadasAConferir: 0 },
+    rubricas: [rubricaCs("HORA_EXTRA_50", 0, 0), rubricaCs("HORA_EXTRA_100", 28800, 12182, "ESTIMATIVA", [{ ref: "2026-11-20", seg: 28800, valorCentavos: 12182, descricao: "Feriado: 8h × valor-hora × 2" }]), rubricaCs("ADICIONAL_NOTURNO", 0, 0), rubricaCs("DSR", null, 1000)],
+    totalAdicionaisCentavos: 13182, dsr: { diasUteisMes: 23, diasDeDsrNoVinculo: ["2026-11-02"] }, memoria: { jornadas: [{ dia: "2026-11-20", marcacoes: ["10:00", "18:00"], trabalhadoSeg: 28800, intervaloSeg: 0, relogioNoturnoSeg: 0, reduzidoNoturnoSeg: 0, feriadoNome: "Consciência Negra", sinais: [] }], semanas: [] }, pendencias: [{ codigo: "SEM_MARCACOES_NA_COMPETENCIA", texto: "x" }] },
+  comparacao: { linhas: [{ rubrica: "HORA_EXTRA_100", originalCentavos: 10000, recalculadoCentavos: 12182, diferencaCentavos: 2182 }], totalOriginalCentavos: 10000, diferencaTotalCentavos: 3182 },
+  cenarios: [{ id: "BASE", nome: "Critério da folha original", totalAdicionaisCentavos: 13182 }], jornadasIncompletas: [], complemento: { observacao: "Diferença bruta." }, ...extra,
+});
+const confCs = (o = {}) => ({ competencia: "2026-11", valoresVisiveis: true, avisos: ["Aviso A"], folhaOriginal: { versao: 1, estado: "IMPORTADA" }, totais: { colaboradores: 2, originalCentavos: 10000, recalculadoCentavos: 13182, diferencaCentavos: 3182, porClasse: { CONFERIVEL: 0, ESTIMATIVA: 13182, BLOQUEADO: 0 }, semValor: 1, porSituacao: { COM_PENDENCIAS: 1, SEM_PONTO_NA_COMPETENCIA: 1 } },
+  linhas: [linhaCs(), linhaCs({ colaboradorId: "c2", nome: "Sem Salário Fictícia", situacao: "BLOQUEADO_SEM_SALARIO_OU_DIVISOR", contrato: { salarioBaseCentavos: null, divisor: null, horaNormalCentavos: null, regime: null }, calculo: { ...linhaCs().calculo, totalAdicionaisCentavos: null, rubricas: [rubricaCs("HORA_EXTRA_100", 28800, null, "BLOQUEADO")] }, comparacao: { linhas: [], totalOriginalCentavos: null, diferencaTotalCentavos: null } })], ...o });
+
+test("COL-CS-1: a Conferência salarial é uma visão de Folha e benefícios (não um módulo novo) e usa a rota própria", () => {
+  assert.ok(VISOES_COLABORADORES.folha.some(([k, t]) => k === "conferencia" && /Conferência salarial/.test(t)));
+  assert.equal(areaDaSecao("conferencia"), "folha"); assert.equal(normalizarSecao("conferencia"), "conferencia");
+  assert.equal(consultaPrincipalDeColaboradores({ secao: "conferencia" })[0], "colaboradores/conferencia-salarial");
+});
+
+test("COL-CS-2: tela mostra original × recalculado × diferença por pessoa, memória expansível e valor desconhecido como Pendente (nunca R$ 0,00)", () => {
+  const html = colaboradores(confCs(), { secao: "conferencia" }, { permissoes: ["financeiro_v2.colaboradores_ver", "financeiro_v2.colaboradores_sensivel"], extras: {} });
+  assert.ok(html.includes("Memória de cálculo de Pessoa Fictícia") && html.includes("Feriado: 8h × valor-hora × 2") && html.includes("CCT sintética cl. 9ª"));
+  assert.ok(html.includes("R$ 121,82") && html.includes("R$ 100,00") && html.includes("R$ 131,82"));
+  const sem = html.split("Sem Salário Fictícia")[1].split("</tr>")[0];
+  assert.ok(sem.includes("Pendente") && !sem.includes("R$ 0,00"), "sem salário: pendente, nunca zero");
+  assert.ok(html.includes("data-exportar-conferencia=\"XLSX\"") && html.includes("data-exportar-conferencia=\"PDF\"") && html.includes("data-escopo=\"COLABORADOR\""));
+  assert.ok(html.includes("Pagamentos comprovados") && html.includes("Pendente de validação"));
+});
+
+test("COL-CS-3: sem a permissão sensível, nenhum valor em reais aparece e a tela explica", () => {
+  const html = colaboradores(confCs({ valoresVisiveis: false, totais: { colaboradores: 2, porSituacao: {} }, linhas: [linhaCs({ contrato: { salarioBaseCentavos: null, divisor: 220, horaNormalCentavos: null, regime: "44H" }, calculo: { ...linhaCs().calculo, totalAdicionaisCentavos: null, rubricas: linhaCs().calculo.rubricas.map((r) => ({ ...r, valorCentavos: null, parcelas: r.parcelas.map((p) => ({ ...p, valorCentavos: null })) })) }, comparacao: { linhas: [], totalOriginalCentavos: null, diferencaTotalCentavos: null }, cenarios: [{ id: "BASE", nome: "Base", totalAdicionaisCentavos: null }] })] }), { secao: "conferencia" }, { permissoes: ["financeiro_v2.colaboradores_ver"], extras: {} });
+  assert.ok(html.includes("permissão de dados sensíveis")); assert.ok(!/R\$\s?\d/.test(html), "nenhum R$ com número");
+});
+
+test("COL-CS-4: a Visão geral usa os MESMOS totais da Conferência salarial (conferível/estimativa/sem valor) e nunca mostra R$ 0,00 para o desconhecido", () => {
+  assert.ok(consultasComplementaresDeColaboradores({ secao: "visao" }, "2026-11").conferencia[0] === "colaboradores/conferencia-salarial");
+  const conf = { ...confCs(), totais: { colaboradores: 3, comValor: 2, semValor: 1, originalCentavos: 100000, recalculadoCentavos: 90000, diferencaCentavos: -10000, porClasse: { CONFERIVEL: 30000, ESTIMATIVA: 60000, BLOQUEADO: 0 }, porSituacao: {} } };
+  const painel = { indicadores: { folhaPrevista: { valorCentavos: null, natureza: "ESTIMADO" }, folhaContratual: { valorCentavos: null }, custoTotalPessoal: { valorCentavos: null, natureza: "ESTIMADO" } }, evolucao: [], desembolsoPrevisto: [], reconciliacao: {} };
+  const html = colaboradores({ competencia: "2026-11", colaboradores: [] }, { secao: "visao" }, { permissoes: ["financeiro_v2.colaboradores_ver", "financeiro_v2.colaboradores_sensivel"], extras: { painel: { dados: painel }, conferencia: { dados: conf } } });
+  assert.ok(html.includes("Adicionais recalculados pelo sistema") && html.includes("R$ 300,00") && html.includes("R$ 600,00") && html.includes("R$ 900,00") && html.includes("R$ 1.000,00"));
+  assert.ok(html.includes("Sem valor calculável") && html.includes("Abrir a Conferência salarial"));
+  const custo = html.split("Custo total de pessoal")[1].split("</article>")[0];
+  assert.ok(custo.includes("Pendente") && !custo.includes("R$ 0,00"));
 });
