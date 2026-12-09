@@ -37,7 +37,29 @@ export function tabelasDaConferencia(conf) {
     linhas: L.flatMap((l) => [...l.calculo.pendencias.map((p) => [l.nome, p.codigo, p.texto]), ...l.jornadasIncompletas.map((j) => [l.nome, "JORNADA_INCOMPLETA", `Jornada de ${j.dia}: ${j.sinais.join(", ")}`])]) };
   const regras = { titulo: "Regras aplicadas (fonte, vigência, situação)", colunas: ["Pacote", "Regra", "Tema", "Fonte / referência", "Vigência", "Situação da fonte"],
     linhas: conf.pacotes.flatMap((p) => p.regras.map((r) => [`${p.id} ${p.versao}`, r.id, r.tema, r.referencia, `${r.vigenciaInicio ?? ""} a ${r.vigenciaFim ?? "em aberto"}`, r.situacaoFonte])) };
-  return [resumo, rubricas, memoria, jornadas, cenarios, pendencias, regras];
+  // Eventos para a contabilidade: só o CONFERÍVEL é encaminhável; estimativa e bloqueado vão separados, com o motivo. Nada é pago, baixado ou contabilizado.
+  const ROT = { CONFERIVEL: "Pronto para encaminhar", ESTIMATIVA: "Estimativa (não encaminhar como definitivo)", BLOQUEADO: "Bloqueado (sem valor)" };
+  const encaminhamento = { titulo: "Eventos corrigidos para a contabilidade (separados por situação)", colunas: ["Situação", "Colaborador", "Rubrica", "Quantidade", "Valor recalculado", "Valor original", "Motivos / pendência"],
+    linhas: ["CONFERIVEL", "ESTIMATIVA", "BLOQUEADO"].flatMap((s) => L.flatMap((l) => l.calculo.rubricas.filter((r) => r.natureza === "PROVENTO" && r.rubrica !== "ATRASOS" && r.situacao === s && (r.quantidadeSeg || r.valorCentavos != null || s === "BLOQUEADO")).map((r) => { const o = l.comparacao.linhas.find((x) => x.rubrica === r.rubrica); return [ROT[s], l.nome, NOME_RUBRICA[r.rubrica] ?? r.rubrica, hhmm(r.quantidadeSeg), reais(r.valorCentavos), reais(o?.originalCentavos ?? null), r.motivos.filter((m) => m !== "REGRAS_NAO_HOMOLOGADAS").join(", ")]; }))) };
+  const PERGUNTA = {
+    CRITERIO_DE_FERIADO_A_VALIDAR: "Feriado trabalhado: pagar em dobro (Lei 605/49 art. 9º, Súm. 146 TST, CCT) ou há folga compensatória no prazo da CCT? Qual o critério da folha original?",
+    SEMANA_PENDENTE: "Semana que cruza o mês: pagar a HE no mês em que a semana fecha ou proporcional? (depende das marcações do mês vizinho)",
+    PRORROGACAO_NOTURNA_A_VALIDAR: "Prorrogação do adicional noturno em jornada mista ou 12x36 (Súm. 60 II TST × CLT art. 59-A parágrafo único): a folha deve pagar?",
+    DSR_PROPORCIONAL_A_VALIDAR: "DSR em mês de admissão, férias ou desligamento: proporcional ao vínculo (sistema) ou mês inteiro (folha original)?",
+    JORNADA_COM_ASSOCIACAO_A_CONFERIR: "Jornada com batidas a associar (turno improvável ou ímpar): conferir com o ponto do AvanteOne.",
+    HA_JORNADA_INCOMPLETA: "Jornada incompleta (batida faltando ou sobrando): ponto a regularizar antes de valorar.",
+    REGRAS_NAO_HOMOLOGADAS: "Homologar o pacote de regras (fonte, vigência, abrangência) — enquadramento sindical da unidade.",
+    SEM_SALARIO_OU_DIVISOR: "Informar salário contratual e divisor da pessoa.", SEM_MARCACOES: "Sem marcações no mês: ponto dispensado, ausência, férias ou falha de registro?",
+    REGIME_NAO_DEFINIDO: "Definir o regime de jornada (44h, 12x36, 6x1) do contrato.",
+  };
+  const porMotivo = new Map();
+  for (const l of L) for (const r of l.calculo.rubricas) for (const m of r.motivos) { if (!PERGUNTA[m]) continue; const o = porMotivo.get(m) ?? { pessoas: new Set(), valor: 0 }; o.pessoas.add(l.nome); if (r.valorCentavos != null) o.valor += r.valorCentavos; porMotivo.set(m, o); }
+  const questoes = { titulo: "Questões a confirmar e documentos faltantes", colunas: ["Código", "Questão / documento necessário", "Pessoas", "Valor em jogo (rubricas afetadas)", "Quem"],
+    linhas: [...porMotivo.entries()].map(([m, o]) => [m, PERGUNTA[m], String(o.pessoas.size), reais(o.valor), [...o.pessoas].join("; ")]).concat([
+      ["COMPROVANTES_DE_PAGAMENTO", "Comprovantes e natureza dos PIX/pagamentos de novembro (salário, adiantamento, benefício): o complemento líquido segue PENDENTE.", "", "", ""],
+      ["CONTROLE_DE_JORNADA", "Jornada dos sócios/supervisores sem ponto: documento que comprove a dispensa do controle (CLT 62) — não presumida.", "", "", ""],
+      ["CCT_DA_UNIDADE", "Confirmar o enquadramento sindical de cada unidade (Teresina/PI e Fortaleza/CE — CE001512/2026 fast food) e o texto aplicável.", "", "", ""]]) };
+  return [resumo, rubricas, memoria, jornadas, cenarios, pendencias, regras, encaminhamento, questoes];
 }
 
 export function gerarCsvDaConferencia(conf) {
@@ -49,7 +71,7 @@ export function gerarCsvDaConferencia(conf) {
 export function gerarXlsxDaConferencia(conf) {
   const wb = XLSX.utils.book_new();
   wb.Props = { Title: `Conferência salarial ${mes(conf.competencia)}`, CreatedDate: new Date(`${conf.competencia}-01T00:00:00Z`), ModifiedDate: new Date(`${conf.competencia}-01T00:00:00Z`) };
-  const nomes = ["Resumo", "Rubricas", "Memória", "Jornadas", "Cenários", "Pendências", "Regras"];
+  const nomes = ["Resumo", "Rubricas", "Memória", "Jornadas", "Cenários", "Pendências", "Regras", "Encaminhamento", "Questões"];
   tabelasDaConferencia(conf).forEach((t, i) => {
     const ws = XLSX.utils.aoa_to_sheet([[t.titulo], [], t.colunas, ...t.linhas]);
     ws["!cols"] = t.colunas.map((c, k) => ({ wch: k === 0 ? 34 : /Como foi|Descrição|Fonte|Motivos|Sinais/.test(c) ? 70 : 16 }));

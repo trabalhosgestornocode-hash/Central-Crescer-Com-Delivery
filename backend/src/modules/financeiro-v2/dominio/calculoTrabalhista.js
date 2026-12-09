@@ -182,6 +182,7 @@ export function calcularCompetencia({ competencia, colaborador = {}, jornadas = 
   const dsrDiasNoMes = dias.filter((d) => diaDaSemana(d) === 0 || feriadoDe.has(d));
   const diasUteisMes = dias.length - dsrDiasNoMes.length;
   const dsrNoVinculo = dsrDiasNoMes.filter(noVinculo);
+  const dsrParcial = dsrNoVinculo.length < dsrDiasNoMes.length;
   const soma = (k) => parcelas[k].reduce((t, p) => t + (p.valorCentavos ?? 0), 0);
   const baseDsr = soma(RUBRICA.HE50) + soma(RUBRICA.HE100) + soma(RUBRICA.AN);
   if (cen.dsr && rDSR) {
@@ -208,6 +209,9 @@ export function calcularCompetencia({ competencia, colaborador = {}, jornadas = 
     if (!(regraDe[k] ?? []).filter(Boolean).length) motivos.push("SEM_REGRA_VIGENTE");
     if (!fonteOk(...(regraDe[k] ?? []).filter(Boolean))) motivos.push("REGRA_NAO_CONFERIDA_NA_FONTE");
     if (pacote?.homologacao !== "HOMOLOGADA") motivos.push("REGRAS_NAO_HOMOLOGADAS");
+    const comProrrogacao = dosDaComp.some((j) => (j.prorrogacaoSeg ?? 0) > 0);
+    if ((k === RUBRICA.AN || k === RUBRICA.DSR) && comProrrogacao) motivos.push("PRORROGACAO_NOTURNA_A_VALIDAR"); // Súm. 60 II × jornada mista × CLT 59-A (12x36): escolha do DP
+    if (k === RUBRICA.DSR && dsrParcial) motivos.push("DSR_PROPORCIONAL_A_VALIDAR"); // admissão, desligamento ou ausência: a folha original pode ter contado o mês inteiro
     if (k === RUBRICA.HE100) motivos.push("CRITERIO_DE_FERIADO_A_VALIDAR"); // decisão trabalhista pendente: sempre ESTIMATIVA até a validação
     const bloqueada = !valoriza || semMarcacoes || (k === RUBRICA.HE50 && (!regime || !rHE50));
     const situacao = bloqueada ? SITUACAO.BLOQUEADO : motivos.some((m) => !["REGRAS_NAO_HOMOLOGADAS"].includes(m)) ? SITUACAO.ESTIMATIVA : SITUACAO.CONFERIVEL;
