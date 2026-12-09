@@ -8,6 +8,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { iniciarPlataformaSimulada } from "./plataformaSimulada.mjs";
 process.env.FV2_COLABORADORES = "1";
 process.env.FV2_COLABORADORES_PROVISAO = "1";
+// Integração AvanteOne FICTÍCIA (fetch local; nada sai do computador) — mostra conexão, indicadores e histórico nas capturas.
+(await import(pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), "avanteoneSimulado.mjs")))).ligarAvanteOneSimulado();
 const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.FV2_PLAYWRIGHT_PATH || "playwright-core");
 const aqui = dirname(fileURLToPath(import.meta.url));

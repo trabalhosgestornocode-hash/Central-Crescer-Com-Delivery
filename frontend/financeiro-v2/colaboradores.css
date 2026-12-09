@@ -416,3 +416,10 @@ body.cg-aberta { overflow: hidden; }
 }
 @media (max-width: 760px) { .cx .cb-dc, .cg-corpo .cb-dc { grid-auto-flow: row; grid-template-rows: none; grid-template-columns: minmax(0, 1fr) auto; align-items: center; } .cx .cb-dc dd, .cg-corpo .cb-dc dd { text-align: right; padding: 8px 14px; } .cx .cb-dc dt, .cg-corpo .cb-dc dt { padding: 8px 14px; } }
 .cm-dia, .cm-btn { min-width: 0; } .cm-btn { overflow: hidden; } .cm-horas { flex-wrap: wrap; column-gap: 6px; row-gap: 0; }
+
+/* 09/12: vínculo do ponto recolhido — a linha da correspondência fica baixa; o formulário abre num painel sob o botão. */
+.ci-vinc > summary { list-style: none; cursor: pointer; display: inline-flex; white-space: nowrap; }
+.ci-vinc > summary::-webkit-details-marker { display: none; }
+.ci-vinc[open] > summary { margin-bottom: 8px; }
+.ci-vinc .acao--linha { min-width: 220px; }
+.ci h4 { margin: 18px 0 6px; }

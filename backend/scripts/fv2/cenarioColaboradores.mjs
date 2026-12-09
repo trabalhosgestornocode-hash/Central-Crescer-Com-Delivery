@@ -3,6 +3,8 @@
 // Monta: 10 pessoas em duas lojas fictícias, contratos com carga própria, jornadas (inclusive noturna que passa da meia-noite),
 // quatro marcações por dia em novembro (com lacunas, sem registro e jornada incompleta), regras com fonte fictícia, eventos,
 // benefícios e uma folha oficial EM CONFERÊNCIA (nada aprovado, nada contabilizado).
+import { clienteDaConexao } from "../../src/modules/fv2-integracao/pontoAvanteOne.js";
+import { AMBIENTE_FICTICIO, BASE_FICTICIA } from "./avanteoneSimulado.mjs";
 const LOJA_1 = "bbbbbbbb-0000-4000-8000-0000000000c1";
 const LOJA_2 = "bbbbbbbb-0000-4000-8000-0000000000c2";
 const FONTE = "SINTETICO";
@@ -109,4 +111,17 @@ export default async ({ nucleo: n, contexto, unidades }) => {
   await n.importarFolha(A, { competencia: "2026-11", origem: "FOLHA_OFICIAL", itens, arquivoNome: "folha-novembro-ficticia.pdf" }).catch((e) => console.error("folha", e.message));
   await n.conferirFolha?.(A, { competencia: "2026-11" }).catch((e) => console.error("conferir", e.message));
   await n.gerarProvisaoSalarial?.(A, { competencia: "2026-11" }).catch((e) => console.error("provisão", e.message));
+
+  // Integração AvanteOne FICTÍCIA (só com avanteoneSimulado.mjs ligado neste processo): conexão "demonstracao-ficticia", teste,
+  // prévia de correspondências, 3 vínculos confirmados (decisão humana simulada) e outubro importado. Novembro não muda.
+  if (process.env.FV2_AVANTEONE_AMBIENTES?.startsWith(`${AMBIENTE_FICTICIO}=`)) {
+    const cliente = (cx) => clienteDaConexao(cx, { env: process.env });
+    const cx = await n.configurarConexaoDoPonto(A, { ambiente: AMBIENTE_FICTICIO, baseUrl: BASE_FICTICIA, mapaDeUnidades: { 1: LOJA_1, 2: LOJA_2 } });
+    const passo = (nome, fn) => fn().catch((e) => console.error(`ponto fictício · ${nome}`, e.message));
+    await passo("testar", () => n.testarConexaoDoPonto(A, { conexaoId: cx.id, cliente, chave: "demo-teste" }));
+    await passo("colaboradores", () => n.sincronizarColaboradoresDoPonto(A, { conexaoId: cx.id, cliente, chave: "demo-colab" }));
+    for (const [k, i] of [[101, 0], [102, 1], [103, 2]]) await passo(`confirmar ${k}`, () => n.confirmarCorrespondenciaDoPonto(A, { conexaoId: cx.id, idExterno: String(k), colaboradorId: ids[i], justificativa: "Conferido pelo gestor (demonstração fictícia)" }));
+    await passo("histórico de outubro", () => n.importarPeriodoHistoricoDoPonto(A, { conexaoId: cx.id, cliente, inicio: "2026-10-01", fim: "2026-10-31", chave: "demo-historico" }));
+    await passo("marcações", () => n.sincronizarMarcacoesDoPonto(A, { conexaoId: cx.id, cliente, inicio: "2026-10-01", fim: "2026-10-31", chave: "demo-marcacoes" }));
+  }
 };
