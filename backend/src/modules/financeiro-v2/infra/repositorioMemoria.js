@@ -59,6 +59,17 @@ function criarTx(estado, { somenteLeitura = false } = {}) {
       return [...new Set(ids)].map((id) => this.obter(escopo, tipo, id)).filter(Boolean);
     },
     carregarPorChaves() {},
+    /**
+     * 09/12 (0044): de quais unidades vêm pessoas LOTADAS nesta unidade (só ids). Espelha fv2_lotacao_externa (o índice que o
+     * PostgreSQL mantém por gatilho): lotação apontando para esta unidade, gravada em OUTRA unidade, não cancelada.
+     */
+    origensDeLotacao(escopo) {
+      const vistos = new Map();
+      for (const l of Object.values(tabela("LOTACAO_COLABORADOR"))) {
+        if (l.unidadeLotacaoId === escopo.unidadeId && l.unidadeId !== escopo.unidadeId && l.situacao !== "CANCELADA") vistos.set(`${l.organizacaoId}|${l.unidadeId}`, { organizacaoId: l.organizacaoId, unidadeId: l.unidadeId });
+      }
+      return [...vistos.values()];
+    },
     listar(escopo, tipo, filtro) {
       const f = normalizarFiltro(filtro);
       return Object.values(tabela(tipo)).map((r, i) => [r, i]).filter(([r]) => mesmoEscopo(r, escopo) && atende(r, f)).map(([r, i]) => copiaOrdenada(r, i));

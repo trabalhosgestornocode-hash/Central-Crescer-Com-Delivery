@@ -352,6 +352,12 @@ function criarTx(cliente, { somenteLeitura }) {
       return achados;
     },
 
+    /** 09/12 (0044): de quais unidades vêm pessoas lotadas nesta unidade (só ids; a RLS da tabela mostra só as linhas desta unidade). */
+    async origensDeLotacao(escopo) {
+      const r = await consulta("select origem_organizacao_id, origem_unidade_id from fv2_lotacao_externa where unidade_lotacao_id = $1::uuid", [escopo.unidadeId]);
+      return r.rows.map((x) => ({ organizacaoId: x.origem_organizacao_id, unidadeId: x.origem_unidade_id }));
+    },
+
     listar(escopo, tipo, filtro) {
       return selecionar(definicao(tipo), escopo, filtro, { comExtras: true });
     },

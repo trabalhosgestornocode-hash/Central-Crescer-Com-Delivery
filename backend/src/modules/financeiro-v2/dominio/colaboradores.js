@@ -122,6 +122,41 @@ export function lotacaoEm(lotacoes, data) {
   return { principal: vig.find((l) => l.principal) ?? vig[0] ?? null, todas: vig };
 }
 
+/**
+ * 09/12/2026 — EM QUAL UNIDADE A PESSOA APARECE: pela LOTAÇÃO OPERACIONAL vigente na competência, nunca pela empresa empregadora.
+ *   * aparece na unidade se tem QUALQUER lotação (principal ou não) que cubra algum dia da competência ali;
+ *   * sem lotação na competência: aparece (marcada "sem lotação") — ninguém some sem aviso; custo fica onde está cadastrada;
+ *   * CUSTO OPERACIONAL da unidade (fracaoBp, em pontos-base de 10.000):
+ *       - todas as lotações da competência nesta unidade → 10.000 (tudo aqui);
+ *       - lotações em mais de uma unidade COM rateio registrado (percentualRateioBp) → a fração registrada desta unidade;
+ *       - em mais de uma unidade SEM rateio → 0 e `distribuicaoPendente` (nada é atribuído automaticamente à principal);
+ *       - só em outras unidades → 0.
+ * Só para as TELAS e indicadores: a origem contábil (folha, contabilização, empregadora) não muda.
+ */
+export function presencaNaUnidade(lotacoesDoColaborador, unidadeId, competencia) {
+  const dias = diasDaCompetencia(competencia);
+  const ini = dias[0]; const fim = dias.at(-1);
+  const cobre = (lotacoesDoColaborador ?? []).filter((l) => l.situacao !== "CANCELADA" && l.vigenciaInicio <= fim && (l.vigenciaFim == null || l.vigenciaFim >= ini));
+  if (!cobre.length) return { aparece: true, custoAqui: true, fracaoBp: 10000, distribuicaoPendente: false, semLotacao: true, compartilhado: false, unidades: [] };
+  const unidades = [...new Set(cobre.map((l) => l.unidadeLotacaoId))];
+  const aparece = unidades.includes(unidadeId);
+  const compartilhado = unidades.length > 1;
+  let fracaoBp = 0; let distribuicaoPendente = false;
+  if (aparece && !compartilhado) fracaoBp = 10000;
+  else if (aparece && compartilhado) {
+    const aqui = cobre.filter((l) => l.unidadeLotacaoId === unidadeId && Number.isInteger(l.percentualRateioBp));
+    const comRateio = unidades.every((u) => cobre.some((l) => l.unidadeLotacaoId === u && Number.isInteger(l.percentualRateioBp)));
+    if (comRateio && aqui.length) fracaoBp = Math.max(...aqui.map((l) => l.percentualRateioBp));
+    else distribuicaoPendente = true;
+  }
+  return { aparece, custoAqui: fracaoBp > 0, fracaoBp, distribuicaoPendente, semLotacao: false, compartilhado, unidades };
+}
+
+/** 09/12 (0044): a pessoa tem lotação em `unidadeId` em algum dia de [inicio, fim]? (trava da leitura entre organizações). */
+export function lotadoNaUnidadeNoPeriodo(lotacoesDoColaborador, unidadeId, inicio, fim) {
+  return (lotacoesDoColaborador ?? []).some((l) => l.situacao !== "CANCELADA" && l.unidadeLotacaoId === unidadeId && l.vigenciaInicio <= fim && (l.vigenciaFim == null || l.vigenciaFim >= inicio));
+}
+
 // ── Ponto: marcações → pares → minutos ────────────────────────────────────────────────────────────────────────────────────
 
 const MIN_DIA = 24 * 60;

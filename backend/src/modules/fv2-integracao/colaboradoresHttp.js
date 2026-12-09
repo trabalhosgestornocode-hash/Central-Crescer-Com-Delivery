@@ -20,9 +20,9 @@ export const itensDoTexto = (t) => String(t ?? "").split(/\r?\n/).map((l) => l.t
 const DESLIGADO = Object.freeze({ desligado: true, motivo: "Módulo Colaboradores ainda não ativo neste ambiente (migração 0040 pendente)." });
 const exigirLigado = () => { if (!colaboradoresLigados()) throw new ErroFinanceiro(CODIGO.OPERACAO_INVALIDA, DESLIGADO.motivo, { motivo: "COLABORADORES_DESLIGADO" }); };
 const comp = (p) => String(p.competencia ?? "");
-const se = (fn) => (n, c, p) => (colaboradoresLigados() ? fn(n, c, p) : DESLIGADO);
+const se = (fn) => (n, c, p, extra) => (colaboradoresLigados() ? fn(n, c, p, extra) : DESLIGADO);
 const PROVISAO_DESLIGADA = Object.freeze({ desligado: true, motivo: "Gestão salarial (provisão, perfil, fechamento e painel) ainda não ativa neste ambiente (migração 0041 pendente)." });
-const comProvisao = (fn) => (n, c, p) => (provisaoLigada() ? fn(n, c, p) : colaboradoresLigados() ? PROVISAO_DESLIGADA : DESLIGADO);
+const comProvisao = (fn) => (n, c, p, extra) => (provisaoLigada() ? fn(n, c, p, extra) : colaboradoresLigados() ? PROVISAO_DESLIGADA : DESLIGADO);
 const exigirProvisao = () => { exigirLigado(); if (!provisaoLigada()) throw new ErroFinanceiro(CODIGO.OPERACAO_INVALIDA, PROVISAO_DESLIGADA.motivo, { motivo: "PROVISAO_DESLIGADA" }); };
 const exigirContabilizacao = () => { exigirLigado(); if (!contabilizacaoLigada()) throw new ErroFinanceiro(CODIGO.OPERACAO_INVALIDA, "Gerar contas a pagar a partir da folha está desligado neste ambiente (chave própria da contabilização).", { motivo: "CONTABILIZACAO_DESLIGADA" }); };
 const MES = /^\d{4}-(0[1-9]|1[0-2])$/;
@@ -37,9 +37,46 @@ const segundosDe = (v) => { if (Number.isInteger(v)) return v; const m = /^(\d{1
 /** Faturamento bruto da competência (apuração da unidade) para o % de pessoal; falha ou ausência ⇒ null (o painel mostra pendente). */
 const faturamentoDa = async (n, c, competencia) => (typeof n.apurarCompetencia === "function" ? n.apurarCompetencia(c, { competencia }).then((ap) => ap?.indicadores?.FATURAMENTO_BRUTO_PROPRIO?.valorCentavos ?? null).catch(() => null) : null);
 
+/**
+ * 09/12 (0044) — LEITURA POR LOTAÇÃO ENTRE ORGANIZAÇÕES. Quem tem o Financeiro desta unidade vê quem TRABALHA nela mesmo cadastrado
+ * (empregado) em outra empresa do grupo. Para cada unidade de origem (índice do banco) abre uma sessão curta SÓ DE LEITURA — o banco
+ * confere o Financeiro (ver) da MESMA pessoa nas duas — e roda a consulta no núcleo da origem com a trava de lotação nesta unidade.
+ * Origem sem acesso para a pessoa = ignorada e contada (nunca exposta). Nada é copiado nem movido entre empresas.
+ */
+const chaveLeitura = (c, o) => `leitura-lotacao:${c.unidadeId}:${o.unidadeId}:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 8)}`;
+async function naOrigem(n, c, extra, fazer) {
+  const { origens } = await n.consultarOrigensDeLotacao(c);
+  const saida = []; let semAcesso = 0;
+  for (const o of origens) {
+    try {
+      const v = await extra.lerDeOutraUnidade({ organizacaoId: o.organizacaoId, unidadeId: o.unidadeId, chave: chaveLeitura(c, o), finalidade: "LEITURA_LOTACAO" });
+      saida.push({ origem: o, ...(await v.executar(() => fazer(v.nucleo, v.ctx, o))) });
+    } catch (e) { if (e instanceof ErroFinanceiro || e?.codigo || e?.motivoGateway || e?.statusGateway) semAcesso += 1; else throw e; }
+  }
+  return { origens: saida, semAcesso };
+}
+/** Executa UMA consulta de pessoa (perfil, ponto, jornada) na origem indicada, com a trava de lotação nesta unidade. */
+async function pessoaNaOrigem(n, c, extra, origemUnidadeId, fazer) {
+  const { origens } = await n.consultarOrigensDeLotacao(c);
+  const o = origens.find((x) => String(x.unidadeId).toLowerCase() === String(origemUnidadeId).toLowerCase());
+  if (!o) throw new ErroFinanceiro(CODIGO.NAO_ENCONTRADO, "Colaborador não encontrado.", { tipo: "COLABORADOR" });
+  const v = await extra.lerDeOutraUnidade({ organizacaoId: o.organizacaoId, unidadeId: o.unidadeId, chave: chaveLeitura(c, o), finalidade: "LEITURA_LOTACAO" });
+  return v.executar(() => fazer(v.nucleo, v.ctx));
+}
+const ORIGEM = (p) => (opc(p.origem) ? String(p.origem).toLowerCase() : null);
+
 export const CONSULTAS_COLABORADORES = Object.freeze({
-  "/colaboradores": se((n, c, p) => n.consultarColaboradores(c, { competencia: comp(p), ...(opc(p.lotacao) ? { unidadeLotacaoId: id(p.lotacao) } : {}), ...(opc(p.busca) ? { busca: String(p.busca).slice(0, 80) } : {}), ...(opc(p.situacao) ? { situacao: p.situacao } : {}) })),
-  "/colaboradores/ponto": se((n, c, p) => n.consultarPonto(c, { competencia: comp(p), colaboradorId: id(p.colaborador) })),
+  "/colaboradores/de-outras-empresas": se(async (n, c, p, extra) => {
+    const competencia = comp(p);
+    const r = await naOrigem(n, c, extra, async (nO, cO) => ({
+      equipe: await nO.consultarColaboradores(cO, { competencia, unidadeLotacaoId: c.unidadeId }),
+      acompanhamento: provisaoLigada() ? await nO.consultarGestaoSalarial(cO, { competencia, lotacao: c.unidadeId }) : null,
+    }));
+    return { competencia, semAcesso: r.semAcesso, origens: r.origens.map((o) => ({ origemUnidadeId: o.origem.unidadeId, equipe: o.equipe, acompanhamento: o.acompanhamento })) };
+  }),
+  // 09/12: padrão = quem tem lotação operacional NESTA unidade na competência; "lotacao=todas" = visão da empregadora (mesma permissão).
+  "/colaboradores": se((n, c, p) => n.consultarColaboradores(c, { competencia: comp(p), ...(p.lotacao === "todas" ? { todasAsLotacoes: true } : opc(p.lotacao) ? { unidadeLotacaoId: id(p.lotacao) } : {}), ...(opc(p.busca) ? { busca: String(p.busca).slice(0, 80) } : {}), ...(opc(p.situacao) ? { situacao: p.situacao } : {}) })),
+  "/colaboradores/ponto": se((n, c, p, extra) => (ORIGEM(p) ? pessoaNaOrigem(n, c, extra, ORIGEM(p), (nO, cO) => nO.consultarPonto(cO, { competencia: comp(p), colaboradorId: id(p.colaborador), exigirLotacaoEm: c.unidadeId })) : n.consultarPonto(c, { competencia: comp(p), colaboradorId: id(p.colaborador) }))),
   "/colaboradores/adicionais": se((n, c, p) => n.consultarAdicionais(c, { competencia: comp(p) })),
   "/colaboradores/folha": se((n, c, p) => n.consultarFolhas(c, { competencia: comp(p) })),
   "/colaboradores/beneficios": se((n, c, p) => n.consultarBeneficios(c, { competencia: comp(p) })),
@@ -48,10 +85,10 @@ export const CONSULTAS_COLABORADORES = Object.freeze({
   "/colaboradores/integracoes/correspondencias": se((n, c, p) => n.consultarCorrespondenciasDoPonto(c, { conexaoId: id(p.conexao) })),
   "/colaboradores/integracoes/logs": se((n, c, p) => n.consultarLogsDoPonto(c, { conexaoId: id(p.conexao) })),
   "/colaboradores/integracoes/apuracao-fornecedor": se((n, c, p) => { exigirPonto(); return n.consultarApuracaoDoFornecedor(c, { conexaoId: id(p.conexao), colaboradorId: id(p.colaborador), competencia: comp(p), cliente: clienteDoServidor }); }),
-  "/colaboradores/jornada": se((n, c, p) => n.consultarJornadaApurada(c, { colaboradorId: id(p.colaborador), inicio: String(p.inicio ?? ""), fim: String(p.fim ?? "") })),
+  "/colaboradores/jornada": se((n, c, p, extra) => (ORIGEM(p) ? pessoaNaOrigem(n, c, extra, ORIGEM(p), (nO, cO) => nO.consultarJornadaApurada(cO, { colaboradorId: id(p.colaborador), inicio: String(p.inicio ?? ""), fim: String(p.fim ?? ""), exigirLotacaoEm: c.unidadeId })) : n.consultarJornadaApurada(c, { colaboradorId: id(p.colaborador), inicio: String(p.inicio ?? ""), fim: String(p.fim ?? "") }))),
   // Fase 3 (0041)
   "/colaboradores/gestao": comProvisao((n, c, p) => n.consultarGestaoSalarial(c, { competencia: comp(p), ...(opc(p.lotacao) ? { lotacao: id(p.lotacao) } : {}), ...(opc(p.busca) ? { busca: String(p.busca).slice(0, 80) } : {}) })),
-  "/colaboradores/perfil": comProvisao((n, c, p) => n.consultarPerfilColaborador(c, { colaboradorId: id(p.colaborador), competencia: comp(p) })),
+  "/colaboradores/perfil": comProvisao((n, c, p, extra) => (ORIGEM(p) ? pessoaNaOrigem(n, c, extra, ORIGEM(p), (nO, cO) => nO.consultarPerfilColaborador(cO, { colaboradorId: id(p.colaborador), competencia: comp(p), exigirLotacaoEm: c.unidadeId })) : n.consultarPerfilColaborador(c, { colaboradorId: id(p.colaborador), competencia: comp(p) }))),
   "/colaboradores/fechamento": comProvisao((n, c, p) => n.montarFechamento(c, { competencia: comp(p), ...escopoDoFechamento(p) })),
   "/colaboradores/painel": comProvisao(async (n, c, p) => n.consultarPainelDeColaboradores(c, { competencia: comp(p), meses: inteiro(p.meses ?? 6), faturamentoCentavos: await faturamentoDa(n, c, comp(p)) })),
   "/colaboradores/calendario-folha": comProvisao((n, c, p) => n.agendaDaFolhaNoCalendario(c, { mes: String(p.mes ?? "") })),
@@ -108,7 +145,8 @@ export const ESCRITAS_COLABORADORES = Object.freeze({
   "/colaboradores/cadastrar": { campos: ["nome", "nomeSocial", "documento", "admissao", "chave"], fazer: ligada((n, c, b) => n.cadastrarColaborador(c, { nome: b.nome, ...(opc(b.nomeSocial) ? { nomeSocial: b.nomeSocial } : {}), ...(opc(b.documento) ? { documento: b.documento } : {}), ...(opc(b.admissao) ? { admissao: b.admissao } : {}), chave: b.chave })) },
   "/colaboradores/situacao": { campos: ["colaborador", "situacao", "data", "justificativa"], fazer: ligada((n, c, b) => n.alterarSituacaoDoColaborador(c, { colaboradorId: id(b.colaborador), situacao: b.situacao, data: b.data, justificativa: b.justificativa })) },
   "/colaboradores/identificador": { campos: ["colaborador", "tipo", "fonte", "valor"], fazer: ligada((n, c, b) => n.vincularIdentificador(c, { colaboradorId: id(b.colaborador), tipo: b.tipo, fonte: b.fonte, valor: b.valor })) },
-  "/colaboradores/contrato": { campos: ["colaborador", "cargo", "salarioBase", "vigenciaInicio", "vigenciaFim", "fonte", "justificativa"], fazer: ligada((n, c, b) => n.registrarContrato(c, { colaboradorId: id(b.colaborador), cargo: b.cargo, salarioBaseCentavos: centavos(b.salarioBase), vigenciaInicio: b.vigenciaInicio, ...(opc(b.vigenciaFim) ? { vigenciaFim: b.vigenciaFim } : {}), fonte: b.fonte, justificativa: b.justificativa })) },
+  // 09/12: carga mensal (divisor salarial) INDIVIDUAL do documento; em branco = sem divisor individual (nunca o padrão da unidade gravado no contrato).
+  "/colaboradores/contrato": { campos: ["colaborador", "cargo", "salarioBase", "cargaMensalHoras", "vigenciaInicio", "vigenciaFim", "fonte", "justificativa"], fazer: ligada((n, c, b) => n.registrarContrato(c, { colaboradorId: id(b.colaborador), cargo: b.cargo, salarioBaseCentavos: centavos(b.salarioBase), ...(opc(b.cargaMensalHoras) ? { cargaMensalHoras: inteiro(b.cargaMensalHoras) } : {}), vigenciaInicio: b.vigenciaInicio, ...(opc(b.vigenciaFim) ? { vigenciaFim: b.vigenciaFim } : {}), fonte: b.fonte, justificativa: b.justificativa })) },
   "/colaboradores/lotacao": { campos: ["colaborador", "unidadeLotacao", "unidadeLotacaoNome", "centroCusto", "principal", "percentualRateioBp", "vigenciaInicio", "vigenciaFim", "justificativa"], fazer: ligada((n, c, b) => n.registrarLotacao(c, { colaboradorId: id(b.colaborador), unidadeLotacaoId: id(b.unidadeLotacao), unidadeLotacaoNome: b.unidadeLotacaoNome ?? null, centroCusto: b.centroCusto ?? null, principal: b.principal !== false && b.principal !== "false", ...(Number.isInteger(b.percentualRateioBp) ? { percentualRateioBp: b.percentualRateioBp } : {}), vigenciaInicio: b.vigenciaInicio, ...(opc(b.vigenciaFim) ? { vigenciaFim: b.vigenciaFim } : {}), justificativa: b.justificativa })) },
   "/colaboradores/ajuste-ponto": { campos: ["colaborador", "tipo", "marcacao", "novoMomento", "tipoMarcacao", "justificativa", "chave"], fazer: ligada((n, c, b) => n.ajustarPonto(c, { colaboradorId: id(b.colaborador), tipo: b.tipo, ...(opc(b.marcacao) ? { marcacaoId: id(b.marcacao) } : {}), ...(opc(b.novoMomento) ? { novoMomento: b.novoMomento } : {}), ...(opc(b.tipoMarcacao) ? { tipoMarcacao: b.tipoMarcacao } : {}), justificativa: b.justificativa, chave: b.chave })) },
   "/colaboradores/sincronizar": { campos: ["inicio", "fim", "modo", "chave"], fazer: ligada((n, c, b) => n.sincronizarPonto(c, { conector: conectorDoAmbiente(), inicio: b.inicio, fim: b.fim, modo: b.modo === "INCREMENTAL" ? "INCREMENTAL" : "MANUAL", chave: b.chave })) },

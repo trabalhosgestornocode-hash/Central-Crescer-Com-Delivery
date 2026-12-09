@@ -12,7 +12,7 @@ import { EVENTO_HISTORICO, TIPO } from "../dominio/catalogos.js";
 import { ACAO, autorizar } from "../dominio/contexto.js";
 import { exigirTexto, exigirUuid, semCamposDesconhecidos } from "../dominio/validacao.js";
 import {
-  ESTADO_FOLHA, FOLHA_FECHADA, GRUPO_OBRIGACAO, agruparPor, chaveDaObrigacaoDaFolha, diasDaCompetencia, lotacaoEm, mascararColaborador, previaDeObrigacoes, totaisDaFolha, vigenteEm,
+  ESTADO_FOLHA, FOLHA_FECHADA, GRUPO_OBRIGACAO, agruparPor, chaveDaObrigacaoDaFolha, diasDaCompetencia, lotacaoEm, mascararColaborador, lotadoNaUnidadeNoPeriodo, presencaNaUnidade, previaDeObrigacoes, totaisDaFolha, vigenteEm,
 } from "../dominio/colaboradores.js";
 import {
   CATEGORIA_OBRIGACOES_TRABALHISTAS, EVENTO_COM_PERIODO, EVENTO_COM_VALOR, STATUS_FINANCEIRO, TIPO_EVENTO_COLABORADOR, agendaDaFolha, destinoDoDesconto, empregadorDe, impressaoDaProvisao,
@@ -30,13 +30,27 @@ const mesAnterior = (comp) => somarMeses(`${comp}-01`, -1).slice(0, 7);
 /** Obrigação da folha gerada por este módulo (fonte OUTRO + id externo determinístico). */
 const idDaFolha = (o) => (String(o.fonte?.idExterno ?? "").startsWith("colaboradores:folha:") ? o.fonte.idExterno : null);
 
+/** Fração de um valor em CENTAVOS por pontos-base (10.000 = inteiro), em aritmética INTEIRA (nada de ponto flutuante), arredondada à metade. */
+const fracaoDe = (centavos, bp) => {
+  if (bp === 10000) return centavos;
+  const n = BigInt(centavos) * BigInt(bp); const q = n / 10000n; const r = n % 10000n;
+  return Number(q + (2n * (r < 0n ? -r : r) >= 10000n ? (n < 0n ? -1n : 1n) : 0n));
+};
+
 export function operacoesDeGestaoSalarial(b, { folhaAtual }) {
   const lista = (tx, c, tipo, onde) => tx.listar(c, tipo, onde ? { onde } : undefined);
   const podeSensivel = (c) => c.permissoes.includes(ACAO.COLABORADORES_SENSIVEL);
-  const ler = (ctx, fn) => b.consultar(ctx, (c, tx) => { autorizar(c, ACAO.COLABORADORES_VER); return fn(c, tx); });
+  // 09/12 (0044): no modo de LEITURA POR LOTAÇÃO só as consultas marcadas (`permitirLeituraPorLotacao`) funcionam; as demais falham fechadas.
+  const ler = (ctx, fn, permitirLeituraPorLotacao = false) => b.consultar(ctx, (c, tx) => {
+    if (c.leituraPorLotacaoDe && !permitirLeituraPorLotacao) falhar(CODIGO.PERMISSAO_INSUFICIENTE, "A leitura por lotação só consulta equipe, perfil, ponto e jornada.", { motivo: "LEITURA_POR_LOTACAO" });
+    autorizar(c, ACAO.COLABORADORES_VER); return fn(c, tx);
+  });
   /** Leitura que pode trazer valores: com a ação sensível, abre transação de escrita só para registrar a consulta. */
-  function lerComValores(ctx, motivo, fn) {
+  function lerComValores(ctx, motivo, fn, permitirLeituraPorLotacao = false) {
     const sens = Array.isArray(ctx?.permissoes) && ctx.permissoes.includes(ACAO.COLABORADORES_SENSIVEL);
+    // Leitura por lotação: nada é gravado na origem (sessão só de leitura); o acesso fica na auditoria da própria sessão
+    // (fv2_leitura_lotacao_auditoria). O salário só aparece para quem já o vê na unidade que consulta (herança).
+    if (ctx?.leituraPorLotacaoDe) return ler(ctx, (c, tx) => fn(c, tx, sens), permitirLeituraPorLotacao);
     if (!sens) return ler(ctx, (c, tx) => fn(c, tx, false));
     return b.executar(ctx, ACAO.COLABORADORES_SENSIVEL, async (c, tx) => {
       autorizar(c, ACAO.COLABORADORES_VER);
@@ -267,6 +281,7 @@ export function operacoesDeGestaoSalarial(b, { folhaAtual }) {
    */
   async function consultarGestaoSalarial(ctx, { competencia, lotacao = null, busca = null } = {}) {
     return lerComValores(ctx, "Gestão salarial — tabela da competência", async (c, tx, sensivel) => {
+      if (c.leituraPorLotacaoDe) lotacao = c.leituraPorLotacaoDe;
       const comp = compOk(competencia);
       const d = await dadosDaCompetencia(tx, c, comp);
       const hoje = b.hoje();
@@ -277,29 +292,43 @@ export function operacoesDeGestaoSalarial(b, { folhaAtual }) {
         const p = calcular(d, col, comp, hoje);
         if (p.situacao === "SEM_VINCULO") continue;
         const l = linhaDaTabela(col, p, d, contaDe(comp, col.id), comp, hoje, sensivel);
-        if (lotacao && l.unidade?.id !== lotacao) continue;
+        // 09/12: quem aparece = lotação operacional na competência (nunca a empregadora); lotação escolhida no filtro = regra de antes.
+        // `lotacao` = unidade de REFERÊNCIA (a desta sessão ou, na leitura entre organizações, a que consulta): mesma regra por lotação.
+        const pres = presencaNaUnidade(d.lots.filter((x) => x.colaboradorId === col.id), lotacao ?? c.unidadeId, comp);
+        // Unidade de referência de OUTRA unidade (leitura entre organizações): quem não tem lotação NÃO pertence a ela.
+        if (!pres.aparece || (lotacao && lotacao !== c.unidadeId && pres.semLotacao)) continue;
+        l.presenca = { custoNestaUnidade: pres.custoAqui, fracaoBp: pres.fracaoBp, distribuicaoPendente: pres.distribuicaoPendente, compartilhado: pres.compartilhado, semLotacao: pres.semLotacao,
+          lotacoes: d.lots.filter((x) => x.colaboradorId === col.id && x.situacao !== "CANCELADA").map((x) => ({ unidadeLotacaoId: x.unidadeLotacaoId, unidadeLotacaoNome: x.unidadeLotacaoNome ?? null, principal: x.principal === true, percentualRateioBp: x.percentualRateioBp ?? null, vigenciaInicio: x.vigenciaInicio, vigenciaFim: x.vigenciaFim ?? null })) };
         if (termo && !String(col.nomeNormalizado ?? col.nome).includes(termo)) continue;
         linhas.push(l);
       }
       linhas.sort((a, b2) => String(a.nome).localeCompare(String(b2.nome)));
-      const soma = (k) => (sensivel ? linhas.reduce((s, l) => s + (l[k] ?? 0), 0) : null);
+      // Totais OPERACIONAIS da unidade: fração de cada pessoa aqui (10.000 = toda; rateio registrado = a fração; compartilhado sem
+      // rateio = 0 e entra em "distribuição pendente"). Nada é atribuído automaticamente à lotação principal.
+      const fr = (l) => (l.presenca?.fracaoBp ?? 10000);
+      const soma = (k) => (sensivel ? linhas.reduce((s, l) => s + fracaoDe(l[k] ?? 0, fr(l)), 0) : null);
+      const pendentes = linhas.filter((l) => l.presenca?.distribuicaoPendente);
       const gravadas = d.provs.filter((p) => p.estado !== "ENCERRADA");
       return {
         competencia: comp, hoje, sensivelDisponivel: sensivel, colaboradores: linhas,
         totais: { colaboradores: linhas.length, brutoPrevistoCentavos: soma("brutoPrevistoCentavos"), liquidoPrevistoCentavos: soma("liquidoPrevistoCentavos"), acumuladoAteHojeCentavos: soma("acumuladoAteHojeCentavos"), adicionaisEstimadosCentavos: soma("adicionaisEstimadosCentavos"),
+          distribuicaoPendente: { colaboradores: pendentes.length, brutoPrevistoCentavos: sensivel ? pendentes.reduce((s, l) => s + (l.brutoPrevistoCentavos ?? 0), 0) : null },
           parciais: linhas.filter((l) => l.situacaoProvisao === "PARCIAL").length, semSalario: linhas.filter((l) => l.situacaoProvisao === "SEM_SALARIO").length, empresaPendente: linhas.filter((l) => l.empresa?.situacao !== "CONFIRMADO").length, empresaDivergente: linhas.filter((l) => l.empresa?.divergente).length },
         provisao: { gravadas: gravadas.length, ultimaAtualizacao: gravadas.map((p) => p.atualizadoEm).sort().at(-1) ?? null },
         vencimentoDaCompetencia: vencimento({ competencia: comp, regras: d.regras }),
       };
-    });
+    }, true);
   }
 
   /** Perfil financeiro do colaborador: cadastro, contratos, lotação, jornadas, ponto, calendário, histórico, folhas, pagamentos. */
-  async function consultarPerfilColaborador(ctx, { colaboradorId, competencia }) {
+  async function consultarPerfilColaborador(ctx, { colaboradorId, competencia, exigirLotacaoEm = null }) {
     return lerComValores(ctx, "Perfil financeiro do colaborador", async (c, tx, sensivel) => {
       const comp = compOk(competencia);
       const col = await colaboradorOuFalhar(tx, c, colaboradorId);
       const d = await dadosDaCompetencia(tx, c, comp);
+      if (c.leituraPorLotacaoDe) exigirLotacaoEm = c.leituraPorLotacaoDe;
+      // Leitura entre organizações: só quem TEM lotação na unidade que consulta (nunca um cadastro qualquer da origem).
+      if (exigirLotacaoEm) { const dias = diasDaCompetencia(comp); if (!lotadoNaUnidadeNoPeriodo(d.lots.filter((l) => l.colaboradorId === col.id), exigirLotacaoEm, dias[0], dias.at(-1))) falhar(CODIGO.NAO_ENCONTRADO, "Colaborador não encontrado.", { tipo: "COLABORADOR" }); }
       const hoje = b.hoje();
       const p = calcular(d, col, comp, hoje);
       const v = (x) => (sensivel ? x : null);
@@ -344,7 +373,7 @@ export function operacoesDeGestaoSalarial(b, { folhaAtual }) {
           .concat(folhasCol.flatMap((f) => (f.auditoriaDocumento?.alertas ?? []).filter((a) => a.colaboradorId === col.id).map((a) => ({ competencia: f.competencia, rubrica: a.rubrica, origem: "AUDITORIA_DO_DOCUMENTO", diferencaCentavos: v(a.diferencaCentavos), diferencaMinutos: null, justificativa: null, emRevisao: true })))),
         regularizacoes: retro.map((r) => ({ competencia: r.competencia, rubrica: r.rubrica, diferencaCentavos: v(r.diferencaCentavos), situacao: r.situacao })),
       };
-    });
+    }, true);
   }
 
   /** Nomes dos colaboradores para identificar contas salariais nas telas AUTORIZADAS (ver + dados sensíveis); senão, nada. */
@@ -702,16 +731,26 @@ export function operacoesDeGestaoSalarial(b, { folhaAtual }) {
       const n = Math.min(Math.max(Number.isInteger(meses) ? meses : 6, 1), 12);
       const comps = [comp]; for (let i = 1; i < n; i += 1) comps.unshift(mesAnterior(comps[0]));
       const d = await dadosDaCompetencia(tx, c, comp);
-      const provs = d.cols.map((col) => ({ col, p: calcular(d, col, comp, hoje) })).filter((x) => x.p.situacao !== "SEM_VINCULO");
+      // 09/12: indicadores da UNIDADE — custo de quem tem a lotação principal aqui na competência (nunca pela empregadora).
+      const presDe = (colId, k = comp) => presencaNaUnidade(d.lots.filter((x) => x.colaboradorId === colId), c.unidadeId, k);
+      const custoAqui = (colId, k = comp) => presDe(colId, k).custoAqui;
+      const fracao = (colId, k = comp) => presDe(colId, k).fracaoBp;
+      const todosProvs = d.cols.map((col) => ({ col, p: calcular(d, col, comp, hoje) })).filter((x) => x.p.situacao !== "SEM_VINCULO");
+      // Indicadores operacionais: só a parte de cada pessoa que é DESTA unidade (fração); compartilhado sem rateio fica fora e pendente.
+      const provs = todosProvs.filter((x) => custoAqui(x.col.id)).map((x) => { const f = fracao(x.col.id); if (f === 10000) return x;
+        const k2 = (v) => (v == null ? v : fracaoDe(v, f));
+        return { col: x.col, p: { ...x.p, brutoPrevistoCentavos: k2(x.p.brutoPrevistoCentavos), encargosEstimadosCentavos: k2(x.p.encargosEstimadosCentavos), beneficiosCentavos: k2(x.p.beneficiosCentavos), componentes: x.p.componentes.map((c2) => ({ ...c2, valorCentavos: k2(c2.valorCentavos) })) } }; });
       const ultimo = diasDaCompetencia(comp).at(-1);
       const v = (x) => (sensivel ? x : null);
       const soma = (fn) => provs.reduce((s, x) => s + (fn(x) ?? 0), 0);
-      const tot = d.oficial ? totaisDaFolha(d.oficial.itens) : null;
+      // Folha oficial na unidade = as linhas da folha das pessoas desta unidade, na fração delas (o documento não é alterado).
+      const itensAqui = d.oficial ? d.oficial.itens.filter((i) => custoAqui(i.colaboradorId)).map((i) => { const f = fracao(i.colaboradorId); return f === 10000 ? i : { ...i, valorCentavos: fracaoDe(i.valorCentavos, f) }; }) : null;
+      const tot = d.oficial ? totaisDaFolha(itensAqui) : null;
       const heComp = (x) => x.p.componentes.filter((k) => /^HORA_EXTRA/.test(k.codigo));
       const heSeg = soma((x) => heComp(x).reduce((s, k) => s + (k.segundos ?? 0), 0));
       const heValor = soma((x) => heComp(x).reduce((s, k) => s + (k.valorCentavos ?? 0), 0));
       const anValor = soma((x) => x.p.componentes.filter((k) => k.codigo === "ADICIONAL_NOTURNO").reduce((s, k) => s + (k.valorCentavos ?? 0), 0));
-      const oficialRub = (re) => (tot ? d.oficial.itens.filter((i) => i.natureza === "PROVENTO" && re.test(i.rubrica)).reduce((s, i) => s + i.valorCentavos, 0) : null);
+      const oficialRub = (re) => (tot ? itensAqui.filter((i) => i.natureza === "PROVENTO" && re.test(i.rubrica)).reduce((s, i) => s + i.valorCentavos, 0) : null);
       const custoTotal = tot ? tot.custoEmpresaCentavos : soma((x) => x.p.brutoPrevistoCentavos + x.p.encargosEstimadosCentavos);
       const contratual = soma((x) => vigenteEm(d.conts.filter((k) => k.colaboradorId === x.col.id), ultimo)?.salarioBaseCentavos ?? 0);
       const ind = (valor, natureza, extra = {}) => ({ valorCentavos: v(valor), natureza, ...extra });
@@ -728,9 +767,9 @@ export function operacoesDeGestaoSalarial(b, { folhaAtual }) {
       // Evolução mensal (provisões gravadas + folhas oficiais).
       const [todasProvs, todasFolhas] = await Promise.all([lista(tx, c, TIPO.PROVISAO_SALARIAL), lista(tx, c, TIPO.FOLHA_COMPETENCIA)]);
       const evolucao = comps.map((k) => {
-        const ps = todasProvs.filter((p) => p.competencia === k && p.estado !== "ENCERRADA");
+        const ps = todasProvs.filter((p) => p.competencia === k && p.estado !== "ENCERRADA" && custoAqui(p.colaboradorId, k)).map((p) => ({ ...p, brutoPrevistoCentavos: fracaoDe(p.brutoPrevistoCentavos, fracao(p.colaboradorId, k)) }));
         const f = todasFolhas.filter((x) => x.competencia === k && x.origem === "FOLHA_OFICIAL" && x.estado !== ESTADO_FOLHA.SUBSTITUIDA).sort((x, y) => y.versaoFolha - x.versaoFolha)[0];
-        const t = f ? totaisDaFolha(f.itens) : null;
+        const t = f ? totaisDaFolha(f.itens.filter((i) => custoAqui(i.colaboradorId, k)).map((i) => ({ ...i, valorCentavos: fracaoDe(i.valorCentavos, fracao(i.colaboradorId, k)) }))) : null;
         return { competencia: k, previstoCentavos: v(ps.length ? ps.reduce((s, p) => s + p.brutoPrevistoCentavos, 0) : null), oficialCentavos: v(t?.proventosCentavos ?? null), custoEmpresaCentavos: v(t?.custoEmpresaCentavos ?? null), colaboradores: ps.length || (t?.porColaborador.length ?? 0) };
       });
       const ranking = provs.map((x) => ({ colaboradorId: x.col.id, nome: x.col.nome, segundos: heComp(x).reduce((s, k) => s + (k.segundos ?? 0), 0), valorCentavos: v(heComp(x).reduce((s, k) => s + (k.valorCentavos ?? 0), 0)) })).filter((x) => x.segundos > 0).sort((a, b2) => b2.segundos - a.segundos).slice(0, 10);
@@ -742,7 +781,20 @@ export function operacoesDeGestaoSalarial(b, { folhaAtual }) {
         empresaNaoConfirmada: provs.filter((x) => x.p.empregador?.situacao !== "CONFIRMADO").length,
         semSalario: provs.filter((x) => x.p.situacao === "SEM_SALARIO").length,
       };
-      return { competencia: comp, sensivelDisponivel: sensivel, colaboradores: provs.length, indicadores, evolucao, rankingHorasExtras: ranking, desembolsoPrevisto: desembolso, divergenciasPendentes: divergencias };
+      // Reconciliação com a EMPREGADORA (origem contábil desta unidade, intacta): total = operacional aqui + pendente + outras unidades.
+      const custoPessoa = (x) => (d.oficial ? (totaisDaFolha(d.oficial.itens.filter((i) => i.colaboradorId === x.col.id)).custoEmpresaCentavos) : x.p.brutoPrevistoCentavos + x.p.encargosEstimadosCentavos);
+      const rec = { empregadora: 0, operacional: 0, distribuicaoPendente: 0, outrasUnidades: 0 };
+      for (const x of todosProvs) {
+        const total = custoPessoa(x) ?? 0; const p = presDe(x.col.id); const aqui = fracaoDe(total, p.fracaoBp);
+        rec.empregadora += total; rec.operacional += aqui;
+        if (p.distribuicaoPendente) rec.distribuicaoPendente += total; else rec.outrasUnidades += total - aqui;
+      }
+      const reconciliacao = {
+        natureza: d.oficial ? "REALIZADO" : "ESTIMADO", fecha: rec.empregadora === rec.operacional + rec.distribuicaoPendente + rec.outrasUnidades,
+        empregadoraCentavos: v(rec.empregadora), operacionalDaUnidadeCentavos: v(rec.operacional), distribuicaoPendenteCentavos: v(rec.distribuicaoPendente), emOutrasUnidadesCentavos: v(rec.outrasUnidades),
+        colaboradoresDistribuicaoPendente: todosProvs.filter((x) => presDe(x.col.id).distribuicaoPendente).map((x) => ({ colaboradorId: x.col.id, nome: x.col.nome })),
+      };
+      return { competencia: comp, sensivelDisponivel: sensivel, colaboradores: provs.length, indicadores, reconciliacao, evolucao, rankingHorasExtras: ranking, desembolsoPrevisto: desembolso, divergenciasPendentes: divergencias };
     });
   }
 

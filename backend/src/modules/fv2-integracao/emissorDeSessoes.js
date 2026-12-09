@@ -27,6 +27,41 @@ export function criarEmissorDeSessoes({ poolAutoridade, obterUsuario, mfa, relog
     return { ok: true, contaId: String(usuario.id).toLowerCase() };
   }
 
+  /**
+   * 09/12/2026 (0044) — LEITURA POR LOTAÇÃO entre organizações. Quem tem o Financeiro (ver) nas DUAS unidades vê, na unidade onde
+   * trabalham, os colaboradores cadastrados em outra empresa do grupo. Regras:
+   *   - o token é da conta da sessão (provedor) e a política aceita a sessão como OPERAÇÃO comum (impersonação, exibição, conta
+   *     compartilhada e expiração recusam, como sempre) — SEM 2º fator por consulta (decisão do proprietário: não há dado novo);
+   *   - o escopo pedido é a OUTRA unidade (nunca a própria) e a pessoa é a da sessão;
+   *   - o BANCO confere `ver` ATIVO da mesma pessoa nas duas unidades e que a origem tem gente lotada na unidade que consulta;
+   *   - a sessão sai SÓ DE LEITURA (pode_escrever = false), ação `ver`, validade ≤ 60 s, presa a uma chave, com auditoria imutável.
+   */
+  async function emitirSessaoLeituraLotacao({ sessao, contaPessoal, token, escopo, vinculo }) {
+    const id = await conferirIdentidade(token, sessao);
+    if (!id.ok) return recusa(401, id.motivo);
+    const d = decidirEmissao({ sessao, pedido: { finalidade: FINALIDADE.OPERACAO }, prova: null, contaPessoal: contaPessoal === true, acoesConcedidas: ["CONFERIDA_PELO_BANCO"], agoraMs: relogio().getTime() });
+    if (!d.emitir) return recusa(403, d.motivo, { finalidade: "LEITURA_LOTACAO" });
+    const min = (x) => String(x ?? "").toLowerCase();
+    const chave = typeof vinculo?.chave === "string" ? vinculo.chave.trim() : "";
+    if (!chave || chave.length > 300) return recusa(400, "VINCULO_SEM_CHAVE", { finalidade: "LEITURA_LOTACAO" });
+    if (!escopo || min(escopo.usuarioId) !== d.escopo.usuarioId || min(escopo.organizacaoId) !== min(vinculo.organizacaoId) || min(escopo.unidadeId) !== min(vinculo.unidadeId)) {
+      return recusa(403, "ESCOPO_DIFERENTE_DO_VINCULO", { finalidade: "LEITURA_LOTACAO" });
+    }
+    if (min(escopo.organizacaoId) === d.escopo.organizacaoId && min(escopo.unidadeId) === d.escopo.unidadeId) return recusa(403, "VINCULO_PARA_A_PROPRIA_UNIDADE", { finalidade: "LEITURA_LOTACAO" });
+    const validadeSegundos = Math.min(60, d.validadeSegundos);
+    try {
+      const { rows } = await poolAutoridade.query(
+        "select fv2_abrir_sessao_leitura_lotacao($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, $6::integer, $7::text) as t",
+        [d.escopo.usuarioId, d.escopo.organizacaoId, d.escopo.unidadeId, min(escopo.organizacaoId), min(escopo.unidadeId), validadeSegundos, chave],
+      );
+      log({ tipo: "SESSAO_LEITURA_LOTACAO_EMITIDA", organizacaoId: min(escopo.organizacaoId), unidadeId: min(escopo.unidadeId),
+        consulta: { organizacaoId: d.escopo.organizacaoId, unidadeId: d.escopo.unidadeId }, pessoa: d.escopo.usuarioId, validadeSegundos });
+      return { ok: true, token: rows[0].t, validadeSegundos };
+    } catch (e) {
+      return recusa(403, "BANCO_RECUSOU", { codigoBanco: e?.code ?? null, finalidade: "LEITURA_LOTACAO" });
+    }
+  }
+
   return Object.freeze({
     /** @returns {Promise<{ok:true, token:string, validadeSegundos:number}|{ok:false, status:number, motivo:string, codigoBanco?:string}>} */
     async emitirSessao({ sessao, escopo, contaPessoal, finalidade, token }) {
@@ -83,6 +118,8 @@ export function criarEmissorDeSessoes({ poolAutoridade, obterUsuario, mfa, relog
      * @param {{sessao:object, contaPessoal:boolean, token:string, escopo:{organizacaoId,unidadeId,usuarioId}, vinculo:{organizacaoId,unidadeId,chave,propostaId?}}} e
      */
     async emitirSessaoVinculada({ sessao, contaPessoal, token, escopo, vinculo }) {
+      // 09/12 (0044): LEITURA por lotação entre organizações — outra regra (só leitura, sem 2º fator por consulta).
+      if (vinculo?.finalidade === "LEITURA_LOTACAO") return emitirSessaoLeituraLotacao({ sessao, contaPessoal, token, escopo, vinculo });
       // 06/12 (0039): a mesma regra vale para a DESPESA COMPARTILHADA (o banco restringe as ações a cada finalidade).
       const fin = vinculo?.finalidade === "DESPESA_COMPARTILHADA" ? "DESPESA_COMPARTILHADA" : "INTERCOMPANY";
       const id = await conferirIdentidade(token, sessao);
