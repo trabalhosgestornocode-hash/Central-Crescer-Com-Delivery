@@ -122,6 +122,26 @@ export function lotacaoEm(lotacoes, data) {
   return { principal: vig.find((l) => l.principal) ?? vig[0] ?? null, todas: vig };
 }
 
+/**
+ * 09/12/2026 — EM QUAL UNIDADE A PESSOA APARECE: pela LOTAÇÃO OPERACIONAL vigente na competência, nunca pela empresa empregadora.
+ *   * aparece na unidade se tem QUALQUER lotação (principal ou não) que cubra algum dia da competência nesta unidade;
+ *   * sem nenhuma lotação na competência: aparece (marcada "sem lotação") — ninguém some sem aviso;
+ *   * o CUSTO conta só onde está a lotação PRINCIPAL (a do último dia coberto): pessoa em duas unidades aparece nas duas, custo uma vez,
+ *     sem rateio presumido (rateio só com percentual registrado na lotação — não é aplicado aqui).
+ * Só para as TELAS e indicadores: folha, contabilização e distribuição por lotação não passam por aqui.
+ */
+export function presencaNaUnidade(lotacoesDoColaborador, unidadeId, competencia) {
+  const dias = diasDaCompetencia(competencia);
+  const ini = dias[0]; const fim = dias.at(-1);
+  const cobre = (lotacoesDoColaborador ?? []).filter((l) => l.situacao !== "CANCELADA" && l.vigenciaInicio <= fim && (l.vigenciaFim == null || l.vigenciaFim >= ini));
+  if (!cobre.length) return { aparece: true, custoAqui: true, semLotacao: true, unidades: [] };
+  const unidades = [...new Set(cobre.map((l) => l.unidadeLotacaoId))];
+  const aparece = unidades.includes(unidadeId);
+  const ultimoDia = cobre.reduce((m, l) => { const f = l.vigenciaFim == null || l.vigenciaFim > fim ? fim : l.vigenciaFim; return f > m ? f : m; }, ini);
+  const principal = lotacaoEm(cobre, ultimoDia).principal;
+  return { aparece, custoAqui: aparece && principal?.unidadeLotacaoId === unidadeId, semLotacao: false, unidades, principal: principal ? { unidadeLotacaoId: principal.unidadeLotacaoId, unidadeLotacaoNome: principal.unidadeLotacaoNome } : null };
+}
+
 // ── Ponto: marcações → pares → minutos ────────────────────────────────────────────────────────────────────────────────────
 
 const MIN_DIA = 24 * 60;

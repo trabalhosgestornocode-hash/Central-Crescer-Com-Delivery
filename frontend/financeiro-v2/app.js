@@ -1127,7 +1127,7 @@ function aplicarFiltrosDaUrl({ comRevisao = false } = {}) {
     // 2.0: #/colaboradores?secao=<visão>&colaborador=<id> — só a visão e a pessoa; o resto é ignorado.
     const p = new URLSearchParams(consulta);
     const col = p.get("colaborador");
-    estado.filtros.colaboradores = { secao: colab.normalizarSecao(p.get("secao") ?? ""), ...(/^[\w-]{1,64}$/.test(col ?? "") ? { colaborador: col } : {}) };
+    estado.filtros.colaboradores = { secao: colab.normalizarSecao(p.get("secao") ?? ""), ...(/^[\w-]{1,64}$/.test(col ?? "") ? { colaborador: col } : {}), ...(p.get("lotacao") === "todas" ? { lotacao: "todas" } : {}) };
   }
   if (estado.rota === "conferencias" && consulta) {
     const p = new URLSearchParams(consulta);

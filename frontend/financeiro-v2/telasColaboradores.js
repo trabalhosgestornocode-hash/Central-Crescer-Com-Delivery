@@ -36,7 +36,7 @@ export function consultaPrincipalDeColaboradores(f = {}) {
   const secao = normalizarSecao(f.secao);
   if (PRECISA_DE_PESSOA.has(secao) && !f.colaborador) return ["colaboradores", {}];
   const comPessoa = PRECISA_DE_PESSOA.has(secao) ? { colaborador: f.colaborador } : {};
-  const escopo = secao === "fechamento" ? { escopo: f.escopo, cnpj: f.cnpj, lotacao: f.unidade } : {};
+  const escopo = secao === "fechamento" ? { escopo: f.escopo, cnpj: f.cnpj, lotacao: f.unidade } : secao === "equipe" && f.lotacao === "todas" ? { lotacao: "todas" } : {};
   return [ENDPOINT_COLABORADORES[secao], { ...comPessoa, ...escopo }];
 }
 
@@ -431,6 +431,13 @@ ${kpis}
 const seloConexao = (cx) => (cx.situacao !== "ATIVA" ? selo(["Desativada", "neutro"]) : cx.ultimoTeste ? (cx.ultimoTeste.ok ? selo(["Conectada", "ok"]) : selo(["Falha", "erro"])) : selo(["Não testada", "neutro"]));
 
 // ── Equipe ──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+/** 09/12: a equipe é a da LOTAÇÃO operacional; quem esta empresa emprega lotado em outra unidade fica na visão da empregadora. */
+function avisoDeLotacao(resumo) {
+  if (resumo?.visao === "EMPREGADORA") return `<p class="cx-aviso-suave">Visão da empregadora: inclui quem esta empresa emprega com lotação em outra unidade. <a href="#/colaboradores?secao=equipe">Ver só a equipe desta unidade</a></p>`;
+  const n = resumo?.lotadosEmOutrasUnidades ?? 0;
+  return n ? `<p class="cx-aviso-suave">${esc(String(n))} pessoa(s) empregada(s) por esta empresa trabalham em outra unidade e não aparecem aqui (a unidade mostra a equipe pela lotação). <a href="#/colaboradores?secao=equipe&amp;lotacao=todas">Ver visão da empregadora</a></p>` : "";
+}
+
 function equipe(r, ctx, x) {
   const restrito = ctx.sensivelDisponivel === false;
   const gest = new Map((complementar(x, "gestao")?.colaboradores ?? []).map((l) => [l.colaboradorId, l]));
@@ -471,7 +478,7 @@ function equipe(r, ctx, x) {
   const acoes = acoesDaVisao("equipe", "Cadastro e vínculos", pode(ctx, "colaboradores_gerir") ? formulariosDeCadastro(ctx) : "", "Cadastrar ou alterar");
   return {
     acoes: acoes.botao,
-    corpo: `<p class="ce-contagem" data-colab-contagem aria-live="polite"><strong>${esc(String(pessoas.length))}</strong> pessoas · ${esc(String(ativos))} em atividade</p>${barra}
+    corpo: `<p class="ce-contagem" data-colab-contagem aria-live="polite"><strong>${esc(String(pessoas.length))}</strong> pessoas · ${esc(String(ativos))} em atividade</p>${avisoDeLotacao(r.resumo)}${barra}
 <div class="ce-lista" data-colab-lista data-vista="tabela"><div class="tabela-rolagem ce-tabela"><table class="tabela tabela--equipe"><caption class="sr">Equipe da empresa empregadora</caption><thead><tr><th>Pessoa</th><th>Função</th><th>Unidade</th><th>Situação</th><th class="num">Salário</th><th>Jornada</th><th>Pendências</th></tr></thead>
 <tbody>${linhas.map((l) => l.linha).join("") || '<tr><td colspan="7" class="cx-vazio">Nenhum colaborador cadastrado. Use “Cadastrar ou alterar” para incluir o primeiro.</td></tr>'}</tbody></table></div>
 <ul class="ce-cards">${linhas.map((l) => l.card).join("")}</ul><p class="cx-vazio" data-colab-nada hidden>Ninguém corresponde aos filtros.</p></div>${acoes.gaveta}`,

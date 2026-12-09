@@ -38,7 +38,8 @@ const segundosDe = (v) => { if (Number.isInteger(v)) return v; const m = /^(\d{1
 const faturamentoDa = async (n, c, competencia) => (typeof n.apurarCompetencia === "function" ? n.apurarCompetencia(c, { competencia }).then((ap) => ap?.indicadores?.FATURAMENTO_BRUTO_PROPRIO?.valorCentavos ?? null).catch(() => null) : null);
 
 export const CONSULTAS_COLABORADORES = Object.freeze({
-  "/colaboradores": se((n, c, p) => n.consultarColaboradores(c, { competencia: comp(p), ...(opc(p.lotacao) ? { unidadeLotacaoId: id(p.lotacao) } : {}), ...(opc(p.busca) ? { busca: String(p.busca).slice(0, 80) } : {}), ...(opc(p.situacao) ? { situacao: p.situacao } : {}) })),
+  // 09/12: padrão = quem tem lotação operacional NESTA unidade na competência; "lotacao=todas" = visão da empregadora (mesma permissão).
+  "/colaboradores": se((n, c, p) => n.consultarColaboradores(c, { competencia: comp(p), ...(p.lotacao === "todas" ? { todasAsLotacoes: true } : opc(p.lotacao) ? { unidadeLotacaoId: id(p.lotacao) } : {}), ...(opc(p.busca) ? { busca: String(p.busca).slice(0, 80) } : {}), ...(opc(p.situacao) ? { situacao: p.situacao } : {}) })),
   "/colaboradores/ponto": se((n, c, p) => n.consultarPonto(c, { competencia: comp(p), colaboradorId: id(p.colaborador) })),
   "/colaboradores/adicionais": se((n, c, p) => n.consultarAdicionais(c, { competencia: comp(p) })),
   "/colaboradores/folha": se((n, c, p) => n.consultarFolhas(c, { competencia: comp(p) })),

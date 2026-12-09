@@ -370,3 +370,15 @@ test("COL-2.0d: formulários saem da página para a gaveta; sem permissão não 
   const sem = colaboradores(lista, { secao: "equipe" }, { permissoes: VER, competencia: "2026-11" });
   assert.ok(!/data-colab-gaveta="equipe"|cg-equipe/.test(sem));
 });
+
+// 09/12/2026 — a equipe é a da LOTAÇÃO: quem a empresa emprega em outra unidade não aparece, com aviso e acesso à visão da empregadora.
+test("COL-2.0f: equipe por lotação — aviso de quem trabalha em outra unidade e link para a visão da empregadora", () => {
+  const base = { competencia: "2026-11", colaboradores: [{ id: "c1", nome: "Pessoa Local", situacao: "ATIVO", identificadores: [] }] };
+  const html = colaboradores({ ...base, resumo: { lotadosEmOutrasUnidades: 9, visao: "UNIDADE" } }, { secao: "equipe" }, { permissoes: VER, competencia: "2026-11" });
+  assert.match(html, /9 pessoa\(s\) empregada\(s\) por esta empresa trabalham em outra unidade/);
+  assert.match(html, /lotacao=todas/);
+  const emp = colaboradores({ ...base, resumo: { lotadosEmOutrasUnidades: 9, visao: "EMPREGADORA" } }, { secao: "equipe", lotacao: "todas" }, { permissoes: VER, competencia: "2026-11" });
+  assert.match(emp, /Visão da empregadora/);
+  assert.deepEqual(consultaPrincipalDeColaboradores({ secao: "equipe", lotacao: "todas" })[1], { lotacao: "todas" });
+  assert.deepEqual(consultaPrincipalDeColaboradores({ secao: "equipe" })[1], {});
+});

@@ -14,7 +14,7 @@ import { exigirTexto, exigirUuid, semCamposDesconhecidos, uuidOpcional } from ".
 import {
   ESTADO_FOLHA, FOLHA_EDITAVEL, FOLHA_FECHADA, ORIGEM_VALOR, SITUACAO_MARCACAO, SITUACAO_SINCRONIZACAO, TIPO_AJUSTE_PONTO, TIPO_BENEFICIO,
   TIPO_IDENTIFICADOR, agruparPor, conferirFontes, consolidarHoras, cpfValido, diasDaCompetencia, diferencasEntreVersoes, estimarVerbas, exigirTransicaoDaFolha,
-  exigirVigencia, impressaoDosItens, lotacaoEm, marcacoesEfetivas, mascararColaborador, mascararContrato, mascararCpf, normalizarNome,
+  exigirVigencia, impressaoDosItens, lotacaoEm, marcacoesEfetivas, presencaNaUnidade, mascararColaborador, mascararContrato, mascararCpf, normalizarNome,
   parearMarcacoes, previaDeObrigacoes, somenteDigitos, totaisDaFolha, validarItensDaFolha, validarRegra, vigenteEm,
 } from "../dominio/colaboradores.js";
 import { RECURSO, VERSAO_CONTRATO_PONTO } from "../integracao/ponto/contrato.js";
@@ -498,7 +498,8 @@ export function operacoesDeColaboradores(b, { cifra = null, cofre = null } = {})
   // ── Leituras ───────────────────────────────────────────────────────────────────────────────────────────────────────────
 
   /** Cadastro + visão geral. Sem a ação sensível, CPF mascarado e salários omitidos. Filtros: unidade de lotação, busca, situação. */
-  async function consultarColaboradores(ctx, { competencia, unidadeLotacaoId, busca, situacao } = {}) {
+  /** 09/12: `todasAsLotacoes` = visão da EMPREGADORA (inclui quem esta empresa emprega lotado em outra unidade); padrão = só a unidade. */
+  async function consultarColaboradores(ctx, { competencia, unidadeLotacaoId, busca, situacao, todasAsLotacoes = false } = {}) {
     return ler(ctx, async (c, tx) => {
       const comp = exigirCompetencia(competencia);
       const ref = diasDaCompetencia(comp).at(-1);
@@ -507,8 +508,9 @@ export function operacoesDeColaboradores(b, { cifra = null, cofre = null } = {})
         lista(tx, c, TIPO.FOLHA_COMPETENCIA, { competencia: comp }), lista(tx, c, TIPO.CONSOLIDADO_HORAS, { competencia: comp }), lista(tx, c, TIPO.SINCRONIZACAO_PONTO),
       ]);
       const termo = normalizarNome(busca ?? "");
-      const linhas = cols.map((col) => {
+      const todas = cols.map((col) => {
         const lot = lotacaoEm(lots.filter((l) => l.colaboradorId === col.id), ref);
+        const presenca = presencaNaUnidade(lots.filter((l) => l.colaboradorId === col.id), c.unidadeId, comp);
         const k = vigenteEm(conts.filter((x) => x.colaboradorId === col.id), ref);
         const consMarc = cons.find((x) => x.colaboradorId === col.id && x.origem === ORIGEM_VALOR.MARCACOES);
         return {
@@ -516,14 +518,21 @@ export function operacoesDeColaboradores(b, { cifra = null, cofre = null } = {})
           outrasLotacoes: lot.todas.filter((l) => l !== lot.principal).map((l) => ({ unidadeLotacaoId: l.unidadeLotacaoId, unidadeLotacaoNome: l.unidadeLotacaoNome, percentualRateioBp: l.percentualRateioBp })),
           identificadores: ids.filter((i) => i.colaboradorId === col.id).map((i) => ({ tipo: i.tipo, fonte: i.fonte, valor: i.tipo === "PIS" ? "•••" : i.valor })),
           horas: consMarc?.totais ?? null, inconsistencias: consMarc?.inconsistencias?.length ?? 0,
+          presenca: { nestaUnidade: presenca.aparece, custoNestaUnidade: presenca.custoAqui, semLotacao: presenca.semLotacao },
         };
-      }).filter((l) => (!unidadeLotacaoId || l.lotacao?.unidadeLotacaoId === unidadeLotacaoId || l.outrasLotacoes.some((o) => o.unidadeLotacaoId === unidadeLotacaoId))
-        && (!termo || l.nomeNormalizado.includes(termo)) && (!situacao || l.situacao === situacao));
+      });
+      // Quem aparece: pela lotação operacional na competência (nunca pela empregadora). Unidade explícita no filtro = a de antes.
+      const daUnidade = todas.filter((l) => (unidadeLotacaoId
+        ? l.lotacao?.unidadeLotacaoId === unidadeLotacaoId || l.outrasLotacoes.some((o) => o.unidadeLotacaoId === unidadeLotacaoId)
+        : todasAsLotacoes || l.presenca.nestaUnidade));
+      const linhas = daUnidade.filter((l) => (!termo || l.nomeNormalizado.includes(termo)) && (!situacao || l.situacao === situacao));
+      const visiveis = new Set(daUnidade.map((l) => l.id));
       const oficial = folhas.filter((f) => f.origem === ORIGEM_VALOR.FOLHA_OFICIAL && f.estado !== ESTADO_FOLHA.SUBSTITUIDA).sort((x, y) => y.versaoFolha - x.versaoFolha)[0] ?? null;
       return {
         competencia: comp, sensivelDisponivel: podeSensivel(c), colaboradores: linhas,
         resumo: {
-          ativos: cols.filter((x) => x.situacao === "ATIVO").length, afastados: cols.filter((x) => x.situacao === "AFASTADO").length, desligados: cols.filter((x) => x.situacao === "DESLIGADO").length,
+          ativos: daUnidade.filter((x) => x.situacao === "ATIVO").length, afastados: daUnidade.filter((x) => x.situacao === "AFASTADO").length, desligados: daUnidade.filter((x) => x.situacao === "DESLIGADO").length,
+          lotadosEmOutrasUnidades: todas.filter((l) => !l.presenca.nestaUnidade).length, visao: unidadeLotacaoId ? "LOTACAO_ESCOLHIDA" : todasAsLotacoes ? "EMPREGADORA" : "UNIDADE",
           semLotacao: linhas.filter((l) => !l.lotacao).length, semVinculoPonto: linhas.filter((l) => !l.identificadores.some((i) => i.tipo === "PONTO_EXTERNO")).length,
           comInconsistencias: linhas.filter((l) => l.inconsistencias > 0).length,
           folha: oficial ? { id: oficial.id, estado: oficial.estado, versao: oficial.versaoFolha, divergencias: (oficial.divergencias ?? []).length, pendentes: (oficial.divergencias ?? []).filter((d) => !d.justificativa).length } : null,
@@ -548,7 +557,8 @@ export function operacoesDeColaboradores(b, { cifra = null, cofre = null } = {})
   async function consultarAdicionais(ctx, { competencia }) {
     return ler(ctx, async (c, tx) => {
       const comp = exigirCompetencia(competencia);
-      const [cons, regras, cols] = await Promise.all([lista(tx, c, TIPO.CONSOLIDADO_HORAS, { competencia: comp }), lista(tx, c, TIPO.REGRA_TRABALHISTA), lista(tx, c, TIPO.COLABORADOR)]);
+      const [cons0, regras, cols, lotsA] = await Promise.all([lista(tx, c, TIPO.CONSOLIDADO_HORAS, { competencia: comp }), lista(tx, c, TIPO.REGRA_TRABALHISTA), lista(tx, c, TIPO.COLABORADOR), lista(tx, c, TIPO.LOTACAO_COLABORADOR)]);
+      const cons = cons0.filter((x) => presencaNaUnidade(lotsA.filter((l) => l.colaboradorId === x.colaboradorId), c.unidadeId, comp).aparece);
       const nome = new Map(cols.map((x) => [x.id, x.nome]));
       const linhas = Object.values(agruparPor(cons, (x) => x.colaboradorId)).map((g) => ({
         colaboradorId: g[0].colaboradorId, nome: nome.get(g[0].colaboradorId) ?? "?",
@@ -584,7 +594,9 @@ export function operacoesDeColaboradores(b, { cifra = null, cofre = null } = {})
   async function consultarBeneficios(ctx, { competencia }) {
     return ler(ctx, async (c, tx) => {
       const comp = exigirCompetencia(competencia);
-      const [bs, cols] = await Promise.all([lista(tx, c, TIPO.BENEFICIO_COLABORADOR, { competencia: comp }), lista(tx, c, TIPO.COLABORADOR)]);
+      const [bs0, cols, lotsB] = await Promise.all([lista(tx, c, TIPO.BENEFICIO_COLABORADOR, { competencia: comp }), lista(tx, c, TIPO.COLABORADOR), lista(tx, c, TIPO.LOTACAO_COLABORADOR)]);
+      // 09/12: benefícios da unidade = de quem tem a lotação PRINCIPAL aqui (custo uma vez só, sem rateio presumido).
+      const bs = bs0.filter((x) => presencaNaUnidade(lotsB.filter((l) => l.colaboradorId === x.colaboradorId), c.unidadeId, comp).custoAqui);
       const nome = new Map(cols.map((x) => [x.id, x.nome]));
       return { competencia: comp, beneficios: bs.map((x) => ({ ...x, nome: nome.get(x.colaboradorId) ?? "?", valorCentavos: podeSensivel(c) ? x.valorCentavos : null })), porTipo: Object.fromEntries(Object.entries(agruparPor(bs, (x) => x.tipo)).map(([t, l]) => [t, { quantidade: l.length, vinculadosAConta: l.filter((x) => x.obrigacaoId).length }])) };
     });

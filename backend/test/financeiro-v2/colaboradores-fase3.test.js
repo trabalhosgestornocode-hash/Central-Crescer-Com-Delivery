@@ -16,7 +16,7 @@ const A_APROVADOR = ctx(ORG_A, UNI_A, TODAS, OUTRO_USUARIO);
 const SEM_SENSIVEL = { ...ctx(ORG_A, UNI_A, TODAS.filter((a) => a !== ACAO.COLABORADORES_SENSIVEL)), semHerancaDeColaboradores: true };
 const SO_FINANCEIRO = { ...ctx(ORG_A, UNI_A, TODAS.filter((a) => !a.includes("colaboradores_"))), semHerancaDeColaboradores: true };
 const A2 = ctx(ORG_A, UNI_A2);
-const LOJA_X = "aaaaaaaa-0000-4000-8000-00000000000a";
+const LOJA_X = UNI_A; // 09/12: a loja de lotação é a própria unidade do Financeiro (a unidade mostra quem tem lotação nela)
 const LOJA_Y = "aaaaaaaa-0000-4000-8000-00000000000b";
 const fonteLei = { tipo: "LEI", referencia: "Regra sintética de teste" };
 
@@ -43,7 +43,9 @@ test("rotina: provisão por vínculo vigente sem depender do ponto; idempotente;
   assert.deepEqual([r2.criadas, r2.atualizadas, r2.iguais], [0, 0, 3], "segunda passada não cria nem versiona nada");
   const t = await n.consultarGestaoSalarial(A, { competencia: "2026-11" });
   assert.equal(linha(t, um.id).brutoPrevistoCentavos, 180000);
-  assert.equal(linha(t, dois.id).brutoPrevistoCentavos, 39083, "7 dias de 1.675,00 (mês de 30)");
+  // 09/12: lotada em OUTRA unidade não aparece na tabela desta unidade; pelo filtro explícito da lotação, aparece com o cálculo
+  assert.equal(linha(t, dois.id), undefined, "lotação em outra unidade: fora da tabela desta unidade");
+  assert.equal(linha(await n.consultarGestaoSalarial(A, { competencia: "2026-11", lotacao: LOJA_Y }), dois.id).brutoPrevistoCentavos, 39083, "7 dias de 1.675,00 (mês de 30)");
   assert.deepEqual([linha(t, tres.id).situacaoProvisao, linha(t, tres.id).brutoPrevistoCentavos], ["SEM_SALARIO", 0]);
   assert.ok(linha(t, um.id).desconhecidos.includes("HORAS_VARIAVEIS"), "sem ponto: componente desconhecido, não zero");
   assert.deepEqual([linha(t, um.id).proximoVencimento, linha(t, um.id).statusFinanceiro], ["2026-12-05", "PREVISTO"]);
