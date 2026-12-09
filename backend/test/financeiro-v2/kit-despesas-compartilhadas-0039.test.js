@@ -21,9 +21,12 @@ test("KIT-0039 o kit de produção é o gerado agora (nada editado à mão); con
   assert.ok(!Object.values(kit).some((c) => /update\s+(financeiro_v2\.)?fv2_concessao\s+set|insert into (financeiro_v2\.)?fv2_concessao/i.test(c)), "o kit não concede ação por SQL");
 });
 
-test("KIT-0039 pacote: base instalada 0038; o atualizar.sql aplica SÓ a 0039; a reversão só toca a 0039", () => {
-  assert.equal(BASE_INSTALADA, "0038");
-  const sql = atualizar();
+test("KIT-0039 pacote: a partir da base 0038, o atualizar.sql aplica SÓ a 0039; a reversão só toca a 0039", () => {
+  // 08/12: a 0039 já está em produção (base instalada agora é 0039); o kit da 0039 continua reproduzível a partir da 0038
+  assert.equal(BASE_INSTALADA, "0039");
+  const novo = atualizar();
+  assert.doesNotMatch(novo, /values \('0039_/, "o pacote atual não reaplica a 0039");
+  const sql = atualizar("0038", "0039");
   assert.match(sql, /0039_despesas_compartilhadas\.sql/);
   assert.doesNotMatch(sql, /values \('0038_/);
   const r = reversaoDa0039();
