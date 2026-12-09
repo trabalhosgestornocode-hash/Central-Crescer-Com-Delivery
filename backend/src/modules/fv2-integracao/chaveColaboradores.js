@@ -18,5 +18,9 @@ export function cifraDoAmbiente() {
   if (!cifraEmCache || cifraEmCache.chave !== chave) cifraEmCache = { chave, cifra: criarCifraDeDadosPessoais(chave) };
   return cifraEmCache.cifra;
 }
-/** Conector do ponto montado no servidor. O adaptador do fornecedor entra aqui quando a documentação chegar. */
+// Fase 4 (0042): ponto AvanteOne — ambientes e tokens só no servidor (ver pontoAvanteOne.js). O conector "genérico" abaixo continua
+// sem adaptador (rota antiga /colaboradores/sincronizar); a sincronização real é por CONEXÃO da unidade.
+/** Variáveis do servidor para a integração do ponto (lidas só aqui; nunca vão ao frontend). */
+export const ambienteDoPonto = () => process.env;
+/** Conector do ponto montado no servidor (legado da fase 2, sem adaptador). */
 export const conectorDoAmbiente = () => criarConectorDePonto({ habilitado: process.env.FV2_PONTO_HABILITADO === "1", adaptador: null });

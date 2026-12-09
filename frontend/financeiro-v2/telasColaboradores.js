@@ -205,14 +205,101 @@ function beneficios(r, ctx) {
   return `<div class="tabela-rolagem"><table class="tabela"><caption>Benefícios e adiantamentos da competência</caption><thead><tr><th>Colaborador</th><th>Tipo</th><th>Valor</th><th>Conta a pagar</th></tr></thead><tbody>${linhas || '<tr><td colspan="4">Nada registrado.</td></tr>'}</tbody></table></div>${form}`;
 }
 
+// Fase 4 (0042): conexão com o ponto AvanteOne POR UNIDADE. A tela nunca recebe credencial — só se o servidor tem uma.
+const CLASSE_CORR = {
+  CONFIRMADA: ["Confirmada", "ok"], PROVAVEL: ["Provável — confirmar", "alerta"], NOVO: ["Novo no ponto", "info"], IDENTIFICADOR_CONFLITANTE: ["Identificador conflitante", "erro"],
+};
+const ALERTA_CORR = {
+  LOTACAO_DIVERGENTE: "lotação divergente", VINCULO_PENDENTE: "vínculo empregatício pendente", PRESENTE_EM_MAIS_DE_UM_AMBIENTE: "aparece em mais de um ambiente",
+  POSSIVEL_CONTA_TECNICA_OU_COMPARTILHADA: "possível conta técnica/compartilhada",
+};
+const MOTIVO_CORR = {
+  IDENTIFICADOR_CONFIRMADO: "id do ponto já confirmado", MATRICULA_IGUAL: "mesma matrícula", NOME_IDENTICO: "mesmo nome (não basta para vincular)", NOME_SEMELHANTE: "nome parecido (não basta para vincular)",
+  SEM_CORRESPONDENTE_INTERNO: "sem cadastro correspondente", MATRICULA_E_NOME_DIVERGEM: "matrícula e nome apontam pessoas diferentes", CANDIDATO_JA_TEM_OUTRO_ID_NESTA_FONTE: "candidato já tem outro id neste ambiente",
+  MESMO_ID_EXTERNO_EM_MAIS_DE_UM_COLABORADOR: "mesmo id em mais de um colaborador", DOIS_IDS_EXTERNOS_NO_MESMO_AMBIENTE: "dois ids do ponto para a mesma pessoa",
+};
+const SIT_SYNC = { CONCLUIDA: ["Concluída", "ok"], CONCLUIDA_COM_ERROS: ["Concluída com pendências", "alerta"], FALHOU: ["Falhou", "erro"], EXECUTANDO: ["Em andamento", "info"] };
+const RECURSO_SYNC = { TESTE: "Teste de conexão", COLABORADORES: "Colaboradores", MARCACOES: "Marcações", ESCALAS: "Escalas", HISTORICO: "Período histórico" };
+const quando = (iso) => (iso ? `${esc(dataBR(iso.slice(0, 10)))} ${esc(iso.slice(11, 16))} UTC` : "—");
+const cnpjTexto = (c) => (c ? esc(String(c)) : "—");
+
+function resumoDaExecucao(s) {
+  if (s.falha) return esc(s.falha.mensagem ?? s.falha.motivo ?? "falha");
+  const r = s.resumo ?? {};
+  const partes = [];
+  if (r.localizados != null) partes.push(`${r.localizados} colaborador(es) no ponto`);
+  if (r.marcacoes) partes.push(`marcações: ${r.marcacoes.novas} novas, ${r.marcacoes.alteradas} alteradas, ${r.marcacoes.iguais} iguais`);
+  if (r.escalas) partes.push(`escalas: ${r.escalas.novas} novas, ${r.escalas.alteradas} alteradas, ${r.escalas.iguais} iguais`);
+  if (r.colaboradoresPorUnidade) partes.push(`ativos por unidade: ${Object.entries(r.colaboradoresPorUnidade).map(([u, n]) => `${u}=${n}`).join(", ")}`);
+  if (s.erros) partes.push(`${s.erros} pendência(s)`);
+  return esc(partes.join(" · ") || "—");
+}
+
+function conexaoDoPonto(cx, ctx, r) {
+  const i = cx.indicadores ?? {};
+  const t = cx.ultimoTeste;
+  const conferir = pode(ctx, "colaboradores_conferir");
+  const comCred = (r.conector?.ambientes ?? []).find((a) => a.ambiente === cx.ambiente)?.comCredencial;
+  const periodo = (prefixo) => `${campo("De", "inicio", { tipo: "date", obrigatorio: true })}${campo("Até", "fim", { tipo: "date", obrigatorio: true })}${oculto("conexao", cx.id)}${oculto("chave", chaveNova(prefixo))}`;
+  const acoes = conferir && cx.situacao === "ATIVA" ? `<div class="grade-cards">
+${formAcao({ url: "/colaboradores/integracoes/testar", titulo: "Testar conexão", rotulo: "Testar", aviso: "Só consulta (GET) a empresa e os funcionários ativos; nada é gravado no AvanteOne.", campos: `${oculto("conexao", cx.id)}${oculto("chave", chaveNova("teste"))}` })}
+${formAcao({ url: "/colaboradores/integracoes/colaboradores", titulo: "Sincronizar colaboradores", rotulo: "Consultar e classificar", aviso: "Gera só a PRÉVIA de correspondências; ninguém é vinculado automaticamente.", campos: `${oculto("conexao", cx.id)}${oculto("chave", chaveNova("colab"))}` })}
+${formAcao({ url: "/colaboradores/integracoes/ponto", titulo: "Sincronizar ponto", rotulo: "Sincronizar marcações", aviso: "Lê as marcações dos colaboradores vinculados (idempotente; nada é apagado).", campos: periodo("ponto") })}
+${formAcao({ url: "/colaboradores/integracoes/escalas", titulo: "Sincronizar escalas", rotulo: "Sincronizar escalas", aviso: "Lê as escalas diárias (dia sem escala não é falta).", campos: periodo("escalas") })}
+${formAcao({ url: "/colaboradores/integracoes/historico", titulo: "Importar período histórico", rotulo: "Importar período", aviso: "Escalas e marcações do período (até 62 dias por vez); reconsolida as horas e atualiza só as previsões existentes.", campos: periodo("hist") })}
+</div>` : "";
+  const corr = cx.correspondencias;
+  const gerir = pode(ctx, "colaboradores_gerir");
+  const linhas = (corr?.itens ?? []).map((it) => {
+    const conf = gerir && !it.vinculadoA && it.classe !== "IDENTIFICADOR_CONFLITANTE" && (it.candidatos ?? []).length
+      ? `<form class="acao acao--linha" data-acao="/api/fv2/acoes/colaboradores/integracoes/confirmar" data-recarregar="lista">${oculto("conexao", cx.id)}${oculto("idExterno", it.externo.idExterno)}
+<label>Colaborador <select name="colaborador" required><option value="">— escolher —</option>${(it.candidatos ?? []).map((c) => `<option value="${esc(c.colaboradorId)}">${esc(c.nome)}</option>`).join("")}</select></label>
+${campo("Justificativa", "justificativa", { obrigatorio: true, extra: 'maxlength="300" placeholder="ex.: conferido com a gestão"' })}<label class="caixa-marcar"><input type="checkbox" name="confirmar" required> Confirmo que é a mesma pessoa</label><button type="submit" class="botao">Vincular</button><p class="resultado-acao" role="status" aria-live="polite"></p></form>`
+      : it.vinculadoA ? selo(["Vinculado", "ok"]) : "—";
+    return `<tr>${td("No ponto", `#${esc(it.externo.idExterno)} ${esc(it.externo.nome ?? "")}<br><span class="nota">matr. ${esc(it.externo.matricula ?? "—")} · ${esc(it.externo.setor ?? "")}</span>`, "esquerda")}${td("Classificação", `${selo(CLASSE_CORR[it.classe] ?? [it.classe, "neutro"])}<br><span class="nota">${esc(MOTIVO_CORR[it.motivo] ?? it.motivo ?? "")}</span>`)}${td("Candidatos", esc((it.candidatos ?? []).map((c) => c.nome).join(" · ") || "—"), "esquerda")}${td("Alertas", (it.alertas ?? []).map((a) => selo([ALERTA_CORR[a] ?? a, "alerta"])).join(" ") || "—")}${td("Vínculo", conf, "esquerda")}</tr>`;
+  }).join("");
+  const naoLoc = (corr?.naoLocalizados ?? []).map((x) => `<li>${esc(x.nome)}</li>`).join("");
+  const execs = (cx.ultimasExecucoes ?? []).map((s) => `<tr>${td("Quando", quando(s.em))}${td("O quê", esc(RECURSO_SYNC[s.recurso] ?? s.recurso ?? "—"))}${td("Período", s.inicio ? `${esc(dataBR(s.inicio))} a ${esc(dataBR(s.fim))}` : "—")}${td("Situação", selo(SIT_SYNC[s.situacao] ?? [s.situacao, "neutro"]))}${td("Resumo", resumoDaExecucao(s), "esquerda")}</tr>`).join("");
+  const div = (cx.divergenciasDeCnpj ?? []).length;
+  return `<article class="card ponto-conexao" data-conexao="${esc(cx.id)}">
+<h3>AvanteOne · ${esc(cx.ambiente)}</h3>
+<dl class="ficha">
+<dt>Fornecedor</dt><dd>AvanteOne (somente leitura)</dd>
+<dt>Endereço</dt><dd>${esc(cx.baseUrl)}</dd>
+<dt>Situação</dt><dd>${cx.situacao === "ATIVA" ? selo(t ? (t.ok ? ["Conectada", "ok"] : ["Falha no último teste", "erro"]) : ["Não testada", "neutro"]) : selo(["Desativada", "neutro"])} ${comCred === false ? selo(["Sem credencial no servidor", "erro"]) : ""}${t?.falha ? `<br><span class="nota">${esc(t.falha.mensagem)}</span>` : ""}</dd>
+<dt>Empresa identificada</dt><dd>${esc(cx.empresa?.nome ?? "—")} <span class="nota">(fuso ${esc(cx.empresa?.fuso ?? "—")}; unidades: ${esc((cx.empresa?.unidades ?? []).map((u) => `${u.idExterno} ${u.nome}`).join(", ") || "—")})</span></dd>
+<dt>CNPJ retornado</dt><dd>${cnpjTexto(cx.empresa?.cnpj)} <span class="nota">informação da fonte — não altera CNPJ nem vínculo de ninguém</span>${div ? ` ${selo([`${div} vínculo(s) com CNPJ diferente`, "alerta"])}` : ""}</dd>
+<dt>Última consulta</dt><dd>${cx.ultimaConsulta ? `${quando(cx.ultimaConsulta.em)} · ${esc(RECURSO_SYNC[cx.ultimaConsulta.recurso] ?? cx.ultimaConsulta.recurso)}` : "—"}</dd>
+<dt>Última sincronização completa</dt><dd>${Object.entries(cx.ultimaSincronizacaoCompleta ?? {}).map(([k, v]) => `${esc(RECURSO_SYNC[k] ?? k)}: ${quando(v.em)} (${esc(dataBR(v.inicio))} a ${esc(dataBR(v.fim))})`).join("<br>") || "—"}</dd>
+</dl>
+<div class="grade-indicadores">
+<p><strong>${esc(String(i.colaboradoresLocalizados ?? "—"))}</strong> colaboradores localizados</p><p><strong>${esc(String(i.colaboradoresVinculados ?? 0))}</strong> vinculados</p>
+<p><strong>${esc(String(i.marcacoesImportadas ?? 0))}</strong> marcações importadas</p><p><strong>${esc(String(i.marcacoesAlteradas ?? 0))}</strong> marcações alteradas na origem</p>
+<p><strong>${esc(String(i.escalasImportadas ?? 0))}</strong> escalas importadas</p><p><strong>${esc(String(i.pendencias ?? 0))}</strong> pendências</p><p><strong>${esc(String(i.errosUltimaExecucao ?? 0))}</strong> erros na última execução</p>
+</div>
+${cx.emExecucao ? `<p>${selo(["Sincronização em andamento", "info"])} desde ${quando(cx.emExecucao.desde)}</p>` : ""}
+${acoes}
+<details class="card card--recolhivel" data-correspondencias><summary><h3>Conferir correspondências${corr?.contagem ? ` (${esc(String(corr.itens.length))})` : ""}</h3></summary>
+${corr ? `<p class="nota">Prévia de ${quando(corr.em)}. Nome igual NÃO vincula sozinho: cada vínculo é uma decisão com justificativa.</p>
+<div class="tabela-rolagem"><table class="tabela"><caption>Funcionários do ponto × cadastro</caption><thead><tr><th>No ponto</th><th>Classificação</th><th>Candidatos</th><th>Alertas</th><th>Vínculo</th></tr></thead><tbody>${linhas || '<tr><td colspan="5">Nenhum funcionário.</td></tr>'}</tbody></table></div>
+${naoLoc ? `<h4>Cadastrados e não localizados no ponto (ativos)</h4><ul class="mini">${naoLoc}</ul><p class="nota">Ausência na consulta de ativos não significa desligamento — nada é excluído.</p>` : ""}` : '<p class="nota">Sincronize os colaboradores para gerar a prévia.</p>'}
+</details>
+<details class="card card--recolhivel" data-logs><summary><h3>Visualizar logs</h3></summary>
+<div class="tabela-rolagem"><table class="tabela"><caption>Últimas execuções</caption><thead><tr><th>Quando</th><th>O quê</th><th>Período</th><th>Situação</th><th>Resumo</th></tr></thead><tbody>${execs || '<tr><td colspan="5">Nenhuma execução.</td></tr>'}</tbody></table></div>
+</details>
+</article>`;
+}
+
 function integracoes(r, ctx) {
-  const syncs = (r.sincronizacoes ?? []).map((s) => `<tr>${td("Quando", esc(dataBR(s.criadoEm)))}${td("Fornecedor", esc(s.fornecedor))}${td("Modo", esc(s.modo))}${td("Período", `${esc(dataBR(s.inicio))} a ${esc(dataBR(s.fim))}`)}${td("Situação", esc(s.situacao))}${td("Resumo", s.falha ? esc(s.falha.mensagem) : `${esc(String(s.resumo?.novas ?? 0))} novas · ${esc(String(s.resumo?.revisadas ?? 0))} revisadas · ${esc(String(s.resumo?.removidas ?? 0))} removidas · ${esc(String((s.erros ?? []).length))} erro(s)`, "esquerda")}</tr>`).join("");
-  const sinc = pode(ctx, "colaboradores_conferir") ? formAcao({ url: "/colaboradores/sincronizar", titulo: "Sincronizar ponto agora", rotulo: "Sincronizar", aviso: "Lê o sistema de ponto e grava só marcações (idempotente).",
-    campos: `${campo("De", "inicio", { tipo: "date", obrigatorio: true })}${campo("Até", "fim", { tipo: "date", obrigatorio: true })}<label>Modo <select name="modo"><option value="MANUAL">Manual (período inteiro)</option><option value="INCREMENTAL">Incremental (desde a última)</option></select></label>${oculto("chave", chaveNova("sync"))}` }) : "";
-  return `<article class="card"><h3>Sistema de ponto eletrônico</h3>
-<p>${r.conector?.habilitado ? selo(["Conexão ligada", "ok"]) : selo(["Conexão desligada", "neutro"])} ${r.conector?.fornecedor ? `fornecedor ${esc(r.conector.fornecedor)}` : "nenhum adaptador de fornecedor instalado"}</p>
-<p class="nota">Contrato interno ${esc(r.versaoContrato ?? "—")} (durações em segundos inteiros; horas noturnas reais e reduzidas separadas; extras por percentual) · ${esc(String(r.identificadoresDoPonto ?? 0))} colaborador(es) vinculados ao id do ponto. Aguardando a documentação da API do fornecedor (especificação em preparação no SwaggerHub, com o programador do ponto); nenhum endpoint foi presumido e nenhuma credencial fica no navegador.</p></article>
-<div class="tabela-rolagem"><table class="tabela"><caption>Sincronizações</caption><thead><tr><th>Quando</th><th>Fornecedor</th><th>Modo</th><th>Período</th><th>Situação</th><th>Resumo</th></tr></thead><tbody>${syncs || '<tr><td colspan="6">Nenhuma sincronização.</td></tr>'}</tbody></table></div>${sinc}`;
+  const ambientes = r.conector?.ambientes ?? [];
+  const conexoes = r.conexoes ?? [];
+  const livres = ambientes.filter((a) => !conexoes.some((c) => c.ambiente === a.ambiente && c.situacao === "ATIVA"));
+  const nova = pode(ctx, "colaboradores_gerir") && r.conector?.habilitado && livres.length ? formAcao({ url: "/colaboradores/integracoes/conexao", titulo: "Conectar esta unidade a um ambiente do ponto", rotulo: "Conectar", aviso: "Um ambiente fica ligado a UMA unidade. A credencial já está no servidor e nunca aparece aqui.",
+    campos: `<label>Ambiente <select name="ambiente" required>${livres.map((a) => `<option value="${esc(a.ambiente)}">${esc(a.ambiente)} — ${esc(a.baseUrl)}${a.comCredencial ? "" : " (sem credencial)"}</option>`).join("")}</select></label>${oculto("baseUrl", "")}` }) : "";
+  return `<article class="card"><h3>Ponto eletrônico</h3>
+<p>${r.conector?.habilitado ? selo(["Integração ligada no servidor", "ok"]) : selo(["Integração desligada", "neutro"])} ${esc(String(ambientes.length))} ambiente(s) autorizado(s) · contrato ${esc(r.versaoContrato ?? "—")}</p>
+<p class="nota">Somente leitura no AvanteOne; a credencial fica no servidor e nenhuma credencial fica no navegador. Marcações inválidas, desabilitadas ou ajustadas são guardadas e distinguidas; ausência numa consulta não é exclusão na origem. Horas apuradas não viram valores sem regra trabalhista com fonte.</p></article>
+${conexoes.length ? conexoes.map((cx) => conexaoDoPonto(cx, ctx, r)).join("") : '<article class="card"><p>Nenhuma conexão nesta unidade.</p></article>'}${nova}`;
 }
 
 // ── Fase 3 (0041): gestão salarial contínua ─────────────────────────────────────────────────────────────────────────────
@@ -229,7 +316,7 @@ const NATUREZA_IND = { ESTIMADO: ["Estimado", "info"], REALIZADO: ["Realizado", 
 const FONTE_VINC = { RELATORIO_EVENTOS: "relatório de eventos", FOLHA_FORTES: "folha do Fortes", GESTAO: "informado pela gestão", DOCUMENTO_INDIVIDUAL: "documento individual" };
 const TIPO_EVENTO = { FERIAS: "Férias", AFASTAMENTO: "Afastamento", ATESTADO: "Atestado", FALTA: "Falta", ATRASO: "Atraso", QUEBRA_DE_CAIXA: "Quebra de caixa", GRATIFICACAO: "Gratificação", BONIFICACAO: "Bonificação", OBSERVACAO: "Observação" };
 const MOTIVO_PEND = { SEM_PONTO_IMPORTADO: "sem ponto importado", SEM_MATRICULA: "sem matrícula do DP", EMPRESA_EMPREGADORA_PENDENTE: "empresa empregadora não confirmada", EMPRESA_EMPREGADORA_DIVERGENTE: "empresas divergentes entre as fontes" };
-const COMPONENTE = { SALARIO: "Salário", HORAS_VARIAVEIS: "Horas extras e adicional noturno", DSR_SOBRE_VARIAVEIS: "DSR sobre variáveis", DSR_SOBRE_FALTAS: "DSR perdido pelas faltas", INSS_IRRF_EMPREGADO: "INSS e IRRF do empregado", ENCARGOS_PATRONAIS: "Encargos patronais", ADICIONAL_NOTURNO: "Adicional noturno", FALTAS: "Faltas", ATRASOS: "Atrasos", ADIANTAMENTO: "Adiantamento", FERIAS: "Férias (pagas à parte)", AFASTAMENTO: "Afastamento", ...TIPO_EVENTO };
+const COMPONENTE = { SALARIO: "Salário", HORAS_VARIAVEIS: "Horas extras e adicional noturno", HORA_EXTRA_DESCANSO_FERIADO: "Horas extras em folga ou feriado (percentual pendente)", TRABALHO_EM_FERIADO: "Trabalho em feriado dentro da jornada (a conferir)", DSR_SOBRE_VARIAVEIS: "DSR sobre variáveis", DSR_SOBRE_FALTAS: "DSR perdido pelas faltas", INSS_IRRF_EMPREGADO: "INSS e IRRF do empregado", ENCARGOS_PATRONAIS: "Encargos patronais", ADICIONAL_NOTURNO: "Adicional noturno", FALTAS: "Faltas", ATRASOS: "Atrasos", ADIANTAMENTO: "Adiantamento", FERIAS: "Férias (pagas à parte)", AFASTAMENTO: "Afastamento", ...TIPO_EVENTO };
 const nomeComp = (c) => COMPONENTE[c] ?? (String(c).startsWith("HORA_EXTRA_") ? `Hora extra ${String(c).slice(11).replace("_", ",")}%` : String(c).startsWith("ENCARGO_") ? `Encargo ${String(c).slice(8)}` : c);
 /** Dinheiro: restrito (•••) quando a pessoa não tem a ação sensível; dado que falta aparece como PENDENTE, nunca zero. */
 const dinheiro = (v, restrito) => (v === null || v === undefined ? (restrito ? valor(null) : '<span class="selo selo--alerta">Pendente</span>') : valor(v));

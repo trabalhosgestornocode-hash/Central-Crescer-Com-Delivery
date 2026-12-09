@@ -1636,3 +1636,12 @@ form.acao textarea { width: 100%; box-sizing: border-box; }
 /* Cards de resumo de Colaboradores lado a lado (a classe já existia nas telas, sem estilo: os cards empilhavam). */
 .grade-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13.5rem), 1fr)); gap: 12px; margin: 12px 0 16px; }
 .grade-cards > .card { margin: 0; }
+
+/* Colaboradores, fase 4 — conexão com o ponto (AvanteOne) */
+.card.ponto-conexao > .ficha:not(.ficha--compacta) { display: grid; max-width: none; grid-template-columns: minmax(12rem, max-content) minmax(0, 1fr); gap: .4rem 1.25rem; margin: .75rem 0 1rem; }
+.ponto-conexao .ficha dt { font-weight: 600; color: var(--suave); }
+.card.ponto-conexao > .ficha:not(.ficha--compacta) dd { margin: 0; text-align: left; min-width: 0; overflow-wrap: anywhere; }
+.ponto-conexao .grade-indicadores { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(46%, 11rem), 1fr)); gap: .5rem .75rem; margin: 0 0 1rem; }
+.ponto-conexao .grade-indicadores p { margin: 0; padding: .6rem .75rem; border: 1px solid var(--borda, #e4e4ea); border-radius: .6rem; background: var(--fundo-suave, #fafafb); }
+.ponto-conexao .grade-indicadores strong { display: block; font-size: 1.35rem; }
+@media (max-width: 640px) { .card.ponto-conexao > .ficha:not(.ficha--compacta) { grid-template-columns: minmax(0, 1fr); } .ponto-conexao .ficha dt { margin-top: .4rem; } }

@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  ACAO, CODIGO, conferirCofre, criarAdaptadorDeSessao, criarCofreDisco, criarConcessoesMemoria, criarRegistroDeAcessosNegadosEmDisco,
+  ACAO, comHeranca, CODIGO, conferirCofre, criarAdaptadorDeSessao, criarCofreDisco, criarConcessoesMemoria, criarRegistroDeAcessosNegadosEmDisco,
 } from "../../src/modules/financeiro-v2/index.js";
 import { AGORA, ORG_A, ORG_B, UNI_A, UNI_A2, UNI_B, USUARIO, ctx, montar, rejeita } from "./helpers/cenario.js";
 import { PERIODO_SETEMBRO, saiposVendas } from "./helpers/arquivos.js";
@@ -26,7 +26,7 @@ const adaptador = criarAdaptadorDeSessao({ concessoes, relogio: () => AGORA });
 
 test("sessão válida + concessão explícita → contexto só com ações financeiro_v2.* concedidas", async () => {
   const c = await adaptador.contextoPara(sessao(), { unidadeId: UNI_A });
-  assert.deepEqual({ ...c, permissoes: [...c.permissoes] }, { organizacaoId: ORG_A, unidadeId: UNI_A, usuarioId: USUARIO, permissoes: [ACAO.VER, ACAO.IMPORTAR] });
+  assert.deepEqual({ ...c, permissoes: [...c.permissoes] }, { organizacaoId: ORG_A, unidadeId: UNI_A, usuarioId: USUARIO, permissoes: comHeranca([ACAO.VER, ACAO.IMPORTAR]) }); // 08/12: + Colaboradores herdado (0043)
   assert.deepEqual((await adaptador.unidadesAutorizadas(sessao())).map((u) => u.unidadeId).sort(), [UNI_A, UNI_A2].sort());
   // Sessão presa a uma unidade só opera nela.
   const presa = sessao({ tenant: { unidadeId: UNI_A2 } });

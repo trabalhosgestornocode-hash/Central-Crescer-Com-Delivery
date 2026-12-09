@@ -150,7 +150,8 @@ export function marcacoesEfetivas(marcacoes, ajustes = []) {
   const desconsiderar = new Set(ativos.filter((a) => a.tipo === "DESCONSIDERAR").map((a) => a.marcacaoId));
   const alterar = new Map(ativos.filter((a) => a.tipo === "ALTERAR_HORARIO").map((a) => [a.marcacaoId, a.novoMomento]));
   const base = (marcacoes ?? [])
-    .filter((m) => m.situacao === SITUACAO_MARCACAO.VALIDA && !desconsiderar.has(m.id))
+    // fase 4: marcação inválida, desabilitada ou não confirmada NA ORIGEM (AvanteOne) fica fora do cálculo — a linha bruta fica
+    .filter((m) => m.situacao === SITUACAO_MARCACAO.VALIDA && !desconsiderar.has(m.id) && m.origem?.valida !== false && m.origem?.desabilitada !== true && (m.origem?.situacao == null || m.origem.situacao === "confirmed"))
     .map((m) => ({ ...m, momento: alterar.get(m.id) ?? m.momento, ajustada: alterar.has(m.id) }));
   const incluidas = ativos.filter((a) => a.tipo === "INCLUIR").map((a) => ({
     id: `ajuste:${a.id}`, colaboradorId: a.colaboradorId, momento: a.novoMomento, tipo: a.tipoMarcacao ?? TIPO_MARCACAO.INDEFINIDA,
@@ -177,6 +178,13 @@ export function parearMarcacoes(efetivas, { deslocamentoMin = -180, maxTurnoMin 
       continue;
     }
     if (!aberta) { inconsistencias.push({ codigo: "SAIDA_SEM_ENTRADA", marcacaoId: m.id, dia: diaDoMinuto(min) }); continue; }
+    // fase 4: marcação SEM tipo (AvanteOne) longe demais da aberta não a fecha — a aberta fica sem saída e esta abre outro turno
+    // (sem isso, uma marcação esquecida deslocaria todos os pares seguintes).
+    if (m.tipo === TIPO_MARCACAO.INDEFINIDA && seg - aberta.seg > maxTurnoMin * 60) {
+      inconsistencias.push({ codigo: "ENTRADA_SEM_SAIDA", marcacaoId: aberta.m.id, dia: diaDoMinuto(aberta.min) });
+      aberta = { m, min, seg };
+      continue;
+    }
     if (seg - aberta.seg > maxTurnoMin * 60 || seg <= aberta.seg) {
       inconsistencias.push({ codigo: "TURNO_IMPROVAVEL", marcacaoId: aberta.m.id, dia: diaDoMinuto(aberta.min), minutos: min - aberta.min });
       aberta = null;
@@ -235,6 +243,7 @@ export function validarRegra(r) {
       break;
     case "HORA_EXTRA":
       if (!Array.isArray(p.faixas) || !p.faixas.length) falhar(CODIGO.ENTRADA_INVALIDA, "Informe as faixas de hora extra.", { campo: "faixas" });
+      if (p.percentualDescansoBp != null) bp(p.percentualDescansoBp, "percentualDescansoBp"); // 08/12: extras em folga/feriado (ex.: 10000 = 100%)
       p.faixas.forEach((f, i) => { bp(f.percentualBp, `faixas[${i}].percentualBp`); if (f.ateMinutos != null && !Number.isInteger(f.ateMinutos)) falhar(CODIGO.ENTRADA_INVALIDA, "Faixa sem limite inteiro.", { campo: `faixas[${i}].ateMinutos` }); });
       break;
     case "DIVISOR_HORAS":
@@ -283,7 +292,7 @@ export function regrasEm(regras, data) {
  * noturnos ficam como null (não se presume janela). Jornada prevista vem das escalas (minutos por dia); sem escala, extra não é apurada.
  * Devolve totais e o detalhe por dia (com a unidade onde a jornada ocorreu).
  */
-export function consolidarHoras({ competencia, marcacoes, ajustes, regras, jornadas, deslocamentoMin = -180 }) {
+export function consolidarHoras({ competencia, marcacoes, ajustes, regras, jornadas, escalas = [], deslocamentoMin = -180 }) {
   const dias = new Set(diasDaCompetencia(competencia));
   const { pares, inconsistencias } = parearMarcacoes(marcacoesEfetivas(marcacoes, ajustes), { deslocamentoMin });
   const porDia = new Map();
@@ -306,7 +315,14 @@ export function consolidarHoras({ competencia, marcacoes, ajustes, regras, jorna
     }
     porDia.set(p.dia, d);
   }
-  const previstaDoDia = (dia) => vigenteEm(jornadas ?? [], dia)?.minutosPorDiaSemana?.[new Date(`${dia}T12:00:00Z`).getUTCDay()] ?? null;
+  // fase 4: a ESCALA DIÁRIA recebida do ponto prevalece sobre a jornada semanal. work → previsto do dia; day_off → 0; unscheduled
+  // (ou tipo desconhecido) → sem previsão (nunca falta presumida). Sem escala diária: jornada semanal, como antes.
+  const escalaDoDia = new Map((escalas ?? []).map((e) => [e.data, e]));
+  const previstaDoDia = (dia) => {
+    const e = escalaDoDia.get(dia);
+    if (e) return e.tipo === "work" && Number.isInteger(e.previstoSeg) ? Math.floor(e.previstoSeg / 60) : e.tipo === "day_off" ? 0 : null;
+    return vigenteEm(jornadas ?? [], dia)?.minutosPorDiaSemana?.[new Date(`${dia}T12:00:00Z`).getUTCDay()] ?? null;
+  };
   const detalhe = [...porDia.values()].sort((a, b) => a.dia.localeCompare(b.dia)).map((d) => {
     const prevista = previstaDoDia(d.dia);
     const extrasSeg = prevista == null ? null : Math.max(0, d.trabalhadosSeg - prevista * 60);
@@ -344,8 +360,9 @@ export function estimarVerbas({ consolidado, contratos, regras }) {
     const k = vigenteEm(contratos, d.dia);
     const rs = regrasEm(regras, d.dia);
     if (!k?.salarioBaseCentavos) { lacunas.push({ dia: d.dia, motivo: "SEM_CONTRATO_VIGENTE" }); continue; }
-    if (!rs.DIVISOR_HORAS) { lacunas.push({ dia: d.dia, motivo: "SEM_DIVISOR_DE_HORAS" }); continue; }
-    const sal = BigInt(k.salarioBaseCentavos); const div = BigInt(rs.DIVISOR_HORAS.parametros.divisor);
+    const divisor = Number.isInteger(k.cargaMensalHoras) && k.cargaMensalHoras >= 1 && k.cargaMensalHoras <= 400 ? k.cargaMensalHoras : rs.DIVISOR_HORAS?.parametros?.divisor; // 08/12: contrato primeiro
+    if (!divisor) { lacunas.push({ dia: d.dia, motivo: "SEM_DIVISOR_DE_HORAS" }); continue; }
+    const sal = BigInt(k.salarioBaseCentavos); const div = BigInt(divisor);
     if (rs.ADICIONAL_NOTURNO && d.noturnosReduzidosSeg) {
       noturno += arred(sal * BigInt(d.noturnosReduzidosSeg) * BigInt(rs.ADICIONAL_NOTURNO.parametros.percentualBp), div * 3600n * 10000n);
     } else if (d.noturnosRelogioMin == null) lacunas.push({ dia: d.dia, motivo: "SEM_REGRA_ADICIONAL_NOTURNO" });

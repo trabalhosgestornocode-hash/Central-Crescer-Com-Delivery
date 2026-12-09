@@ -21,6 +21,8 @@ export const TIPO = enumerar(
   "BENEFICIO_COLABORADOR", "SINCRONIZACAO_PONTO", "CONSULTA_SENSIVEL",
   // Financeiro 3.0 (0041): COLABORADORES fase 3 — empresa empregadora por fonte, eventos, provisão salarial e exportações.
   "VINCULO_EMPREGATICIO", "EVENTO_COLABORADOR", "PROVISAO_SALARIAL", "EXPORTACAO_EVENTOS",
+  // Financeiro 3.0 (0042): COLABORADORES fase 4 — conexão com o ponto (AvanteOne) por unidade e escala diária recebida.
+  "CONEXAO_PONTO", "ESCALA_PONTO",
 );
 
 /** Conta financeira = onde o dinheiro DA EMPRESA está. Processadores (Stone, iFood, vales) NÃO são contas: geram recebíveis. */

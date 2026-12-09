@@ -6,6 +6,7 @@ import { normalizarPagina, RECURSO } from "./contrato.js";
 export const MOTIVO_CONECTOR = Object.freeze({
   DESLIGADO: "INTEGRACAO_PONTO_DESLIGADA", SEM_ADAPTADOR: "SEM_ADAPTADOR_DE_FORNECEDOR", SEM_CREDENCIAL: "SEM_CREDENCIAL",
   AUTENTICACAO: "FALHA_DE_AUTENTICACAO", LIMITE: "LIMITE_DE_TENTATIVAS", PAGINAS: "LIMITE_DE_PAGINAS", RESPOSTA: "RESPOSTA_INVALIDA",
+  DOMINIO: "DOMINIO_NAO_AUTORIZADO", REPETICAO: "PAGINACAO_REPETIDA",
 });
 export class ErroDoConector extends Error {
   constructor(motivo, mensagem, detalhes = {}) { super(mensagem); this.name = "ErroDoConector"; this.motivo = motivo; this.detalhes = detalhes; }
@@ -28,8 +29,14 @@ export function semSegredos(v, profundidade = 0) {
 export function criarTransporte({ baseUrl, credenciais, fetch: f = globalThis.fetch, tempoLimiteMs = 15000, maxTentativas = 4, esperaBaseMs = 500, esperar = (ms) => new Promise((r) => setTimeout(r, ms)), log = () => {} }) {
   if (!baseUrl || !/^https:\/\//.test(baseUrl)) throw new ErroDoConector(MOTIVO_CONECTOR.SEM_ADAPTADOR, "Endereço do fornecedor ausente ou sem HTTPS.");
   if (typeof credenciais !== "function") throw new ErroDoConector(MOTIVO_CONECTOR.SEM_CREDENCIAL, "Credencial do ponto não configurada no servidor.");
+  const origem = new URL(baseUrl).origin;
+  /**
+   * `caminho` relativo ao ambiente OU uma URL completa (a `next` da paginação) — esta só se for do MESMO domínio: a credencial
+   * nunca é enviada a outro endereço. Redirecionamento não é seguido (vira erro), pelo mesmo motivo.
+   */
   async function requisitar(caminho, { metodo = "GET", consulta = {}, corpo, chaveIdempotencia } = {}) {
     const url = new URL(caminho, baseUrl);
+    if (url.origin !== origem) throw new ErroDoConector(MOTIVO_CONECTOR.DOMINIO, "Endereço fora do domínio autorizado do fornecedor — requisição não enviada.", { destino: url.hostname });
     for (const [k, v] of Object.entries(consulta)) if (v != null) url.searchParams.set(k, String(v));
     for (let tentativa = 1; ; tentativa += 1) {
       const { cabecalhos = {} } = (await credenciais()) ?? {};
@@ -37,10 +44,11 @@ export function criarTransporte({ baseUrl, credenciais, fetch: f = globalThis.fe
       const timer = setTimeout(() => ctl.abort(), tempoLimiteMs);
       let resp; let falhaRede = null;
       try {
-        resp = await f(url, { method: metodo, signal: ctl.signal, headers: { accept: "application/json", ...(corpo ? { "content-type": "application/json" } : {}), ...(chaveIdempotencia ? { "idempotency-key": chaveIdempotencia } : {}), ...cabecalhos }, ...(corpo ? { body: JSON.stringify(corpo) } : {}) });
+        resp = await f(url, { method: metodo, redirect: "manual", signal: ctl.signal, headers: { accept: "application/json", ...(corpo ? { "content-type": "application/json" } : {}), ...(chaveIdempotencia ? { "idempotency-key": chaveIdempotencia } : {}), ...cabecalhos }, ...(corpo ? { body: JSON.stringify(corpo) } : {}) });
       } catch (e) { falhaRede = e; } finally { clearTimeout(timer); }
       const status = resp?.status ?? 0;
       log({ evento: "ponto.requisicao", metodo, caminho: url.pathname, tentativa, status, falhaRede: falhaRede ? String(falhaRede.name) : null });
+      if (status >= 300 && status < 400) throw new ErroDoConector(MOTIVO_CONECTOR.DOMINIO, "O fornecedor redirecionou a requisição — não seguido (credencial protegida).", { status });
       if (status === 401 || status === 403) throw new ErroDoConector(MOTIVO_CONECTOR.AUTENTICACAO, "O fornecedor do ponto recusou a credencial.", { status });
       const repetivel = falhaRede || status === 429 || status >= 500;
       if (!repetivel) {
@@ -64,21 +72,28 @@ export function criarConectorDePonto({ habilitado = false, adaptador = null, tra
     if (!habilitado) throw new ErroDoConector(MOTIVO_CONECTOR.DESLIGADO, "A integração com o ponto eletrônico está desligada (aguarda a documentação da API).");
     if (!adaptador || typeof adaptador.listar !== "function") throw new ErroDoConector(MOTIVO_CONECTOR.SEM_ADAPTADOR, "Nenhum adaptador de fornecedor configurado.");
     if (!RECURSO[recurso]) throw new ErroDoConector(MOTIVO_CONECTOR.RESPOSTA, "Recurso desconhecido.");
-    const registros = []; const erros = []; const cursoresVistos = new Set();
-    let cursor = filtro.cursor ?? null; let marcaIncremental = null; let paginas = 0;
+    const registros = []; const erros = []; const cursoresVistos = new Set(); const vistos = new Set();
+    let cursor = filtro.cursor ?? null; let marcaIncremental = null; let paginas = 0; let total = null; let repetidos = 0;
+    const chaveDe = (r) => (recurso === RECURSO.ESCALAS ? `${r.colaboradorExterno}:${r.data}` : r.idExterno ?? `${r.colaboradorExterno}:${r.competencia ?? ""}`);
     do {
       if (++paginas > maxPaginas) throw new ErroDoConector(MOTIVO_CONECTOR.PAGINAS, "Paginação passou do limite de páginas.", { paginas });
       const pg = await adaptador.listar(recurso, { ...filtro, cursor }, transporte);
       if (!pg || !Array.isArray(pg.itens)) throw new ErroDoConector(MOTIVO_CONECTOR.RESPOSTA, "Página sem lista de itens.");
       const n = normalizarPagina(recurso, pg.itens);
-      registros.push(...n.registros); erros.push(...n.erros);
+      // Registro repetido entre páginas (lista mudou durante a leitura): fica o primeiro e a repetição é registrada.
+      for (const r of n.registros) { const k = chaveDe(r); if (vistos.has(k)) { repetidos += 1; erros.push({ recurso, idExterno: k, campo: "*", motivo: "REPETIDO_NA_PAGINACAO" }); continue; } vistos.add(k); registros.push(r); }
+      erros.push(...n.erros);
+      if (Number.isInteger(pg.total)) total = pg.total;
       marcaIncremental = pg.marcaIncremental ?? marcaIncremental;
       cursor = pg.proximoCursor ?? null;
-      if (cursor != null && cursoresVistos.has(cursor)) throw new ErroDoConector(MOTIVO_CONECTOR.RESPOSTA, "Cursor de paginação repetido (laço).", { cursor: String(cursor).slice(0, 40) });
+      if (cursor != null && cursoresVistos.has(cursor)) throw new ErroDoConector(MOTIVO_CONECTOR.REPETICAO, "Cursor de paginação repetido (laço).", { cursor: String(cursor).slice(0, 40) });
       if (cursor != null) cursoresVistos.add(cursor);
     } while (cursor != null);
-    log(semSegredos({ evento: "ponto.leitura", recurso, fornecedor: adaptador.nome, paginas, registros: registros.length, erros: erros.length }));
-    return { fornecedor: adaptador.nome, recurso, registros, erros, marcaIncremental, paginas, completo: true };
+    // `count` informado × itens recebidos: diferença não derruba a leitura, mas a deixa INCOMPLETA (estado não avança).
+    const lidos = registros.length + repetidos + erros.filter((e) => e.motivo !== "REPETIDO_NA_PAGINACAO").length;
+    const contagemConfere = total == null || total === lidos;
+    log(semSegredos({ evento: "ponto.leitura", recurso, fornecedor: adaptador.nome, paginas, registros: registros.length, erros: erros.length, total, repetidos }));
+    return { fornecedor: adaptador.nome, recurso, registros, erros, marcaIncremental, paginas, total, repetidos, contagemConfere, completo: contagemConfere && repetidos === 0 };
   }
   return Object.freeze({ habilitado: habilitado === true, fornecedor: adaptador?.nome ?? null, buscar });
 }

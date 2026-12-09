@@ -205,6 +205,18 @@ export function operacoesDeGestaoSalarial(b, { folhaAtual }) {
     });
   }
 
+  /** Fase 4: depois de sincronizar o ponto, recalcula SÓ as provisões que já existem (nunca cria nem converte nada). */
+  async function atualizarProvisoesExistentes(ctx, { competencia, colaboradorIds = null }) {
+    return b.executar(ctx, ACAO.COLABORADORES_CONFERIR, async (c, tx) => {
+      const comp = compOk(competencia);
+      await tx.travar(c, `provisao-salarial:${comp}`, "EXCLUSIVA");
+      const provs = (await lista(tx, c, TIPO.PROVISAO_SALARIAL, { competencia: comp })).filter((p) => !colaboradorIds || colaboradorIds.includes(p.colaboradorId));
+      let atualizadas = 0;
+      for (const p of provs) { const r = await reprovisionarSeExistir(tx, c, p.colaboradorId, comp); if (r && r.versao !== p.versao) atualizadas += 1; }
+      return { competencia: comp, provisoes: provs.length, atualizadas };
+    });
+  }
+
   // ── Leituras: tabela principal e perfil ────────────────────────────────────────────────────────────────────────────────
 
   async function obrigacoesDaFolha(tx, c) {
@@ -737,7 +749,7 @@ export function operacoesDeGestaoSalarial(b, { folhaAtual }) {
   return {
     informarVinculo, operacoesDeExportacao,
     publicas: {
-      registrarVinculoInformado, confirmarVinculoEmpregaticio, registrarEventoColaborador, cancelarEventoColaborador, gerarProvisoes, consultarGestaoSalarial,
+      registrarVinculoInformado, confirmarVinculoEmpregaticio, registrarEventoColaborador, cancelarEventoColaborador, gerarProvisoes, atualizarProvisoesExistentes, consultarGestaoSalarial,
       consultarPerfilColaborador, agendaDaFolhaNoCalendario, nomesDosColaboradores, contabilizarFolha, previaDaContabilizacao, resolverAlertaDeAuditoria, montarFechamento, salvarModeloDeExportacao, consultarPainelDeColaboradores,
     },
   };

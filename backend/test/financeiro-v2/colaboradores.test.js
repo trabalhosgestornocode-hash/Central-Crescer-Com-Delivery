@@ -10,8 +10,9 @@ const cifra = criarCifraDeDadosPessoais(randomBytes(32));
 const A = ctx();
 const A_APROVADOR = ctx(ORG_A, UNI_A, TODAS, OUTRO_USUARIO);
 const B = ctx(ORG_B, UNI_B);
-const SEM_SENSIVEL = ctx(ORG_A, UNI_A, TODAS.filter((a) => a !== ACAO.COLABORADORES_SENSIVEL));
-const SO_FINANCEIRO = ctx(ORG_A, UNI_A, TODAS.filter((a) => !a.includes("colaboradores_")));
+// 08/12: com a herança (0043) quem tem o Financeiro tem o módulo; estes contextos tiram a herança de propósito (concessão explícita)
+const SEM_SENSIVEL = { ...ctx(ORG_A, UNI_A, TODAS.filter((a) => a !== ACAO.COLABORADORES_SENSIVEL)), semHerancaDeColaboradores: true };
+const SO_FINANCEIRO = { ...ctx(ORG_A, UNI_A, TODAS.filter((a) => !a.includes("colaboradores_"))), semHerancaDeColaboradores: true };
 
 function gerarCpf(base9) {
   const d = String(base9).padStart(9, "0").split("").map(Number);
@@ -72,7 +73,7 @@ test("permissões: sem colaboradores_ver nada é lido; sensível só com a açã
   assert.equal(r.contratos[0].salarioBaseCentavos, 220000);
   const semSens = await n.consultarFolhas(SEM_SENSIVEL, { competencia: "2026-11" });
   assert.deepEqual(semSens.folhas, []);
-  await rejeita(n.registrarRegraTrabalhista(ctx(ORG_A, UNI_A, TODAS.filter((a) => a !== ACAO.COLABORADORES_APROVAR_FOLHA)), regraNoturna()), CODIGO.PERMISSAO_INSUFICIENTE);
+  await rejeita(n.registrarRegraTrabalhista({ ...ctx(ORG_A, UNI_A, TODAS.filter((a) => a !== ACAO.COLABORADORES_APROVAR_FOLHA)), semHerancaDeColaboradores: true }, regraNoturna()), CODIGO.PERMISSAO_INSUFICIENTE);
 });
 
 test("transferência de unidade e trabalho em mais de uma unidade: o vínculo fica na empregadora, a lotação muda por vigência", async () => {

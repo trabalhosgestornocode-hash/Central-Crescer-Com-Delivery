@@ -61,9 +61,37 @@ test("COL-F5: folha mostra divergência com origem e diferença; aprovar só em 
 
 test("COL-F6: integrações mostram conexão desligada e nunca credencial", () => {
   const html = colaboradores({ versaoContrato: "ponto-v1", conector: { habilitado: false, fornecedor: null }, sincronizacoes: [], identificadoresDoPonto: 0 }, { secao: "integracoes" }, { permissoes: TUDO, competencia: "2026-11" });
-  assert.match(html, /Conexão desligada/);
+  assert.match(html, /Integração desligada/);
+  assert.match(html, /Nenhuma conexão nesta unidade/);
   assert.match(html, /nenhuma credencial fica no navegador/);
   assert.doesNotMatch(html, /token|senha|Bearer/i);
+});
+
+test("COL-F7 (fase 4): conexão por unidade com indicadores, CNPJ como informação da fonte, correspondências sem vínculo automático e logs", () => {
+  const cx = {
+    id: "cx1", fornecedor: "AVANTEONE", ambiente: "loja-ficticia", baseUrl: "https://loja-ficticia.avanteone.com", situacao: "ATIVA", fonte: "AVANTEONE:LOJA-FICTICIA",
+    empresa: { nome: "Empresa <Fictícia>", cnpj: "00.000.000/0001-91", fuso: "America/Fortaleza", unidades: [{ idExterno: "1", nome: "Unidade Fictícia" }] },
+    ultimoTeste: { ok: true, em: "2026-11-20T12:00:00.000Z" }, ultimaConsulta: { em: "2026-11-20T12:00:00.000Z", recurso: "MARCACOES" },
+    ultimaSincronizacaoCompleta: { MARCACOES: { em: "2026-11-20T12:00:00.000Z", inicio: "2026-11-01", fim: "2026-11-19" } },
+    indicadores: { colaboradoresLocalizados: 3, colaboradoresVinculados: 1, marcacoesImportadas: 40, marcacoesAlteradas: 2, escalasImportadas: 30, pendencias: 1, errosUltimaExecucao: 0 },
+    divergenciasDeCnpj: [{ colaboradorId: "c1" }],
+    correspondencias: { em: "2026-11-20T12:00:00.000Z", contagem: { PROVAVEL: 1, NOVO: 1, CONFIRMADA: 1 }, naoLocalizados: [{ colaboradorId: "c9", nome: "Pessoa Ausente" }], itens: [
+      { externo: { idExterno: "7", nome: "Pessoa <Um>", matricula: "1007", setor: "Geral" }, classe: "PROVAVEL", motivo: "NOME_IDENTICO", candidatos: [{ colaboradorId: "c1", nome: "Pessoa Um" }], alertas: ["VINCULO_PENDENTE"], vinculadoA: null },
+      { externo: { idExterno: "8", nome: "Pessoa Dois" }, classe: "CONFIRMADA", motivo: "IDENTIFICADOR_CONFIRMADO", candidatos: [{ colaboradorId: "c2", nome: "Pessoa Dois" }], alertas: [], vinculadoA: "c2" },
+      { externo: { idExterno: "9", nome: "Quiosque" }, classe: "NOVO", motivo: "SEM_CORRESPONDENTE_INTERNO", candidatos: [], alertas: ["POSSIVEL_CONTA_TECNICA_OU_COMPARTILHADA"], vinculadoA: null },
+    ] },
+    ultimasExecucoes: [{ em: "2026-11-20T12:00:00.000Z", recurso: "MARCACOES", inicio: "2026-11-01", fim: "2026-11-19", situacao: "CONCLUIDA_COM_ERROS", resumo: { marcacoes: { novas: 40, alteradas: 2, iguais: 0 } }, erros: 1 }],
+  };
+  const dados = { versaoContrato: "ponto-v1", conector: { habilitado: true, fornecedor: "AVANTEONE", ambientes: [{ ambiente: "loja-ficticia", baseUrl: cx.baseUrl, comCredencial: true }, { ambiente: "outra-ficticia", baseUrl: "https://outra-ficticia.avanteone.com", comCredencial: false }] }, conexoes: [cx], sincronizacoes: [], identificadoresDoPonto: 1 };
+  const html = colaboradores(dados, { secao: "integracoes" }, { permissoes: TUDO, competencia: "2026-11" });
+  for (const t of [/AvanteOne · loja-ficticia/, /Conectada/, /Empresa &lt;Fictícia&gt;/, /00\.000\.000\/0001-91/, /informação da fonte/, /1 vínculo\(s\) com CNPJ diferente/, /colaboradores localizados/, /marcações alteradas na origem/,
+    /Testar conexão/, /Sincronizar colaboradores/, /Sincronizar ponto/, /Sincronizar escalas/, /Importar período histórico/, /Conferir correspondências/, /Visualizar logs/, /Concluída com pendências/, /Pessoa Ausente/, /não significa desligamento/,
+    /possível conta técnica/, /não basta para vincular/, /Pessoa &lt;Um&gt;/, /data-acao="\/api\/fv2\/acoes\/colaboradores\/integracoes\/confirmar"/, /outra-ficticia.*sem credencial/]) assert.match(html, t);
+  assert.equal((html.match(/integracoes\/confirmar/g) ?? []).length, 1, "vincular só para item com candidato, não vinculado e não conflitante");
+  assert.doesNotMatch(html, /token|senha|Bearer/i);
+  const leitor = colaboradores(dados, { secao: "integracoes" }, { permissoes: VER, competencia: "2026-11" });
+  assert.doesNotMatch(leitor, /data-acao/, "sem gerir/conferir: nenhuma ação");
+  assert.match(leitor, /colaboradores localizados/);
 });
 
 // ── Fase 2: prévias de importação, auditoria e distribuição (dados sintéticos) ──

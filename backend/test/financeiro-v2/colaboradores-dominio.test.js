@@ -106,7 +106,7 @@ test("conector desligado por padrão; paginação; laço de cursor detectado", a
   assert.equal(r.registros.length, 5);
   assert.equal(r.paginas, 3);
   const laco = { nome: "LACO", listar: async () => ({ itens: [], proximoCursor: "mesmo" }) };
-  await assert.rejects(criarConectorDePonto({ habilitado: true, adaptador: laco }).buscar("MARCACOES"), (e) => e.motivo === MOTIVO_CONECTOR.RESPOSTA);
+  await assert.rejects(criarConectorDePonto({ habilitado: true, adaptador: laco }).buscar("MARCACOES"), (e) => e.motivo === MOTIVO_CONECTOR.REPETICAO, "cursor repetido: motivo próprio (fase 4)");
 });
 
 test("transporte: retry limitado em 429/5xx, sem retry em 401, credencial nunca no log", async () => {

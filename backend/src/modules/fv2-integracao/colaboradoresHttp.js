@@ -4,7 +4,8 @@
 // FV2_COLABORADORES_CONTABILIZACAO=1; provisão, tabela gerencial, perfil, fechamento e painel só com FV2_COLABORADORES_PROVISAO=1.
 import { createHash } from "node:crypto";
 import { CODIGO, ErroFinanceiro } from "../financeiro-v2/index.js";
-import { colaboradoresLigados, conectorDoAmbiente, contabilizacaoLigada, provisaoLigada } from "./chaveColaboradores.js";
+import { ambienteDoPonto, colaboradoresLigados, conectorDoAmbiente, contabilizacaoLigada, provisaoLigada } from "./chaveColaboradores.js";
+import { clienteDaConexao, lerAmbientesAvanteOne, umaPorConexao } from "./pontoAvanteOne.js";
 import { gerarArquivoDoFechamento } from "./exportadorEventos.js";
 import { arquivoDoBase64 } from "./arquivoBase64.js";
 import { abasDaPlanilha, paginasDoPdf } from "./leitorDocumentosFolha.js";
@@ -42,7 +43,12 @@ export const CONSULTAS_COLABORADORES = Object.freeze({
   "/colaboradores/adicionais": se((n, c, p) => n.consultarAdicionais(c, { competencia: comp(p) })),
   "/colaboradores/folha": se((n, c, p) => n.consultarFolhas(c, { competencia: comp(p) })),
   "/colaboradores/beneficios": se((n, c, p) => n.consultarBeneficios(c, { competencia: comp(p) })),
-  "/colaboradores/integracoes": se((n, c) => n.consultarIntegracoesDoPonto(c, { conector: conectorDoAmbiente() })),
+  "/colaboradores/integracoes": se((n, c) => n.consultarIntegracoesDoPonto(c, { conector: conectorDoPontoParaTela() })),
+  // Fase 4 (0042) — AvanteOne
+  "/colaboradores/integracoes/correspondencias": se((n, c, p) => n.consultarCorrespondenciasDoPonto(c, { conexaoId: id(p.conexao) })),
+  "/colaboradores/integracoes/logs": se((n, c, p) => n.consultarLogsDoPonto(c, { conexaoId: id(p.conexao) })),
+  "/colaboradores/integracoes/apuracao-fornecedor": se((n, c, p) => { exigirPonto(); return n.consultarApuracaoDoFornecedor(c, { conexaoId: id(p.conexao), colaboradorId: id(p.colaborador), competencia: comp(p), cliente: clienteDoServidor }); }),
+  "/colaboradores/jornada": se((n, c, p) => n.consultarJornadaApurada(c, { colaboradorId: id(p.colaborador), inicio: String(p.inicio ?? ""), fim: String(p.fim ?? "") })),
   // Fase 3 (0041)
   "/colaboradores/gestao": comProvisao((n, c, p) => n.consultarGestaoSalarial(c, { competencia: comp(p), ...(opc(p.lotacao) ? { lotacao: id(p.lotacao) } : {}), ...(opc(p.busca) ? { busca: String(p.busca).slice(0, 80) } : {}) })),
   "/colaboradores/perfil": comProvisao((n, c, p) => n.consultarPerfilColaborador(c, { colaboradorId: id(p.colaborador), competencia: comp(p) })),
@@ -68,7 +74,34 @@ const confirmacoesDe = (v) => (Array.isArray(v) ? v.slice(0, 500).map((k) => ({ 
 const esperadosDe = (v) => (v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).slice(0, 40).filter(([k, x]) => /^[\w:]{1,40}$/.test(k) && Number.isInteger(x))) : null);
 
 const ligada = (fazer) => (n, c, b) => { exigirLigado(); return fazer(n, c, b); };
+
+// ── Fase 4 (0042): ponto AvanteOne. Situação para a tela (sem token: só se existe) e execução com o cliente montado no servidor.
+const conectorDoPontoParaTela = () => { const cfg = lerAmbientesAvanteOne(ambienteDoPonto()); return { habilitado: cfg.habilitado, fornecedor: "AVANTEONE", motivo: cfg.motivo, ambientes: cfg.ambientes }; };
+const exigirPonto = () => {
+  exigirLigado();
+  const cfg = lerAmbientesAvanteOne(ambienteDoPonto());
+  if (!cfg.habilitado) throw new ErroFinanceiro(CODIGO.OPERACAO_INVALIDA, "Integração com o ponto eletrônico desligada neste ambiente.", { motivo: cfg.motivo });
+  return cfg;
+};
+const clienteDoServidor = (conexao) => clienteDaConexao(conexao, { env: ambienteDoPonto() });
+const comPonto = (fazer) => (n, c, b) => { exigirPonto(); const conexaoId = id(b.conexao); return umaPorConexao(conexaoId, () => fazer(n, c, b, conexaoId)); };
+const periodo = (b) => ({ inicio: String(b.inicio ?? ""), fim: String(b.fim ?? "") });
 export const ESCRITAS_COLABORADORES = Object.freeze({
+  // Fase 4 (0042) — conexão por unidade com o ponto AvanteOne (somente leitura no fornecedor; credencial só no servidor)
+  "/colaboradores/integracoes/conexao": { campos: ["ambiente", "baseUrl", "mapaDeUnidades"], fazer: ligada((n, c, b) => {
+    const cfg = exigirPonto();
+    const a = cfg.ambientes.find((x) => x.ambiente === b.ambiente);
+    if (!a || (opc(b.baseUrl) && a.baseUrl !== String(b.baseUrl).replace(/\/+$/, ""))) throw new ErroFinanceiro(CODIGO.ENTRADA_INVALIDA, "Ambiente ou endereço não autorizado no servidor.", { campo: "baseUrl" });
+    const mapa = b.mapaDeUnidades && typeof b.mapaDeUnidades === "object" && !Array.isArray(b.mapaDeUnidades) ? Object.fromEntries(Object.entries(b.mapaDeUnidades).slice(0, 20).map(([k, v]) => [String(k).slice(0, 60), id(v)])) : {};
+    return n.configurarConexaoDoPonto(c, { ambiente: a.ambiente, baseUrl: a.baseUrl, mapaDeUnidades: mapa });
+  }) },
+  "/colaboradores/integracoes/desativar": { campos: ["conexao", "justificativa"], fazer: ligada((n, c, b) => n.desativarConexaoDoPonto(c, { conexaoId: id(b.conexao), justificativa: b.justificativa })) },
+  "/colaboradores/integracoes/testar": { campos: ["conexao", "chave"], fazer: comPonto((n, c, b, conexaoId) => n.testarConexaoDoPonto(c, { conexaoId, cliente: clienteDoServidor, chave: b.chave })) },
+  "/colaboradores/integracoes/colaboradores": { campos: ["conexao", "chave"], fazer: comPonto((n, c, b, conexaoId) => n.sincronizarColaboradoresDoPonto(c, { conexaoId, cliente: clienteDoServidor, chave: b.chave })) },
+  "/colaboradores/integracoes/confirmar": { campos: ["conexao", "idExterno", "colaborador", "justificativa"], fazer: ligada((n, c, b) => n.confirmarCorrespondenciaDoPonto(c, { conexaoId: id(b.conexao), idExterno: String(b.idExterno ?? "").slice(0, 120), colaboradorId: id(b.colaborador), justificativa: b.justificativa })) },
+  "/colaboradores/integracoes/ponto": { campos: ["conexao", "inicio", "fim", "chave"], fazer: comPonto((n, c, b, conexaoId) => n.sincronizarMarcacoesDoPonto(c, { conexaoId, cliente: clienteDoServidor, ...periodo(b), chave: b.chave })) },
+  "/colaboradores/integracoes/escalas": { campos: ["conexao", "inicio", "fim", "chave"], fazer: comPonto((n, c, b, conexaoId) => n.sincronizarEscalasDoPonto(c, { conexaoId, cliente: clienteDoServidor, ...periodo(b), chave: b.chave })) },
+  "/colaboradores/integracoes/historico": { campos: ["conexao", "inicio", "fim", "chave"], fazer: comPonto((n, c, b, conexaoId) => n.importarPeriodoHistoricoDoPonto(c, { conexaoId, cliente: clienteDoServidor, ...periodo(b), chave: b.chave })) },
   "/colaboradores/cadastrar": { campos: ["nome", "nomeSocial", "documento", "admissao", "chave"], fazer: ligada((n, c, b) => n.cadastrarColaborador(c, { nome: b.nome, ...(opc(b.nomeSocial) ? { nomeSocial: b.nomeSocial } : {}), ...(opc(b.documento) ? { documento: b.documento } : {}), ...(opc(b.admissao) ? { admissao: b.admissao } : {}), chave: b.chave })) },
   "/colaboradores/situacao": { campos: ["colaborador", "situacao", "data", "justificativa"], fazer: ligada((n, c, b) => n.alterarSituacaoDoColaborador(c, { colaboradorId: id(b.colaborador), situacao: b.situacao, data: b.data, justificativa: b.justificativa })) },
   "/colaboradores/identificador": { campos: ["colaborador", "tipo", "fonte", "valor"], fazer: ligada((n, c, b) => n.vincularIdentificador(c, { colaboradorId: id(b.colaborador), tipo: b.tipo, fonte: b.fonte, valor: b.valor })) },

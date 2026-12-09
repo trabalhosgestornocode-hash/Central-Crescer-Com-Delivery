@@ -206,6 +206,19 @@ function valorDosDias(dias, contratos, divisor = DIAS_DO_MES_COMERCIAL) {
   return { centavos: Number(arred(num, BigInt(divisor))), semContrato, horista };
 }
 
+/**
+ * 08/12 — DIVISOR INDIVIDUAL: a carga mensal do CONTRATO de cada pessoa (ex.: 220, 180, 150…). Só sem ela vale a regra DIVISOR_HORAS
+ * cadastrada (com fonte) — e a memória diz qual foi usada. Sem nenhuma das duas: pendente (nunca um divisor presumido).
+ */
+export function divisorDoContrato(k, rs) {
+  const c = k?.cargaMensalHoras;
+  if (Number.isInteger(c) && c >= 1 && c <= 400) return { div: c, fonte: "carga mensal do contrato" };
+  const r = rs?.DIVISOR_HORAS?.parametros?.divisor;
+  return r ? { div: r, fonte: `regra ${rs.DIVISOR_HORAS.fonte?.referencia ?? "?"} (contrato sem carga mensal)` } : null;
+}
+/** Dia de descanso ou feriado: escala de folga (previsto 0) ou data na regra FERIADO vigente. */
+const ehFeriado = (regras, dia) => regrasEm(regras, dia).FERIADO?.parametros?.datas?.some((f) => f.data === dia) === true;
+
 /** Componentes das horas variáveis do ponto (PONTO_EXTERNO preferido; MARCACOES pelo detalhe diário). */
 function variaveisDoPonto({ consolidados, contratos, regras, ultimoDia }) {
   const externo = consolidados.find((x) => x.origem === "PONTO_EXTERNO");
@@ -216,7 +229,8 @@ function variaveisDoPonto({ consolidados, contratos, regras, ultimoDia }) {
   const k = vigenteEm(contratos, ultimoDia);
   const t = fonte.totais ?? {};
   const out = [];
-  const div = rs.DIVISOR_HORAS?.parametros?.divisor;
+  const dv = divisorDoContrato(k, rs);
+  const div = dv?.div;
   const semBase = !k?.salarioBaseCentavos ? "SEM_CONTRATO_VIGENTE" : !div ? "SEM_DIVISOR_DE_HORAS" : null;
   const valorHoras = (seg, fatorBp) => Number(arred(BigInt(k.salarioBaseCentavos) * BigInt(seg) * BigInt(fatorBp), BigInt(div) * SEG_HORA * PONTOS_BASE));
   const horasTxt = (seg) => `${Math.trunc(seg / 3600)}h${String(Math.trunc((seg % 3600) / 60)).padStart(2, "0")}min`;
@@ -228,16 +242,26 @@ function variaveisDoPonto({ consolidados, contratos, regras, ultimoDia }) {
       if (e.percentualBp == null) { out.push({ codigo, natureza: "PROVENTO", valorCentavos: null, status: "DESCONHECIDO", origem: fonte.origem, segundos: e.segundos, motivo: "PERCENTUAL_NAO_INFORMADO", memoria: `${horasTxt(e.segundos)} sem percentual informado pelo ponto.` }); continue; }
       if (semBase) { out.push({ codigo, natureza: "PROVENTO", valorCentavos: null, status: "DESCONHECIDO", origem: fonte.origem, segundos: e.segundos, motivo: semBase }); continue; }
       out.push({ codigo, natureza: "PROVENTO", valorCentavos: valorHoras(e.segundos, 10000 + e.percentualBp), status: "ESTIMADO", origem: fonte.origem, segundos: e.segundos, percentualBp: e.percentualBp,
-        memoria: `salário ÷ ${div}h × ${horasTxt(e.segundos)} × (1 + ${e.percentualBp}/10000) — regra ${rs.DIVISOR_HORAS.fonte?.referencia ?? "?"}` });
+        memoria: `salário ÷ ${div}h (${dv.fonte}) × ${horasTxt(e.segundos)} × (1 + ${e.percentualBp}/10000)` });
     }
   } else if (t.extrasSeg) {
     const he = rs.HORA_EXTRA;
     if (semBase || !he) out.push({ codigo: "HORA_EXTRA", natureza: "PROVENTO", valorCentavos: null, status: "DESCONHECIDO", origem: fonte.origem, segundos: t.extrasSeg, motivo: semBase ?? "SEM_REGRA_HORA_EXTRA" });
     else {
-      // Faixas por dia (a regra diz até quantos minutos por dia vale cada percentual).
+      // Faixas por dia (a regra diz até quantos minutos por dia vale cada percentual). 08/12: extras em FOLGA (previsto 0) ou FERIADO
+      // vão para o percentual de descanso/feriado da regra (percentualDescansoBp, ex.: 100%) — sem ele, ficam PENDENTES. Trabalho DENTRO
+      // da jornada num feriado não é valorado aqui: fica "a conferir" (critério do feriado/plantão ainda em confirmação).
       const porPercentual = new Map();
+      let descansoSemRegra = 0; let feriadoNaJornada = 0;
       for (const d of fonte.detalhe ?? []) {
         let resto = d.extrasSeg ?? 0;
+        const feriado = ehFeriado(regras, d.dia);
+        if (feriado && d.previstaMin > 0) feriadoNaJornada += Math.min(d.trabalhadosSeg ?? 0, d.previstaMin * 60);
+        if (resto > 0 && (feriado || d.previstaMin === 0)) {
+          const bp = he.parametros.percentualDescansoBp;
+          if (Number.isInteger(bp)) porPercentual.set(bp, (porPercentual.get(bp) ?? 0) + resto); else descansoSemRegra += resto;
+          continue;
+        }
         for (const f of he.parametros.faixas) {
           if (resto <= 0) break;
           const s = f.ateMinutos == null ? resto : Math.min(resto, f.ateMinutos * 60);
@@ -246,8 +270,10 @@ function variaveisDoPonto({ consolidados, contratos, regras, ultimoDia }) {
       }
       for (const [bp, seg] of [...porPercentual.entries()].sort((a, b) => a[0] - b[0])) {
         out.push({ codigo: rubricaDeHoraExtra(bp), natureza: "PROVENTO", valorCentavos: valorHoras(seg, 10000 + bp), status: "ESTIMADO", origem: fonte.origem, segundos: seg, percentualBp: bp,
-          memoria: `salário ÷ ${div}h × ${horasTxt(seg)} × (1 + ${bp}/10000) — faixas da regra ${he.fonte?.referencia ?? "?"}` });
+          memoria: `salário ÷ ${div}h (${dv.fonte}) × ${horasTxt(seg)} × (1 + ${bp}/10000) — regra ${he.fonte?.referencia ?? "?"}` });
       }
+      if (descansoSemRegra) out.push({ codigo: "HORA_EXTRA_DESCANSO_FERIADO", natureza: "PROVENTO", valorCentavos: null, status: "DESCONHECIDO", origem: fonte.origem, segundos: descansoSemRegra, motivo: "SEM_PERCENTUAL_DE_DESCANSO_FERIADO", memoria: `${horasTxt(descansoSemRegra)} em folga/feriado: o percentual (ex.: 100%) depende da regra cadastrada.` });
+      if (feriadoNaJornada) out.push({ codigo: "TRABALHO_EM_FERIADO", natureza: "PROVENTO", valorCentavos: null, status: "DESCONHECIDO", origem: fonte.origem, segundos: feriadoNaJornada, motivo: "FERIADO_A_CONFERIR", memoria: `${horasTxt(feriadoNaJornada)} dentro da jornada em feriado: critério (folga compensatória × pagamento em dobro, plantão que atravessa o feriado) a conferir.` });
     }
   }
   // Adicional noturno: horas REDUZIDAS × percentual da regra.
@@ -256,7 +282,7 @@ function variaveisDoPonto({ consolidados, contratos, regras, ultimoDia }) {
     const an = rs.ADICIONAL_NOTURNO;
     if (semBase || !an) out.push({ codigo: "ADICIONAL_NOTURNO", natureza: "PROVENTO", valorCentavos: null, status: "DESCONHECIDO", origem: fonte.origem, segundos: red, segundosRelogio: t.noturnosRelogioSeg ?? null, motivo: semBase ?? "SEM_REGRA_ADICIONAL_NOTURNO" });
     else out.push({ codigo: "ADICIONAL_NOTURNO", natureza: "PROVENTO", valorCentavos: valorHoras(red, an.parametros.percentualBp), status: "ESTIMADO", origem: fonte.origem, segundos: red, segundosRelogio: t.noturnosRelogioSeg ?? null, percentualBp: an.parametros.percentualBp,
-      memoria: `salário ÷ ${div}h × ${horasTxt(red)} reduzidas × ${an.parametros.percentualBp}/10000 — regra ${an.fonte?.referencia ?? "?"}` });
+      memoria: `salário ÷ ${div}h (${dv.fonte}) × ${horasTxt(red)} reduzidas × ${an.parametros.percentualBp}/10000 — regra ${an.fonte?.referencia ?? "?"}` });
   }
   if (out.some((c) => c.natureza === "PROVENTO" && c.codigo !== "HORAS_VARIAVEIS")) {
     out.push({ codigo: "DSR_SOBRE_VARIAVEIS", natureza: "PROVENTO", valorCentavos: null, status: "DESCONHECIDO", origem: null, motivo: "REFLEXO_DEPENDE_DA_REGRA_DE_DSR", memoria: "Reflexo do DSR sobre horas extras e adicional noturno: depende da regra da convenção (não presumida)." });
@@ -317,7 +343,7 @@ export function provisaoDoColaborador({ competencia, hoje, colaborador, contrato
   }
   const atrasoSeg = evComp.filter((e) => e.tipo === "ATRASO").reduce((s, e) => s + (e.segundos ?? 0), 0);
   if (atrasoSeg) {
-    const div = regrasEm(regras, ultimo).DIVISOR_HORAS?.parametros?.divisor; const k = vigenteEm(contratos, ultimo);
+    const k = vigenteEm(contratos, ultimo); const div = divisorDoContrato(k, regrasEm(regras, ultimo))?.div;
     comps.push(div && k?.salarioBaseCentavos ? { codigo: "ATRASOS", natureza: "DESCONTO", valorCentavos: Number(arred(BigInt(k.salarioBaseCentavos) * BigInt(atrasoSeg), BigInt(div) * SEG_HORA)), status: "ESTIMADO", origem: "EVENTO", segundos: atrasoSeg, memoria: `salário ÷ ${div}h × ${atrasoSeg}s` }
       : { codigo: "ATRASOS", natureza: "DESCONTO", valorCentavos: null, status: "DESCONHECIDO", origem: "EVENTO", segundos: atrasoSeg, motivo: div ? "SEM_CONTRATO_VIGENTE" : "SEM_DIVISOR_DE_HORAS" });
   }

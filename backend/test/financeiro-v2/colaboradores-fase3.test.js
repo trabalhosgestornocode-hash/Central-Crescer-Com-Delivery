@@ -12,8 +12,9 @@ import { bytesSinteticos, eventosSinteticos, folhaFortesSintetica, hm } from "./
 const cifra = criarCifraDeDadosPessoais(randomBytes(32));
 const A = ctx();
 const A_APROVADOR = ctx(ORG_A, UNI_A, TODAS, OUTRO_USUARIO);
-const SEM_SENSIVEL = ctx(ORG_A, UNI_A, TODAS.filter((a) => a !== ACAO.COLABORADORES_SENSIVEL));
-const SO_FINANCEIRO = ctx(ORG_A, UNI_A, TODAS.filter((a) => !a.includes("colaboradores_")));
+// 08/12: com a herança (0043) quem tem o Financeiro tem o módulo; estes contextos tiram a herança de propósito (concessão explícita)
+const SEM_SENSIVEL = { ...ctx(ORG_A, UNI_A, TODAS.filter((a) => a !== ACAO.COLABORADORES_SENSIVEL)), semHerancaDeColaboradores: true };
+const SO_FINANCEIRO = { ...ctx(ORG_A, UNI_A, TODAS.filter((a) => !a.includes("colaboradores_"))), semHerancaDeColaboradores: true };
 const A2 = ctx(ORG_A, UNI_A2);
 const LOJA_X = "aaaaaaaa-0000-4000-8000-00000000000a";
 const LOJA_Y = "aaaaaaaa-0000-4000-8000-00000000000b";
