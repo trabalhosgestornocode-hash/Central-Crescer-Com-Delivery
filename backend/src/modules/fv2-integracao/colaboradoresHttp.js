@@ -29,6 +29,10 @@ export const itensDoTexto = (t) => String(t ?? "").split(/\r?\n/).map((l) => l.t
 const DESLIGADO = Object.freeze({ desligado: true, motivo: "Módulo Colaboradores ainda não ativo neste ambiente (migração 0040 pendente)." });
 const exigirLigado = () => { if (!colaboradoresLigados()) throw new ErroFinanceiro(CODIGO.OPERACAO_INVALIDA, DESLIGADO.motivo, { motivo: "COLABORADORES_DESLIGADO" }); };
 const comp = (p) => String(p.competencia ?? "");
+/** Período de VR/VT vindo da consulta ou do corpo (a validação final é do domínio). */
+const periodoDaConsulta = (p) => ({ tipo: String(p.tipo ?? "MENSAL"), ...(opc(p.referencia) ? { referencia: String(p.referencia) } : {}), ...(opc(p.quinzena) ? { quinzena: Number(p.quinzena) } : {}), ...(opc(p.inicio) ? { inicio: String(p.inicio) } : {}), ...(opc(p.fim) ? { fim: String(p.fim) } : {}) });
+/** Ajustes de elegibilidade (JSON em texto na consulta, lista no corpo): só campos conhecidos, no máximo 500. */
+const ajustesDe = (v) => { let l = v; if (typeof v === "string") { try { l = JSON.parse(v); } catch { l = []; } } return (Array.isArray(l) ? l : []).slice(0, 500).map((a) => ({ colaboradorId: id(a.colaboradorId), data: String(a.data ?? "").slice(0, 10), tipo: ["VR", "VT", "AMBOS"].includes(a.tipo) ? a.tipo : "AMBOS", elegivel: a.elegivel === true || a.elegivel === "true", motivo: String(a.motivo ?? "").slice(0, 200) })); };
 const se = (fn) => (n, c, p, extra) => (colaboradoresLigados() ? fn(n, c, p, extra) : DESLIGADO);
 const PROVISAO_DESLIGADA = Object.freeze({ desligado: true, motivo: "Gestão salarial (provisão, perfil, fechamento e painel) ainda não ativa neste ambiente (migração 0041 pendente)." });
 const comProvisao = (fn) => (n, c, p, extra) => (provisaoLigada() ? fn(n, c, p, extra) : colaboradoresLigados() ? PROVISAO_DESLIGADA : DESLIGADO);
@@ -161,6 +165,8 @@ export const CONSULTAS_COLABORADORES = Object.freeze({
   }),
   // Colaboradores 3.0 (0045) — escala da gestão
   "/colaboradores/escalas": se((n, c, p) => n.consultarEscalasGestao(c, { competencia: comp(p), ...(opc(p.escala) ? { escalaId: id(p.escala) } : {}) })),
+  "/colaboradores/acompanhamento-financeiro": se((n, c, p) => n.consultarAcompanhamentoFinanceiro(c, { competencia: comp(p) })),
+  "/colaboradores/beneficios-diarios": se((n, c, p) => n.calcularBeneficiosDiarios(c, { competencia: comp(p), periodo: periodoDaConsulta(p), ajustes: ajustesDe(p.ajustes) })),
   "/colaboradores/operacao-dia": se((n, c, p) => { const agora = new Date().toISOString(); const hojeLocal = new Date(Date.now() - 3 * 3600000).toISOString().slice(0, 10); return n.consultarOperacaoDoDia(c, { dia: /^\d{4}-\d{2}-\d{2}$/.test(String(p.dia ?? "")) ? p.dia : hojeLocal, agora }); }),
   "/colaboradores/escalas/comparar": se((n, c, p) => n.compararEscalaGestao(c, { escalaId: id(p.escala) })),
   "/colaboradores/integracoes": se((n, c) => n.consultarIntegracoesDoPonto(c, { conector: conectorDoPontoParaTela() })),
@@ -231,6 +237,7 @@ export const ESCRITAS_COLABORADORES = Object.freeze({
   "/colaboradores/integracoes/ponto": { campos: ["conexao", "inicio", "fim", "chave"], fazer: comPonto((n, c, b, conexaoId) => n.sincronizarMarcacoesDoPonto(c, { conexaoId, cliente: clienteDoServidor, ...periodo(b), chave: b.chave })) },
   "/colaboradores/integracoes/escalas": { campos: ["conexao", "inicio", "fim", "chave"], fazer: comPonto((n, c, b, conexaoId) => n.sincronizarEscalasDoPonto(c, { conexaoId, cliente: clienteDoServidor, ...periodo(b), chave: b.chave })) },
   "/colaboradores/integracoes/historico": { campos: ["conexao", "inicio", "fim", "chave"], fazer: comPonto((n, c, b, conexaoId) => n.importarPeriodoHistoricoDoPonto(c, { conexaoId, cliente: clienteDoServidor, ...periodo(b), chave: b.chave })) },
+  "/colaboradores/beneficios-diarios/aprovar": { campos: ["competencia", "tipo", "referencia", "quinzena", "inicio", "fim", "ajustes", "justificativa"], fazer: ligada((n, c, b) => n.aprovarBeneficiosDiarios(c, { competencia: b.competencia, periodo: periodoDaConsulta(b), ajustes: ajustesDe(b.ajustes), justificativa: b.justificativa })) },
   "/colaboradores/escalas/criar": { campos: ["competencia", "nome", "grade", "chave"], fazer: ligada((n, c, b) => n.criarEscalaGestao(c, { competencia: b.competencia, ...(opc(b.nome) ? { nome: b.nome } : {}), grade: b.grade ?? {}, ...(opc(b.chave) ? { chave: String(b.chave).slice(0, 200) } : {}) })) },
   "/colaboradores/escalas/importar-ponto": { campos: ["competencia", "nome"], fazer: ligada((n, c, b) => n.importarEscalaDoPonto(c, { competencia: b.competencia, ...(opc(b.nome) ? { nome: b.nome } : {}) })) },
   "/colaboradores/escalas/duplicar": { campos: ["escala", "competenciaDestino", "nome"], fazer: ligada((n, c, b) => n.duplicarEscalaGestao(c, { escalaId: id(b.escala), competenciaDestino: b.competenciaDestino, ...(opc(b.nome) ? { nome: b.nome } : {}) })) },

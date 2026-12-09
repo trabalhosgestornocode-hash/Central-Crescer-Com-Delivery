@@ -24,6 +24,7 @@ import { RECURSO, VERSAO_CONTRATO_PONTO } from "../integracao/ponto/contrato.js"
 import { operacoesDeImportacaoDaFolha } from "./importacaoFolha.js";
 import { operacoesDeGestaoSalarial } from "./gestaoSalarial.js";
 import { operacoesDeEscalasGestao } from "./escalasGestao.js";
+import { operacoesDeAcompanhamento } from "./acompanhamento.js";
 import { operacoesDeIntegracaoDoPonto } from "./integracaoPonto.js";
 
 /**
@@ -732,6 +733,7 @@ export function operacoesDeColaboradores(b, { cifra = null, cofre = null } = {})
     consultarColaboradores, consultarOrigensDeLotacao, consultarPonto, consultarAdicionais, consultarFolhas, consultarBeneficios, consultarConferenciaSalarial,
     ...integracaoDoPonto,
     ...operacoesDeEscalasGestao(b),
+    ...operacoesDeAcompanhamento(b, { consultarConferenciaSalarial, registrarBeneficio }),
     revelarDadosSensiveis, previaDeObrigacoesDaFolha,
   };
 }
