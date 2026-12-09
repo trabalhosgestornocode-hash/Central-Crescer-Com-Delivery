@@ -43,7 +43,7 @@ export function aplicarHabitualidade(jornadas, { minReferencias = 5, toleranciaM
     const mi = mediana(refs.map(ini)); const mf = mediana(refs.map(fim)); const mt = mediana(refs.map(trab));
     const ok = Math.abs(ini(j) - mi) <= toleranciaMin && Math.abs(fim(j) - mf) <= toleranciaMin && Math.abs(trab(j) - mt) <= toleranciaMin && j.trabalhadoSeg <= 14 * 3600;
     if (!ok) return j;
-    return { ...j, sinais: [...sinais.filter((x) => !SINAIS_DE_CONFERENCIA.includes(x)), SINAL_INFERIDA], conferidaPorPadrao: { entrada: hhmm(mi), saida: hhmm(mf), duracao: hm(mt * 60), referencias: refs.length, toleranciaMin } };
+    return { ...j, sinais: [...sinais.filter((x) => !SINAIS_DE_CONFERENCIA.includes(x)), SINAL_INFERIDA], conferidaPorPadrao: { entrada: hhmm(mi), saida: hhmm(mf), duracao: hm(j.trabalhadoSeg), duracaoPadrao: hm(mt * 60), referencias: refs.length, toleranciaMin } };
   });
 }
 
