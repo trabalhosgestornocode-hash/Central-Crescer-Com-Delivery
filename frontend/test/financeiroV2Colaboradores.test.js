@@ -413,3 +413,15 @@ test("COL-2.0e: calendário — dia sem batida e sem escala é 'sem registro'; f
   assert.equal(comFolga.find((d) => d.dia === "2026-11-03").estado, "folga");
   assert.equal(comFolga.find((d) => d.dia === "2026-11-04").estado, "sem-registro");
 });
+
+test("COL-2.1: totais operacionais somam os da unidade com os de cada origem; nulo vira pendente; sem origem não muda", async () => {
+  const { somarTotaisOperacionais } = await import("../financeiro-v2/telasColaboradores.js");
+  const base = { colaboradores: 2, brutoPrevistoCentavos: 300000, liquidoPrevistoCentavos: 250000, acumuladoAteHojeCentavos: 100000, adicionaisEstimadosCentavos: 0, parciais: 1, semSalario: 0, empresaPendente: 2, empresaDivergente: 0, distribuicaoPendente: { colaboradores: 0, brutoPrevistoCentavos: 0 } };
+  const origem = { acompanhamento: { totais: { colaboradores: 11, brutoPrevistoCentavos: 1000000, liquidoPrevistoCentavos: 800000, acumuladoAteHojeCentavos: 400000, adicionaisEstimadosCentavos: 5000, parciais: 2, semSalario: 1, empresaPendente: 11, empresaDivergente: 1, distribuicaoPendente: { colaboradores: 2, brutoPrevistoCentavos: 0 } } } };
+  assert.equal(somarTotaisOperacionais(base, []), base);
+  const t = somarTotaisOperacionais(base, [origem]);
+  assert.deepEqual([t.colaboradores, t.brutoPrevistoCentavos, t.liquidoPrevistoCentavos, t.parciais, t.semSalario, t.empresaPendente, t.empresaDivergente], [13, 1300000, 1050000, 3, 1, 13, 1]);
+  assert.deepEqual(t.distribuicaoPendente, { colaboradores: 2, brutoPrevistoCentavos: 0 });
+  const nulo = somarTotaisOperacionais(base, [{ acompanhamento: { totais: { ...origem.acompanhamento.totais, brutoPrevistoCentavos: null } } }]);
+  assert.equal(nulo.brutoPrevistoCentavos, null, "parcela pendente nunca vira zero");
+});
