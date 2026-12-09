@@ -12,7 +12,7 @@ import { EVENTO_HISTORICO, TIPO } from "../dominio/catalogos.js";
 import { ACAO, autorizar } from "../dominio/contexto.js";
 import { exigirTexto, exigirUuid, semCamposDesconhecidos } from "../dominio/validacao.js";
 import {
-  ESTADO_FOLHA, FOLHA_FECHADA, GRUPO_OBRIGACAO, agruparPor, chaveDaObrigacaoDaFolha, diasDaCompetencia, lotacaoEm, mascararColaborador, presencaNaUnidade, previaDeObrigacoes, totaisDaFolha, vigenteEm,
+  ESTADO_FOLHA, FOLHA_FECHADA, GRUPO_OBRIGACAO, agruparPor, chaveDaObrigacaoDaFolha, diasDaCompetencia, lotacaoEm, mascararColaborador, lotadoNaUnidadeNoPeriodo, presencaNaUnidade, previaDeObrigacoes, totaisDaFolha, vigenteEm,
 } from "../dominio/colaboradores.js";
 import {
   CATEGORIA_OBRIGACOES_TRABALHISTAS, EVENTO_COM_PERIODO, EVENTO_COM_VALOR, STATUS_FINANCEIRO, TIPO_EVENTO_COLABORADOR, agendaDaFolha, destinoDoDesconto, empregadorDe, impressaoDaProvisao,
@@ -278,10 +278,12 @@ export function operacoesDeGestaoSalarial(b, { folhaAtual }) {
         if (p.situacao === "SEM_VINCULO") continue;
         const l = linhaDaTabela(col, p, d, contaDe(comp, col.id), comp, hoje, sensivel);
         // 09/12: quem aparece = lotação operacional na competência (nunca a empregadora); lotação escolhida no filtro = regra de antes.
-        const pres = presencaNaUnidade(d.lots.filter((x) => x.colaboradorId === col.id), c.unidadeId, comp);
-        if (lotacao ? l.unidade?.id !== lotacao : !pres.aparece) continue;
-        l.presenca = lotacao ? { custoNestaUnidade: true, fracaoBp: 10000, distribuicaoPendente: false, semLotacao: false }
-          : { custoNestaUnidade: pres.custoAqui, fracaoBp: pres.fracaoBp, distribuicaoPendente: pres.distribuicaoPendente, compartilhado: pres.compartilhado, semLotacao: pres.semLotacao };
+        // `lotacao` = unidade de REFERÊNCIA (a desta sessão ou, na leitura entre organizações, a que consulta): mesma regra por lotação.
+        const pres = presencaNaUnidade(d.lots.filter((x) => x.colaboradorId === col.id), lotacao ?? c.unidadeId, comp);
+        // Unidade de referência de OUTRA unidade (leitura entre organizações): quem não tem lotação NÃO pertence a ela.
+        if (!pres.aparece || (lotacao && lotacao !== c.unidadeId && pres.semLotacao)) continue;
+        l.presenca = { custoNestaUnidade: pres.custoAqui, fracaoBp: pres.fracaoBp, distribuicaoPendente: pres.distribuicaoPendente, compartilhado: pres.compartilhado, semLotacao: pres.semLotacao,
+          lotacoes: d.lots.filter((x) => x.colaboradorId === col.id && x.situacao !== "CANCELADA").map((x) => ({ unidadeLotacaoId: x.unidadeLotacaoId, unidadeLotacaoNome: x.unidadeLotacaoNome ?? null, principal: x.principal === true, percentualRateioBp: x.percentualRateioBp ?? null, vigenciaInicio: x.vigenciaInicio, vigenciaFim: x.vigenciaFim ?? null })) };
         if (termo && !String(col.nomeNormalizado ?? col.nome).includes(termo)) continue;
         linhas.push(l);
       }
@@ -304,11 +306,13 @@ export function operacoesDeGestaoSalarial(b, { folhaAtual }) {
   }
 
   /** Perfil financeiro do colaborador: cadastro, contratos, lotação, jornadas, ponto, calendário, histórico, folhas, pagamentos. */
-  async function consultarPerfilColaborador(ctx, { colaboradorId, competencia }) {
+  async function consultarPerfilColaborador(ctx, { colaboradorId, competencia, exigirLotacaoEm = null }) {
     return lerComValores(ctx, "Perfil financeiro do colaborador", async (c, tx, sensivel) => {
       const comp = compOk(competencia);
       const col = await colaboradorOuFalhar(tx, c, colaboradorId);
       const d = await dadosDaCompetencia(tx, c, comp);
+      // Leitura entre organizações: só quem TEM lotação na unidade que consulta (nunca um cadastro qualquer da origem).
+      if (exigirLotacaoEm) { const dias = diasDaCompetencia(comp); if (!lotadoNaUnidadeNoPeriodo(d.lots.filter((l) => l.colaboradorId === col.id), exigirLotacaoEm, dias[0], dias.at(-1))) falhar(CODIGO.NAO_ENCONTRADO, "Colaborador não encontrado.", { tipo: "COLABORADOR" }); }
       const hoje = b.hoje();
       const p = calcular(d, col, comp, hoje);
       const v = (x) => (sensivel ? x : null);

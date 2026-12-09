@@ -139,10 +139,13 @@ test("5, 6, 12 — identidade forjada, variáveis manipuladas e atalhos de auten
       from pg_proc p where p.prosecdef and p.proname like 'fv2%' order by 1`);
   // 0034 (PR #236): autorização VINCULADA entre empresas — fv2__chave_vinculada (chave da sessão vinculada, só leitura) e
   // fv2_abrir_sessao_vinculada (só a autoridade executa; a aplicação não).
-  assert.deepEqual(funcoes.map((f) => f.proname), ["fv2__chave_vinculada", "fv2__sessao_vigente", "fv2_abrir_sessao", "fv2_abrir_sessao_de_provisionamento", "fv2_abrir_sessao_mova", "fv2_abrir_sessao_vinculada", "fv2_administrador_corporativo_ativo", "fv2_administrador_corporativo_definir", "fv2_bloquear_identidade_de_automacao", "fv2_conceder_por_administrador", "fv2_encerrar_sessoes", "fv2_gravar_concessao", "fv2_liberacao_alterar", "fv2_liberacao_alterar_lote", "fv2_liberacao_estado", "fv2_painel_acessos", "fv2_painel_administradores", "fv2_painel_liberacoes", "fv2_tem_acao"]);
+  assert.deepEqual(funcoes.map((f) => f.proname), ["fv2__chave_vinculada", "fv2__registrar_lotacao_externa", "fv2__sessao_vigente", "fv2_abrir_sessao", "fv2_abrir_sessao_de_provisionamento", "fv2_abrir_sessao_leitura_lotacao", "fv2_abrir_sessao_mova", "fv2_abrir_sessao_vinculada", "fv2_administrador_corporativo_ativo", "fv2_administrador_corporativo_definir", "fv2_bloquear_identidade_de_automacao", "fv2_conceder_por_administrador", "fv2_encerrar_sessoes", "fv2_gravar_concessao", "fv2_liberacao_alterar", "fv2_liberacao_alterar_lote", "fv2_liberacao_estado", "fv2_painel_acessos", "fv2_painel_administradores", "fv2_painel_liberacoes", "fv2_tem_acao"]);
   // 16A (0028): a sessão do MOVA é só do leitor do MOVA — nem a aplicação a executa.
   assert.equal(funcoes.find((f) => f.proname === "fv2_abrir_sessao_mova").app, false);
   assert.equal(funcoes.find((f) => f.proname === "fv2_abrir_sessao_vinculada").app, false, "sessão vinculada: só a autoridade");
+  // 0044: a sessão de LEITURA por lotação e o gatilho do índice também não são executáveis pela aplicação.
+  assert.equal(funcoes.find((f) => f.proname === "fv2_abrir_sessao_leitura_lotacao").app, false, "leitura por lotação: só a autoridade");
+  assert.equal(funcoes.find((f) => f.proname === "fv2__registrar_lotacao_externa").app, false, "gatilho do índice: só o guardião");
   await recusa(comToken(tA, (cl) => cl.query("select fv2_abrir_sessao_mova($1, $2)", [ORG_A, UNI_A])), "42501");
   for (const f of funcoes) {
     assert.equal(f.dono, "fv2_guardiao", f.proname);

@@ -13,7 +13,7 @@ import { CODIGO, falhar } from "../dominio/erros.js";
 import { EVENTO_HISTORICO, TIPO } from "../dominio/catalogos.js";
 import { ACAO, autorizar } from "../dominio/contexto.js";
 import { exigirTexto, exigirUuid } from "../dominio/validacao.js";
-import { diasDaCompetencia, exigirVigencia, FOLHA_FECHADA, lotacaoEm, SITUACAO_SINCRONIZACAO } from "../dominio/colaboradores.js";
+import { diasDaCompetencia, exigirVigencia, FOLHA_FECHADA, lotacaoEm, lotadoNaUnidadeNoPeriodo, SITUACAO_SINCRONIZACAO } from "../dominio/colaboradores.js";
 import { apurarJornada, classificarCorrespondencias, deslocamentoDoFuso } from "../dominio/apuracaoPonto.js";
 import { fonteDoAmbiente, validarAmbiente, validarBaseUrlAvanteOne, FORNECEDOR_AVANTEONE } from "../integracao/ponto/adaptadorAvanteOne.js";
 import { RECURSO, VERSAO_CONTRATO_PONTO } from "../integracao/ponto/contrato.js";
@@ -405,10 +405,11 @@ export function operacoesDeIntegracaoDoPonto(b, { gravarMarcacoes, mapaDeIdentif
   }
 
   /** Jornada apurada (só tempo) de um colaborador no período: previsto × realizado, intervalos, noturno (com regra), excedente, faltas. */
-  async function consultarJornadaApurada(ctx, { colaboradorId, inicio, fim }) {
+  async function consultarJornadaApurada(ctx, { colaboradorId, inicio, fim, exigirLotacaoEm = null }) {
     exigirVigencia(inicio, fim);
     return ler(ctx, async (c, tx) => {
       const id = exigirUuid(colaboradorId, "colaboradorId");
+      if (exigirLotacaoEm && !lotadoNaUnidadeNoPeriodo(await lista(tx, c, TIPO.LOTACAO_COLABORADOR, { colaboradorId: id }), exigirLotacaoEm, inicio, fim ?? inicio)) falhar(CODIGO.NAO_ENCONTRADO, "Colaborador não encontrado.", { tipo: "COLABORADOR" });
       const [marc, esc, regras] = await Promise.all([lista(tx, c, TIPO.MARCACAO_PONTO, { colaboradorId: id }), lista(tx, c, TIPO.ESCALA_PONTO, { colaboradorId: id }), lista(tx, c, TIPO.REGRA_TRABALHISTA)]);
       const fuso = esc.find((e) => e.fuso)?.fuso ?? marc.find((m) => m.origem?.fuso)?.origem?.fuso ?? "America/Fortaleza";
       const desloc = deslocamentoDoFuso(fuso, `${inicio}T12:00:00Z`) ?? -180;

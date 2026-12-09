@@ -14,7 +14,7 @@ import { exigirTexto, exigirUuid, semCamposDesconhecidos, uuidOpcional } from ".
 import {
   ESTADO_FOLHA, FOLHA_EDITAVEL, FOLHA_FECHADA, ORIGEM_VALOR, SITUACAO_MARCACAO, SITUACAO_SINCRONIZACAO, TIPO_AJUSTE_PONTO, TIPO_BENEFICIO,
   TIPO_IDENTIFICADOR, agruparPor, conferirFontes, consolidarHoras, cpfValido, diasDaCompetencia, diferencasEntreVersoes, estimarVerbas, exigirTransicaoDaFolha,
-  exigirVigencia, impressaoDosItens, lotacaoEm, marcacoesEfetivas, presencaNaUnidade, mascararColaborador, mascararContrato, mascararCpf, normalizarNome,
+  exigirVigencia, impressaoDosItens, lotacaoEm, lotadoNaUnidadeNoPeriodo, marcacoesEfetivas, presencaNaUnidade, mascararColaborador, mascararContrato, mascararCpf, normalizarNome,
   parearMarcacoes, previaDeObrigacoes, somenteDigitos, totaisDaFolha, validarItensDaFolha, validarRegra, vigenteEm,
 } from "../dominio/colaboradores.js";
 import { RECURSO, VERSAO_CONTRATO_PONTO } from "../integracao/ponto/contrato.js";
@@ -543,10 +543,19 @@ export function operacoesDeColaboradores(b, { cifra = null, cofre = null } = {})
     });
   }
 
-  async function consultarPonto(ctx, { competencia, colaboradorId }) {
+  /**
+   * 09/12 (0044): de quais unidades vêm pessoas LOTADAS nesta unidade (só ids de organização e unidade). Quem consulta decide, na
+   * camada HTTP, abrir a leitura de cada origem pela autorização de leitura por lotação (o banco confere o Financeiro nas duas).
+   */
+  async function consultarOrigensDeLotacao(ctx) {
+    return ler(ctx, async (c, tx) => ({ origens: typeof tx.origensDeLotacao === "function" ? await tx.origensDeLotacao(c) : [] }));
+  }
+
+  async function consultarPonto(ctx, { competencia, colaboradorId, exigirLotacaoEm = null }) {
     return ler(ctx, async (c, tx) => {
       const comp = exigirCompetencia(competencia);
       const col = await colaboradorOuFalhar(tx, c, colaboradorId);
+      if (exigirLotacaoEm) { const dias = diasDaCompetencia(comp); if (!lotadoNaUnidadeNoPeriodo(await lista(tx, c, TIPO.LOTACAO_COLABORADOR, { colaboradorId: col.id }), exigirLotacaoEm, dias[0], dias.at(-1))) falhar(CODIGO.NAO_ENCONTRADO, "Colaborador não encontrado.", { tipo: "COLABORADOR" }); }
       const d = await dadosDePonto(tx, c, comp, col.id);
       const efetivas = marcacoesEfetivas(d.marcacoes, d.ajustes);
       const regras = await lista(tx, c, TIPO.REGRA_TRABALHISTA);
@@ -659,7 +668,7 @@ export function operacoesDeColaboradores(b, { cifra = null, cofre = null } = {})
     cadastrarColaborador, alterarSituacaoDoColaborador, vincularIdentificador, registrarContrato, registrarLotacao, registrarJornada, registrarRegraTrabalhista,
     importarMarcacoes, sincronizarPonto, ajustarPonto, consolidarCompetencia, registrarTotaisDoPonto,
     importarFolha, conferirFolha, justificarDivergencia, aprovarFolha, registrarBeneficio,
-    consultarColaboradores, consultarPonto, consultarAdicionais, consultarFolhas, consultarBeneficios,
+    consultarColaboradores, consultarOrigensDeLotacao, consultarPonto, consultarAdicionais, consultarFolhas, consultarBeneficios,
     ...integracaoDoPonto,
     revelarDadosSensiveis, previaDeObrigacoesDaFolha,
   };

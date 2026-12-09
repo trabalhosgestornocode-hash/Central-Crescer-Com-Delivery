@@ -152,6 +152,11 @@ export function presencaNaUnidade(lotacoesDoColaborador, unidadeId, competencia)
   return { aparece, custoAqui: fracaoBp > 0, fracaoBp, distribuicaoPendente, semLotacao: false, compartilhado, unidades };
 }
 
+/** 09/12 (0044): a pessoa tem lotação em `unidadeId` em algum dia de [inicio, fim]? (trava da leitura entre organizações). */
+export function lotadoNaUnidadeNoPeriodo(lotacoesDoColaborador, unidadeId, inicio, fim) {
+  return (lotacoesDoColaborador ?? []).some((l) => l.situacao !== "CANCELADA" && l.unidadeLotacaoId === unidadeId && l.vigenciaInicio <= fim && (l.vigenciaFim == null || l.vigenciaFim >= inicio));
+}
+
 // ── Ponto: marcações → pares → minutos ────────────────────────────────────────────────────────────────────────────────────
 
 const MIN_DIA = 24 * 60;

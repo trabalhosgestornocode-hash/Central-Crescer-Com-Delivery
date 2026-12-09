@@ -65,13 +65,14 @@ function responderErro(res, e, registrar) {
 export function criarAutorizacaoVinculada({ obter, cofre = () => undefined, registrar = () => {} }) {
   return (sessao, token, c) => async ({ organizacaoId, unidadeId, chave, propostaId, finalidade = "INTERCOMPANY" }) => {
     const { adaptador, repositorio, relogio, entregadores } = obter();
-    if (typeof adaptador.contextoDaContraparte !== "function") throw Object.assign(new Error("Sem autorização vinculada neste ambiente."), { codigo: CODIGO.PERMISSAO_INSUFICIENTE, detalhes: { motivo: "SEM_AUTORIZACAO_VINCULADA" } });
+    const leitura = finalidade === "LEITURA_LOTACAO";
+    if (typeof (leitura ? adaptador.contextoDeLeituraPorLotacao : adaptador.contextoDaContraparte) !== "function") throw Object.assign(new Error("Sem autorização vinculada neste ambiente."), { codigo: CODIGO.PERMISSAO_INSUFICIENTE, detalhes: { motivo: "SEM_AUTORIZACAO_VINCULADA" } });
     const identidade = identidadeDaRequisicao();
     const min = (x) => String(x ?? "").toLowerCase();
     // 07/12 (hotfix): o vínculo da operação existe ANTES da verificação da contraparte, para que a leitura das concessões de lá
     // use a sessão VINCULADA (empresa + unidade da contraparte, presa a esta chave e finalidade), e não a da unidade ativa.
-    const vinculo = Object.freeze({ organizacaoId: min(organizacaoId), unidadeId: min(unidadeId), chave: String(chave ?? ""), propostaId: propostaId ?? null, finalidade: finalidade === "DESPESA_COMPARTILHADA" ? "DESPESA_COMPARTILHADA" : "INTERCOMPANY" });
-    const cC = await comIdentidadeDaRequisicao({ ...identidade, vinculo }, () => adaptador.contextoDaContraparte(sessao, { organizacaoId, unidadeId, tokenDeAcesso: token }));
+    const vinculo = Object.freeze({ organizacaoId: min(organizacaoId), unidadeId: min(unidadeId), chave: String(chave ?? ""), propostaId: propostaId ?? null, finalidade: finalidade === "DESPESA_COMPARTILHADA" ? "DESPESA_COMPARTILHADA" : finalidade === "LEITURA_LOTACAO" ? "LEITURA_LOTACAO" : "INTERCOMPANY" });
+    const cC = await comIdentidadeDaRequisicao({ ...identidade, vinculo }, () => (leitura ? adaptador.contextoDeLeituraPorLotacao(sessao, { organizacaoId, unidadeId }) : adaptador.contextoDaContraparte(sessao, { organizacaoId, unidadeId, tokenDeAcesso: token })));
     if (cC.contexto.organizacaoId !== vinculo.organizacaoId || cC.contexto.unidadeId !== vinculo.unidadeId || cC.contexto.usuarioId !== c.contexto.usuarioId) {
       throw Object.assign(new Error("Contraparte divergente da operação autorizada."), { codigo: CODIGO.PERMISSAO_INSUFICIENTE, detalhes: { motivo: "CONTRAPARTE_DIVERGENTE" } });
     }
@@ -194,7 +195,9 @@ export function criarRotasFinanceiroV2({ habilitado, escritaHabilitada = false, 
         const corpo = await comIdentidade(req, async (sessao) => {
           const { c, nucleo } = await preparar(sessao);
           // A fila vem DEPOIS da autorização: pedido sem acesso nunca ocupa a vez.
-          return comLimite(CONSULTAS_PESADAS.includes(caminho) ? "consulta" : null, res, () => consulta(nucleo, c.contexto, req.query));
+          // 09/12 (0044): `extra.lerDeOutraUnidade` abre a leitura por lotação (só leitura, sem 2º fator) quando a consulta a pede.
+          const extra = { lerDeOutraUnidade: autorizacaoVinculada(sessao, tokenDe(req), c) };
+          return comLimite(CONSULTAS_PESADAS.includes(caminho) ? "consulta" : null, res, () => consulta(nucleo, c.contexto, req.query, extra));
         });
         res.set("cache-control", "no-store");
         return res.json(corpo);
