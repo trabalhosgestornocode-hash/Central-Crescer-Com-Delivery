@@ -128,3 +128,48 @@ test("agenda da folha no calendário: agrupa por empresa e unidade, previsão ma
   const [oculto] = g.agendaDaFolha({ linhas, sensivel: false });
   assert.ok(oculto.grupos.every((x) => x.previstoCentavos === null && x.itens.every((i) => i.previstoCentavos === null && i.saldoCentavos === null)));
 });
+
+// ── 08/12: confirmação do fornecedor do ponto e orientação da contabilidade (dados fictícios) ─────────────────────────────
+test("divisor INDIVIDUAL: a carga mensal do contrato vale para cada pessoa; a regra da unidade só cobre contrato sem carga", () => {
+  const regras = [regra("DIVISOR_HORAS", { divisor: 220 })];
+  const consolidados = [{ colaboradorId: "c1", competencia: "2026-11", origem: "PONTO_EXTERNO", totais: { extras: [{ percentualBp: 5000, segundos: hm(10) }] } }];
+  const com180 = g.provisaoDoColaborador({ competencia: "2026-11", hoje: "2026-12-01", colaborador: col(), contratos: [{ ...contrato(180000), cargaMensalHoras: 180 }], consolidados, regras });
+  const semCarga = g.provisaoDoColaborador({ competencia: "2026-11", hoje: "2026-12-01", colaborador: col(), contratos: [contrato(180000)], consolidados, regras });
+  assert.equal(comp(com180, "HORA_EXTRA_50").valorCentavos, 15000, "180.000 ÷ 180 h × 10 h × 1,5");
+  assert.equal(comp(semCarga, "HORA_EXTRA_50").valorCentavos, Math.round(180000 / 220 * 10 * 1.5));
+  assert.match(comp(com180, "HORA_EXTRA_50").memoria, /carga mensal do contrato/);
+  assert.match(comp(semCarga, "HORA_EXTRA_50").memoria, /contrato sem carga mensal/);
+  const nada = g.provisaoDoColaborador({ competencia: "2026-11", hoje: "2026-12-01", colaborador: col(), contratos: [contrato(180000)], consolidados, regras: [] });
+  assert.deepEqual([comp(nada, "HORA_EXTRA_50").valorCentavos, comp(nada, "HORA_EXTRA_50").motivo], [null, "SEM_DIVISOR_DE_HORAS"], "sem divisor: pendente, nunca presumido");
+});
+
+test("50% × 100%: extras de dia comum na faixa; folga e feriado no percentual de descanso; sem ele, PENDENTE; feriado dentro da jornada a conferir", () => {
+  const detalhe = [
+    { dia: "2026-11-03", trabalhadosSeg: hm(9), previstaMin: 480, extrasSeg: hm(1) },  // dia comum: 1 h a 50%
+    { dia: "2026-11-08", trabalhadosSeg: hm(6), previstaMin: 0, extrasSeg: hm(6) },    // folga: 6 h no percentual de descanso
+    { dia: "2026-11-20", trabalhadosSeg: hm(9), previstaMin: 480, extrasSeg: hm(1) },  // feriado: 1 h extra (descanso) + 8 h na jornada a conferir
+  ];
+  const consolidados = [{ colaboradorId: "c1", competencia: "2026-11", origem: "MARCACOES", totais: { extrasSeg: hm(8) }, detalhe }];
+  const feriado = regra("FERIADO", { datas: [{ data: "2026-11-20", nome: "Feriado sintético" }] });
+  const base = [{ ...contrato(220000), cargaMensalHoras: 220 }];
+  const com = g.provisaoDoColaborador({ competencia: "2026-11", hoje: "2026-12-01", colaborador: col(), contratos: base, consolidados,
+    regras: [feriado, regra("HORA_EXTRA", { faixas: [{ percentualBp: 5000 }], percentualDescansoBp: 10000 })] });
+  assert.deepEqual([comp(com, "HORA_EXTRA_50").segundos, comp(com, "HORA_EXTRA_100").segundos], [hm(1), hm(7)]);
+  assert.deepEqual([comp(com, "HORA_EXTRA_50").valorCentavos, comp(com, "HORA_EXTRA_100").valorCentavos], [1500, 14000]);
+  assert.deepEqual([comp(com, "TRABALHO_EM_FERIADO").segundos, comp(com, "TRABALHO_EM_FERIADO").valorCentavos, comp(com, "TRABALHO_EM_FERIADO").motivo], [hm(8), null, "FERIADO_A_CONFERIR"]);
+  const sem = g.provisaoDoColaborador({ competencia: "2026-11", hoje: "2026-12-01", colaborador: col(), contratos: base, consolidados,
+    regras: [feriado, regra("HORA_EXTRA", { faixas: [{ percentualBp: 5000 }] })] });
+  assert.equal(comp(sem, "HORA_EXTRA_100"), undefined, "sem regra de descanso não se presume 100%");
+  assert.deepEqual([comp(sem, "HORA_EXTRA_DESCANSO_FERIADO").segundos, comp(sem, "HORA_EXTRA_DESCANSO_FERIADO").valorCentavos], [hm(7), null]);
+});
+
+test("atraso descontado UMA vez: extras ficam BRUTAS (sem compensar atraso) e o atraso é um desconto à parte", () => {
+  const consolidados = [{ colaboradorId: "c1", competencia: "2026-11", origem: "PONTO_EXTERNO", totais: { extras: [{ percentualBp: 5000, segundos: hm(4) }] } }];
+  const contratos = [{ ...contrato(220000), cargaMensalHoras: 220 }];
+  const eventos = [{ colaboradorId: "c1", tipo: "ATRASO", competencia: "2026-11", segundos: hm(1), situacao: "ATIVO" }];
+  const p = g.provisaoDoColaborador({ competencia: "2026-11", hoje: "2026-12-01", colaborador: col(), contratos, consolidados, eventos, regras: [] });
+  assert.equal(comp(p, "HORA_EXTRA_50").segundos, hm(4), "4 h brutas — nunca 3 h líquidas");
+  assert.equal(comp(p, "HORA_EXTRA_50").valorCentavos, 6000);
+  assert.equal(p.componentes.filter((c) => c.codigo === "ATRASOS").length, 1);
+  assert.equal(comp(p, "ATRASOS").valorCentavos, 1000, "1 h × 220.000 ÷ 220");
+});

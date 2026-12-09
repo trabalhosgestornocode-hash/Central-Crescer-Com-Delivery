@@ -243,6 +243,7 @@ export function validarRegra(r) {
       break;
     case "HORA_EXTRA":
       if (!Array.isArray(p.faixas) || !p.faixas.length) falhar(CODIGO.ENTRADA_INVALIDA, "Informe as faixas de hora extra.", { campo: "faixas" });
+      if (p.percentualDescansoBp != null) bp(p.percentualDescansoBp, "percentualDescansoBp"); // 08/12: extras em folga/feriado (ex.: 10000 = 100%)
       p.faixas.forEach((f, i) => { bp(f.percentualBp, `faixas[${i}].percentualBp`); if (f.ateMinutos != null && !Number.isInteger(f.ateMinutos)) falhar(CODIGO.ENTRADA_INVALIDA, "Faixa sem limite inteiro.", { campo: `faixas[${i}].ateMinutos` }); });
       break;
     case "DIVISOR_HORAS":
@@ -359,8 +360,9 @@ export function estimarVerbas({ consolidado, contratos, regras }) {
     const k = vigenteEm(contratos, d.dia);
     const rs = regrasEm(regras, d.dia);
     if (!k?.salarioBaseCentavos) { lacunas.push({ dia: d.dia, motivo: "SEM_CONTRATO_VIGENTE" }); continue; }
-    if (!rs.DIVISOR_HORAS) { lacunas.push({ dia: d.dia, motivo: "SEM_DIVISOR_DE_HORAS" }); continue; }
-    const sal = BigInt(k.salarioBaseCentavos); const div = BigInt(rs.DIVISOR_HORAS.parametros.divisor);
+    const divisor = Number.isInteger(k.cargaMensalHoras) && k.cargaMensalHoras >= 1 && k.cargaMensalHoras <= 400 ? k.cargaMensalHoras : rs.DIVISOR_HORAS?.parametros?.divisor; // 08/12: contrato primeiro
+    if (!divisor) { lacunas.push({ dia: d.dia, motivo: "SEM_DIVISOR_DE_HORAS" }); continue; }
+    const sal = BigInt(k.salarioBaseCentavos); const div = BigInt(divisor);
     if (rs.ADICIONAL_NOTURNO && d.noturnosReduzidosSeg) {
       noturno += arred(sal * BigInt(d.noturnosReduzidosSeg) * BigInt(rs.ADICIONAL_NOTURNO.parametros.percentualBp), div * 3600n * 10000n);
     } else if (d.noturnosRelogioMin == null) lacunas.push({ dia: d.dia, motivo: "SEM_REGRA_ADICIONAL_NOTURNO" });

@@ -26,7 +26,9 @@ test("conceder e revogar: persistido, com histórico; leitura não importa; o ad
 
   await nucleo.concederAcesso(ADMIN, { usuarioId: LEITOR, acoes: [ACAO.VER], justificativa: "Consulta de conferência." });
   const cLeitor = await sessoes.contextoPara(sessao(LEITOR), { unidadeId: UNI_A });
-  assert.deepEqual([...cLeitor.permissoes], [ACAO.VER]);
+  // 08/12 (0043): o contexto traz as ações financeiras concedidas + as de Colaboradores HERDADAS delas
+  assert.deepEqual([...cLeitor.permissoes].filter((p) => !p.includes("colaboradores_")), [ACAO.VER]);
+  assert.ok(cLeitor.permissoes.includes(ACAO.COLABORADORES_VER));
   await rejeita(nucleo.receberArquivoParaImportacao(cLeitor, arquivo()), CODIGO.PERMISSAO_INSUFICIENTE); // só leitura não importa
   await rejeita(sessoes.contextoPara(sessao(LEITOR), { unidadeId: UNI_A2 }), CODIGO.ESCOPO_NAO_AUTORIZADO); // outra unidade
 

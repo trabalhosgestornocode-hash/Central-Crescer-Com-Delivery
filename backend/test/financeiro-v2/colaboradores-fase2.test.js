@@ -254,6 +254,6 @@ test("distribuição da folha por lotação exige a leitura sensível e fecha co
   assert.equal(d.distribuidoCentavos + d.pendenteCentavos, d.consolidadoCentavos);
   assert.deepEqual(d.pendentes.map((p) => p.colaboradorId), [fe.id], "sem lotação confirmada não é distribuída");
   assert.equal(d.unidades.length, 2);
-  await rejeita(n.distribuicaoDaFolha(ctx(ORG_A, UNI_A, TODAS.filter((a) => !a.endsWith("colaboradores_sensivel"))), { competencia: "2026-11" }), CODIGO.PERMISSAO_INSUFICIENTE);
+  await rejeita(n.distribuicaoDaFolha({ ...ctx(ORG_A, UNI_A, TODAS.filter((a) => !a.endsWith("colaboradores_sensivel"))), semHerancaDeColaboradores: true }, { competencia: "2026-11" }), CODIGO.PERMISSAO_INSUFICIENTE);
   void A_APROVADOR;
 });

@@ -12,8 +12,8 @@ import { ORG_A, TODAS, UNI_A, UNI_A2, ctx, montar, rejeita } from "./helpers/cen
 const cifra = criarCifraDeDadosPessoais(randomBytes(32));
 const A = ctx();
 const A2 = ctx(ORG_A, UNI_A2);
-const SO_FINANCEIRO = ctx(ORG_A, UNI_A, TODAS.filter((a) => !a.includes("colaboradores_")));
-const SO_CONFERIR = ctx(ORG_A, UNI_A, TODAS.filter((a) => a !== ACAO.COLABORADORES_GERIR));
+const SO_FINANCEIRO = { ...ctx(ORG_A, UNI_A, TODAS.filter((a) => !a.includes("colaboradores_"))), semHerancaDeColaboradores: true };
+const SO_CONFERIR = { ...ctx(ORG_A, UNI_A, TODAS.filter((a) => a !== ACAO.COLABORADORES_GERIR)), semHerancaDeColaboradores: true };
 const BASE = "https://loja-ficticia.avanteone.com";
 const TOKEN = "tk-ficticio-integracao";
 const ENV = { FV2_PONTO_HABILITADO: "1", FV2_AVANTEONE_AMBIENTES: `loja-ficticia=${BASE}`, [variavelDoToken("loja-ficticia")]: TOKEN };
@@ -247,14 +247,17 @@ test("0042 no banco: credencial nunca cabe nos extras; conexão e escala imutáv
   let seq = 0; // cada conjunto de permissões com um usuário sintético próprio (a concessão-fixture é criada uma vez por usuário)
   const comoApp = (permissoes, sql, params = []) => { seq += 1; const usuarioId = `dddddddd-0000-4000-8000-${String(seq).padStart(12, "0")}`;
     return comoAplicacao(interno, { organizacaoId: ORG_A, unidadeId: UNI_A, usuarioId, permissoes }, async (cl) => (await cl.query(sql, params.map((x) => (x === "$USUARIO" ? usuarioId : x)))).rows).catch((e) => ({ code: e.code })); };
-  const semVer = TODAS.filter((a) => a !== ACAO.COLABORADORES_VER && a !== ACAO.COLABORADORES_GERIR && a !== ACAO.COLABORADORES_CONFERIR);
+  // 08/12 (0043): as ações do módulo são HERDADAS das financeiras — "sem colaboradores" = sem as financeiras que as concedem
+  const semVer = TODAS.filter((a) => ![ACAO.VER, ACAO.COLABORADORES_VER, ACAO.COLABORADORES_SENSIVEL, ACAO.COLABORADORES_GERIR, ACAO.COLABORADORES_CONFERIR].includes(a));
   const vistas = await comoApp(semVer, "select id from financeiro_v2.fv2_conexao_ponto", []);
   assert.deepEqual(vistas, [], "sem permissão de colaboradores não vê a conexão");
-  const inclui = await comoApp(TODAS.filter((x) => x !== ACAO.COLABORADORES_GERIR), "insert into financeiro_v2.fv2_conexao_ponto (id, organizacao_id, unidade_id, versao, criado_em, criado_por, atualizado_em, atualizado_por, fornecedor, ambiente, base_url, situacao) values (gen_random_uuid(), $1, $2, 1, now(), $3, now(), $3, 'AVANTEONE', 'outra-loja', 'https://outra-loja.avanteone.com', 'ATIVA') returning id", [ORG_A, UNI_A, "$USUARIO"]);
+  const inclui = await comoApp(TODAS.filter((x) => x !== ACAO.COLABORADORES_GERIR && x !== ACAO.REGISTRAR), "insert into financeiro_v2.fv2_conexao_ponto (id, organizacao_id, unidade_id, versao, criado_em, criado_por, atualizado_em, atualizado_por, fornecedor, ambiente, base_url, situacao) values (gen_random_uuid(), $1, $2, 1, now(), $3, now(), $3, 'AVANTEONE', 'outra-loja', 'https://outra-loja.avanteone.com', 'ATIVA') returning id", [ORG_A, UNI_A, "$USUARIO"]);
   assert.equal(inclui.code, "42501", "sem colaboradores_gerir: RLS recusa a inclusão");
   const todas = await comoApp(TODAS, "select id from financeiro_v2.fv2_conexao_ponto", []);
-  const escalas = await comoApp(TODAS.filter((x) => x !== ACAO.COLABORADORES_CONFERIR), "update financeiro_v2.fv2_escala_ponto set versao = versao + 1, atualizado_em = now() where organizacao_id = $1 returning id", [ORG_A]);
+  const escalas = await comoApp(TODAS.filter((x) => ![ACAO.COLABORADORES_CONFERIR, ACAO.REGISTRAR, ACAO.IMPORTAR].includes(x)), "update financeiro_v2.fv2_escala_ponto set versao = versao + 1, atualizado_em = now() where organizacao_id = $1 returning id", [ORG_A]);
   assert.ok(Array.isArray(escalas) ? escalas.length === 0 : escalas.code === "42501", "sem colaboradores_conferir: nenhuma escala alterada");
   assert.ok(Array.isArray(todas) && todas.length === 1, JSON.stringify(todas));
+  const soVer = await comoApp([ACAO.VER], "select id from financeiro_v2.fv2_conexao_ponto", []);
+  assert.ok(Array.isArray(soVer) && soVer.length === 1, "só com financeiro_v2.ver, a herança dá a leitura no banco");
   await d.end();
 });

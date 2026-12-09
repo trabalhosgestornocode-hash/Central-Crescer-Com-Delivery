@@ -1,6 +1,6 @@
 -- Financeiro v2 — INSTALAÇÃO no schema dedicado financeiro_v2 (gerado por backend/scripts/fv2/pacoteProducao.mjs; NÃO editar à mão).
 -- Aplicar como `postgres` (não superusuário, com CREATEROLE), numa ÚNICA transação. Qualquer falha desfaz tudo.
--- Migrações: 0001_fundacao.sql, 0002_importacoes.sql, 0003_concessoes.sql, 0004_formacao.sql, 0005_composicao_venda.sql, 0006_tesouraria.sql, 0007_saldo_referencia.sql, 0008_conferencias_indices.sql, 0009_configuracoes_fechamento.sql, 0010_auditoria_posicao_posterior.sql, 0011_sessao_banco_e_concessoes.sql, 0012_permissao_por_acao.sql, 0013_acoes_granulares.sql, 0014_reclassificacao.sql, 0015_indices_carga_por_competencia.sql, 0016_envio_de_evidencias.sql, 0017_indices_seletivos.sql, 0018_fechamento_ressalvas_baixa_extrato.sql, 0019_com_pendencias_sem_contorno.sql, 0020_baixa_antecipada.sql, 0021_liberacao_por_unidade.sql, 0022_abertura_da_unidade.sql, 0023_administracao_corporativa.sql, 0024_canais_e_operadoras.sql, 0025_fechamento_manual_caixa.sql, 0026_entregadores_proprios.sql, 0027_bloqueio_automacao_definer.sql, 0028_leitor_mova.sql, 0029_pagamento_por_comprovante.sql, 0030_registrar_obrigacao_documental.sql, 0031_registrar_juros_no_pagamento.sql, 0032_prestar_sangria.sql, 0033_registrar_conta_parcelada.sql, 0034_operacoes_entre_empresas.sql, 0035_registrar_emprestimo.sql, 0036_corrigir_conta_a_pagar.sql, 0037_operacoes_de_conta_a_pagar.sql, 0038_caixa_fisico_envelopes_cofre.sql, 0039_despesas_compartilhadas.sql, 0040_colaboradores.sql, 0041_colaboradores_gestao_salarial.sql, 0042_colaboradores_ponto_avanteone.sql
+-- Migrações: 0001_fundacao.sql, 0002_importacoes.sql, 0003_concessoes.sql, 0004_formacao.sql, 0005_composicao_venda.sql, 0006_tesouraria.sql, 0007_saldo_referencia.sql, 0008_conferencias_indices.sql, 0009_configuracoes_fechamento.sql, 0010_auditoria_posicao_posterior.sql, 0011_sessao_banco_e_concessoes.sql, 0012_permissao_por_acao.sql, 0013_acoes_granulares.sql, 0014_reclassificacao.sql, 0015_indices_carga_por_competencia.sql, 0016_envio_de_evidencias.sql, 0017_indices_seletivos.sql, 0018_fechamento_ressalvas_baixa_extrato.sql, 0019_com_pendencias_sem_contorno.sql, 0020_baixa_antecipada.sql, 0021_liberacao_por_unidade.sql, 0022_abertura_da_unidade.sql, 0023_administracao_corporativa.sql, 0024_canais_e_operadoras.sql, 0025_fechamento_manual_caixa.sql, 0026_entregadores_proprios.sql, 0027_bloqueio_automacao_definer.sql, 0028_leitor_mova.sql, 0029_pagamento_por_comprovante.sql, 0030_registrar_obrigacao_documental.sql, 0031_registrar_juros_no_pagamento.sql, 0032_prestar_sangria.sql, 0033_registrar_conta_parcelada.sql, 0034_operacoes_entre_empresas.sql, 0035_registrar_emprestimo.sql, 0036_corrigir_conta_a_pagar.sql, 0037_operacoes_de_conta_a_pagar.sql, 0038_caixa_fisico_envelopes_cofre.sql, 0039_despesas_compartilhadas.sql, 0040_colaboradores.sql, 0041_colaboradores_gestao_salarial.sql, 0042_colaboradores_ponto_avanteone.sql, 0043_colaboradores_heranca_financeiro.sql
 
 -- ===================================================================================== pré-condições (abortam)
 do $$ begin
@@ -7849,6 +7849,57 @@ $$;
 revoke create on schema financeiro_v2 from fv2_guardiao; revoke fv2_guardiao from current_user;
 insert into financeiro_v2.fv2_migracao (nome, sha256, sha256_aplicado) values ('0042_colaboradores_ponto_avanteone.sql', '78ed51bf6e84568701c6d421e874c4f656414db05cbc35669cd4c342441aa2a5', '78ed51bf6e84568701c6d421e874c4f656414db05cbc35669cd4c342441aa2a5');
 
+-- ------------------------------------------------------------------------- 0043_colaboradores_heranca_financeiro.sql (arquivo 077cd732fa38bd0309287439ddf1a0c5daa9c7137255aa905514d0d0467ccbb1)
+grant fv2_guardiao to current_user; grant create on schema financeiro_v2 to fv2_guardiao;
+-- =====================================================================================================================
+-- Financeiro v2 — migração 0043: COLABORADORES HERDA AS PERMISSÕES DO FINANCEIRO (08/12/2026, decisão do proprietário)
+--
+-- Depende da 0042. Espelho exato de HERANCA_DE_ACOES (backend/src/modules/financeiro-v2/dominio/contexto.js).
+--
+--   * Quem tem o Financeiro de uma unidade tem o módulo Colaboradores DAQUELA unidade, sem concessão complementar:
+--       financeiro_v2.ver        → colaboradores_ver, colaboradores_sensivel (salários, folha, ponto, adicionais)
+--       financeiro_v2.registrar  → colaboradores_gerir, colaboradores_conferir
+--       financeiro_v2.importar   → colaboradores_conferir
+--       financeiro_v2.aprovar    → colaboradores_aprovar_folha
+--   * A herança é avaliada a cada verificação (fv2_tem_acao): conceder ou revogar o Financeiro reflete na operação seguinte.
+--   * Mesma organização + unidade + usuário da sessão vigente: o isolamento entre empresas e unidades não muda.
+--   * Ações restritas de sessões vinculadas (acoes_autorizadas) também passam pela herança — nunca a ampliam para fora dela.
+--   * Pedidos SEM ação colaboradores_* ficam exatamente como antes (a expansão só acrescenta as ações financeiras que
+--     concedem uma ação colaboradores_* pedida).
+-- =====================================================================================================================
+
+create function fv2__acoes_com_heranca(p_acoes text[]) returns text[]
+language sql immutable set search_path = pg_catalog, pg_temp as $$
+  select array(select distinct a from (
+    select unnest(p_acoes) as a
+    union all
+    select h.origem from unnest(p_acoes) x(acao)
+      join (values
+        ('financeiro_v2.colaboradores_ver', 'financeiro_v2.ver'),
+        ('financeiro_v2.colaboradores_sensivel', 'financeiro_v2.ver'),
+        ('financeiro_v2.colaboradores_gerir', 'financeiro_v2.registrar'),
+        ('financeiro_v2.colaboradores_conferir', 'financeiro_v2.registrar'),
+        ('financeiro_v2.colaboradores_conferir', 'financeiro_v2.importar'),
+        ('financeiro_v2.colaboradores_aprovar_folha', 'financeiro_v2.aprovar')
+      ) as h(herdada, origem) on h.herdada = x.acao
+  ) t)
+$$;
+alter function fv2__acoes_com_heranca(text[]) owner to fv2_guardiao;
+revoke all on function fv2__acoes_com_heranca(text[]) from public;
+
+create or replace function fv2_tem_acao(p_acoes text[]) returns boolean
+language sql stable security definer set search_path = pg_catalog, financeiro_v2, pg_temp as $$
+  select exists (
+    select 1
+      from fv2__sessao_vigente() s
+      join fv2_concessao c on c.organizacao_id = s.organizacao_id and c.unidade_id = s.unidade_id and c.usuario_id = s.usuario_id
+     where s.finalidade = 'OPERACAO' and c.situacao = 'ATIVA' and c.acoes ?| fv2__acoes_com_heranca(p_acoes)
+       and (s.acoes_autorizadas is null or s.acoes_autorizadas ?| fv2__acoes_com_heranca(p_acoes))
+  )
+$$;
+revoke create on schema financeiro_v2 from fv2_guardiao; revoke fv2_guardiao from current_user;
+insert into financeiro_v2.fv2_migracao (nome, sha256, sha256_aplicado) values ('0043_colaboradores_heranca_financeiro.sql', '077cd732fa38bd0309287439ddf1a0c5daa9c7137255aa905514d0d0467ccbb1', 'a48fd871ad4875604ed967cae30caa7f8db908ef283ea4068909345e81f2813d');
+
 -- ======================================================== A5: nenhuma função do módulo executável por PUBLIC
 do $$ declare f record; begin
   -- A5 (auditoria A-1): nenhuma função do módulo fica executável por PUBLIC (o padrão do PostgreSQL). Quem tinha o
@@ -7882,7 +7933,7 @@ do $$
 declare n int; txt text;
 begin
   select count(*) into n from financeiro_v2.fv2_migracao;
-  if n <> 42 then raise exception 'FV2 pós: % migrações registradas (esperado 42)', n; end if;
+  if n <> 43 then raise exception 'FV2 pós: % migrações registradas (esperado 43)', n; end if;
   -- nada do módulo fora do schema dedicado
   select count(*) into n from pg_class c join pg_namespace s on s.oid = c.relnamespace where c.relname like 'fv2\_%' and s.nspname <> 'financeiro_v2' and s.nspname not like 'pg\_%';
   if n > 0 then raise exception 'FV2 pós: % relações fv2_* fora do schema', n; end if;

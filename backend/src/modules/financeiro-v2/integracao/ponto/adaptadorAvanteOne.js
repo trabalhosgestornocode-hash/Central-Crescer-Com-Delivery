@@ -136,6 +136,14 @@ export function traduzirApuracaoMensal(r, { ano, mes }) {
       motivo: motivos[txt(x?.reason_code)] ?? txt(x?.reason_code) ?? null, noturno: txt(x?.night_worked ?? null), conferir: x?.record_review ? txt(x.record_review) : null,
     })),
     totais: Object.fromEntries(Object.entries(r.totals ?? {}).map(([k, v]) => [k, v == null ? null : String(v)])),
+    // 08/12 (fornecedor, confirmado): extra_50_total = extras em dias comuns (BRUTO); net_extra_50_total = extra_50 − atrasos;
+    // balance_total = extras 50% + 100% − atrasos; worked_total = horas trabalhadas do mês. À contabilidade vão SEPARADOS os brutos
+    // (50%, 100%/feriado) e os atrasos. Líquido e saldo são só INDICADORES: nunca base de pagamento (senão o atraso desconta duas vezes).
+    eventosBrutos: Object.fromEntries(Object.entries({ trabalhadas: "worked_total", extras50: "extra_50_total", atrasos: "delays_total", faltas: "absences_total", noturnas: "night_worked_total" })
+      .map(([nosso, deles]) => [nosso, r.totals?.[deles] == null ? null : String(r.totals[deles])])),
+    indicadoresAuxiliares: Object.fromEntries(Object.entries({ extras50Liquido: "net_extra_50_total", saldo: "balance_total" })
+      .map(([nosso, deles]) => [nosso, r.totals?.[deles] == null ? null : String(r.totals[deles])])),
+    pendenciasDoFornecedor: ["Significado e abrangência de extra_holiday em confirmação com o fornecedor.", "Intervalo aparentemente somado às horas trabalhadas (em análise pelo fornecedor).", "Feriados não cadastrados em alguns ambientes; plantões que atravessam feriados em análise."],
     revisao: impressaoDeConteudo(r),
   };
 }

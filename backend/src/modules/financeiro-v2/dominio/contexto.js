@@ -88,12 +88,33 @@ const ACOES = Object.freeze(Object.values(ACAO));
  * @typedef {{organizacaoId:string, unidadeId:string, usuarioId:string, permissoes:readonly string[]}} ContextoFinanceiro
  */
 
+/**
+ * 08/12 (decisão do proprietário) — COLABORADORES É EXTENSÃO DO FINANCEIRO: as ações do módulo são HERDADAS das ações financeiras
+ * da MESMA concessão (organização + unidade). Não há concessão complementar: conceder ou revogar o Financeiro da unidade reflete
+ * no módulo na operação seguinte. Leitura × alteração continuam distintas. Espelho exato no banco: fv2_acoes_herdadas (0043).
+ * CPF e dados bancários seguem mascarados em todas as telas; revelá-los (auditado, com motivo) exige também a gestão.
+ */
+export const HERANCA_DE_ACOES = Object.freeze({
+  "financeiro_v2.ver": Object.freeze(["financeiro_v2.colaboradores_ver", "financeiro_v2.colaboradores_sensivel"]),
+  "financeiro_v2.registrar": Object.freeze(["financeiro_v2.colaboradores_gerir", "financeiro_v2.colaboradores_conferir"]),
+  "financeiro_v2.importar": Object.freeze(["financeiro_v2.colaboradores_conferir"]),
+  "financeiro_v2.aprovar": Object.freeze(["financeiro_v2.colaboradores_aprovar_folha"]),
+});
+/** Ações efetivas: as concedidas + as herdadas delas. */
+export function comHeranca(permissoes) {
+  const s = new Set(permissoes);
+  for (const p of permissoes) for (const h of HERANCA_DE_ACOES[p] ?? []) s.add(h);
+  return [...s];
+}
+
 /** @returns {Readonly<ContextoFinanceiro>} */
 export function exigirContexto(ctx) {
   if (!ctx || typeof ctx !== "object" || !ehUuid(ctx.organizacaoId) || !ehUuid(ctx.unidadeId) || !ehUuid(ctx.usuarioId)) {
     falhar(CODIGO.CONTEXTO_INVALIDO, "Contexto financeiro ausente ou inválido.");
   }
-  const permissoes = Array.isArray(ctx.permissoes) ? ctx.permissoes.filter((p) => ACOES.includes(p)) : [];
+  const concedidas = Array.isArray(ctx.permissoes) ? ctx.permissoes.filter((p) => ACOES.includes(p)) : [];
+  // `semHerancaDeColaboradores` só RETIRA (nunca amplia): contexto que não deve receber o módulo por herança (ex.: testes de mascaramento).
+  const permissoes = ctx.semHerancaDeColaboradores === true ? concedidas : comHeranca(concedidas);
   return Object.freeze({
     organizacaoId: ctx.organizacaoId.toLowerCase(),
     unidadeId: ctx.unidadeId.toLowerCase(),

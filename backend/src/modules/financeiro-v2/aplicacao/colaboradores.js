@@ -598,6 +598,7 @@ export function operacoesDeColaboradores(b, { cifra = null, cofre = null } = {})
   async function revelarDadosSensiveis(ctx, { colaboradorId, competencia, motivo }) {
     return b.executar(ctx, ACAO.COLABORADORES_SENSIVEL, async (c, tx) => {
       autorizar(c, ACAO.COLABORADORES_VER);
+      autorizar(c, ACAO.COLABORADORES_GERIR); // 08/12: CPF e dados bancários só para quem gere o cadastro (leitura comum não revela)
       const m = exigirTexto(motivo, "motivo", { max: 300 });
       const col = await colaboradorOuFalhar(tx, c, colaboradorId);
       const contratos = await lista(tx, c, TIPO.CONTRATO_COLABORADOR, { colaboradorId: col.id });

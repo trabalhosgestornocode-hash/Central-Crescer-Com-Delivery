@@ -22,9 +22,8 @@ export const PERFIS_DE_ACESSO = Object.freeze({
   // 23/11 (decisão do proprietário): TODAS as ações do catálogo, inclusive enviar documento, baixa por comprovante, conta a
   // partir de documento, juros, homologar, reabrir, conceder e revogar. Só o administrador corporativo concede (e nunca a si
   // mesmo: a regra do banco continua valendo); cada concessão exige justificativa e fica no histórico.
-  // 08/12 (Colaboradores): o acesso a pessoas e salários NUNCA vem junto do "Completo" — é um nível à parte, escolhido de propósito.
+  // 08/12: as ações colaboradores_* não entram em perfil — são HERDADAS das financeiras (ver HERANCA_DE_ACOES em dominio/contexto.js).
   COMPLETO: Object.values(ACAO).filter((a) => !a.startsWith("financeiro_v2.colaboradores_")),
-  COMPLETO_COM_COLABORADORES: Object.values(ACAO),
 });
 // FINANCEIRO não inclui homologar, reabrir e conceder/revogar; COMPLETO inclui tudo (só para quem o proprietário indicar).
 // Homologar, reabrir e conceder/revogar NÃO entram em perfil: homologar e reabrir seguem com segundo fator; conceder e

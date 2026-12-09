@@ -26,7 +26,7 @@ export * as comandos from "./contratos/comandos.js";
 export * as catalogos from "./dominio/catalogos.js";
 export * as dinheiro from "./dominio/dinheiro.js";
 export * as tempo from "./dominio/tempo.js";
-export { ACAO, autorizar, criarPoliticaDeEscopo, exigirContexto } from "./dominio/contexto.js";
+export { ACAO, autorizar, comHeranca, criarPoliticaDeEscopo, exigirContexto, HERANCA_DE_ACOES } from "./dominio/contexto.js";
 export { CODIGO, ErroFinanceiro } from "./dominio/erros.js";
 export { INDICADOR, compor } from "./dominio/indicadores.js";
 export * as tesouraria from "./dominio/tesouraria.js";

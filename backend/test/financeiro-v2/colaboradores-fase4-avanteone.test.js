@@ -301,6 +301,7 @@ test("apuração mensal do fornecedor (month-register): parâmetros documentados
   const r = await adaptador.apuracaoMensal(transporte, { colaboradorExterno: "4", ano: 2026, mes: 10 });
   assert.deepEqual(new URL(sim.chamadas.at(-1).url).searchParams.toString(), "employee_id=4&month=10&year=2026", "só employee_id, month e year");
   assert.deepEqual([r.natureza, r.referencia, r.dias.length, r.dias[0].escala, r.dias[1].entrada, r.dias[1].conferir, r.totais.worked_total], ["APURACAO_DO_FORNECEDOR", true, 2, "18:00 21:00 22:00 06:00", "-- FALTA --", "Conferir marcações", "12:00"]);
+  assert.deepEqual([r.eventosBrutos.extras50, r.eventosBrutos.trabalhadas, r.indicadoresAuxiliares.extras50Liquido], ["01:00", "12:00", "00:00"], "bruto separado do líquido (indicador)");
   await assert.rejects(adaptador.apuracaoMensal(transporte, { colaboradorExterno: "4", ano: 2026, mes: 9 }), /outra competência/);
   await assert.rejects(adaptador.apuracaoMensal(transporte, { colaboradorExterno: "4", ano: 2026, mes: 13 }), /Competência/);
   await assert.rejects(adaptador.apuracaoMensal(transporte, { colaboradorExterno: "4 or 1", ano: 2026, mes: 10 }), /funcionário/);
