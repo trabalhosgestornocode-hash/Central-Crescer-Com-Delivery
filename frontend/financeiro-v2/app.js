@@ -386,6 +386,22 @@ function irParaColaboradores(secao, colaborador, origem = null) {
   carregar().then(() => (document.querySelector(`.cx-visoes [data-secao-colab="${s}"]`) ?? document.querySelector(`.cx-areas [aria-current="page"]`))?.focus());
 }
 /** Consulta SOB DEMANDA de um bloco (ex.: relatório mensal do fornecedor): só leitura; desenha no alvo indicado. */
+/** Conferência salarial: o servidor gera o arquivo (mesmos números da tela) e a tela só baixa. Nada é gravado. */
+async function exportarConferenciaSalarial(botao) {
+  const saida = document.querySelector("[data-exportar-saida]");
+  botao.disabled = true; if (saida) saida.textContent = "Gerando o arquivo…";
+  const r = await criarConsultor().consultar(`/api/fv2/colaboradores/conferencia-salarial/exportar?${qs({ formato: botao.dataset.exportarConferencia, escopo: botao.dataset.escopo, colaborador: botao.dataset.colaboradorId })}`, cabecalhos());
+  botao.disabled = false;
+  if (r === null) return;
+  if (!r.ok || !r.dados?.arquivoBase64) { if (saida) saida.textContent = r.mensagem || "Não foi possível gerar o arquivo."; return; }
+  const bin = atob(r.dados.arquivoBase64); const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+  const url = URL.createObjectURL(new Blob([bytes], { type: r.dados.tipoMime || "application/octet-stream" }));
+  const a = Object.assign(document.createElement("a"), { href: url, download: r.dados.nomeArquivo || "conferencia-salarial" });
+  document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  if (saida) saida.textContent = `${r.dados.nomeArquivo} · ${r.dados.colaboradores} colaborador(es)${r.dados.valoresVisiveis ? "" : " · sem valores em reais (permissão sensível)"} · baixado.`;
+}
+
 async function carregarBlocoDeColaboradores(botao) {
   const alvo = document.getElementById(botao.dataset.colabAlvo);
   const desenhar2 = colab.BLOCOS_COLABORADORES[botao.dataset.colabBloco];
@@ -1267,6 +1283,8 @@ document.addEventListener("click", (e) => {
     irParaColaboradores(secaoColab.dataset.secaoColab, secaoColab.dataset.colaborador, secaoColab.dataset.origem || (estado.filtros.colaboradores?.origem && secaoColab.dataset.colaborador === estado.filtros.colaboradores.colaborador ? estado.filtros.colaboradores.origem : null));
     return;
   }
+  const exportarCs = e.target.closest("[data-exportar-conferencia]");
+  if (exportarCs) { exportarConferenciaSalarial(exportarCs); return; }
   const consultaColab = e.target.closest("[data-colab-consulta]");
   if (consultaColab) { carregarBlocoDeColaboradores(consultaColab); return; }
   const secao = e.target.closest("[data-secao]");
