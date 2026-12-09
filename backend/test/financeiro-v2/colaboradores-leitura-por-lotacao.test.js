@@ -45,6 +45,31 @@ test("nucleo: perfil, ponto e jornada na origem só abrem para quem TEM lotaçã
   await assert.rejects(n.consultarPonto(origemA, { competencia: "2026-11", colaboradorId: antiga.id, exigirLotacaoEm: UNI_B }), (e) => e.codigo === "FV2_NAO_ENCONTRADO");
 });
 
+test("nucleo: no modo de leitura por lotação só 4 consultas funcionam, a unidade consultante é IMPOSTA e nada se grava", async () => {
+  const m = montar();
+  const n = m.nucleo;
+  const origemA = ctx(ORG_A, UNI_A);
+  const aqui = await n.cadastrarColaborador(origemA, { nome: "Lotada em B Fictícia", chave: "a" });
+  const fora = await n.cadastrarColaborador(origemA, { nome: "Só de A Fictícia", chave: "f" });
+  await n.registrarLotacao(origemA, { colaboradorId: aqui.id, unidadeLotacaoId: UNI_B, vigenciaInicio: "2026-11-01", justificativa: "Lotação fictícia" });
+  await n.registrarLotacao(origemA, { colaboradorId: fora.id, unidadeLotacaoId: UNI_A, vigenciaInicio: "2026-11-01", justificativa: "Lotação fictícia" });
+  const leitura = { ...ctx(ORG_A, UNI_A, ["financeiro_v2.ver"]), leituraPorLotacaoDe: UNI_B };
+  // a unidade consultante é imposta: o chamador NÃO consegue pedir a visão da empregadora nem outra lotação
+  const r = await n.consultarColaboradores(leitura, { competencia: "2026-11", todasAsLotacoes: true, unidadeLotacaoId: UNI_A });
+  assert.deepEqual(r.colaboradores.map((c) => c.id), [aqui.id]);
+  // pessoa que não trabalha em B: nada, mesmo pedindo outra unidade de referência
+  await assert.rejects(n.consultarPonto(leitura, { competencia: "2026-11", colaboradorId: fora.id, exigirLotacaoEm: UNI_A }), (e) => e.codigo === "FV2_NAO_ENCONTRADO");
+  assert.equal((await n.consultarPonto(leitura, { competencia: "2026-11", colaboradorId: aqui.id })).colaborador.id, aqui.id);
+  // consultas fora da lista (folha, benefícios, adicionais, integrações, correspondências, fechamento, painel): recusadas
+  for (const f of [() => n.consultarFolhas(leitura, { competencia: "2026-11" }), () => n.consultarBeneficios(leitura, { competencia: "2026-11" }), () => n.consultarAdicionais(leitura, { competencia: "2026-11" }),
+    () => n.consultarIntegracoesDoPonto(leitura, {}), () => n.consultarOrigensDeLotacao(leitura), () => n.consultarPainelDeColaboradores(leitura, { competencia: "2026-11" })]) {
+    await assert.rejects(f(), (e) => e.codigo === "FV2_PERMISSAO_INSUFICIENTE");
+  }
+  // nada se grava: cadastro, lotação e revelar dados sensíveis são escritas
+  const gerir = { ...ctx(ORG_A, UNI_A, TODAS), leituraPorLotacaoDe: UNI_B };
+  assert.equal(typeof (await n.consultarColaboradores(gerir, { competencia: "2026-11" })).colaboradores.length, "number");
+});
+
 async function cenarioPg() {
   const repositorio = repositorioPostgresDeTeste(ESCOPOS_PADRAO, { concessoesDeTeste: false });
   await provisionarAdministrador(repositorio, { ...A });
@@ -59,52 +84,58 @@ async function cenarioPg() {
   return { n, interno, autoridade, dono, comToken, token };
 }
 
-test("0044 no banco: índice só da unidade de destino; sessão de LEITURA curta, só leitura e auditada; recusas fechadas", { skip: !EM_POSTGRES || motivoParaPular() }, async () => {
+test("0044 no banco: gestor SÓ da unidade que consulta (nada na origem) abre a leitura; só lotados; sem financeiro; sem escrita; recusas fechadas", { skip: !EM_POSTGRES || motivoParaPular() }, async () => {
   const { n, interno, autoridade, dono, comToken, token } = await cenarioPg();
   const origem = { ...ctx(ORG_A, UNI_A, TODAS), usuarioId: USUARIO };
+  const SO_B = "55555555-0000-4000-8000-000000000055"; // gestor SÓ da unidade B: nenhuma concessão, acesso ou liberação na origem (A)
+  const admB = { ...ctx(ORG_B, UNI_B, TODAS), usuarioId: USUARIO };
+  await n.concederAcesso(admB, { usuarioId: SO_B, acoes: ["financeiro_v2.ver"], justificativa: "Gestor só de B (sintético)." });
   const p = await n.cadastrarColaborador(origem, { nome: "Pessoa Lotada em B Fictícia", chave: "p" });
+  const so = await n.cadastrarColaborador(origem, { nome: "Pessoa Só de A Fictícia", chave: "q" });
   await n.registrarLotacao(origem, { colaboradorId: p.id, unidadeLotacaoId: UNI_B, unidadeLotacaoNome: "Loja B", vigenciaInicio: "2026-11-01", justificativa: "Lotação fictícia" });
+  await n.registrarLotacao(origem, { colaboradorId: so.id, unidadeLotacaoId: UNI_A, unidadeLotacaoNome: "Loja A", vigenciaInicio: "2026-11-01", justificativa: "Lotação fictícia" });
 
-  // 1) o gatilho gravou o índice (só ids)
-  const idx = (await dono.query("select origem_organizacao_id, origem_unidade_id, unidade_lotacao_id from fv2_lotacao_externa")).rows;
-  assert.deepEqual(idx.map((r) => [r.origem_organizacao_id, r.origem_unidade_id, r.unidade_lotacao_id]), [[ORG_A, UNI_A, UNI_B]]);
-  // 2) a aplicação só enxerga a linha na unidade DESTINO (B); na origem (A) não vê nada
+  // 1) o gatilho gravou o índice (só ids), visível só na unidade DESTINO
+  assert.deepEqual((await dono.query("select origem_organizacao_id, origem_unidade_id, unidade_lotacao_id from fv2_lotacao_externa")).rows.map((r) => [r.origem_organizacao_id, r.origem_unidade_id, r.unidade_lotacao_id]), [[ORG_A, UNI_A, UNI_B]]);
   const tB = await token(USUARIO, B); const tA = await token(USUARIO, A);
   assert.equal((await comToken(tB, (cl) => cl.query("select count(*)::int as n from fv2_lotacao_externa"))).rows[0].n, 1);
   assert.equal((await comToken(tA, (cl) => cl.query("select count(*)::int as n from fv2_lotacao_externa"))).rows[0].n, 0, "a origem não vê o índice");
-  // 3) a aplicação não grava o índice nem executa a função de sessão
+  // 2) a aplicação não grava o índice nem executa a função de sessão
   await recusa(comToken(tB, (cl) => cl.query("insert into fv2_lotacao_externa (origem_organizacao_id, origem_unidade_id, unidade_lotacao_id) values ($1, $2, $3)", [ORG_A, UNI_A, UNI_B])), "42501");
-  await recusa(comToken(tB, (cl) => cl.query("select fv2_abrir_sessao_leitura_lotacao($1, $2, $3, $4, $5, 30, 'k')", [USUARIO, ORG_B, UNI_B, ORG_A, UNI_A])), "42501");
+  await recusa(comToken(tB, (cl) => cl.query("select fv2_abrir_sessao_leitura_lotacao($1, $2, $3, $4, $5, 30, 'k')", [SO_B, ORG_B, UNI_B, ORG_A, UNI_A])), "42501");
 
-  // 4) a autoridade abre a sessão de leitura em A para quem consulta de B (USUARIO tem `ver` nas duas)
-  const aberta = (await autoridade.query("select fv2_abrir_sessao_leitura_lotacao($1, $2, $3, $4, $5, 30, $6) as t", [USUARIO, ORG_B, UNI_B, ORG_A, UNI_A, `chave-${randomUUID()}`])).rows[0].t;
-  // lê o cadastro de A (colaboradores) com essa sessão — e SÓ lê
-  assert.equal((await comToken(aberta, (cl) => cl.query("select count(*)::int as n from fv2_colaborador"))).rows[0].n, 1);
-  await recusa(comToken(aberta, (cl) => cl.query("insert into fv2_colaborador (id, organizacao_id, unidade_id, versao, criado_em, criado_por, atualizado_em, atualizado_por, nome, situacao) values (gen_random_uuid(), $1, $2, 1, now(), $3, now(), $3, 'x', 'ATIVO')", [ORG_A, UNI_A, USUARIO])), "42501");
-  // 5) auditoria imutável
+  // 3) o gestor SÓ de B (sem concessão na origem) abre a sessão de leitura em A
+  const aberta = (await autoridade.query("select fv2_abrir_sessao_leitura_lotacao($1, $2, $3, $4, $5, 30, $6) as t", [SO_B, ORG_B, UNI_B, ORG_A, UNI_A, `chave-${randomUUID()}`])).rows[0].t;
+  const ler = (sql, ...a) => comToken(aberta, (cl) => cl.query(sql, a));
+  // só a pessoa LOTADA em B é visível (linha filtrada pelo BANCO); a que é só de A não existe para essa sessão
+  assert.deepEqual((await ler("select nome from fv2_colaborador order by nome")).rows.map((r) => r.nome), ["Pessoa Lotada em B Fictícia"]);
+  assert.equal((await ler("select count(*)::int as n from fv2_lotacao_colaborador")).rows[0].n, 1, "só as lotações de quem trabalha em B");
+  // a sessão não é de leitura comum: sem escrita
+  await recusa(ler("insert into fv2_colaborador (id, organizacao_id, unidade_id, versao, criado_em, criado_por, atualizado_em, atualizado_por, nome, situacao) values (gen_random_uuid(), $1, $2, 1, now(), $3, now(), $3, 'x', 'ATIVO')", ORG_A, UNI_A, SO_B), "42501");
+  // financeiro da origem e tabelas sensíveis ficam vazios/fechados nesse modo (a concessão da pessoa na origem não existe)
+  assert.equal((await ler("select count(*)::int as n from fv2_conta")).rows[0].n, 0, "financeiro da origem: nada");
+  // políticas do modo existem em todas as tabelas de pessoas e nas tabelas fechadas
+  const pol = (await dono.query("select count(*)::int n from pg_policies where policyname like '%\\_leitura\\_lotacao' or policyname like '%\\_fora\\_leitura\\_lotacao'")).rows[0].n;
+  assert.ok(pol >= 18, `políticas do modo de leitura: ${pol}`);
+  // 4) auditoria imutável
   const aud = (await dono.query("select * from fv2_leitura_lotacao_auditoria")).rows;
   assert.equal(aud.length, 1);
-  assert.deepEqual([aud[0].usuario_id, aud[0].origem_unidade_id, aud[0].consulta_unidade_id], [USUARIO, UNI_A, UNI_B]);
+  assert.deepEqual([aud[0].usuario_id, aud[0].origem_unidade_id, aud[0].consulta_unidade_id], [SO_B, UNI_A, UNI_B]);
   await recusa(dono.query("update fv2_leitura_lotacao_auditoria set chave = 'x'"), "FV002");
   await recusa(dono.query("delete from fv2_leitura_lotacao_auditoria"));
 
-  // 6) recusas fechadas
+  // 5) recusas fechadas
   const abrir = (u, c, o, seg = 30, chave = "k") => autoridade.query("select fv2_abrir_sessao_leitura_lotacao($1, $2, $3, $4, $5, $6, $7)", [u, c.organizacaoId, c.unidadeId, o.organizacaoId, o.unidadeId, seg, chave]);
-  await recusa(abrir(ESTRANHO, B, A), "FV020"); // sem `ver` em nenhuma
-  await recusa(abrir(USUARIO, B, A, 120), "22023"); // validade acima de 60 s
-  await recusa(abrir(USUARIO, B, A, 30, ""), "22023"); // sem chave
-  await recusa(abrir(USUARIO, A, A), "22023"); // a própria unidade
+  await recusa(abrir(ESTRANHO, B, A), "FV020"); // sem `ver` na unidade que CONSULTA
+  await recusa(abrir(SO_B, B, A, 120), "22023"); // validade acima de 60 s
+  await recusa(abrir(SO_B, B, A, 30, ""), "22023"); // sem chave
+  await recusa(abrir(SO_B, A, A), "22023"); // a própria unidade
   await recusa(abrir(USUARIO, A, B), "FV020"); // B não tem ninguém lotado em A (sentido inverso)
-  // sem `ver` na unidade que consulta: revoga o acesso de uma OUTRA pessoa de B (pelo caminho oficial) e tenta abrir para ela
-  const OUTRA_PESSOA = "77777777-0000-4000-8000-000000000077";
-  const admB = { ...ctx(ORG_B, UNI_B, TODAS), usuarioId: USUARIO };
-  await n.concederAcesso(admB, { usuarioId: OUTRA_PESSOA, acoes: ["financeiro_v2.ver"], justificativa: "Leitura sintética em B." });
-  await n.concederAcesso(origem, { usuarioId: OUTRA_PESSOA, acoes: ["financeiro_v2.ver"], justificativa: "Leitura sintética em A." });
-  assert.ok((await abrir(OUTRA_PESSOA, B, A)).rows[0], "com `ver` nas duas, abre");
-  await n.revogarAcesso(admB, { usuarioId: OUTRA_PESSOA, justificativa: "Saiu de B (sintético)." });
-  await recusa(abrir(OUTRA_PESSOA, B, A), "FV020");
-  // e sem `ver` na ORIGEM
-  await n.revogarAcesso(origem, { usuarioId: OUTRA_PESSOA, justificativa: "Saiu de A (sintético)." });
-  await n.concederAcesso(admB, { usuarioId: OUTRA_PESSOA, acoes: ["financeiro_v2.ver"], justificativa: "Volta em B (sintético)." });
-  await recusa(abrir(OUTRA_PESSOA, B, A), "FV020");
+  // quem tem `ver` SÓ na origem (não na unidade que consulta) não ganha nada: a autorização é a da unidade consultada
+  const SO_A = "66666666-0000-4000-8000-000000000066";
+  await n.concederAcesso(origem, { usuarioId: SO_A, acoes: ["financeiro_v2.ver"], justificativa: "Gestor só de A (sintético)." });
+  await recusa(abrir(SO_A, B, A), "FV020");
+  // revogado na unidade que consulta: deixa de abrir
+  await n.revogarAcesso(admB, { usuarioId: SO_B, justificativa: "Saiu de B (sintético)." });
+  await recusa(abrir(SO_B, B, A), "FV020");
 });

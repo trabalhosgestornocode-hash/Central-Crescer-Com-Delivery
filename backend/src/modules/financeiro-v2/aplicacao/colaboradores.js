@@ -37,7 +37,11 @@ export function operacoesDeColaboradores(b, { cifra = null, cofre = null } = {})
   const podeSensivel = (c) => c.permissoes.includes(ACAO.COLABORADORES_SENSIVEL);
 
   /** Leitura do módulo: financeiro_v2.ver + colaboradores_ver. */
-  const ler = (ctx, fn) => b.consultar(ctx, (c, tx) => { autorizar(c, ACAO.COLABORADORES_VER); return fn(c, tx); });
+  // 09/12 (0044): no modo de LEITURA POR LOTAÇÃO só as consultas marcadas (`permitirLeituraPorLotacao`) funcionam; as demais falham fechadas.
+  const ler = (ctx, fn, permitirLeituraPorLotacao = false) => b.consultar(ctx, (c, tx) => {
+    if (c.leituraPorLotacaoDe && !permitirLeituraPorLotacao) falhar(CODIGO.PERMISSAO_INSUFICIENTE, "A leitura por lotação só consulta equipe, perfil, ponto e jornada.", { motivo: "LEITURA_POR_LOTACAO" });
+    autorizar(c, ACAO.COLABORADORES_VER); return fn(c, tx);
+  });
 
   async function colaboradorOuFalhar(tx, c, id) { return b.obterOuFalhar(tx, c, TIPO.COLABORADOR, exigirUuid(id, "colaboradorId"), "Colaborador"); }
 
@@ -502,6 +506,8 @@ export function operacoesDeColaboradores(b, { cifra = null, cofre = null } = {})
   /** 09/12: `todasAsLotacoes` = visão da EMPREGADORA (inclui quem esta empresa emprega lotado em outra unidade); padrão = só a unidade. */
   async function consultarColaboradores(ctx, { competencia, unidadeLotacaoId, busca, situacao, todasAsLotacoes = false } = {}) {
     return ler(ctx, async (c, tx) => {
+      // Leitura por lotação: a unidade que consulta é IMPOSTA (nunca vem do chamador) e o modo da empregadora fica desligado.
+      if (c.leituraPorLotacaoDe) { unidadeLotacaoId = c.leituraPorLotacaoDe; todasAsLotacoes = false; }
       const comp = exigirCompetencia(competencia);
       const ref = diasDaCompetencia(comp).at(-1);
       const [cols, lots, conts, ids, folhas, cons, syncs] = await Promise.all([
@@ -540,7 +546,7 @@ export function operacoesDeColaboradores(b, { cifra = null, cofre = null } = {})
           ultimaSincronizacao: syncs.sort((x, y) => y.criadoEm.localeCompare(x.criadoEm))[0] ?? null,
         },
       };
-    });
+    }, true);
   }
 
   /**
@@ -555,13 +561,14 @@ export function operacoesDeColaboradores(b, { cifra = null, cofre = null } = {})
     return ler(ctx, async (c, tx) => {
       const comp = exigirCompetencia(competencia);
       const col = await colaboradorOuFalhar(tx, c, colaboradorId);
+      if (c.leituraPorLotacaoDe) exigirLotacaoEm = c.leituraPorLotacaoDe;
       if (exigirLotacaoEm) { const dias = diasDaCompetencia(comp); if (!lotadoNaUnidadeNoPeriodo(await lista(tx, c, TIPO.LOTACAO_COLABORADOR, { colaboradorId: col.id }), exigirLotacaoEm, dias[0], dias.at(-1))) falhar(CODIGO.NAO_ENCONTRADO, "Colaborador não encontrado.", { tipo: "COLABORADOR" }); }
       const d = await dadosDePonto(tx, c, comp, col.id);
       const efetivas = marcacoesEfetivas(d.marcacoes, d.ajustes);
       const regras = await lista(tx, c, TIPO.REGRA_TRABALHISTA);
       const cons = consolidarHoras({ competencia: comp, ...d, regras });
       return { competencia: comp, colaborador: mascararColaborador(col, false), marcacoesBrutas: d.marcacoes, ajustes: d.ajustes.filter((a) => a.competencia === comp), efetivas, pares: parearMarcacoes(efetivas).pares, consolidado: cons };
-    });
+    }, true);
   }
 
   async function consultarAdicionais(ctx, { competencia }) {

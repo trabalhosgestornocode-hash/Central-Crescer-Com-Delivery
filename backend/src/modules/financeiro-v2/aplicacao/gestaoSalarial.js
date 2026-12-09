@@ -40,10 +40,17 @@ const fracaoDe = (centavos, bp) => {
 export function operacoesDeGestaoSalarial(b, { folhaAtual }) {
   const lista = (tx, c, tipo, onde) => tx.listar(c, tipo, onde ? { onde } : undefined);
   const podeSensivel = (c) => c.permissoes.includes(ACAO.COLABORADORES_SENSIVEL);
-  const ler = (ctx, fn) => b.consultar(ctx, (c, tx) => { autorizar(c, ACAO.COLABORADORES_VER); return fn(c, tx); });
+  // 09/12 (0044): no modo de LEITURA POR LOTAÇÃO só as consultas marcadas (`permitirLeituraPorLotacao`) funcionam; as demais falham fechadas.
+  const ler = (ctx, fn, permitirLeituraPorLotacao = false) => b.consultar(ctx, (c, tx) => {
+    if (c.leituraPorLotacaoDe && !permitirLeituraPorLotacao) falhar(CODIGO.PERMISSAO_INSUFICIENTE, "A leitura por lotação só consulta equipe, perfil, ponto e jornada.", { motivo: "LEITURA_POR_LOTACAO" });
+    autorizar(c, ACAO.COLABORADORES_VER); return fn(c, tx);
+  });
   /** Leitura que pode trazer valores: com a ação sensível, abre transação de escrita só para registrar a consulta. */
-  function lerComValores(ctx, motivo, fn) {
+  function lerComValores(ctx, motivo, fn, permitirLeituraPorLotacao = false) {
     const sens = Array.isArray(ctx?.permissoes) && ctx.permissoes.includes(ACAO.COLABORADORES_SENSIVEL);
+    // Leitura por lotação: nada é gravado na origem (sessão só de leitura); o acesso fica na auditoria da própria sessão
+    // (fv2_leitura_lotacao_auditoria). O salário só aparece para quem já o vê na unidade que consulta (herança).
+    if (ctx?.leituraPorLotacaoDe) return ler(ctx, (c, tx) => fn(c, tx, sens), permitirLeituraPorLotacao);
     if (!sens) return ler(ctx, (c, tx) => fn(c, tx, false));
     return b.executar(ctx, ACAO.COLABORADORES_SENSIVEL, async (c, tx) => {
       autorizar(c, ACAO.COLABORADORES_VER);
@@ -274,6 +281,7 @@ export function operacoesDeGestaoSalarial(b, { folhaAtual }) {
    */
   async function consultarGestaoSalarial(ctx, { competencia, lotacao = null, busca = null } = {}) {
     return lerComValores(ctx, "Gestão salarial — tabela da competência", async (c, tx, sensivel) => {
+      if (c.leituraPorLotacaoDe) lotacao = c.leituraPorLotacaoDe;
       const comp = compOk(competencia);
       const d = await dadosDaCompetencia(tx, c, comp);
       const hoje = b.hoje();
@@ -309,7 +317,7 @@ export function operacoesDeGestaoSalarial(b, { folhaAtual }) {
         provisao: { gravadas: gravadas.length, ultimaAtualizacao: gravadas.map((p) => p.atualizadoEm).sort().at(-1) ?? null },
         vencimentoDaCompetencia: vencimento({ competencia: comp, regras: d.regras }),
       };
-    });
+    }, true);
   }
 
   /** Perfil financeiro do colaborador: cadastro, contratos, lotação, jornadas, ponto, calendário, histórico, folhas, pagamentos. */
@@ -318,6 +326,7 @@ export function operacoesDeGestaoSalarial(b, { folhaAtual }) {
       const comp = compOk(competencia);
       const col = await colaboradorOuFalhar(tx, c, colaboradorId);
       const d = await dadosDaCompetencia(tx, c, comp);
+      if (c.leituraPorLotacaoDe) exigirLotacaoEm = c.leituraPorLotacaoDe;
       // Leitura entre organizações: só quem TEM lotação na unidade que consulta (nunca um cadastro qualquer da origem).
       if (exigirLotacaoEm) { const dias = diasDaCompetencia(comp); if (!lotadoNaUnidadeNoPeriodo(d.lots.filter((l) => l.colaboradorId === col.id), exigirLotacaoEm, dias[0], dias.at(-1))) falhar(CODIGO.NAO_ENCONTRADO, "Colaborador não encontrado.", { tipo: "COLABORADOR" }); }
       const hoje = b.hoje();
@@ -364,7 +373,7 @@ export function operacoesDeGestaoSalarial(b, { folhaAtual }) {
           .concat(folhasCol.flatMap((f) => (f.auditoriaDocumento?.alertas ?? []).filter((a) => a.colaboradorId === col.id).map((a) => ({ competencia: f.competencia, rubrica: a.rubrica, origem: "AUDITORIA_DO_DOCUMENTO", diferencaCentavos: v(a.diferencaCentavos), diferencaMinutos: null, justificativa: null, emRevisao: true })))),
         regularizacoes: retro.map((r) => ({ competencia: r.competencia, rubrica: r.rubrica, diferencaCentavos: v(r.diferencaCentavos), situacao: r.situacao })),
       };
-    });
+    }, true);
   }
 
   /** Nomes dos colaboradores para identificar contas salariais nas telas AUTORIZADAS (ver + dados sensíveis); senão, nada. */

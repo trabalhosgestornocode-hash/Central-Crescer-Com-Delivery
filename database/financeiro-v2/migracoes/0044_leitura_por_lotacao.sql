@@ -1,12 +1,13 @@
 -- 0044 — LEITURA ENTRE ORGANIZAÇÕES POR LOTAÇÃO OPERACIONAL (Colaboradores).
--- Quem tem acesso ao Financeiro de uma unidade vê os colaboradores que TRABALHAM nela, mesmo cadastrados (empregados) em outra organização.
--- Sem concessão nova e sem segundo fator por consulta: usa as concessões existentes. O banco confere, ao abrir a sessão, que a MESMA pessoa
--- tem `financeiro_v2.ver` ATIVA nas DUAS unidades (a que consulta e a de origem do cadastro); sem isso nada é aberto (falha fechada).
--- O que é novo:
---   1) fv2_lotacao_externa — índice mínimo "a unidade de origem tem alguém lotado na unidade X" (só ids; sem nomes, sem dados pessoais),
---      mantido por gatilho; visível só para a unidade X. Serve para saber ONDE perguntar (sem varrer todas as unidades).
---   2) fv2_abrir_sessao_leitura_lotacao — sessão SÓ DE LEITURA (pode_escrever = false), ação `financeiro_v2.ver`, validade ≤ 60 s,
---      presa a uma chave, com auditoria imutável (fv2_leitura_lotacao_auditoria).
+-- Quem tem acesso ao Financeiro de uma unidade vê os colaboradores que TRABALHAM nela (lotação válida), mesmo cadastrados (empregados)
+-- em outra organização — SEM acesso, concessão ou segundo fator na organização de origem. A autorização é a da UNIDADE CONSULTADA.
+-- Como o banco garante o isolamento:
+--   1) fv2_lotacao_externa — índice mínimo "a unidade de origem tem alguém lotado na unidade X" (só ids), mantido por gatilho.
+--   2) fv2_abrir_sessao_leitura_lotacao — sessão SÓ DE LEITURA, ≤ 60 s, na unidade de origem, marcada como "leitura por lotação"
+--      (fv2_sessao_leitura_lotacao). Exige `ver` ATIVO da pessoa na unidade que CONSULTA (nada na origem) e que a origem tenha gente lotada ali.
+--   3) Nessa sessão, fv2_tem_acao concede SÓ `colaboradores_ver`; as tabelas de pessoas só devolvem linhas de quem TEM lotação na unidade
+--      que consulta (política restritiva fv2__linha_na_lotacao); financeiro, documentos, prévias do ponto, conexões e auditoria sensível
+--      ficam vazios; nenhuma escrita (pode_escrever = false). Auditoria imutável de cada sessão.
 -- Nada aqui move, copia ou duplica dados entre empresas.
 
 -- 1) Índice de lotações que apontam para OUTRA unidade.
@@ -81,7 +82,85 @@ revoke all on fv2_leitura_lotacao_auditoria from public;
 grant select on fv2_leitura_lotacao_auditoria to fv2_app;
 grant select, insert on fv2_leitura_lotacao_auditoria to fv2_guardiao;
 
--- 3) Sessão de LEITURA na unidade de origem, para a pessoa que já tem Financeiro nas duas unidades.
+-- 3) Marca da sessão de leitura por lotação (só o guardião grava; a unidade que consulta fica registrada na própria sessão).
+create table fv2_sessao_leitura_lotacao (
+  sessao_id       uuid primary key references fv2_sessao_banco (id),
+  unidade_consulta uuid not null
+);
+alter table fv2_sessao_leitura_lotacao enable row level security;
+alter table fv2_sessao_leitura_lotacao force row level security;
+create policy fv2_sessao_leitura_lotacao_guardiao on fv2_sessao_leitura_lotacao to fv2_guardiao using (true) with check (true);
+revoke all on fv2_sessao_leitura_lotacao from public;
+grant select, insert on fv2_sessao_leitura_lotacao to fv2_guardiao;
+
+-- A sessão corrente é de leitura por lotação? (e para qual unidade consultante)
+create or replace function fv2__leitura_lotacao_unidade() returns uuid
+language sql stable security definer set search_path = pg_catalog, public, pg_temp as $$
+  select l.unidade_consulta from fv2__sessao_vigente() s join fv2_sessao_leitura_lotacao l on l.sessao_id = s.sessao_id where s.finalidade = 'OPERACAO' and not s.pode_escrever
+$$;
+alter function fv2__leitura_lotacao_unidade() owner to fv2_guardiao;
+revoke all on function fv2__leitura_lotacao_unidade() from public;
+grant execute on function fv2__leitura_lotacao_unidade() to fv2_app;
+
+-- O guardião (dono das funções de filtro) lê as lotações só para decidir a linha; nenhum outro papel ganha política nova.
+create policy fv2_lotacao_colaborador_guardiao_leitura on fv2_lotacao_colaborador for select to fv2_guardiao using (true);
+grant select on fv2_lotacao_colaborador to fv2_guardiao;
+
+-- Linha liberada nesta sessão? Fora do modo: sempre. No modo: só quem TEM lotação (não cancelada) na unidade que consulta.
+create or replace function fv2__linha_na_lotacao(p_colaborador uuid) returns boolean
+language sql stable security definer set search_path = pg_catalog, public, pg_temp as $$
+  select case
+    when (select fv2__leitura_lotacao_unidade()) is null then true
+    else p_colaborador is not null and exists (
+      select 1 from fv2__sessao_vigente() s, fv2_lotacao_colaborador lc
+       where lc.organizacao_id = s.organizacao_id and lc.unidade_id = s.unidade_id and lc.colaborador_id = p_colaborador
+         and lc.unidade_lotacao_id = (select fv2__leitura_lotacao_unidade()) and lc.situacao is distinct from 'CANCELADA')
+  end
+$$;
+alter function fv2__linha_na_lotacao(uuid) owner to fv2_guardiao;
+revoke all on function fv2__linha_na_lotacao(uuid) from public;
+grant execute on function fv2__linha_na_lotacao(uuid) to fv2_app;
+
+-- Fora do modo de leitura por lotação? (tabelas que NÃO devem aparecer nesse modo)
+create or replace function fv2__fora_da_leitura_lotacao() returns boolean
+language sql stable as $$ select (select fv2__leitura_lotacao_unidade()) is null $$;
+grant execute on function fv2__fora_da_leitura_lotacao() to fv2_app;
+
+-- fv2_tem_acao: além da concessão (como antes, com herança), a sessão de leitura por lotação vale SÓ para `colaboradores_ver`.
+create or replace function fv2_tem_acao(p_acoes text[]) returns boolean
+language sql stable security definer set search_path = pg_catalog, public, pg_temp as $$
+  select exists (
+    select 1
+      from fv2__sessao_vigente() s
+      join fv2_concessao c on c.organizacao_id = s.organizacao_id and c.unidade_id = s.unidade_id and c.usuario_id = s.usuario_id
+     where s.finalidade = 'OPERACAO' and c.situacao = 'ATIVA' and c.acoes ?| fv2__acoes_com_heranca(p_acoes)
+       and (s.acoes_autorizadas is null or s.acoes_autorizadas ?| fv2__acoes_com_heranca(p_acoes))
+  ) or (
+    (select fv2__leitura_lotacao_unidade()) is not null and 'financeiro_v2.colaboradores_ver' = any (p_acoes)
+  )
+$$;
+
+-- Políticas restritivas de leitura (somam-se às existentes): pessoas só da unidade que consulta; o resto, vazio no modo de leitura.
+do $$
+declare t record;
+begin
+  -- tabelas com coluna de colaborador
+  for t in select c.table_name as tabela, case when c.table_name = 'fv2_colaborador' then 'id' else 'colaborador_id' end as coluna
+             from information_schema.columns c
+            where c.table_schema = current_schema() and c.table_name in ('fv2_colaborador', 'fv2_identificador_externo', 'fv2_contrato_colaborador',
+                  'fv2_lotacao_colaborador', 'fv2_jornada_prevista', 'fv2_marcacao_ponto', 'fv2_ajuste_ponto', 'fv2_consolidado_horas', 'fv2_ajuste_retroativo',
+                  'fv2_beneficio_colaborador', 'fv2_vinculo_empregaticio', 'fv2_evento_colaborador', 'fv2_provisao_salarial', 'fv2_escala_ponto')
+              and c.column_name = case when c.table_name = 'fv2_colaborador' then 'id' else 'colaborador_id' end loop
+    execute format('create policy %I on %I as restrictive for select to fv2_app using ((select fv2__linha_na_lotacao(%I)))', t.tabela || '_leitura_lotacao', t.tabela, t.coluna);
+  end loop;
+  -- tabelas que não aparecem no modo de leitura por lotação (prévias do ponto, conexões, consultas sensíveis, exportações, documentos)
+  for t in select c.relname as tabela from pg_class c join pg_namespace n on n.oid = c.relnamespace
+            where n.nspname = current_schema() and c.relkind = 'r' and c.relname in ('fv2_sincronizacao_ponto', 'fv2_conexao_ponto', 'fv2_consulta_sensivel', 'fv2_exportacao_eventos', 'fv2_documento') loop
+    execute format('create policy %I on %I as restrictive for select to fv2_app using ((select fv2__fora_da_leitura_lotacao()))', t.tabela || '_fora_leitura_lotacao', t.tabela);
+  end loop;
+end $$;
+
+-- 4) Sessão de LEITURA na unidade de origem para quem tem o Financeiro (ver) na unidade que CONSULTA.
 create or replace function fv2_abrir_sessao_leitura_lotacao(p_usuario uuid, p_consulta_organizacao uuid, p_consulta_unidade uuid,
   p_origem_organizacao uuid, p_origem_unidade uuid, p_validade_segundos integer, p_chave text)
 returns text language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
@@ -112,19 +191,17 @@ begin
     raise exception 'Financeiro v2: a unidade de origem não tem colaboradores lotados na unidade que consulta.' using errcode = 'FV020';
   end if;
   perform fv2__trava_concessoes(p_consulta_organizacao, p_consulta_unidade, false);
-  perform fv2__trava_concessoes(p_origem_organizacao, p_origem_unidade, false);
-  -- as permissões EXISTENTES, nas duas unidades: Financeiro (ver) ativo da MESMA pessoa
+  -- a autorização é a da UNIDADE CONSULTADA: Financeiro (ver) ATIVO da pessoa ali. Nada é exigido na origem.
   if not exists (select 1 from fv2_concessao c where c.organizacao_id = p_consulta_organizacao and c.unidade_id = p_consulta_unidade
-                  and c.usuario_id = p_usuario and c.situacao = 'ATIVA' and c.acoes ? 'financeiro_v2.ver')
-     or not exists (select 1 from fv2_concessao c where c.organizacao_id = p_origem_organizacao and c.unidade_id = p_origem_unidade
                   and c.usuario_id = p_usuario and c.situacao = 'ATIVA' and c.acoes ? 'financeiro_v2.ver') then
-    raise exception 'Financeiro v2: a pessoa precisa do Financeiro (ver) nas duas unidades.' using errcode = 'FV020';
+    raise exception 'Financeiro v2: a pessoa precisa do Financeiro (ver) na unidade que consulta.' using errcode = 'FV020';
   end if;
   expira := clock_timestamp() + make_interval(secs => p_validade_segundos);
   insert into fv2_sessao_banco (token_hash, usuario_id, organizacao_id, unidade_id, finalidade, pode_escrever, acoes_autorizadas, referencia, expira_em)
   values (sha256(convert_to(token, 'UTF8')), p_usuario, p_origem_organizacao, p_origem_unidade, 'OPERACAO', false,
-          '["financeiro_v2.ver"]'::jsonb, left('leitura-lotacao:' || p_chave, 200), expira)
+          '["financeiro_v2.colaboradores_ver"]'::jsonb, left('leitura-lotacao:' || p_chave, 200), expira)
   returning id into sessao;
+  insert into fv2_sessao_leitura_lotacao (sessao_id, unidade_consulta) values (sessao, p_consulta_unidade);
   insert into fv2_leitura_lotacao_auditoria (sessao_id, usuario_id, origem_organizacao_id, origem_unidade_id, consulta_organizacao_id, consulta_unidade_id, chave, expira_em)
   values (sessao, p_usuario, p_origem_organizacao, p_origem_unidade, p_consulta_organizacao, p_consulta_unidade, p_chave, expira);
   return token;

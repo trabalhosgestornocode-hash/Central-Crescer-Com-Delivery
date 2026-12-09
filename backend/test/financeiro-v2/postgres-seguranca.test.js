@@ -139,7 +139,7 @@ test("5, 6, 12 — identidade forjada, variáveis manipuladas e atalhos de auten
       from pg_proc p where p.prosecdef and p.proname like 'fv2%' order by 1`);
   // 0034 (PR #236): autorização VINCULADA entre empresas — fv2__chave_vinculada (chave da sessão vinculada, só leitura) e
   // fv2_abrir_sessao_vinculada (só a autoridade executa; a aplicação não).
-  assert.deepEqual(funcoes.map((f) => f.proname), ["fv2__chave_vinculada", "fv2__registrar_lotacao_externa", "fv2__sessao_vigente", "fv2_abrir_sessao", "fv2_abrir_sessao_de_provisionamento", "fv2_abrir_sessao_leitura_lotacao", "fv2_abrir_sessao_mova", "fv2_abrir_sessao_vinculada", "fv2_administrador_corporativo_ativo", "fv2_administrador_corporativo_definir", "fv2_bloquear_identidade_de_automacao", "fv2_conceder_por_administrador", "fv2_encerrar_sessoes", "fv2_gravar_concessao", "fv2_liberacao_alterar", "fv2_liberacao_alterar_lote", "fv2_liberacao_estado", "fv2_painel_acessos", "fv2_painel_administradores", "fv2_painel_liberacoes", "fv2_tem_acao"]);
+  assert.deepEqual(funcoes.map((f) => f.proname), ["fv2__chave_vinculada", "fv2__leitura_lotacao_unidade", "fv2__linha_na_lotacao", "fv2__registrar_lotacao_externa", "fv2__sessao_vigente", "fv2_abrir_sessao", "fv2_abrir_sessao_de_provisionamento", "fv2_abrir_sessao_leitura_lotacao", "fv2_abrir_sessao_mova", "fv2_abrir_sessao_vinculada", "fv2_administrador_corporativo_ativo", "fv2_administrador_corporativo_definir", "fv2_bloquear_identidade_de_automacao", "fv2_conceder_por_administrador", "fv2_encerrar_sessoes", "fv2_gravar_concessao", "fv2_liberacao_alterar", "fv2_liberacao_alterar_lote", "fv2_liberacao_estado", "fv2_painel_acessos", "fv2_painel_administradores", "fv2_painel_liberacoes", "fv2_tem_acao"]);
   // 16A (0028): a sessão do MOVA é só do leitor do MOVA — nem a aplicação a executa.
   assert.equal(funcoes.find((f) => f.proname === "fv2_abrir_sessao_mova").app, false);
   assert.equal(funcoes.find((f) => f.proname === "fv2_abrir_sessao_vinculada").app, false, "sessão vinculada: só a autoridade");
@@ -154,7 +154,7 @@ test("5, 6, 12 — identidade forjada, variáveis manipuladas e atalhos de auten
   }
   // 09B: a aplicação LÊ a liberação (booleano de disponibilidade); alterar é só da autoridade.
   // 0034: a aplicação lê a CHAVE da autorização vinculada da PRÓPRIA sessão vigente (como fv2__sessao_vigente); abrir é da autoridade.
-  assert.deepEqual(funcoes.filter((f) => f.app).map((f) => f.proname), ["fv2__chave_vinculada", "fv2__sessao_vigente", "fv2_gravar_concessao", "fv2_liberacao_estado", "fv2_tem_acao"]);
+  assert.deepEqual(funcoes.filter((f) => f.app).map((f) => f.proname), ["fv2__chave_vinculada", "fv2__leitura_lotacao_unidade", "fv2__linha_na_lotacao", "fv2__sessao_vigente", "fv2_gravar_concessao", "fv2_liberacao_estado", "fv2_tem_acao"]);
   const { rows: [papeis] } = await dono.query(`select (select rolbypassrls from pg_roles where rolname = 'fv2_app') as app_bypass,
       (select rolbypassrls from pg_roles where rolname = 'fv2_guardiao') as guardiao_bypass,
       (select rolcanlogin from pg_roles where rolname = 'fv2_guardiao') as guardiao_login,

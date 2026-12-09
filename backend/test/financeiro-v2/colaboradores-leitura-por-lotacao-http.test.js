@@ -24,9 +24,12 @@ const AUTOR = "f1f1f1f1-0000-4000-8000-0000000000f1";
 // D = dono (concessão nas DUAS); U = só na A (sem concessão na B); a terceira empresa C: D tem acesso na plataforma, sem concessão do v2.
 const D = { conta: "dcdcdcdc-0000-4000-8000-0000000000c1", pessoa: "dadadada-0000-4000-8000-0000000000d1" };
 const U = { conta: "dcdcdcdc-0000-4000-8000-0000000000c2", pessoa: "dadadada-0000-4000-8000-0000000000d2" };
+// V: gestor da ORIGEM (A) que tem a unidade B na plataforma mas NENHUMA concessão do Financeiro em B.
+const V = { conta: "dcdcdcdc-0000-4000-8000-0000000000c3", pessoa: "dadadada-0000-4000-8000-0000000000d3" };
 const VINCULOS = {
   [D.pessoa]: { conta: D.conta, unidades: { [ORG_A]: [UNI_A], [ORG_B]: [UNI_B], [ORG_C]: [UNI_C] } },
-  [U.pessoa]: { conta: U.conta, unidades: { [ORG_A]: [UNI_A], [ORG_B]: [UNI_B] } },
+  [U.pessoa]: { conta: U.conta, unidades: { [ORG_B]: [UNI_B] } }, // SÓ a unidade B: nada na origem (nem acesso na plataforma)
+  [V.pessoa]: { conta: V.conta, unidades: { [ORG_A]: [UNI_A], [ORG_B]: [UNI_B] } },
 };
 const vinculos = {
   contaDoPerfil: async ({ perfilId }) => VINCULOS[perfilId]?.conta ?? null,
@@ -62,7 +65,8 @@ async function montar() {
   const TODAS = Object.values(ACAO);
   await conceder(ORG_A, UNI_A, D.pessoa, TODAS);
   await conceder(ORG_B, UNI_B, D.pessoa, TODAS);
-  await conceder(ORG_B, UNI_B, U.pessoa, TODAS); // U: só na unidade que CONSULTA (B); sem concessão na origem (A)
+  await conceder(ORG_B, UNI_B, U.pessoa, TODAS); // U: gestor SÓ da unidade que CONSULTA (B); sem concessão nem acesso na origem (A)
+  await conceder(ORG_A, UNI_A, V.pessoa, TODAS); // V: só na origem (A); sem concessão em B
   // Liberação das três empresas (empresa + unidade + escrita individual), como a ativação faria
   const prova = { ok: true, contaId: ADMIN, segundoFatorEm: Date.now() - 60_000 };
   for (const e of ESCOPOS) {
@@ -91,7 +95,7 @@ const get = async (caminho, { quem = D, org = ORG_B, uni = UNI_B, t = token(quem
 const json = (r) => JSON.parse(r.texto);
 const COMP = "2026-11";
 const TODAS_AS_ACOES = Object.values(ACAO);
-let pessoaDeB; let pessoaSoDeA;
+let pessoaDeB; let pessoaSoDeA; let ceo;
 async function semear() {
   // Cadastro na ORIGEM (A): uma pessoa empregada por A e LOTADA em B, e uma só de A. (semente pela autoridade de teste, nunca pela rota)
   const semente = criarRepositorioPostgres({ pool: amb.poolApp, sessoes: criarAutoridadeDeTeste({ urlAutoridade: amb.b.urlAutoridade, urlAdmin: amb.b.urlAdmin, espelharContexto: false }) });
@@ -99,6 +103,11 @@ async function semear() {
   const cA = { organizacaoId: ORG_A, unidadeId: UNI_A, usuarioId: D.pessoa, permissoes: TODAS_AS_ACOES };
   pessoaDeB = await n.cadastrarColaborador(cA, { nome: "Pessoa Lotada em B Sintética", admissao: "2026-01-10", chave: "lp-b" });
   pessoaSoDeA = await n.cadastrarColaborador(cA, { nome: "Pessoa Só de A Sintética", admissao: "2026-01-10", chave: "lp-a" });
+  ceo = await n.cadastrarColaborador(cA, { nome: "Gestora das Duas Lojas Sintética", admissao: "2026-01-10", chave: "lp-c" });
+  await n.registrarContrato(cA, { colaboradorId: pessoaDeB.id, cargo: "Operador", salarioBaseCentavos: 167500, cargaMensalHoras: 220, vigenciaInicio: "2026-11-01", fonte: "Contrato sintético", justificativa: "Do documento sintético" });
+  await n.registrarContrato(cA, { colaboradorId: ceo.id, cargo: "Supervisor", salarioBaseCentavos: 350000, cargaMensalHoras: 180, vigenciaInicio: "2026-11-01", fonte: "Contrato sintético", justificativa: "Do documento sintético" });
+  await n.registrarLotacao(cA, { colaboradorId: ceo.id, unidadeLotacaoId: UNI_A, unidadeLotacaoNome: nomes[UNI_A], vigenciaInicio: "2026-11-01", justificativa: "Lotação sintética" });
+  await n.registrarLotacao(cA, { colaboradorId: ceo.id, unidadeLotacaoId: UNI_B, unidadeLotacaoNome: nomes[UNI_B], principal: false, vigenciaInicio: "2026-11-01", justificativa: "Lotação sintética (sem rateio)" });
   await n.registrarLotacao(cA, { colaboradorId: pessoaDeB.id, unidadeLotacaoId: UNI_B, unidadeLotacaoNome: nomes[UNI_B], vigenciaInicio: "2026-11-01", justificativa: "Lotação sintética" });
   await n.registrarLotacao(cA, { colaboradorId: pessoaSoDeA.id, unidadeLotacaoId: UNI_A, unidadeLotacaoNome: nomes[UNI_A], vigenciaInicio: "2026-11-01", justificativa: "Lotação sintética" });
 }
@@ -114,34 +123,57 @@ test("LP-1 B consulta: vê quem trabalha em B mesmo cadastrado em A — a MESMA 
   assert.equal(c.origens.length, 1);
   assert.equal(c.origens[0].origemUnidadeId, UNI_A);
   const nomesVistos = c.origens[0].equipe.colaboradores.map((x) => x.nome);
-  assert.deepEqual(nomesVistos, ["Pessoa Lotada em B Sintética"], "só quem tem lotação em B; a pessoa só de A não vaza");
+  assert.deepEqual(nomesVistos.sort(), ["Gestora das Duas Lojas Sintética", "Pessoa Lotada em B Sintética"], "só quem tem lotação em B (inclusive a de lotação dupla); a pessoa só de A não vaza");
   assert.ok(!r.texto.includes("Pessoa Só de A"), "nenhum dado de quem não trabalha em B");
   assert.equal(await auditorias(), antes + 1, "a leitura entre organizações fica auditada");
   const aud = (await amb.dono.query("select usuario_id::text u, origem_unidade_id::text o, consulta_unidade_id::text c from fv2_leitura_lotacao_auditoria order by emitida_em desc limit 1")).rows[0];
   assert.deepEqual([aud.u, aud.o, aud.c], [D.pessoa, UNI_A, UNI_B]);
 });
 
-test("LP-2 sem Financeiro na ORIGEM: nada é lido nem exposto (falha fechada); conta só como 'sem acesso'", pular, async () => {
+test("LP-2 gestor EXCLUSIVO da unidade B (nenhuma concessão nem acesso na origem A) vê quem trabalha em B, cadastrado pela AF — inclusive a de lotação dupla", pular, async () => {
   const antes = await auditorias();
   const r = await get(`/colaboradores/de-outras-empresas?competencia=${COMP}`, { quem: U });
   assert.equal(r.status, 200, r.texto);
   const c = json(r);
-  assert.deepEqual([c.origens.length, c.semAcesso], [0, 1]);
-  assert.ok(!r.texto.includes("Pessoa Lotada em B"), "nenhum dado de A para quem não tem Financeiro em A");
+  assert.deepEqual([c.origens.length, c.semAcesso], [1, 0]);
+  const equipe = c.origens[0].equipe.colaboradores.map((x) => x.nome).sort();
+  assert.deepEqual(equipe, ["Gestora das Duas Lojas Sintética", "Pessoa Lotada em B Sintética"]);
+  assert.ok(!r.texto.includes("Pessoa Só de A"), "nenhum dado de quem não trabalha em B");
+  // acompanhamento salarial: salário para quem já o vê em B (herança do Financeiro); lotação dupla sem rateio = distribuição pendente, sem custo atribuído
+  const ac = c.origens[0].acompanhamento.colaboradores;
+  const dupla = ac.find((x) => x.nome.startsWith("Gestora"));
+  assert.equal(dupla.presenca.distribuicaoPendente, true);
+  assert.equal(dupla.presenca.fracaoBp, 0);
+  assert.equal(ac.find((x) => x.nome.startsWith("Pessoa Lotada")).salarioContratualCentavos, 167500);
+  assert.equal(ac.find((x) => x.nome.startsWith("Pessoa Lotada")).presenca.fracaoBp, 10000);
+  // dados pessoais seguem mascarados (CPF/banco nunca vão nessa leitura)
+  assert.ok(!/"documentoImpressao":"|"dadosBancarios":\{|"cpf":"/i.test(r.texto), "CPF e dados bancários não saem");
+  assert.equal(await auditorias(), antes + 1, "a leitura fica auditada na sessão");
+});
+
+test("LP-2b sem Financeiro na unidade que CONSULTA: nada, mesmo com concessão na origem (a autorização é a da unidade consultada)", pular, async () => {
+  const antes = await auditorias();
+  const r = await get(`/colaboradores/de-outras-empresas?competencia=${COMP}`, { quem: V });
+  assert.ok([401, 403].includes(r.status), `V não tem Financeiro em B: ${r.status} ${r.texto}`);
+  assert.ok(!r.texto.includes("Pessoa Lotada em B"), "nada de A vaza");
   assert.equal(await auditorias(), antes, "nenhuma sessão de leitura foi aberta");
 });
 
 test("LP-3 perfil/ponto/jornada pela origem: só de quem tem lotação em B; origem inventada ou pessoa de A recusadas", pular, async () => {
-  const ok = await get(`/colaboradores/ponto?colaborador=${pessoaDeB.id}&competencia=${COMP}&origem=${UNI_A}`);
+  const ok = await get(`/colaboradores/ponto?colaborador=${pessoaDeB.id}&competencia=${COMP}&origem=${UNI_A}`, { quem: U });
   assert.equal(ok.status, 200, ok.texto);
   assert.equal(json(ok).colaborador.id, pessoaDeB.id);
-  const fora = await get(`/colaboradores/ponto?colaborador=${pessoaSoDeA.id}&competencia=${COMP}&origem=${UNI_A}`);
+  const fora = await get(`/colaboradores/ponto?colaborador=${pessoaSoDeA.id}&competencia=${COMP}&origem=${UNI_A}`, { quem: U });
+  const perfil = await get(`/colaboradores/perfil?colaborador=${ceo.id}&competencia=${COMP}&origem=${UNI_A}`, { quem: U });
+  assert.equal(perfil.status, 200, perfil.texto);
+  assert.deepEqual([(json(perfil).pagamentos ?? []).length, (json(perfil).obrigacoes ?? []).length], [0, 0], "o financeiro da origem (pagamentos e obrigações) não aparece");
+  assert.ok(perfil.texto.includes(ceo.id), "o perfil da pessoa de lotação dupla abre pela origem");
   assert.equal(fora.status, 404, "a pessoa só de A não abre por B");
-  const inventada = await get(`/colaboradores/ponto?colaborador=${pessoaDeB.id}&competencia=${COMP}&origem=${UNI_C}`);
+  const inventada = await get(`/colaboradores/ponto?colaborador=${pessoaDeB.id}&competencia=${COMP}&origem=${UNI_C}`, { quem: U });
   assert.equal(inventada.status, 404, "origem que não tem gente lotada em B");
-  const semOrigem = await get(`/colaboradores/ponto?colaborador=${pessoaDeB.id}&competencia=${COMP}`);
+  const semOrigem = await get(`/colaboradores/ponto?colaborador=${pessoaDeB.id}&competencia=${COMP}`, { quem: U });
   assert.equal(semOrigem.status, 404, "sem a origem, B não encontra o cadastro de A");
-  const jor = await get(`/colaboradores/jornada?colaborador=${pessoaSoDeA.id}&inicio=${COMP}-01&fim=${COMP}-30&origem=${UNI_A}`);
+  const jor = await get(`/colaboradores/jornada?colaborador=${pessoaSoDeA.id}&inicio=${COMP}-01&fim=${COMP}-30&origem=${UNI_A}`, { quem: U });
   assert.equal(jor.status, 404);
 });
 

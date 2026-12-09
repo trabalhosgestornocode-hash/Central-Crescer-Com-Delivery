@@ -26,7 +26,11 @@ const falhaDe = (e) => ({ motivo: e?.motivo ?? e?.codigo ?? "ERRO", mensagem: St
 
 export function operacoesDeIntegracaoDoPonto(b, { gravarMarcacoes, mapaDeIdentificadores, folhaAtual, consolidarCompetencia, atualizarProvisoesExistentes }) {
   const lista = (tx, c, tipo, onde) => tx.listar(c, tipo, onde ? { onde } : undefined);
-  const ler = (ctx, fn) => b.consultar(ctx, (c, tx) => { autorizar(c, ACAO.COLABORADORES_VER); return fn(c, tx); });
+  // 09/12 (0044): no modo de LEITURA POR LOTAÇÃO só as consultas marcadas (`permitirLeituraPorLotacao`) funcionam; as demais falham fechadas.
+  const ler = (ctx, fn, permitirLeituraPorLotacao = false) => b.consultar(ctx, (c, tx) => {
+    if (c.leituraPorLotacaoDe && !permitirLeituraPorLotacao) falhar(CODIGO.PERMISSAO_INSUFICIENTE, "A leitura por lotação só consulta equipe, perfil, ponto e jornada.", { motivo: "LEITURA_POR_LOTACAO" });
+    autorizar(c, ACAO.COLABORADORES_VER); return fn(c, tx);
+  });
   const conexaoOuFalhar = (tx, c, id) => b.obterOuFalhar(tx, c, TIPO.CONEXAO_PONTO, exigirUuid(id, "conexaoId"), "Conexão do ponto");
   const fonteDe = (cx) => fonteDoAmbiente(cx.ambiente);
   /** Visão pública da conexão (nunca há credencial gravada; nada de segredo sai daqui). */
@@ -409,6 +413,7 @@ export function operacoesDeIntegracaoDoPonto(b, { gravarMarcacoes, mapaDeIdentif
     exigirVigencia(inicio, fim);
     return ler(ctx, async (c, tx) => {
       const id = exigirUuid(colaboradorId, "colaboradorId");
+      if (c.leituraPorLotacaoDe) exigirLotacaoEm = c.leituraPorLotacaoDe;
       if (exigirLotacaoEm && !lotadoNaUnidadeNoPeriodo(await lista(tx, c, TIPO.LOTACAO_COLABORADOR, { colaboradorId: id }), exigirLotacaoEm, inicio, fim ?? inicio)) falhar(CODIGO.NAO_ENCONTRADO, "Colaborador não encontrado.", { tipo: "COLABORADOR" });
       const [marc, esc, regras] = await Promise.all([lista(tx, c, TIPO.MARCACAO_PONTO, { colaboradorId: id }), lista(tx, c, TIPO.ESCALA_PONTO, { colaboradorId: id }), lista(tx, c, TIPO.REGRA_TRABALHISTA)]);
       const fuso = esc.find((e) => e.fuso)?.fuso ?? marc.find((m) => m.origem?.fuso)?.origem?.fuso ?? "America/Fortaleza";
@@ -418,7 +423,7 @@ export function operacoesDeIntegracaoDoPonto(b, { gravarMarcacoes, mapaDeIdentif
         marcacoes: marc.filter((m) => m.momento.slice(0, 10) >= margem(inicio, -1) && m.momento.slice(0, 10) <= margem(fim, 1)), escalas: esc.filter((e) => e.data >= inicio && e.data <= fim), regras, inicio, fim, deslocamentoMin: desloc,
       });
       return { colaboradorId: id, fuso, deslocamentoMin: desloc, natureza: "APURACAO_DE_TEMPO", homologado: false, ...ap };
-    });
+    }, true);
   }
 
   /**
