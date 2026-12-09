@@ -1,0 +1,647 @@
+// COLABORADORES — aplicação (Financeiro 3.0, migração 0040). Espelho de dominio/colaboradores.js.
+//
+// Dentro do Financeiro de sempre (mesmo núcleo, escopo, concessões, histórico, RLS) — não é um sistema paralelo:
+//   * a empresa EMPREGADORA é o escopo do registro (organização+unidade da sessão); a lotação, a unidade onde a jornada ocorreu e o
+//     centro de custo são CAMPOS, não escopos — trabalho em outra unidade não move o vínculo;
+//   * toda alteração é versionada no histórico do núcleo; nada se apaga;
+//   * obrigações da folha: só PRÉVIA nesta fase (nenhuma conta a pagar, baixa ou lançamento é gravado);
+//   * dados sensíveis (CPF, dados bancários) só cifrados, com impressão para busca; salários só aparecem pela leitura SENSÍVEL,
+//     que exige a ação própria e deixa registro de cada consulta (CONSULTA_SENSIVEL).
+import { CODIGO, falhar } from "../dominio/erros.js";
+import { EVENTO_HISTORICO, TIPO } from "../dominio/catalogos.js";
+import { ACAO, autorizar } from "../dominio/contexto.js";
+import { exigirTexto, exigirUuid, semCamposDesconhecidos, uuidOpcional } from "../dominio/validacao.js";
+import {
+  ESTADO_FOLHA, FOLHA_EDITAVEL, FOLHA_FECHADA, ORIGEM_VALOR, SITUACAO_MARCACAO, SITUACAO_SINCRONIZACAO, TIPO_AJUSTE_PONTO, TIPO_BENEFICIO,
+  TIPO_IDENTIFICADOR, agruparPor, conferirFontes, consolidarHoras, cpfValido, diasDaCompetencia, diferencasEntreVersoes, estimarVerbas, exigirTransicaoDaFolha,
+  exigirVigencia, impressaoDosItens, lotacaoEm, marcacoesEfetivas, mascararColaborador, mascararContrato, mascararCpf, normalizarNome,
+  parearMarcacoes, previaDeObrigacoes, somenteDigitos, totaisDaFolha, validarItensDaFolha, validarRegra, vigenteEm,
+} from "../dominio/colaboradores.js";
+import { RECURSO, VERSAO_CONTRATO_PONTO } from "../integracao/ponto/contrato.js";
+import { operacoesDeImportacaoDaFolha } from "./importacaoFolha.js";
+
+/**
+ * Retenção (LGPD): NÃO há prazo genérico automático. O prazo depende das obrigações aplicáveis a cada dado (trabalhistas,
+ * previdenciárias, FGTS, fiscais) e precisa ser validado com o contador/jurídico. Até lá, o desligado fica com retenção
+ * "A_DEFINIR" e nenhuma anonimização é agendada.
+ */
+export const RETENCAO_ANOS_APOS_DESLIGAMENTO = null;
+const ANTERIOR = (data) => new Date(Date.parse(`${data}T00:00:00Z`) - 86400000).toISOString().slice(0, 10);
+const competenciaDe = (data) => String(data).slice(0, 7);
+const exigirCompetencia = (c) => { diasDaCompetencia(c); return c; };
+
+export function operacoesDeColaboradores(b, { cifra = null, cofre = null } = {}) {
+  const lista = (tx, c, tipo, onde) => tx.listar(c, tipo, onde ? { onde } : undefined);
+  const podeSensivel = (c) => c.permissoes.includes(ACAO.COLABORADORES_SENSIVEL);
+
+  /** Leitura do módulo: financeiro_v2.ver + colaboradores_ver. */
+  const ler = (ctx, fn) => b.consultar(ctx, (c, tx) => { autorizar(c, ACAO.COLABORADORES_VER); return fn(c, tx); });
+
+  async function colaboradorOuFalhar(tx, c, id) { return b.obterOuFalhar(tx, c, TIPO.COLABORADOR, exigirUuid(id, "colaboradorId"), "Colaborador"); }
+
+  /** Folha mais recente (não substituída) da competência e origem. */
+  async function folhaAtual(tx, c, competencia, origem = ORIGEM_VALOR.FOLHA_OFICIAL) {
+    const fs = (await lista(tx, c, TIPO.FOLHA_COMPETENCIA, { competencia })).filter((f) => f.origem === origem && f.estado !== ESTADO_FOLHA.SUBSTITUIDA);
+    return fs.sort((x, y) => y.versaoFolha - x.versaoFolha)[0] ?? null;
+  }
+  async function exigirCompetenciaDePontoAberta(tx, c, competencia) {
+    const f = await folhaAtual(tx, c, competencia);
+    if (f && FOLHA_FECHADA.includes(f.estado)) {
+      falhar(CODIGO.OPERACAO_INVALIDA, `A folha de ${competencia} já está ${f.estado}: a correção vira ajuste retroativo (nunca alteração silenciosa).`, { motivo: "FOLHA_FECHADA", competencia });
+    }
+  }
+
+  // ── Cadastro ───────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+  async function cadastrarColaborador(ctx, entrada) {
+    semCamposDesconhecidos(entrada, ["nome", "nomeSocial", "documento", "admissao", "cargoInicial", "dadosBancarios", "nascimento", "chave"], "colaborador");
+    return b.executar(ctx, ACAO.COLABORADORES_GERIR, async (c, tx) => {
+      const nome = exigirTexto(entrada.nome, "nome", { max: 160 });
+      const chave = exigirTexto(entrada.chave, "chave", { max: 120 });
+      const existente = await tx.buscarPorChave(c, TIPO.COLABORADOR, `colaborador:${chave}`);
+      if (existente) return mascararColaborador(existente, podeSensivel(c));
+      let doc = {};
+      if (entrada.documento != null || entrada.dadosBancarios != null || entrada.nascimento != null) {
+        if (!cifra) falhar(CODIGO.OPERACAO_INVALIDA, "O cofre de dados pessoais não está configurado neste ambiente: CPF, nascimento e dados bancários não são gravados em claro.", { motivo: "SEM_CIFRA_DE_DADOS_PESSOAIS" });
+        if (entrada.documento != null) {
+          if (!cpfValido(entrada.documento)) falhar(CODIGO.ENTRADA_INVALIDA, "CPF inválido.", { campo: "documento" });
+          const impressao = cifra.impressao(somenteDigitos(entrada.documento));
+          const mesmo = (await lista(tx, c, TIPO.COLABORADOR, { documentoImpressao: impressao }))[0];
+          if (mesmo) falhar(CODIGO.POSSIVEL_DUPLICIDADE, "Já existe colaborador com este CPF nesta empresa. Readmissão é um vínculo novo: informe outra chave e confirme no DP.", { colaboradorId: mesmo.id, motivo: "CPF_JA_CADASTRADO" });
+          doc = { documentoImpressao: impressao, documentoCifrado: cifra.cifrar(somenteDigitos(entrada.documento)), documentoMascarado: mascararCpf(entrada.documento) };
+        }
+        if (entrada.dadosBancarios != null) doc.dadosBancariosCifrados = cifra.cifrar(JSON.stringify(entrada.dadosBancarios));
+        if (entrada.nascimento != null) doc.nascimentoCifrado = cifra.cifrar(String(entrada.nascimento));
+      }
+      const admissao = entrada.admissao ?? null;
+      if (admissao) exigirVigencia(admissao, null);
+      const r = await b.criar(tx, c, TIPO.COLABORADOR, {
+        chaveIdempotencia: `colaborador:${chave}`, nome, nomeNormalizado: normalizarNome(nome), nomeSocial: entrada.nomeSocial ?? null,
+        situacao: "ATIVO", admissao, desligamento: null, retencaoAte: null, ...doc,
+      });
+      return mascararColaborador(r, podeSensivel(c));
+    });
+  }
+
+  async function alterarSituacaoDoColaborador(ctx, { colaboradorId, situacao, data, justificativa }) {
+    return b.executar(ctx, ACAO.COLABORADORES_GERIR, async (c, tx) => {
+      const col = await colaboradorOuFalhar(tx, c, colaboradorId);
+      if (!["ATIVO", "AFASTADO", "DESLIGADO"].includes(situacao)) falhar(CODIGO.ENTRADA_INVALIDA, "Situação inválida.", { campo: "situacao" });
+      exigirTexto(justificativa, "justificativa", { max: 500 });
+      exigirVigencia(data, null);
+      const extra = situacao === "DESLIGADO" ? { desligamento: data, retencaoAte: null, retencaoSituacao: "A_DEFINIR" } : {};
+      return mascararColaborador(await b.alterar(tx, c, TIPO.COLABORADOR, col, { situacao, ...extra }, EVENTO_HISTORICO.MUDANCA_ESTADO, justificativa), podeSensivel(c));
+    });
+  }
+
+  /** Identificador externo (ponto, DP, eSocial). Único por tipo+fonte+valor na empresa; nunca aponta para dois vínculos. */
+  async function vincularIdentificador(ctx, { colaboradorId, tipo, fonte, valor }) {
+    return b.executar(ctx, ACAO.COLABORADORES_GERIR, async (c, tx) => {
+      const col = await colaboradorOuFalhar(tx, c, colaboradorId);
+      if (!TIPO_IDENTIFICADOR[tipo] || tipo === "CPF") falhar(CODIGO.ENTRADA_INVALIDA, "Tipo de identificador inválido (CPF fica no cadastro, cifrado).", { campo: "tipo" });
+      const f = exigirTexto(fonte, "fonte", { max: 60 }).toUpperCase();
+      const v = exigirTexto(valor, "valor", { max: 120 });
+      const chave = `ident:${tipo}:${f}:${v}`;
+      const ja = await tx.buscarPorChave(c, TIPO.IDENTIFICADOR_EXTERNO, chave);
+      if (ja && ja.colaboradorId !== col.id) falhar(CODIGO.POSSIVEL_DUPLICIDADE, "Este identificador já pertence a outro colaborador.", { motivo: "IDENTIFICADOR_EM_USO", colaboradorId: ja.colaboradorId });
+      if (ja) return ja;
+      return b.criar(tx, c, TIPO.IDENTIFICADOR_EXTERNO, { chaveIdempotencia: chave, colaboradorId: col.id, tipo, fonte: f, valor: v, situacao: "ATIVO" });
+    });
+  }
+
+  /** Versão nova com vigência; a versão aberta anterior (do mesmo agrupamento) é encerrada no dia anterior. Nada é reescrito. */
+  async function novaVersao(tx, c, tipo, onde, dados, justificativa, agrupar = () => true) {
+    exigirVigencia(dados.vigenciaInicio, dados.vigenciaFim ?? null);
+    const versoes = (await lista(tx, c, tipo, onde)).filter((v) => v.situacao === "ATIVA" && agrupar(v));
+    for (const v of versoes) {
+      if (v.vigenciaInicio >= dados.vigenciaInicio) {
+        falhar(CODIGO.OPERACAO_INVALIDA, "Já existe versão vigente a partir desta data ou depois: corrija pela versão seguinte (com justificativa), não por cima.", { motivo: "VIGENCIA_SOBREPOSTA", versaoId: v.id });
+      }
+      if (v.vigenciaFim == null || v.vigenciaFim >= dados.vigenciaInicio) await b.alterar(tx, c, tipo, v, { vigenciaFim: ANTERIOR(dados.vigenciaInicio) }, EVENTO_HISTORICO.SUBSTITUICAO, justificativa);
+    }
+    const versaoRegistro = versoes.reduce((m, v) => Math.max(m, v.versaoRegistro ?? 0), 0) + 1;
+    return b.criar(tx, c, tipo, { ...dados, situacao: "ATIVA", versaoRegistro }, justificativa);
+  }
+
+  /** Contrato: cargo, salário e carga com vigência. Mudança no meio do mês = nova versão a partir do dia (a estimativa usa cada dia). */
+  async function registrarContrato(ctx, e) {
+    semCamposDesconhecidos(e, ["colaboradorId", "cargo", "salarioBaseCentavos", "tipoSalario", "cargaMensalHoras", "vigenciaInicio", "vigenciaFim", "fonte", "justificativa"], "contrato");
+    return b.executar(ctx, ACAO.COLABORADORES_GERIR, async (c, tx) => {
+      const col = await colaboradorOuFalhar(tx, c, e.colaboradorId);
+      if (!Number.isInteger(e.salarioBaseCentavos) || e.salarioBaseCentavos <= 0) falhar(CODIGO.ENTRADA_INVALIDA, "Salário base em centavos inteiros.", { campo: "salarioBaseCentavos" });
+      const folha = await folhaAtual(tx, c, competenciaDe(e.vigenciaInicio));
+      const retroativo = Boolean(folha && FOLHA_FECHADA.includes(folha.estado));
+      const r = await novaVersao(tx, c, TIPO.CONTRATO_COLABORADOR, { colaboradorId: col.id }, {
+        colaboradorId: col.id, cargo: exigirTexto(e.cargo, "cargo", { max: 120 }), salarioBaseCentavos: e.salarioBaseCentavos,
+        tipoSalario: e.tipoSalario ?? "MENSAL", cargaMensalHoras: e.cargaMensalHoras ?? null, vigenciaInicio: e.vigenciaInicio, vigenciaFim: e.vigenciaFim ?? null,
+        fonte: exigirTexto(e.fonte, "fonte", { max: 200 }), retroativo,
+      }, exigirTexto(e.justificativa, "justificativa", { max: 500 }));
+      return { ...mascararContrato(r, podeSensivel(c)), retroativo, ...(retroativo ? { aviso: "A folha desta competência já está fechada: a diferença aparece na conferência e vira ajuste retroativo." } : {}) };
+    });
+  }
+
+  /**
+   * Lotação: unidade de lotação + centro de custo, com vigência. `principal` = lotação de referência; outras lotações simultâneas
+   * (trabalho em mais de uma unidade) aceitam `percentualRateioBp`. Transferência = nova principal (a anterior é encerrada).
+   */
+  async function registrarLotacao(ctx, e) {
+    semCamposDesconhecidos(e, ["colaboradorId", "unidadeLotacaoId", "unidadeLotacaoNome", "centroCusto", "principal", "percentualRateioBp", "vigenciaInicio", "vigenciaFim", "justificativa"], "lotacao");
+    return b.executar(ctx, ACAO.COLABORADORES_GERIR, async (c, tx) => {
+      const col = await colaboradorOuFalhar(tx, c, e.colaboradorId);
+      const principal = e.principal !== false;
+      const unidadeLotacaoId = exigirUuid(e.unidadeLotacaoId, "unidadeLotacaoId");
+      return novaVersao(tx, c, TIPO.LOTACAO_COLABORADOR, { colaboradorId: col.id }, {
+        colaboradorId: col.id, unidadeLotacaoId, unidadeLotacaoNome: e.unidadeLotacaoNome ?? null, centroCusto: e.centroCusto ?? null, principal,
+        percentualRateioBp: e.percentualRateioBp ?? null, vigenciaInicio: e.vigenciaInicio, vigenciaFim: e.vigenciaFim ?? null,
+      }, exigirTexto(e.justificativa, "justificativa", { max: 500 }), (v) => (principal ? v.principal : v.unidadeLotacaoId === unidadeLotacaoId && !v.principal));
+    });
+  }
+
+  async function registrarJornada(ctx, e) {
+    return b.executar(ctx, ACAO.COLABORADORES_GERIR, async (c, tx) => {
+      const col = await colaboradorOuFalhar(tx, c, e.colaboradorId);
+      if (!Array.isArray(e.minutosPorDiaSemana) || e.minutosPorDiaSemana.length !== 7 || e.minutosPorDiaSemana.some((m) => !Number.isInteger(m) || m < 0 || m > 1440)) falhar(CODIGO.ENTRADA_INVALIDA, "Jornada prevista: 7 inteiros (minutos de domingo a sábado).", { campo: "minutosPorDiaSemana" });
+      return novaVersao(tx, c, TIPO.JORNADA_PREVISTA, { colaboradorId: col.id }, { colaboradorId: col.id, minutosPorDiaSemana: [...e.minutosPorDiaSemana], escala: e.escala ?? null, origem: e.origem ?? "MANUAL", vigenciaInicio: e.vigenciaInicio, vigenciaFim: e.vigenciaFim ?? null }, e.justificativa ?? "Jornada prevista");
+    });
+  }
+
+  // ── Regras trabalhistas ────────────────────────────────────────────────────────────────────────────────────────────────
+
+  async function registrarRegraTrabalhista(ctx, regra) {
+    return b.executar(ctx, ACAO.COLABORADORES_APROVAR_FOLHA, async (c, tx) => {
+      const r = validarRegra(regra);
+      const codigo = r.tipo === "ENCARGO_PATRONAL" ? r.parametros.codigo : null;
+      return novaVersao(tx, c, TIPO.REGRA_TRABALHISTA, { tipo: r.tipo }, {
+        tipo: r.tipo, codigo, descricao: r.descricao ?? null, fonte: r.fonte, parametros: r.parametros, vigenciaInicio: r.vigenciaInicio, vigenciaFim: r.vigenciaFim ?? null,
+      }, exigirTexto(r.justificativa ?? `Regra ${r.tipo} — ${r.fonte.referencia}`, "justificativa", { max: 500 }), (v) => v.codigo === codigo);
+    });
+  }
+
+  // ── Ponto ──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+  async function mapaDeIdentificadores(tx, c, fonte) {
+    const ids = (await lista(tx, c, TIPO.IDENTIFICADOR_EXTERNO, { tipo: "PONTO_EXTERNO" })).filter((i) => i.fonte === fonte && i.situacao === "ATIVO");
+    return new Map(ids.map((i) => [i.valor, i.colaboradorId]));
+  }
+
+  /**
+   * Grava marcações BRUTAS (do conector ou de arquivo), idempotente por fonte+id externo:
+   *   nova → cria; mesma revisão → nada; revisão nova → ALTERA a mesma linha (o histórico guarda a anterior) e marca `alteradaNaOrigem`;
+   *   removida na origem → REMOVIDA_NA_ORIGEM (a linha fica). Em competência com folha fechada, nada muda: vira pendência retroativa.
+   */
+  async function gravarMarcacoes(tx, c, fonte, registros, mapa, unidadesExternas = {}) {
+    const saida = { novas: 0, revisadas: 0, removidas: 0, iguais: 0, semVinculo: [], emFolhaFechada: [] };
+    const fechadas = new Map();
+    for (const r of registros) {
+      const colaboradorId = mapa.get(r.colaboradorExterno);
+      if (!colaboradorId) { saida.semVinculo.push({ idExterno: r.idExterno, colaboradorExterno: r.colaboradorExterno }); continue; }
+      const comp = competenciaDe(r.momento);
+      if (!fechadas.has(comp)) { const f = await folhaAtual(tx, c, comp); fechadas.set(comp, Boolean(f && FOLHA_FECHADA.includes(f.estado))); }
+      const chave = `ponto:${fonte}:${r.idExterno}`;
+      const atual = await tx.buscarPorChave(c, TIPO.MARCACAO_PONTO, chave);
+      const situacao = r.removida ? SITUACAO_MARCACAO.REMOVIDA_NA_ORIGEM : SITUACAO_MARCACAO.VALIDA;
+      if (atual && atual.revisao === r.revisao && atual.situacao === situacao) { saida.iguais += 1; continue; }
+      if (fechadas.get(comp)) { saida.emFolhaFechada.push({ idExterno: r.idExterno, competencia: comp }); continue; }
+      const dados = { colaboradorId, momento: r.momento, tipo: r.tipo, unidadeJornadaId: unidadesExternas[r.unidadeExterna] ?? null, unidadeExterna: r.unidadeExterna, fonte, idExterno: r.idExterno, revisao: r.revisao, situacao, origemMarcacao: r.origemMarcacao, motivoAlteracaoOrigem: r.motivoAlteracaoOrigem, competencia: comp };
+      if (!atual) { await b.criar(tx, c, TIPO.MARCACAO_PONTO, { chaveIdempotencia: chave, ...dados, alteradaNaOrigem: false }); saida.novas += 1; continue; }
+      await b.alterar(tx, c, TIPO.MARCACAO_PONTO, atual, { ...dados, alteradaNaOrigem: true }, EVENTO_HISTORICO.CORRECAO, r.removida ? "Removida no sistema de ponto" : `Revisão ${r.revisao} no sistema de ponto`);
+      if (r.removida) saida.removidas += 1; else saida.revisadas += 1;
+    }
+    return saida;
+  }
+
+  /** Importação manual de marcações já no contrato interno (arquivo do fornecedor convertido). */
+  async function importarMarcacoes(ctx, { fonte, registros, unidadesExternas = {} }) {
+    return b.executar(ctx, ACAO.COLABORADORES_CONFERIR, async (c, tx) => {
+      const f = exigirTexto(fonte, "fonte", { max: 60 }).toUpperCase();
+      const { normalizarPagina } = await import("../integracao/ponto/contrato.js");
+      const n = normalizarPagina(RECURSO.MARCACOES, registros);
+      const r = await gravarMarcacoes(tx, c, f, n.registros, await mapaDeIdentificadores(tx, c, f), unidadesExternas);
+      return { ...r, errosDeRegistro: n.erros };
+    });
+  }
+
+  /**
+   * Sincronização pelo CONECTOR (manual ou incremental). A leitura externa acontece FORA da transação (rede não segura trava);
+   * a gravação é atômica e idempotente. Cada execução vira um registro SINCRONIZACAO_PONTO (contagens, erros, marca incremental).
+   */
+  async function sincronizarPonto(ctx, { conector, inicio, fim, modo = "MANUAL", chave, unidadesExternas = {} }) {
+    b.autorizarContexto(ctx, ACAO.COLABORADORES_CONFERIR);
+    exigirVigencia(inicio, fim);
+    const k = exigirTexto(chave, "chave", { max: 120 });
+    let lido; let falha = null;
+    try {
+      const anterior = modo === "INCREMENTAL" ? await b.consultar(ctx, async (c, tx) => (await lista(tx, c, TIPO.SINCRONIZACAO_PONTO, { fornecedor: conector?.fornecedor ?? "?" })).filter((s) => s.marcaIncremental).sort((x, y) => y.criadoEm.localeCompare(x.criadoEm))[0] ?? null) : null;
+      lido = await conector.buscar(RECURSO.MARCACOES, { inicio, fim, ...(anterior ? { desde: anterior.marcaIncremental } : {}) });
+    } catch (e) { falha = { motivo: e.motivo ?? "ERRO", mensagem: String(e.message).slice(0, 300) }; }
+    return b.executar(ctx, ACAO.COLABORADORES_CONFERIR, async (c, tx) => {
+      const ja = await tx.buscarPorChave(c, TIPO.SINCRONIZACAO_PONTO, `sync:${k}`);
+      if (ja) return ja;
+      const fornecedor = conector?.fornecedor ?? "DESCONHECIDO";
+      if (falha) return b.criar(tx, c, TIPO.SINCRONIZACAO_PONTO, { chaveIdempotencia: `sync:${k}`, fornecedor, modo, inicio, fim, situacao: SITUACAO_SINCRONIZACAO.FALHOU, versaoContrato: VERSAO_CONTRATO_PONTO, falha, resumo: {}, erros: [], marcaIncremental: null });
+      const r = await gravarMarcacoes(tx, c, fornecedor, lido.registros, await mapaDeIdentificadores(tx, c, fornecedor), unidadesExternas);
+      const erros = [...lido.erros, ...r.semVinculo.map((s) => ({ ...s, motivo: "COLABORADOR_NAO_VINCULADO" }))];
+      return b.criar(tx, c, TIPO.SINCRONIZACAO_PONTO, {
+        chaveIdempotencia: `sync:${k}`, fornecedor, modo, inicio, fim, versaoContrato: VERSAO_CONTRATO_PONTO,
+        situacao: erros.length ? SITUACAO_SINCRONIZACAO.CONCLUIDA_COM_ERROS : SITUACAO_SINCRONIZACAO.CONCLUIDA,
+        resumo: { paginas: lido.paginas, lidos: lido.registros.length, novas: r.novas, revisadas: r.revisadas, removidas: r.removidas, iguais: r.iguais, emFolhaFechada: r.emFolhaFechada.length },
+        // O cursor incremental SÓ avança quando a leitura foi completa e sem erro de registro/vínculo; parcial guarda a marca lida
+        // à parte (marcaLida), para diagnóstico, e a próxima incremental recomeça da última marca boa.
+        erros: erros.slice(0, 500), marcaIncremental: !erros.length && lido.completo !== false ? lido.marcaIncremental ?? null : null, marcaLida: lido.marcaIncremental ?? null, falha: null,
+      });
+    });
+  }
+
+  /** Ajuste de ponto: nunca apaga a marcação bruta; exige justificativa; bloqueado em competência com folha fechada. */
+  async function ajustarPonto(ctx, e) {
+    semCamposDesconhecidos(e, ["colaboradorId", "tipo", "marcacaoId", "novoMomento", "tipoMarcacao", "unidadeJornadaId", "justificativa", "evidencia", "chave"], "ajuste");
+    return b.executar(ctx, ACAO.COLABORADORES_GERIR, async (c, tx) => {
+      const col = await colaboradorOuFalhar(tx, c, e.colaboradorId);
+      if (!TIPO_AJUSTE_PONTO[e.tipo]) falhar(CODIGO.ENTRADA_INVALIDA, "Tipo de ajuste inválido.", { campo: "tipo" });
+      const justificativa = exigirTexto(e.justificativa, "justificativa", { max: 500 });
+      let marcacao = null;
+      if (e.tipo !== "INCLUIR") {
+        marcacao = await b.obterOuFalhar(tx, c, TIPO.MARCACAO_PONTO, exigirUuid(e.marcacaoId, "marcacaoId"), "Marcação");
+        if (marcacao.colaboradorId !== col.id) falhar(CODIGO.ENTRADA_INVALIDA, "A marcação é de outro colaborador.", { campo: "marcacaoId" });
+      }
+      if (["INCLUIR", "ALTERAR_HORARIO"].includes(e.tipo) && !Number.isFinite(Date.parse(e.novoMomento))) falhar(CODIGO.ENTRADA_INVALIDA, "Informe o novo horário (ISO com fuso).", { campo: "novoMomento" });
+      const momento = e.novoMomento ? new Date(e.novoMomento).toISOString() : marcacao.momento;
+      await exigirCompetenciaDePontoAberta(tx, c, competenciaDe(momento));
+      const chave = `ajuste-ponto:${exigirTexto(e.chave, "chave", { max: 120 })}`;
+      const ja = await tx.buscarPorChave(c, TIPO.AJUSTE_PONTO, chave);
+      if (ja) return ja;
+      return b.criar(tx, c, TIPO.AJUSTE_PONTO, {
+        chaveIdempotencia: chave, colaboradorId: col.id, tipo: e.tipo, marcacaoId: marcacao?.id ?? null, novoMomento: e.novoMomento ? momento : null,
+        tipoMarcacao: e.tipoMarcacao ?? null, unidadeJornadaId: uuidOpcional(e.unidadeJornadaId, "unidadeJornadaId") ?? null, competencia: competenciaDe(momento),
+        justificativa, evidencia: e.evidencia ?? null, situacao: "ATIVO",
+      }, justificativa);
+    });
+  }
+
+  async function dadosDePonto(tx, c, competencia, colaboradorId) {
+    const [marcacoes, ajustes, jornadas] = await Promise.all([
+      lista(tx, c, TIPO.MARCACAO_PONTO, { colaboradorId }), lista(tx, c, TIPO.AJUSTE_PONTO, { colaboradorId }), lista(tx, c, TIPO.JORNADA_PREVISTA, { colaboradorId }),
+    ]);
+    // Inclui o último dia do mês anterior e o primeiro do seguinte: jornada que atravessa a meia-noite é do dia da ENTRADA.
+    const [a, m] = competencia.split("-").map(Number);
+    const ini = new Date(Date.UTC(a, m - 1, 0)).toISOString().slice(0, 10); const fim = new Date(Date.UTC(a, m, 2)).toISOString().slice(0, 10);
+    return { marcacoes: marcacoes.filter((x) => x.momento.slice(0, 10) >= ini && x.momento.slice(0, 10) <= fim), ajustes, jornadas };
+  }
+
+  /** Consolida horas da competência (por colaborador) e grava/atualiza CONSOLIDADO_HORAS — sempre recalculável, com versão. */
+  async function consolidarCompetencia(ctx, { competencia }) {
+    return b.executar(ctx, ACAO.COLABORADORES_CONFERIR, async (c, tx) => {
+      exigirCompetencia(competencia);
+      const regras = await lista(tx, c, TIPO.REGRA_TRABALHISTA);
+      const cols = (await lista(tx, c, TIPO.COLABORADOR)).filter((x) => x.situacao !== "DESLIGADO" || (x.desligamento ?? "") >= `${competencia}-01`);
+      const saida = [];
+      for (const col of cols) {
+        const d = await dadosDePonto(tx, c, competencia, col.id);
+        const cons = consolidarHoras({ competencia, ...d, regras });
+        const chave = `consolidado:${competencia}:${col.id}:${ORIGEM_VALOR.MARCACOES}`;
+        const atual = await tx.buscarPorChave(c, TIPO.CONSOLIDADO_HORAS, chave);
+        const dados = { colaboradorId: col.id, competencia, origem: ORIGEM_VALOR.MARCACOES, totais: cons.totais, detalhe: cons.detalhe, inconsistencias: cons.inconsistencias, completo: cons.completo };
+        saida.push(atual ? (JSON.stringify(atual.totais) === JSON.stringify(cons.totais) && JSON.stringify(atual.inconsistencias) === JSON.stringify(cons.inconsistencias) ? atual : await b.alterar(tx, c, TIPO.CONSOLIDADO_HORAS, atual, dados, EVENTO_HISTORICO.CORRECAO, "Reconsolidação"))
+          : await b.criar(tx, c, TIPO.CONSOLIDADO_HORAS, { chaveIdempotencia: chave, ...dados }));
+      }
+      return { competencia, colaboradores: saida.length, consolidados: saida };
+    });
+  }
+
+  /** Totais informados pelo sistema de ponto (minutos; valores só informativos), gravados como CONSOLIDADO_HORAS de origem PONTO_EXTERNO. */
+  async function registrarTotaisDoPonto(ctx, { fonte, registros }) {
+    return b.executar(ctx, ACAO.COLABORADORES_CONFERIR, async (c, tx) => {
+      const f = exigirTexto(fonte, "fonte", { max: 60 }).toUpperCase();
+      const { normalizarPagina } = await import("../integracao/ponto/contrato.js");
+      const n = normalizarPagina(RECURSO.TOTAIS, registros);
+      const mapa = await mapaDeIdentificadores(tx, c, f);
+      const gravados = []; const erros = [...n.erros];
+      for (const r of n.registros) {
+        const colaboradorId = mapa.get(r.colaboradorExterno);
+        if (!colaboradorId) { erros.push({ recurso: "TOTAIS", idExterno: r.colaboradorExterno, motivo: "COLABORADOR_NAO_VINCULADO" }); continue; }
+        const chave = `consolidado:${r.competencia}:${colaboradorId}:${ORIGEM_VALOR.PONTO_EXTERNO}`;
+        const atual = await tx.buscarPorChave(c, TIPO.CONSOLIDADO_HORAS, chave);
+        const somaExtras = r.extras ? r.extras.reduce((t, x) => t + x.segundos, 0) : null;
+        const totais = {
+          trabalhadosSeg: r.trabalhadosSeg, noturnosRelogioSeg: r.noturnosRelogioSeg, noturnosReduzidosSeg: r.noturnosReduzidosSeg, extras: r.extras, extrasSeg: somaExtras, diaDeReferencia: r.diaDeReferencia,
+          trabalhadosMin: r.trabalhadosSeg == null ? null : Math.floor(r.trabalhadosSeg / 60), noturnosRelogioMin: r.noturnosRelogioSeg == null ? null : Math.floor(r.noturnosRelogioSeg / 60), extrasMin: somaExtras == null ? null : Math.floor(somaExtras / 60), diasFalta: r.faltasDias,
+        };
+        const dados = { colaboradorId, competencia: r.competencia, origem: ORIGEM_VALOR.PONTO_EXTERNO, totais, detalhe: [], inconsistencias: [], completo: true, revisaoOrigem: r.revisao, valorInformadoCentavos: r.valorInformadoCentavos };
+        if (atual && atual.revisaoOrigem === r.revisao) { gravados.push(atual); continue; }
+        gravados.push(atual ? await b.alterar(tx, c, TIPO.CONSOLIDADO_HORAS, atual, dados, EVENTO_HISTORICO.CORRECAO, `Revisão ${r.revisao} do ponto`) : await b.criar(tx, c, TIPO.CONSOLIDADO_HORAS, { chaveIdempotencia: chave, ...dados }));
+      }
+      return { gravados: gravados.length, erros };
+    });
+  }
+
+  // ── Folha ──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+  /**
+   * Importa uma folha (oficial do DP ou verbas informadas pelo DP) da competência:
+   *   * mesma impressão da versão atual → idempotente (nada muda);
+   *   * versão atual ainda editável → nova versão substitui (a anterior fica SUBSTITUIDA, com histórico);
+   *   * versão atual APROVADA → exige justificativa; nasce a versão seguinte com as diferenças (a aprovada só é substituída quando a nova
+   *     for aprovada);
+   *   * versão atual CONTABILIZADA → nada é substituído: as diferenças viram AJUSTES RETROATIVOS pendentes.
+   */
+  async function importarFolha(ctx, e) {
+    semCamposDesconhecidos(e, ["competencia", "origem", "itens", "arquivoNome", "justificativa"], "folha");
+    return b.executar(ctx, ACAO.COLABORADORES_CONFERIR, (c, tx) => gravarFolha(tx, c, e));
+  }
+
+  /** Núcleo da importação (mesma regra de versão para a digitação, o PDF do Fortes e o relatório de eventos). `extras`: documento etc. */
+  async function gravarFolha(tx, c, e) {
+    {
+      const competencia = exigirCompetencia(e.competencia);
+      const origem = e.origem ?? ORIGEM_VALOR.FOLHA_OFICIAL;
+      if (![ORIGEM_VALOR.FOLHA_OFICIAL, ORIGEM_VALOR.DP].includes(origem)) falhar(CODIGO.ENTRADA_INVALIDA, "Origem da folha: FOLHA_OFICIAL ou DP.", { campo: "origem" });
+      const itens = validarItensDaFolha(e.itens);
+      for (const id of new Set(itens.map((i) => i.colaboradorId))) await colaboradorOuFalhar(tx, c, id);
+      const impressao = impressaoDosItens(itens);
+      const atual = await folhaAtual(tx, c, competencia, origem);
+      if (atual && atual.impressaoItens === impressao) return { folha: atual, idempotente: true };
+      const diferencas = atual ? diferencasEntreVersoes(atual.itens, itens) : [];
+      if (atual?.estado === ESTADO_FOLHA.CONTABILIZADA) {
+        const justificativa = exigirTexto(e.justificativa, "justificativa", { max: 500 });
+        const ajustes = [];
+        for (const d of diferencas) {
+          const chave = `retroativo:${atual.id}:${d.colaboradorId}:${d.rubrica}:${d.natureza}:${impressao.length}:${d.diferencaCentavos}`;
+          ajustes.push((await tx.buscarPorChave(c, TIPO.AJUSTE_RETROATIVO, chave)) ?? await b.criar(tx, c, TIPO.AJUSTE_RETROATIVO, { chaveIdempotencia: chave, folhaId: atual.id, competencia, competenciaPagamento: null, ...d, situacao: "PENDENTE", justificativa }, justificativa));
+        }
+        return { folha: atual, ajustesRetroativos: ajustes };
+      }
+      if (atual && FOLHA_FECHADA.includes(atual.estado)) exigirTexto(e.justificativa, "justificativa", { max: 500 });
+      if (atual && FOLHA_EDITAVEL.includes(atual.estado)) await b.alterar(tx, c, TIPO.FOLHA_COMPETENCIA, atual, { estado: ESTADO_FOLHA.SUBSTITUIDA }, EVENTO_HISTORICO.SUBSTITUICAO, e.justificativa ?? "Reimportação");
+      const nova = await b.criar(tx, c, TIPO.FOLHA_COMPETENCIA, {
+        competencia, origem, versaoFolha: (atual?.versaoFolha ?? 0) + 1, versaoAnteriorId: atual?.id ?? null, estado: ESTADO_FOLHA.IMPORTADA,
+        itens, impressaoItens: impressao, totais: totaisDaFolha(itens), arquivoNome: e.arquivoNome ?? null, importadaPor: c.usuarioId,
+        diferencasDaVersaoAnterior: diferencas, divergencias: [], aprovadaPor: null, aprovadaEm: null, ...(e.extras ?? {}),
+      }, e.justificativa ?? null);
+      return { folha: nova, idempotente: false, diferencas };
+    }
+  }
+
+  async function folhaOuFalhar(tx, c, id) { return b.obterOuFalhar(tx, c, TIPO.FOLHA_COMPETENCIA, exigirUuid(id, "folhaId"), "Folha"); }
+
+  /** Itens de comparação de cada fonte disponível para a competência. */
+  async function fontesDaCompetencia(tx, c, competencia) {
+    const fontes = [];
+    const oficial = await folhaAtual(tx, c, competencia, ORIGEM_VALOR.FOLHA_OFICIAL);
+    const dp = await folhaAtual(tx, c, competencia, ORIGEM_VALOR.DP);
+    const comoItens = (f) => f.itens.filter((i) => i.natureza === "PROVENTO" || i.natureza === "DESCONTO").map((i) => ({ colaboradorId: i.colaboradorId, rubrica: i.rubrica, valorCentavos: i.valorCentavos, minutos: i.referencia?.minutos ?? null }));
+    if (oficial) fontes.push({ origem: ORIGEM_VALOR.FOLHA_OFICIAL, itens: comoItens(oficial) });
+    if (dp) fontes.push({ origem: ORIGEM_VALOR.DP, itens: comoItens(dp) });
+    const cons = await lista(tx, c, TIPO.CONSOLIDADO_HORAS, { competencia });
+    for (const origem of [ORIGEM_VALOR.MARCACOES, ORIGEM_VALOR.PONTO_EXTERNO]) {
+      const doTipo = cons.filter((x) => x.origem === origem);
+      if (!doTipo.length) continue;
+      fontes.push({ origem, itens: doTipo.flatMap((x) => [
+        ...(x.totais.noturnosReduzidosSeg != null ? [{ colaboradorId: x.colaboradorId, rubrica: "ADICIONAL_NOTURNO", minutos: Math.round(x.totais.noturnosReduzidosSeg / 60) }] : []),
+        ...(x.totais.extras?.length ? x.totais.extras.filter((e) => e.percentualBp != null).map((e) => ({ colaboradorId: x.colaboradorId, rubrica: `HORA_EXTRA_${String(e.percentualBp).slice(0, -2)}`, minutos: Math.round(e.segundos / 60) }))
+          : x.totais.extrasMin != null ? [{ colaboradorId: x.colaboradorId, rubrica: "HORA_EXTRA", minutos: x.totais.extrasMin }] : []),
+      ]) });
+    }
+    // Financeiro: o que já foi lançado como obrigação da folha (pela chave determinística) — salário líquido por colaborador.
+    const obrig = (await lista(tx, c, TIPO.OBRIGACAO)).filter((o) => String(o.chaveIdempotencia ?? "").startsWith(`colaboradores:folha:${competencia}:LIQUIDO:`));
+    if (obrig.length) fontes.push({ origem: ORIGEM_VALOR.FINANCEIRO, itens: obrig.map((o) => ({ colaboradorId: o.chaveIdempotencia.split(":").pop(), rubrica: "LIQUIDO", valorCentavos: o.valorBaseCentavos })) });
+    if (oficial && obrig.length) fontes[0].itens.push(...totaisDaFolha(oficial.itens).porColaborador.map((t) => ({ colaboradorId: t.colaboradorId, rubrica: "LIQUIDO", valorCentavos: t.liquidoCentavos })));
+    return { fontes, oficial };
+  }
+
+  /** Conferência: compara as fontes disponíveis e grava as divergências NA folha oficial (estado DIVERGENTE ou CONFERIDA). */
+  async function conferirFolha(ctx, { competencia, toleranciaCentavos = 0, toleranciaMinutos = 0 }) {
+    return b.executar(ctx, ACAO.COLABORADORES_CONFERIR, async (c, tx) => {
+      exigirCompetencia(competencia);
+      const { fontes, oficial } = await fontesDaCompetencia(tx, c, competencia);
+      if (!oficial) falhar(CODIGO.OPERACAO_INVALIDA, "Importe a folha oficial da competência antes de conferir.", { motivo: "SEM_FOLHA_OFICIAL" });
+      if (!FOLHA_EDITAVEL.includes(oficial.estado)) falhar(CODIGO.OPERACAO_INVALIDA, `Folha ${oficial.estado}: a conferência é refeita numa nova versão.`, { motivo: "FOLHA_FECHADA" });
+      const r = conferirFontes({ competencia, fontes, toleranciaCentavos, toleranciaMinutos });
+      const justificadas = new Map((oficial.divergencias ?? []).filter((d) => d.justificativa).map((d) => [d.chave + "|" + d.diferencaCentavos + "|" + d.diferencaMinutos, d]));
+      const divergencias = r.divergencias.map((d) => { const j = justificadas.get(d.chave + "|" + d.diferencaCentavos + "|" + d.diferencaMinutos); return j ? { ...d, justificativa: j.justificativa, justificadaPor: j.justificadaPor, justificadaEm: j.justificadaEm } : { ...d, justificativa: null }; });
+      let f = oficial;
+      if (f.estado === ESTADO_FOLHA.IMPORTADA) f = await b.alterar(tx, c, TIPO.FOLHA_COMPETENCIA, f, { estado: ESTADO_FOLHA.PENDENTE_CONFERENCIA }, EVENTO_HISTORICO.MUDANCA_ESTADO, "Conferência iniciada");
+      const estado = divergencias.some((d) => !d.justificativa) ? ESTADO_FOLHA.DIVERGENTE : ESTADO_FOLHA.CONFERIDA;
+      if (f.estado !== estado) exigirTransicaoDaFolha(f.estado, estado);
+      f = await b.alterar(tx, c, TIPO.FOLHA_COMPETENCIA, f, { estado, divergencias, fontesConferidas: r.fontes, referenciaConferencia: r.referencia, conferidaPor: c.usuarioId }, EVENTO_HISTORICO.MUDANCA_ESTADO, `Conferência: ${divergencias.length} divergência(s)`);
+      return { folha: f, comparacoes: r.comparacoes, divergencias };
+    });
+  }
+
+  async function justificarDivergencia(ctx, { folhaId, chave, justificativa }) {
+    return b.executar(ctx, ACAO.COLABORADORES_CONFERIR, async (c, tx) => {
+      const f = await folhaOuFalhar(tx, c, folhaId);
+      if (!FOLHA_EDITAVEL.includes(f.estado)) falhar(CODIGO.OPERACAO_INVALIDA, "Folha fechada.", { motivo: "FOLHA_FECHADA" });
+      const j = exigirTexto(justificativa, "justificativa", { max: 500 });
+      if (!(f.divergencias ?? []).some((d) => d.chave === chave)) falhar(CODIGO.NAO_ENCONTRADO, "Divergência não encontrada.");
+      const divergencias = f.divergencias.map((d) => (d.chave === chave ? { ...d, justificativa: j, justificadaPor: c.usuarioId, justificadaEm: b.agora() } : d));
+      const estado = divergencias.some((d) => !d.justificativa) ? ESTADO_FOLHA.DIVERGENTE : ESTADO_FOLHA.CONFERIDA;
+      if (estado !== f.estado) exigirTransicaoDaFolha(f.estado, estado);
+      return b.alterar(tx, c, TIPO.FOLHA_COMPETENCIA, f, { divergencias, estado }, EVENTO_HISTORICO.AJUSTE, j);
+    });
+  }
+
+  /** Aprovação: só folha CONFERIDA, por pessoa DIFERENTE de quem importou (segregação). A versão aprovada anterior vira SUBSTITUIDA. */
+  async function aprovarFolha(ctx, { folhaId, justificativa }) {
+    return b.executar(ctx, ACAO.COLABORADORES_APROVAR_FOLHA, async (c, tx) => {
+      const f = await folhaOuFalhar(tx, c, folhaId);
+      exigirTransicaoDaFolha(f.estado, ESTADO_FOLHA.APROVADA);
+      if (f.importadaPor === c.usuarioId) falhar(CODIGO.PERMISSAO_INSUFICIENTE, "Quem importou a folha não a aprova (segregação de funções).", { motivo: "SEGREGACAO" });
+      if (f.versaoAnteriorId) {
+        const ant = await tx.obter(c, TIPO.FOLHA_COMPETENCIA, f.versaoAnteriorId);
+        if (ant?.estado === ESTADO_FOLHA.CONTABILIZADA) falhar(CODIGO.OPERACAO_INVALIDA, "A versão anterior já foi contabilizada: use ajustes retroativos.", { motivo: "ANTERIOR_CONTABILIZADA" });
+        if (ant && ant.estado === ESTADO_FOLHA.APROVADA) await b.alterar(tx, c, TIPO.FOLHA_COMPETENCIA, ant, { estado: ESTADO_FOLHA.SUBSTITUIDA }, EVENTO_HISTORICO.SUBSTITUICAO, `Substituída pela versão ${f.versaoFolha}`);
+      }
+      return b.alterar(tx, c, TIPO.FOLHA_COMPETENCIA, f, { estado: ESTADO_FOLHA.APROVADA, aprovadaPor: c.usuarioId, aprovadaEm: b.agora() }, EVENTO_HISTORICO.MUDANCA_ESTADO, justificativa ?? "Folha aprovada");
+    });
+  }
+
+  /** Nesta fase NADA é lançado: contabilizar a folha (gerar as contas a pagar) fica desligado até a homologação. */
+  async function contabilizarFolha(ctx) {
+    b.autorizarContexto(ctx, ACAO.COLABORADORES_APROVAR_FOLHA);
+    falhar(CODIGO.OPERACAO_INVALIDA, "Gerar obrigações financeiras da folha está desligado nesta fase (só prévia). Liberação depende da homologação.", { motivo: "FASE_SEM_LANCAMENTOS" });
+  }
+
+  // ── Benefícios e adiantamentos ─────────────────────────────────────────────────────────────────────────────────────────
+
+  /**
+   * Benefício/adiantamento por colaborador e competência. Se já existe conta a pagar (ex.: VR/VT lançado pelo formulário de sempre),
+   * só VINCULA a ela (`obrigacaoId`) — nunca cria outra. Uma linha por tipo+competência+colaborador (+ `parcela` para adiantamentos).
+   */
+  async function registrarBeneficio(ctx, e) {
+    semCamposDesconhecidos(e, ["colaboradorId", "tipo", "competencia", "valorCentavos", "obrigacaoId", "parcela", "descricao", "justificativa"], "beneficio");
+    return b.executar(ctx, ACAO.COLABORADORES_GERIR, async (c, tx) => {
+      const col = await colaboradorOuFalhar(tx, c, e.colaboradorId);
+      if (!TIPO_BENEFICIO[e.tipo]) falhar(CODIGO.ENTRADA_INVALIDA, "Tipo de benefício inválido.", { campo: "tipo" });
+      exigirCompetencia(e.competencia);
+      if (!Number.isInteger(e.valorCentavos) || e.valorCentavos <= 0) falhar(CODIGO.ENTRADA_INVALIDA, "Valor em centavos inteiros.", { campo: "valorCentavos" });
+      const obrigacaoId = uuidOpcional(e.obrigacaoId, "obrigacaoId") ?? null;
+      if (obrigacaoId) {
+        await b.obterOuFalhar(tx, c, TIPO.OBRIGACAO, obrigacaoId, "Conta a pagar");
+        const outro = (await lista(tx, c, TIPO.BENEFICIO_COLABORADOR, { obrigacaoId }))[0];
+        if (outro && outro.colaboradorId !== col.id) falhar(CODIGO.POSSIVEL_DUPLICIDADE, "Esta conta a pagar já está vinculada a outro benefício.", { beneficioId: outro.id });
+      }
+      const chave = `beneficio:${e.tipo}:${e.competencia}:${col.id}:${e.parcela ?? 1}`;
+      const ja = await tx.buscarPorChave(c, TIPO.BENEFICIO_COLABORADOR, chave);
+      if (ja) {
+        if (ja.valorCentavos !== e.valorCentavos) falhar(CODIGO.POSSIVEL_DUPLICIDADE, "Já existe este benefício na competência com outro valor: corrija o existente (com justificativa).", { beneficioId: ja.id });
+        return ja;
+      }
+      return b.criar(tx, c, TIPO.BENEFICIO_COLABORADOR, { chaveIdempotencia: chave, colaboradorId: col.id, tipo: e.tipo, competencia: e.competencia, valorCentavos: e.valorCentavos, obrigacaoId, parcela: e.parcela ?? 1, descricao: e.descricao ?? null, situacao: "ATIVO" }, e.justificativa ?? null);
+    });
+  }
+
+  // ── Leituras ───────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+  /** Cadastro + visão geral. Sem a ação sensível, CPF mascarado e salários omitidos. Filtros: unidade de lotação, busca, situação. */
+  async function consultarColaboradores(ctx, { competencia, unidadeLotacaoId, busca, situacao } = {}) {
+    return ler(ctx, async (c, tx) => {
+      const comp = exigirCompetencia(competencia);
+      const ref = diasDaCompetencia(comp).at(-1);
+      const [cols, lots, conts, ids, folhas, cons, syncs] = await Promise.all([
+        lista(tx, c, TIPO.COLABORADOR), lista(tx, c, TIPO.LOTACAO_COLABORADOR), lista(tx, c, TIPO.CONTRATO_COLABORADOR), lista(tx, c, TIPO.IDENTIFICADOR_EXTERNO),
+        lista(tx, c, TIPO.FOLHA_COMPETENCIA, { competencia: comp }), lista(tx, c, TIPO.CONSOLIDADO_HORAS, { competencia: comp }), lista(tx, c, TIPO.SINCRONIZACAO_PONTO),
+      ]);
+      const termo = normalizarNome(busca ?? "");
+      const linhas = cols.map((col) => {
+        const lot = lotacaoEm(lots.filter((l) => l.colaboradorId === col.id), ref);
+        const k = vigenteEm(conts.filter((x) => x.colaboradorId === col.id), ref);
+        const consMarc = cons.find((x) => x.colaboradorId === col.id && x.origem === ORIGEM_VALOR.MARCACOES);
+        return {
+          ...mascararColaborador(col, false), cargo: k?.cargo ?? null, lotacao: lot.principal ? { unidadeLotacaoId: lot.principal.unidadeLotacaoId, unidadeLotacaoNome: lot.principal.unidadeLotacaoNome, centroCusto: lot.principal.centroCusto } : null,
+          outrasLotacoes: lot.todas.filter((l) => l !== lot.principal).map((l) => ({ unidadeLotacaoId: l.unidadeLotacaoId, unidadeLotacaoNome: l.unidadeLotacaoNome, percentualRateioBp: l.percentualRateioBp })),
+          identificadores: ids.filter((i) => i.colaboradorId === col.id).map((i) => ({ tipo: i.tipo, fonte: i.fonte, valor: i.tipo === "PIS" ? "•••" : i.valor })),
+          horas: consMarc?.totais ?? null, inconsistencias: consMarc?.inconsistencias?.length ?? 0,
+        };
+      }).filter((l) => (!unidadeLotacaoId || l.lotacao?.unidadeLotacaoId === unidadeLotacaoId || l.outrasLotacoes.some((o) => o.unidadeLotacaoId === unidadeLotacaoId))
+        && (!termo || l.nomeNormalizado.includes(termo)) && (!situacao || l.situacao === situacao));
+      const oficial = folhas.filter((f) => f.origem === ORIGEM_VALOR.FOLHA_OFICIAL && f.estado !== ESTADO_FOLHA.SUBSTITUIDA).sort((x, y) => y.versaoFolha - x.versaoFolha)[0] ?? null;
+      return {
+        competencia: comp, sensivelDisponivel: podeSensivel(c), colaboradores: linhas,
+        resumo: {
+          ativos: cols.filter((x) => x.situacao === "ATIVO").length, afastados: cols.filter((x) => x.situacao === "AFASTADO").length, desligados: cols.filter((x) => x.situacao === "DESLIGADO").length,
+          semLotacao: linhas.filter((l) => !l.lotacao).length, semVinculoPonto: linhas.filter((l) => !l.identificadores.some((i) => i.tipo === "PONTO_EXTERNO")).length,
+          comInconsistencias: linhas.filter((l) => l.inconsistencias > 0).length,
+          folha: oficial ? { id: oficial.id, estado: oficial.estado, versao: oficial.versaoFolha, divergencias: (oficial.divergencias ?? []).length, pendentes: (oficial.divergencias ?? []).filter((d) => !d.justificativa).length } : null,
+          ultimaSincronizacao: syncs.sort((x, y) => y.criadoEm.localeCompare(x.criadoEm))[0] ?? null,
+        },
+      };
+    });
+  }
+
+  async function consultarPonto(ctx, { competencia, colaboradorId }) {
+    return ler(ctx, async (c, tx) => {
+      const comp = exigirCompetencia(competencia);
+      const col = await colaboradorOuFalhar(tx, c, colaboradorId);
+      const d = await dadosDePonto(tx, c, comp, col.id);
+      const efetivas = marcacoesEfetivas(d.marcacoes, d.ajustes);
+      const regras = await lista(tx, c, TIPO.REGRA_TRABALHISTA);
+      const cons = consolidarHoras({ competencia: comp, ...d, regras });
+      return { competencia: comp, colaborador: mascararColaborador(col, false), marcacoesBrutas: d.marcacoes, ajustes: d.ajustes.filter((a) => a.competencia === comp), efetivas, pares: parearMarcacoes(efetivas).pares, consolidado: cons };
+    });
+  }
+
+  async function consultarAdicionais(ctx, { competencia }) {
+    return ler(ctx, async (c, tx) => {
+      const comp = exigirCompetencia(competencia);
+      const [cons, regras, cols] = await Promise.all([lista(tx, c, TIPO.CONSOLIDADO_HORAS, { competencia: comp }), lista(tx, c, TIPO.REGRA_TRABALHISTA), lista(tx, c, TIPO.COLABORADOR)]);
+      const nome = new Map(cols.map((x) => [x.id, x.nome]));
+      const linhas = Object.values(agruparPor(cons, (x) => x.colaboradorId)).map((g) => ({
+        colaboradorId: g[0].colaboradorId, nome: nome.get(g[0].colaboradorId) ?? "?",
+        marcacoes: g.find((x) => x.origem === ORIGEM_VALOR.MARCACOES)?.totais ?? null, pontoExterno: g.find((x) => x.origem === ORIGEM_VALOR.PONTO_EXTERNO)?.totais ?? null,
+        inconsistencias: g.find((x) => x.origem === ORIGEM_VALOR.MARCACOES)?.inconsistencias ?? [],
+      }));
+      return { competencia: comp, linhas, regrasVigentes: regras.filter((r) => r.situacao === "ATIVA" && r.vigenciaInicio <= `${comp}-31` && (r.vigenciaFim == null || r.vigenciaFim >= `${comp}-01`)), avisoEstimativa: "Horas apuradas pelas marcações e pelas regras cadastradas. Valores, quando exibidos, são estimativas — a folha validada pelo DP é a referência." };
+    });
+  }
+
+  /** Folhas da competência. Valores por colaborador só na leitura sensível (auditada); aqui, só totais agregados e estados. */
+  async function consultarFolhas(ctx, { competencia }) {
+    return ler(ctx, async (c, tx) => {
+      const comp = exigirCompetencia(competencia);
+      const [folhas, retro, cols] = await Promise.all([lista(tx, c, TIPO.FOLHA_COMPETENCIA, { competencia: comp }), lista(tx, c, TIPO.AJUSTE_RETROATIVO, { competencia: comp }), lista(tx, c, TIPO.COLABORADOR)]);
+      const nome = new Map(cols.map((x) => [x.id, x.nome]));
+      const resumo = (f) => ({ id: f.id, origem: f.origem, versaoFolha: f.versaoFolha, estado: f.estado, arquivoNome: f.arquivoNome, criadoEm: f.criadoEm, aprovadaEm: f.aprovadaEm,
+        colaboradores: f.totais.porColaborador.length, totais: podeSensivel(c) ? { proventosCentavos: f.totais.proventosCentavos, descontosCentavos: f.totais.descontosCentavos, liquidoCentavos: f.totais.liquidoCentavos, encargosCentavos: f.totais.encargosCentavos, custoEmpresaCentavos: f.totais.custoEmpresaCentavos } : null,
+        divergencias: (f.divergencias ?? []).map((d) => (podeSensivel(c) ? d : { ...d, valorCentavos: null, referenciaCentavos: null })), diferencasDaVersaoAnterior: (f.diferencasDaVersaoAnterior ?? []).length,
+        documento: f.documento ? { fornecedor: f.documento.fornecedor, versaoSistema: f.documento.versaoSistema ?? null, emissao: f.documento.emissao ?? null, empresaNome: f.documento.empresaNome ?? null, empresaCnpj: f.documento.empresaCnpj ?? null, aba: f.documento.aba ?? null, sha256: String(f.documento.sha256 ?? "").slice(0, 12), noCofre: f.documento.noCofre === true } : null,
+        totalizadores: f.totalizadores ? { confere: f.totalizadores.confere, checagens: f.totalizadores.checagens.map((k) => (podeSensivel(c) || /horas|empregados|presente/.test(k.nome) ? k : { ...k, obtido: null, esperado: null })) } : null,
+        auditoria: f.auditoriaDocumento ? {
+          alertas: f.auditoriaDocumento.alertas.map((a) => ({ ...a, nomeColaborador: nome.get(a.colaboradorId) ?? a.nome ?? null, ...(podeSensivel(c) ? {} : { valorOriginalCentavos: null, valorRecalculadoCentavos: null, diferencaCentavos: null, memoria: null, hipoteses: (a.hipoteses ?? []).map((h) => ({ codigo: h.codigo, descricao: h.descricao })) }) })),
+          pendencias: f.auditoriaDocumento.pendencias ?? [], conferidos: f.auditoriaDocumento.conferidos ?? 0,
+        } : null,
+        ocorrencias: (f.leitura?.colaboradores ?? f.leitura?.linhas ?? []).filter((x) => (x.ocorrencias ?? []).length).map((x) => ({ nome: nome.get(x.colaboradorId) ?? x.nome ?? x.codigo, ocorrencias: x.ocorrencias })),
+        totaisDoDocumento: f.leitura?.totais ?? null });
+      return { competencia: comp, folhas: folhas.sort((x, y) => x.origem.localeCompare(y.origem) || y.versaoFolha - x.versaoFolha).map(resumo), ajustesRetroativos: retro.map((r) => (podeSensivel(c) ? r : { ...r, antesCentavos: null, depoisCentavos: null, diferencaCentavos: null })) };
+    });
+  }
+
+  async function consultarBeneficios(ctx, { competencia }) {
+    return ler(ctx, async (c, tx) => {
+      const comp = exigirCompetencia(competencia);
+      const [bs, cols] = await Promise.all([lista(tx, c, TIPO.BENEFICIO_COLABORADOR, { competencia: comp }), lista(tx, c, TIPO.COLABORADOR)]);
+      const nome = new Map(cols.map((x) => [x.id, x.nome]));
+      return { competencia: comp, beneficios: bs.map((x) => ({ ...x, nome: nome.get(x.colaboradorId) ?? "?", valorCentavos: podeSensivel(c) ? x.valorCentavos : null })), porTipo: Object.fromEntries(Object.entries(agruparPor(bs, (x) => x.tipo)).map(([t, l]) => [t, { quantidade: l.length, vinculadosAConta: l.filter((x) => x.obrigacaoId).length }])) };
+    });
+  }
+
+  async function consultarIntegracoesDoPonto(ctx, { conector = null } = {}) {
+    return ler(ctx, async (c, tx) => ({
+      versaoContrato: VERSAO_CONTRATO_PONTO, conector: { habilitado: conector?.habilitado === true, fornecedor: conector?.fornecedor ?? null },
+      sincronizacoes: (await lista(tx, c, TIPO.SINCRONIZACAO_PONTO)).sort((x, y) => y.criadoEm.localeCompare(x.criadoEm)).slice(0, 50),
+      identificadoresDoPonto: (await lista(tx, c, TIPO.IDENTIFICADOR_EXTERNO, { tipo: "PONTO_EXTERNO" })).length,
+    }));
+  }
+
+  /**
+   * Leitura SENSÍVEL (salários, CPF, dados bancários, valores da folha por colaborador). Exige `colaboradores_sensivel` e um MOTIVO;
+   * roda numa transação de escrita só para deixar o registro CONSULTA_SENSIVEL (quem, quando, o quê, por quê) — auditoria de consulta.
+   */
+  async function revelarDadosSensiveis(ctx, { colaboradorId, competencia, motivo }) {
+    return b.executar(ctx, ACAO.COLABORADORES_SENSIVEL, async (c, tx) => {
+      autorizar(c, ACAO.COLABORADORES_VER);
+      const m = exigirTexto(motivo, "motivo", { max: 300 });
+      const col = await colaboradorOuFalhar(tx, c, colaboradorId);
+      const contratos = await lista(tx, c, TIPO.CONTRATO_COLABORADOR, { colaboradorId: col.id });
+      let folha = null;
+      if (competencia) {
+        const f = await folhaAtual(tx, c, exigirCompetencia(competencia));
+        if (f) folha = { estado: f.estado, versao: f.versaoFolha, itens: f.itens.filter((i) => i.colaboradorId === col.id), totais: f.totais.porColaborador.find((t) => t.colaboradorId === col.id) ?? null };
+      }
+      let estimativa = null;
+      if (competencia) {
+        const d = await dadosDePonto(tx, c, competencia, col.id);
+        const regras = await lista(tx, c, TIPO.REGRA_TRABALHISTA);
+        estimativa = estimarVerbas({ consolidado: consolidarHoras({ competencia, ...d, regras }), contratos, regras });
+      }
+      await b.criar(tx, c, TIPO.CONSULTA_SENSIVEL, { colaboradorId: col.id, competencia: competencia ?? null, motivo: m, campos: ["documento", "dadosBancarios", "salarios", ...(folha ? ["folha"] : [])] }, m);
+      const dec = (v) => (v && cifra ? cifra.decifrar(v) : null);
+      return {
+        colaborador: { ...col, documentoCifrado: undefined, dadosBancariosCifrados: undefined, nascimentoCifrado: undefined, documento: dec(col.documentoCifrado), dadosBancarios: col.dadosBancariosCifrados && cifra ? JSON.parse(cifra.decifrar(col.dadosBancariosCifrados)) : null, nascimento: dec(col.nascimentoCifrado) },
+        contratos, folha, estimativa,
+      };
+    });
+  }
+
+  /** Prévia das obrigações da folha aprovada (nada é gravado; nem a leitura das contas sai do escopo). */
+  async function previaDeObrigacoesDaFolha(ctx, { folhaId }) {
+    return b.executar(ctx, ACAO.COLABORADORES_APROVAR_FOLHA, async (c, tx) => {
+      autorizar(c, ACAO.COLABORADORES_VER);
+      const f = await folhaOuFalhar(tx, c, folhaId);
+      const [obrigacoes, beneficios, cols] = await Promise.all([lista(tx, c, TIPO.OBRIGACAO), lista(tx, c, TIPO.BENEFICIO_COLABORADOR, { competencia: f.competencia }), lista(tx, c, TIPO.COLABORADOR)]);
+      const p = previaDeObrigacoes({ folha: f, itens: f.itens, beneficios, obrigacoesExistentes: obrigacoes.map((o) => ({ ...o, contraparteNome: o.descricao })), nomes: Object.fromEntries(cols.map((x) => [x.id, x.nome])) });
+      await b.criar(tx, c, TIPO.CONSULTA_SENSIVEL, { colaboradorId: null, competencia: f.competencia, motivo: "Prévia de obrigações da folha", campos: ["folha", "obrigacoes"] });
+      return p;
+    });
+  }
+
+  const importacaoDeDocumentos = operacoesDeImportacaoDaFolha(b, { cofre, folhaAtual, gravarFolha });
+
+  return {
+    ...importacaoDeDocumentos,
+    cadastrarColaborador, alterarSituacaoDoColaborador, vincularIdentificador, registrarContrato, registrarLotacao, registrarJornada, registrarRegraTrabalhista,
+    importarMarcacoes, sincronizarPonto, ajustarPonto, consolidarCompetencia, registrarTotaisDoPonto,
+    importarFolha, conferirFolha, justificarDivergencia, aprovarFolha, contabilizarFolha, registrarBeneficio,
+    consultarColaboradores, consultarPonto, consultarAdicionais, consultarFolhas, consultarBeneficios, consultarIntegracoesDoPonto,
+    revelarDadosSensiveis, previaDeObrigacoesDaFolha,
+  };
+}

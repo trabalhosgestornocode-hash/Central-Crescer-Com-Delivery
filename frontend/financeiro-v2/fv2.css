@@ -1607,3 +1607,9 @@ html[data-modo="plataforma"] .faixa-demo { display: none; }
 .deducao-lojas { grid-column: 1 / -1; margin-top: 4px; }
 .deducao-lojas > summary { cursor: pointer; color: var(--marca-texto); font-size: 13px; width: max-content; }
 .deducao-lojas > summary:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+
+/* 08/12 (Colaboradores fase 2): prévias de importação e formulários com arquivo não alargam a página no celular —
+   a tabela larga rola dentro do próprio quadro. */
+[data-previa], form.acao, .card--recolhivel { min-width: 0; max-width: 100%; }
+form.acao textarea { width: 100%; box-sizing: border-box; }
+[data-previa] .tabela-rolagem { max-width: 100%; overflow-x: auto; }

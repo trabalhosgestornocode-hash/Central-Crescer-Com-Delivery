@@ -21,6 +21,7 @@ import { ACOES_PESADAS, CONSULTAS_PESADAS, criarLimiteDePesados } from "./limite
 import { lerPayloadSemConfiar } from "./mfaPeloProvedor.js";
 import { ACOES_MOVA, CONSULTAS_MOVA, executarAcaoMova } from "./movaRotas.js";
 import { despesasCompartilhadasLigadas } from "./chaveDespesasCompartilhadas.js";
+import { cifraDoAmbiente } from "./chaveColaboradores.js";
 
 const STATUS_POR_CODIGO = Object.freeze({
   [CODIGO.SESSAO_AUSENTE]: 401, [CODIGO.SESSAO_INVALIDA]: 401, [CODIGO.ESCOPO_NAO_AUTORIZADO]: 403, [CODIGO.PERMISSAO_INSUFICIENTE]: 403,
@@ -135,7 +136,7 @@ export function criarRotasFinanceiroV2({ habilitado, escritaHabilitada = false, 
   async function preparar(sessao, opcoes = {}) {
     const { adaptador, repositorio, relogio, entregadores } = obter();
     const c = await adaptador.contexto(sessao, opcoes);
-    const nucleo = criarNucleoFinanceiro({ despesasCompartilhadas: despesasCompartilhadasLigadas(),
+    const nucleo = criarNucleoFinanceiro({ despesasCompartilhadas: despesasCompartilhadasLigadas(), cifraDeDadosPessoais: cifraDoAmbiente(),
       repositorio, ...(relogio ? { relogio } : {}), exigirConcessaoPersistida: true, cofre: cofre(), entregadores,
       escoposAutorizados: [{ organizacaoId: c.contexto.organizacaoId, unidadeId: c.contexto.unidadeId }],
     });
@@ -205,7 +206,7 @@ export function criarRotasFinanceiroV2({ habilitado, escritaHabilitada = false, 
   // doc 37: só o recebimento de arquivo para importação aceita corpo maior (arquivo em base64, até 5 MiB decodificado).
   const corpoDeArquivo = json({ limit: "8mb", strict: true });
   for (const [caminho, escrita] of Object.entries(ESCRITAS)) {
-    r.post(`/acoes${caminho}`, ["/importacao/receber", "/importacao/identificar", "/entregadores/documento"].includes(caminho) ? corpoDeArquivo : corpoJson, async (req, res) => {
+    r.post(`/acoes${caminho}`, ["/importacao/receber", "/importacao/identificar", "/entregadores/documento", "/colaboradores/folha/fortes/previa", "/colaboradores/folha/fortes/confirmar", "/colaboradores/eventos/previa", "/colaboradores/eventos/confirmar"].includes(caminho) ? corpoDeArquivo : corpoJson, async (req, res) => {
       try {
         // Ações só por JSON (formulário/navegador sem script não dispara) e sem campos fora da lista.
         if (!req.is("application/json")) throw recusa(415, "TIPO_DE_CONTEUDO", "Envie a ação como JSON.");

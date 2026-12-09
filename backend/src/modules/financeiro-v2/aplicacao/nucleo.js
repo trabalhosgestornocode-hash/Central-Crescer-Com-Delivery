@@ -14,6 +14,7 @@ import { operacoesDeSangriasComoDespesa } from "./sangriasComoDespesa.js";
 import { operacoesDePrestacaoDeSangria } from "./prestacaoDeSangria.js";
 import { operacoesEntreEmpresas } from "./intercompany.js";
 import { operacoesDeDespesasCompartilhadas } from "./despesasCompartilhadas.js";
+import { operacoesDeColaboradores } from "./colaboradores.js";
 import { operacoesDoCanalPlataforma } from "./canalPlataforma.js";
 import { operacoesDaComparacaoDeFontes } from "./comparacaoFontes.js";
 import { operacoesDoResultadoDeImportacao } from "./resultadoImportacao.js";
@@ -81,7 +82,7 @@ export function criarNucleoFinanceiro({
   repositorio, escoposAutorizados, relogio = () => new Date(), gerarId = randomUUID, fuso = "America/Sao_Paulo",
   cofre = null, fontes = criarRegistroDeFontes(), estabelecimentosDaUnidade = null, acessosNegados = criarRegistroDeAcessosNegadosMemoria(),
   exigirConcessaoPersistida = false, autoridadeDeProvisionamento = null, cargaCompletaDeReferencia = false, conferirCargaDirigida = false,
-  entregadores = null, despesasCompartilhadas = false,
+  entregadores = null, despesasCompartilhadas = false, cifraDeDadosPessoais = null,
 }) {
   exigirRepositorio(repositorio);
   const politica = criarPoliticaDeEscopo(escoposAutorizados);
@@ -120,6 +121,7 @@ export function criarNucleoFinanceiro({
     ...operacoesDePrestacaoDeSangria(base),
     ...operacoesEntreEmpresas(base),
     ...operacoesDeDespesasCompartilhadas(base), // 0039: despesas compartilhadas entre empresas do grupo
+    ...operacoesDeColaboradores(base, { cifra: cifraDeDadosPessoais, cofre }), // 0040: Colaboradores (folha, ponto, conferência; só prévia de obrigações)
     ...operacoesDoCanalPlataforma(base),
     ...operacoesDaComparacaoDeFontes(base),
     ...operacoesDoResultadoDeImportacao(base),

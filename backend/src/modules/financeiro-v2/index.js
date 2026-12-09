@@ -33,3 +33,10 @@ export * as tesouraria from "./dominio/tesouraria.js";
 export * as vendasRecebimentos from "./dominio/vendasRecebimentos.js";
 export * as conferencias from "./dominio/conferencias.js";
 export { CANAIS_PRINCIPAIS, METODOLOGIA, SITUACAO_INDICADOR, apurar, comoPercentual, participacoes } from "./dominio/apuracao.js";
+// Financeiro 3.0 (0040) — Colaboradores: regras puras, contrato/conector do ponto (desligado) e cifra de dados pessoais.
+export * as colaboradores from "./dominio/colaboradores.js";
+export * as importacaoFolha from "./dominio/importacaoFolha.js";
+export { criarCifraDeDadosPessoais } from "./infra/cifraDeDadosPessoais.js";
+export { VERSAO_CONTRATO_PONTO, RECURSO as RECURSO_PONTO, normalizarRegistro as normalizarRegistroDoPonto } from "./integracao/ponto/contrato.js";
+export { ErroDoConector, MOTIVO_CONECTOR, criarConectorDePonto, criarTransporte as criarTransporteDoPonto, semSegredos } from "./integracao/ponto/conector.js";
+export { criarAdaptadorSintetico as criarAdaptadorDePontoSintetico } from "./integracao/ponto/adaptadorSintetico.js";

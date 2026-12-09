@@ -7,6 +7,8 @@
 //   - homologar: além do segundo fator, exige FV2_HOMOLOGACAO_HABILITADA=1 (matriz 24a ainda não aprovada).
 // Conceder, revogar, homologar e reabrir exigem prova de segundo fator RECENTE (adaptador + verificador do provedor).
 import { ESCRITAS_DESPESAS_COMPARTILHADAS } from "./despesasCompartilhadasHttp.js";
+import { ESCRITAS_COLABORADORES } from "./colaboradoresHttp.js";
+import { arquivoDoBase64 } from "./arquivoBase64.js";
 import { ACAO, CODIGO, ErroFinanceiro, tempo } from "../financeiro-v2/index.js";
 import { taxasDoTexto } from "../financeiro-v2/dominio/taxasContratadas.js";
 
@@ -79,13 +81,6 @@ export const FONTE_DO_RELATORIO = Object.freeze({
   SWF_CANAIS: "OUTRO", SWF_ANALISE_FATURAMENTO: "OUTRO", SWF_PAGAMENTOS: "OUTRO", SWF_SANGRIAS: "OUTRO",
 });
 const MIME_DA_EXTENSAO = Object.freeze({ zip: "application/zip", pdf: "application/pdf", xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", csv: "text/csv", ofx: "application/x-ofx" });
-/** Base64 estrito → bytes (até 5 MiB). */
-function arquivoDoBase64(texto) {
-  if (typeof texto !== "string" || !texto || texto.length > 7 * 1024 * 1024 || !/^[A-Za-z0-9+/]+={0,2}$/.test(texto)) throw erroDeEntrada("Arquivo ausente, inválido ou maior que 5 MiB.", CODIGO.ENTRADA_INVALIDA, "arquivoBase64");
-  const bytes = new Uint8Array(Buffer.from(texto, "base64"));
-  if (!bytes.byteLength || bytes.byteLength > 5 * 1024 * 1024) throw erroDeEntrada("Arquivo vazio ou maior que 5 MiB.", CODIGO.ENTRADA_INVALIDA, "arquivoBase64");
-  return bytes;
-}
 const indisponivel = (mensagem) => () => { throw Object.assign(new Error(mensagem), { codigoHttp: 503, codigo: "COFRE_INDISPONIVEL" }); };
 
 const erroDeEntrada = (mensagem, codigo = CODIGO.ENTRADA_INVALIDA, campo = null) => new ErroFinanceiro(codigo, mensagem, campo ? { campo } : {});
@@ -553,4 +548,5 @@ export const ESCRITAS = Object.freeze({
   ...escritasDaAbertura(),
   // 06/12 (0039): despesas compartilhadas — configurar/registrar nas duas empresas (autorização vinculada); conciliar na da sessão.
   ...ESCRITAS_DESPESAS_COMPARTILHADAS,
+  ...ESCRITAS_COLABORADORES, // 07/12 (0040): Colaboradores — só com FV2_COLABORADORES=1
 });

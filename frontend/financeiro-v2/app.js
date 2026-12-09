@@ -11,6 +11,7 @@ import * as tes from "./telasTesouraria.js";
 import * as fm from "./telasFechamentoMes.js";
 import * as cb from "./telasConciliacaoBancaria.js";
 import * as dc from "./telasDespesasCompartilhadas.js";
+import * as colab from "./telasColaboradores.js";
 import * as cimp from "./telasCentroUnificado.js";
 import { definirFontesDaUnidade, esc, sistemaDeLoja } from "./formatar.js";
 import { iniciarMenuRecolhivel } from "./menu.js";
@@ -104,7 +105,7 @@ function filtrosIniciais() {
 let focoAntesDoPainel = null;
 let recarregarAoFechar = false;
 let revisarAoCarregar = null;
-const ROTAS = ["mova", "centro-de-importacoes", "visao-geral", "dre", "fechamento-do-mes", "saipos", "swf", "ifood", "noventa-e-nove-food", "operadoras-taxas", "lancamentos", "contas-a-pagar", "calendario", "contas-entre-empresas", "despesas-compartilhadas", "contas-a-receber", "caixa-e-bancos", "caixa-fisico", "fluxo-de-caixa", "tesouraria", "conciliacao-bancaria", "vendas-e-recebimentos", "entregadores-proprios", "conferencias", "configuracoes", "documentos"];
+const ROTAS = ["mova", "centro-de-importacoes", "visao-geral", "dre", "fechamento-do-mes", "saipos", "swf", "ifood", "noventa-e-nove-food", "operadoras-taxas", "lancamentos", "contas-a-pagar", "calendario", "contas-entre-empresas", "despesas-compartilhadas", "colaboradores", "contas-a-receber", "caixa-e-bancos", "caixa-fisico", "fluxo-de-caixa", "tesouraria", "conciliacao-bancaria", "vendas-e-recebimentos", "entregadores-proprios", "conferencias", "configuracoes", "documentos"];
 /** Filtros aceitos na URL da Central (ligações de outras telas). `revisar` abre o painel da pendência indicada. */
 const FILTROS_URL_CONFERENCIAS = ["secao", "grupo", "situacao", "estado"];
 const ENDPOINT_DA_SECAO = { resumo: "conferencias", pendencias: "conferencias/pendencias", documentos: "conferencias/documentos", propostas: "conferencias/propostas", conciliacoes: "conferencias/correspondencias", fechamento: "conferencias/fechamento" };
@@ -329,6 +330,11 @@ function consultaDaRota() {
     case "calendario": return `/api/fv2/calendario?${qs({ competencia: undefined, mes: estado.competencia })}`;
     case "contas-entre-empresas": return `/api/fv2/contas-entre-empresas?${qs({ competencia: undefined })}`;
     case "despesas-compartilhadas": return `/api/fv2/despesas-compartilhadas?${qs({ competencia: undefined })}`;
+    case "colaboradores": {
+      // 07/12 (0040): uma consulta por seção; a competência é a do cabeçalho; filtros de unidade de lotação, colaborador e busca.
+      const secao = colab.ENDPOINT_COLABORADORES[f.secao] ? f.secao : "visao-geral";
+      return `/api/fv2/${colab.ENDPOINT_COLABORADORES[secao]}?${qs({ lotacao: f.unidade, colaborador: f.colaborador, busca: f.busca })}`;
+    }
     case "conferencias": {
       const secao = ENDPOINT_DA_SECAO[f.secao] ? f.secao : "resumo";
       const extra = { pendencias: { grupo: f.grupo, situacao: f.situacao, pagina, tamanho: 20 }, documentos: { estado: f.estado, pagina, tamanho: 20 }, propostas: { estado: f.estado, pagina, tamanho: 20 }, conciliacoes: { situacao: f.situacao, pagina, tamanho: 20 } }[secao] ?? {};
@@ -381,6 +387,8 @@ function desenhar(dados) {
     case "caixa-e-bancos": if (!f.contaId) f.contas = dados.contas.map((c) => ({ id: c.id, nome: c.nome })); return tes.caixaEBancos(dados, f, { permissoes: permissoesDaUnidade() });
     case "calendario": estado.calendario = dados; return tes.calendario(dados, { selecionado: estado.diaSelecionado?.startsWith(dados.mes) ? estado.diaSelecionado : null, ctx: ctxPainel() });
     case "contas-entre-empresas": return tes.contasEntreEmpresas(dados, { unidadeNome: nomeUnidade() });
+    case "colaboradores": if (!f.secao || f.secao === "visao-geral" || f.secao === "cadastro") estado.colaboradoresBase = dados?.colaboradores ?? estado.colaboradoresBase;
+      return colab.colaboradores(dados, f, { unidadeNome: nomeUnidade(), permissoes: permissoesDaUnidade(), competencia: estado.competencia, listaBase: estado.colaboradoresBase ?? [] });
     case "despesas-compartilhadas": return dc.despesasCompartilhadas(dados, { unidadeNome: nomeUnidade(), permissoes: permissoesDaUnidade(), competencia: estado.competencia });
     case "fluxo-de-caixa": return tes.fluxoDeCaixa(dados, f);
     case "vendas-e-recebimentos": return ven.vendasERecebimentos(dados, f);
@@ -899,6 +907,10 @@ async function executarAcao(form) {
   const dados = Object.fromEntries(entradas.filter(([k]) => !daGrade(k) && !daCompetencia(k)));
   const competencias = entradas.filter(([k, v]) => daCompetencia(k) && v).map(([k, v]) => `${k.slice(5)}=${v}`).join(";");
   if (competencias) dados.competencias = competencias;
+  // Colaboradores (fase 2): "corr|<chave>" marcados viram as confirmações de correspondência pessoa do documento → cadastro.
+  const corr = entradas.filter(([k, v]) => k.startsWith("corr|") && v).map(([k, v]) => ({ chave: k.slice(5), colaboradorId: v }));
+  for (const k of Object.keys(dados)) if (k.startsWith("corr|")) delete dados[k];
+  if (corr.length) dados.confirmacoes = corr;
   // Caixas de marcar com o mesmo nome (data-multiplo): todos os valores marcados, separados por vírgula.
   for (const nome of new Set([...form.querySelectorAll("[data-multiplo]")].map((x) => x.name))) dados[nome] = new FormData(form).getAll(nome).join(",");
   if (!form.querySelector('[name="confirmar"]')?.checked) { saida.textContent = "Marque a confirmação para continuar."; return; }
@@ -909,7 +921,12 @@ async function executarAcao(form) {
     dados.taxas = g.texto;
   }
   const corpo = { ...dados, confirmar: true, unidade: estado.unidade };
-  if (form.hasAttribute("data-envio-evidencia")) {
+  if (form.hasAttribute("data-reusar-arquivo")) { // confirmação da prévia: o MESMO arquivo (ou texto colado) que gerou a prévia
+    if (!estado.arquivoDaPrevia) { saida.textContent = "Gere a prévia de novo: o arquivo não está mais na tela."; return; }
+    Object.assign(corpo, estado.arquivoDaPrevia);
+  } else if (form.hasAttribute("data-envio-evidencia") && form.hasAttribute("data-arquivo-opcional") && String(dados.texto ?? "").trim() && !form.querySelector('input[type="file"]')?.files?.[0]) {
+    // tabela colada no lugar do arquivo
+  } else if (form.hasAttribute("data-envio-evidencia")) {
     const arquivo = form.querySelector('input[type="file"]')?.files?.[0];
     if (!arquivo) { saida.textContent = "Escolha um arquivo."; form.querySelector('input[type="file"]')?.focus(); return; }
     if (arquivo.size > LIMITE_DE_EVIDENCIA) { saida.textContent = "Arquivo maior que 10 MiB: nada foi enviado."; return; }
@@ -924,6 +941,14 @@ async function executarAcao(form) {
   saida.innerHTML = conf.resultadoDaAcao(r);
   saida.dataset.estado = r.ok ? "ok" : "erro";
   if (!r.ok) { botao.disabled = false; return; }
+  if (form.dataset.renderizar && colab.PREVIAS[form.dataset.renderizar]) { // prévia de importação/distribuição: desenha abaixo, nada recarrega
+    if (corpo.arquivoBase64 || corpo.texto) estado.arquivoDaPrevia = Object.fromEntries(Object.entries({ arquivoBase64: corpo.arquivoBase64, nomeArquivo: corpo.nomeArquivo, texto: corpo.texto }).filter(([, v]) => v));
+    const alvo = form.parentElement.querySelector("[data-previa]");
+    if (alvo) { alvo.innerHTML = colab.PREVIAS[form.dataset.renderizar](r.dados, { permissoes: permissoesDaUnidade() }); alvo.querySelector("h4")?.setAttribute("tabindex", "-1"); alvo.querySelector("h4")?.focus(); }
+    saida.textContent = "Prévia pronta logo abaixo.";
+    botao.disabled = false;
+    return;
+  }
   recarregarAoFechar = true;
   if (r.dados?.leituraDaNota) mostrarQuadroDaConferencia(r.dados);
   const proximo = form.dataset.recarregar ?? "";
@@ -1065,6 +1090,7 @@ function aplicarFiltroLocal(form) {
   const anterior = estado.filtros[rota] ?? {};
   if (rota === "entregadores-proprios" && dados.semanaLivre) { dados.semana = dados.semanaLivre; delete dados.semanaLivre; }
   estado.filtros[rota] = { ...dados, soCompetencia: form.querySelector('[name="soCompetencia"]')?.checked ?? false };
+  if (rota === "colaboradores") estado.filtros[rota].secao = anterior.secao; // filtrar não troca a seção
   if (rota === "saipos") estado.filtros.saipos.competenciaBase = estado.competencia; // período escolhido vale para a competência atual
   if (rota === "operadoras-taxas") estado.filtros[rota].competenciaBase = estado.competencia;
   if (rota === "vendas-e-recebimentos") {
@@ -1160,6 +1186,12 @@ document.addEventListener("click", (e) => {
   if (ver) { arquivoDoDocumento(ver.dataset.documentoVer, "visualizar", ver); return; }
   const baixar = e.target.closest("[data-documento-baixar]");
   if (baixar) { arquivoDoDocumento(baixar.dataset.documentoBaixar, "baixar", baixar); return; }
+  const secaoColab = e.target.closest("[data-secao-colab]");
+  if (secaoColab) {
+    estado.filtros.colaboradores = { ...(estado.filtros.colaboradores ?? {}), secao: secaoColab.dataset.secaoColab };
+    carregar().then(() => document.querySelector(`nav [data-secao-colab="${secaoColab.dataset.secaoColab}"]`)?.focus());
+    return;
+  }
   const secao = e.target.closest("[data-secao]");
   if (secao) {
     estado.filtros.conferencias = { secao: secao.dataset.secao };
