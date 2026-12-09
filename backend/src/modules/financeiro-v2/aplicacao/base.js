@@ -2,7 +2,7 @@
 // guarda de competência, idempotência por origem externa e classificação pelo plano de contas.
 import { CODIGO, falhar } from "../dominio/erros.js";
 import { ESTADO_COMPETENCIA, EVENTO_HISTORICO, SITUACAO_LANCAMENTO, SITUACAO_TITULO, TIPO } from "../dominio/catalogos.js";
-import { ACAO, autorizar, exigirContexto } from "../dominio/contexto.js";
+import { ACAO, autorizar, comHeranca, exigirContexto } from "../dominio/contexto.js";
 import { aceitaEscrita, exigeCorrecaoAuditada } from "../dominio/fechamento.js";
 import { cadeiaDoSistema, exigirLancavel, naturezaDaCategoria } from "../dominio/planoDeContas.js";
 import { hojeEm } from "../dominio/tempo.js";
@@ -54,7 +54,8 @@ export function criarBase({ repositorio, politica, relogio, gerarId, fuso, exigi
   async function exigirConcessaoVigente(tx, ctx, acao) {
     if (!exigirConcessaoPersistida) return;
     const c = await tx.buscarPorChave(ctx, TIPO.CONCESSAO, `concessao:${ctx.usuarioId}`);
-    if (!c || c.situacao !== "ATIVA" || !c.acoes.includes(acao)) {
+    // 08/12 (0043): as ações de Colaboradores são HERDADAS das financeiras gravadas (mesma regra de exigirContexto e fv2_tem_acao)
+    if (!c || c.situacao !== "ATIVA" || !comHeranca(c.acoes).includes(acao)) {
       falhar(CODIGO.PERMISSAO_INSUFICIENTE, "Permissão financeira revogada ou inexistente para esta operação.", { acao });
     }
   }

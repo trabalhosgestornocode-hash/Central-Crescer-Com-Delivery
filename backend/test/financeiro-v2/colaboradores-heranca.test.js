@@ -3,8 +3,8 @@
 // ações financeiras, como as de produção). Nenhuma concessão colaboradores_* é gravada em lugar nenhum.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ACAO, CODIGO, comHeranca, exigirContexto } from "../../src/modules/financeiro-v2/index.js";
-import { ORG_A, ORG_B, UNI_A, UNI_A2, UNI_B, ctx, montar, rejeita } from "./helpers/cenario.js";
+import { ACAO, CODIGO, comHeranca, criarNucleoFinanceiro, exigirContexto } from "../../src/modules/financeiro-v2/index.js";
+import { AGORA, ESCOPOS_PADRAO, ORG_A, ORG_B, UNI_A, UNI_A2, UNI_B, ctx, montar, provisionarAdministrador, rejeita } from "./helpers/cenario.js";
 import { abrirPool, criarBancoDeTeste, motivoParaPular } from "./helpers/postgres.js";
 
 const LEITURA = [ACAO.VER];
@@ -39,6 +39,18 @@ test("herança no núcleo: leitura vê e não altera; gestão altera; CPF só re
   await rejeita(n.consultarColaboradores(ctx(ORG_A, UNI_A, [ACAO.REGISTRAR]), { competencia: "2026-11" }), CODIGO.PERMISSAO_INSUFICIENTE);
   assert.equal((await n.consultarColaboradores(ctx(ORG_A, UNI_A2, LEITURA), { competencia: "2026-11" })).colaboradores.length, 0, "outra unidade");
   assert.equal((await n.consultarColaboradores(ctx(ORG_B, UNI_B, LEITURA), { competencia: "2026-11" })).colaboradores.length, 0, "outra empresa");
+});
+
+// 09/12 (hotfix): em produção a permissão é CONFERIDA de novo contra a concessão GRAVADA (exigirConcessaoPersistida), que só
+// tem ações financeiras. Sem a herança nessa conferência, abrir Colaboradores dava "Permissão financeira revogada ou inexistente".
+test("concessão GRAVADA só com ações financeiras: com a conferência persistida (como em produção), o módulo abre e opera por herança", async () => {
+  const { repositorio } = montar({ concessoesDeTeste: false });
+  await provisionarAdministrador(repositorio, { acoes: GESTAO });
+  const n = criarNucleoFinanceiro({ repositorio, escoposAutorizados: ESCOPOS_PADRAO, relogio: () => AGORA, exigirConcessaoPersistida: true });
+  const gestor = ctx(ORG_A, UNI_A, GESTAO);
+  const col = await n.cadastrarColaborador(gestor, { nome: "Pessoa Sintética Persistida", chave: "p1" });
+  assert.equal((await n.consultarColaboradores(gestor, { competencia: "2026-11" })).colaboradores.some((c) => c.id === col.id), true);
+  await rejeita(n.registrarRegraTrabalhista(gestor, { tipo: "DIVISOR_HORAS", fonte: { tipo: "CCT", referencia: "Sintética" }, vigenciaInicio: "2026-01-01", parametros: { divisor: 220 } }), CODIGO.PERMISSAO_INSUFICIENTE);
 });
 
 // ── Banco: concessões GRAVADAS só com ações financeiras (como em produção) ─────────────────────────────────────────────
