@@ -88,13 +88,16 @@ const comPonto = (fazer) => (n, c, b) => { exigirPonto(); const conexaoId = id(b
 const periodo = (b) => ({ inicio: String(b.inicio ?? ""), fim: String(b.fim ?? "") });
 export const ESCRITAS_COLABORADORES = Object.freeze({
   // Fase 4 (0042) — conexão por unidade com o ponto AvanteOne (somente leitura no fornecedor; credencial só no servidor)
-  "/colaboradores/integracoes/conexao": { campos: ["ambiente", "baseUrl", "mapaDeUnidades"], fazer: ligada((n, c, b) => {
+  "/colaboradores/integracoes/conexao": { campos: ["ambiente", "baseUrl", "mapaDeUnidades", "autorizados"], fazer: ligada((n, c, b) => {
     const cfg = exigirPonto();
     const a = cfg.ambientes.find((x) => x.ambiente === b.ambiente);
     if (!a || (opc(b.baseUrl) && a.baseUrl !== String(b.baseUrl).replace(/\/+$/, ""))) throw new ErroFinanceiro(CODIGO.ENTRADA_INVALIDA, "Ambiente ou endereço não autorizado no servidor.", { campo: "baseUrl" });
     const mapa = b.mapaDeUnidades && typeof b.mapaDeUnidades === "object" && !Array.isArray(b.mapaDeUnidades) ? Object.fromEntries(Object.entries(b.mapaDeUnidades).slice(0, 20).map(([k, v]) => [String(k).slice(0, 60), id(v)])) : {};
-    return n.configurarConexaoDoPonto(c, { ambiente: a.ambiente, baseUrl: a.baseUrl, mapaDeUnidades: mapa });
+    // Com "autorizados" a conexão nasce com lista fechada (a primeira descoberta já não grava terceiros).
+    return n.configurarConexaoDoPonto(c, { ambiente: a.ambiente, baseUrl: a.baseUrl, mapaDeUnidades: mapa, ...(opc(b.autorizados) ? { autorizados: String(b.autorizados).slice(0, 20000) } : {}) });
   }) },
+  // 09/12/2026 — lista fechada: só os ids do ponto autorizados para ESTA organização são lidos, gravados e devolvidos.
+  "/colaboradores/integracoes/escopo": { campos: ["conexao", "restrito", "autorizados", "justificativa"], fazer: ligada((n, c, b) => n.definirEscopoDoPonto(c, { conexaoId: id(b.conexao), restrito: b.restrito === true || b.restrito === "true", autorizados: String(b.autorizados ?? "").slice(0, 20000), justificativa: b.justificativa })) },
   "/colaboradores/integracoes/desativar": { campos: ["conexao", "justificativa"], fazer: ligada((n, c, b) => n.desativarConexaoDoPonto(c, { conexaoId: id(b.conexao), justificativa: b.justificativa })) },
   "/colaboradores/integracoes/testar": { campos: ["conexao", "chave"], fazer: comPonto((n, c, b, conexaoId) => n.testarConexaoDoPonto(c, { conexaoId, cliente: clienteDoServidor, chave: b.chave })) },
   "/colaboradores/integracoes/colaboradores": { campos: ["conexao", "chave"], fazer: comPonto((n, c, b, conexaoId) => n.sincronizarColaboradoresDoPonto(c, { conexaoId, cliente: clienteDoServidor, chave: b.chave })) },
