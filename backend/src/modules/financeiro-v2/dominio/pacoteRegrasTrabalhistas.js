@@ -38,7 +38,7 @@ export const PACOTE_FORTALEZA = Object.freeze({
   abrangencia: Object.freeze({ cidade: "Fortaleza/CE", instrumento: "CCT do Ceará — NÃO LIDA", unidades: ["subway-north"] }),
   homologacao: "PENDENTE",
   regras: Object.freeze([
-    { id: "CCT-CE", tema: "Instrumento coletivo aplicável", referencia: "A pesquisar em fonte oficial (Mediador/MTE)", vigenciaInicio: null, vigenciaFim: null, situacaoFonte: SITUACAO_FONTE.PENDENTE, parametros: {} },
+    { id: "CCT-CE", tema: "Instrumento coletivo aplicável — CANDIDATOS (nenhum conferido no texto oficial; nenhum valor adotado)", referencia: "Candidato 1: CE001453/2026 (SINDGASTRO-CE × SINDIREST-CE, Fortaleza/CE, 01/07/2026–30/06/2027; Mediador MR058939/2026; cláusulas 7 hora extra, 8 noturno, 20 banco de horas, 21 jornada, 22 repouso, 44 domingos/feriados). Candidato 2: CE001630/2025 (SINDIFASTFOOD-CE × SINDIREST-CE, fast food, 01/07/2025–30/06/2026, vigência encerrada; 2026/2027 não localizada). Origem da pesquisa: índice de terceiros (Pontotel), sem o texto das cláusulas; ler o texto no Mediador/MTE e confirmar categoria da loja antes de adotar.", vigenciaInicio: null, vigenciaFim: null, situacaoFonte: SITUACAO_FONTE.PENDENTE, parametros: {} },
     { id: "TOL-01", tema: "Tolerância de marcação", referencia: "CLT art. 58 §1º (vale em todo o país)", vigenciaInicio: "2001-06-19", vigenciaFim: null, situacaoFonte: SITUACAO_FONTE.CONFERIDA, parametros: { minutosPorMarcacao: 5, maximoDiarioMinutos: 10 } },
   ]),
 });
