@@ -13,6 +13,7 @@ import * as cb from "./telasConciliacaoBancaria.js";
 import * as dc from "./telasDespesasCompartilhadas.js";
 import * as colab from "./telasColaboradores.js";
 import { ligarEscalas } from "./telasEscalas.js";
+import { ligarAcompanhamento } from "./telasAcompanhamento.js";
 import * as cimp from "./telasCentroUnificado.js";
 import { definirFontesDaUnidade, esc, sistemaDeLoja } from "./formatar.js";
 import { iniciarMenuRecolhivel } from "./menu.js";
@@ -601,7 +602,14 @@ async function carregar() {
   conteudo.innerHTML = desenhar(r.dados);
   if (estado.rota === "colaboradores") {
     colab.ligarColaboradores(conteudo);
+    const apiColab = {
+      enviar: (url, corpo) => enviar(url, { ...corpo, confirmar: true, unidade: estado.unidade }, { ...cabecalhos(), "x-fv2-csrf": estado.csrf ?? "" }),
+      recarregar: () => { invalidarCache(); carregar(); },
+      filtrar: (secao, obj) => { estado.filtros.colaboradores = { ...(estado.filtros.colaboradores ?? {}), secao, ...obj }; invalidarCache(); carregar(); },
+    };
+    ligarAcompanhamento(conteudo, apiColab);
     ligarEscalas(conteudo, {
+      arquivoEmBase64,
       enviar: (url, corpo) => enviar(url, { ...corpo, confirmar: true, unidade: estado.unidade }, { ...cabecalhos(), "x-fv2-csrf": estado.csrf ?? "" }),
       recarregar: () => { invalidarCache(); carregar(); },
       mudarFiltro: (chave, valor) => { estado.filtros.colaboradores = { ...(estado.filtros.colaboradores ?? {}), secao: "escalas", [chave]: valor }; history.replaceState(null, "", `#/colaboradores?${new URLSearchParams({ secao: "escalas", ...(valor ? { [chave]: valor } : {}) })}`); invalidarCache(); carregar(); },

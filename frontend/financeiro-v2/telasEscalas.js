@@ -73,8 +73,12 @@ export function escalasDaGestao(dados, f = {}, ctx = {}) {
 <span class="ea-semana" hidden><button type="button" data-escala-sem="-1" aria-label="Semana anterior">‹</button><output data-escala-sem-rot></output><button type="button" data-escala-sem="1" aria-label="Próxima semana">›</button></span></div>
 <div class="ea-acoes">${podeGerir ? `<button type="button" class="botao" data-escala-novo>Nova escala</button><button type="button" class="botao" data-escala-importar>Importar do AvanteOne</button>${atual ? `<button type="button" class="botao" data-escala-duplicar>Duplicar</button>` : ""}${editavel ? `<button type="button" class="botao botao--primario" data-escala-aprovar>Aprovar escala</button>` : ""}` : ""}
 ${atual ? `<button type="button" class="botao" data-escala-exportar="xls">Excel</button><button type="button" class="botao" data-escala-exportar="pdf">PDF / Imprimir</button>` : ""}</div></div>`;
+  const val = r.validacao;
+  const lv = (arr, tom) => arr.slice(0, 30).map((x) => `<li class="ea-v ea-v--${tom}"><strong>${esc(x.data ? diaBR(x.data) : "")}</strong> ${esc(x.mensagem)}${x.colaboradorId ? ` — ${esc(nomeDe(x.colaboradorId))}` : ""}</li>`).join("");
+  const validacao = val && (val.erros.length || val.avisos.length) ? `<details class="ea-modelo ea-valida"${val.erros.length ? " open" : ""}><summary>Validação: ${val.erros.length} conflito(s) · ${val.avisos.length} alerta(s)</summary><ul class="ea-vl">${lv(val.erros, "erro")}${lv(val.avisos, "alerta")}</ul><p class="ea-nota">Conflitos impedem a aprovação; alertas (ex.: jornada longa, menos de 11h entre turnos, cobertura) pedem conferência, não são erros automáticos.</p></details>` : (atual ? '<p class="ea-comp">Validação: nenhum conflito ou alerta.</p>' : "");
+  const importar = podeGerir ? `<details class="ea-modelo ea-imp"><summary>Importar planilha da gestão (.xlsx) — entra como rascunho</summary><div class="ea-campos"><label>Arquivo Excel ou CSV<input type="file" data-escala-arquivo accept=".xlsx,.xls,.csv,text/csv"></label><button type="button" class="botao" data-escala-modelo-csv>Baixar modelo (CSV)</button></div><p class="ea-nota">Aceita colunas Colaborador, Data, Tipo, Entrada, Saída intervalo, Retorno, Saída, ou a matriz com nomes nas linhas e dias nas colunas (11:00-20:00, 11:00-15:00/16:00-20:00, Folga, Férias, Afastamento). Nomes são conferidos com o cadastro: nada é presumido.</p><div data-escala-previa></div></details>` : "";
   const corpo = `<div class="ea" data-escalas data-comp="${esc(r.competencia ?? "")}" data-escala-id="${esc(atual?.id ?? "")}" data-editavel="${editavel ? 1 : 0}" data-aprovada="${esc(r.aprovadaId ?? "")}">
-${barra}${banner}${aviso}${painelEdicao(editavel)}
+${barra}${banner}${aviso}${importar}${painelEdicao(editavel)}${validacao}
 ${atual ? `<div class="ea-rolagem"><table class="ea-grade" data-escala-grade><caption class="ea-cap">${esc(atual.nome)} — ${esc(nomeCompetencia(r.competencia))}</caption><thead>${cab}</thead><tbody>${linhas || `<tr><td colspan="${dias.length + 4}">Nenhum colaborador ativo na equipe.</td></tr>`}</tbody><tfoot>${rodape}</tfoot></table></div>
 <ul class="ea-legenda"><li class="ea-trab turno-M">Manhã</li><li class="ea-trab turno-T">Tarde</li><li class="ea-trab turno-N">Noite</li><li class="ea-folga">Folga</li><li class="ea-ferias">Férias</li><li class="ea-afast">Afastamento</li><li class="ea-vazio">Sem escala</li></ul>${comp}` : ""}
 <p class="ea-nota">${esc(r.aviso ?? "")}</p></div>`;
@@ -172,12 +176,44 @@ export function ligarEscalas(raiz, api) {
       comando("/api/fv2/acoes/colaboradores/escalas/editar", { acao: { tipo: "TROCA", a: a1[0], b: a2[0], dataA: a1[1], dataB: a2[1], motivo: valor("motivoTroca") || null } }, "Troca registrada.");
     }
   });
+  // ── importação de planilha ──
+  let arquivo = null; let mapeamentos = {};
+  const previaEl = () => q("[data-escala-previa]");
+  const desenharPrevia = (p) => {
+    const el = previaEl(); if (!el) return;
+    const erros = (p.erros ?? []).slice(0, 40).map((e) => `<li class="ea-v ea-v--erro">${e.aba ? `${esc(e.aba)} l.${e.linha ?? ""} ` : ""}${esc(e.mensagem)}${e.mapeamentoSugerido ? ` <button type="button" class="cx-ir" data-escala-mapear="${esc(e.mapeamentoSugerido.nome)}|${esc(e.mapeamentoSugerido.colaboradorId)}">Confirmar este nome</button>` : ""}</li>`).join("");
+    const avisos = (p.avisos ?? []).slice(0, 20).map((e) => `<li class="ea-v ea-v--alerta">${esc(e.mensagem)}</li>`).join("");
+    el.innerHTML = `<p class="ea-comp"><strong>${p.pessoas}</strong> pessoa(s) · <strong>${p.dias}</strong> dia(s) lidos · <strong>${(p.erros ?? []).length}</strong> erro(s) · <strong>${(p.avisos ?? []).length}</strong> alerta(s).</p><ul class="ea-vl">${erros}${avisos}</ul><button type="button" class="botao botao--primario" data-escala-confirmar-planilha${p.podeImportar ? "" : " disabled"}>Importar como rascunho</button>`;
+  };
+  const rodarPrevia = async () => {
+    if (!arquivo) return; const el = previaEl(); if (el) el.innerHTML = "<p class=\"ea-nota\">Lendo a planilha…</p>";
+    const r = await api.enviar("/api/fv2/acoes/colaboradores/escalas/planilha/previa", { competencia: area().dataset.comp, arquivoBase64: arquivo.base64, nomeArquivo: arquivo.nome, mapeamentos });
+    if (!r.ok) { if (el) el.innerHTML = `<p class="ea-v ea-v--erro">${esc(r.mensagem ?? r.erro?.mensagem ?? "Não foi possível ler a planilha. Nada foi enviado ao banco.")}</p>`; return; }
+    desenharPrevia(r.dados);
+  };
+  raiz.addEventListener("change", async (e) => {
+    const f = e.target.closest("[data-escala-arquivo]"); if (!f?.files?.[0]) return;
+    const file = f.files[0]; if (file.size > 5 * 1024 * 1024) { const el = previaEl(); if (el) el.innerHTML = "<p class=\"ea-v ea-v--erro\">Arquivo maior que 5 MiB.</p>"; return; }
+    arquivo = { base64: await api.arquivoEmBase64(file), nome: file.name }; mapeamentos = {}; rodarPrevia();
+  });
+  raiz.addEventListener("click", async (e) => {
+    const m = e.target.closest("[data-escala-mapear]"); if (m) { const [nome, id] = m.dataset.escalaMapear.split("|"); mapeamentos[nome] = id; rodarPrevia(); return; }
+    if (e.target.closest("[data-escala-modelo-csv]")) {
+      const csv = "Colaborador;Data;Tipo;Entrada;Saída intervalo;Retorno;Saída\nNome do colaborador;2026-12-01;Trabalho;11:00;15:00;16:00;20:00\nNome do colaborador;2026-12-02;Folga;;;;\n";
+      const url = URL.createObjectURL(new Blob([`\ufeff${csv}`], { type: "text/csv;charset=utf-8" })); const a = Object.assign(document.createElement("a"), { href: url, download: "modelo-escala.csv" }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 10_000); return;
+    }
+    if (e.target.closest("[data-escala-confirmar-planilha]") && arquivo) {
+      const r = await api.enviar("/api/fv2/acoes/colaboradores/escalas/planilha/importar", { competencia: area().dataset.comp, arquivoBase64: arquivo.base64, nomeArquivo: arquivo.nome, mapeamentos });
+      if (!r.ok) { const el = previaEl(); if (el) el.insertAdjacentHTML("afterbegin", `<p class="ea-v ea-v--erro">${esc(r.mensagem ?? r.erro?.mensagem ?? "Não foi possível importar.")}</p>`); return; }
+      api.mudarFiltro("escala", r.dados?.id ?? "");
+    }
+  });
   aplicarVista();
 }
 
 // ── Visão geral: HOJE NA OPERAÇÃO ───────────────────────────────────────────────────────────────────────────
 const SIT = {
-  EM_SERVICO: ["Em serviço", "ok"], NO_INTERVALO: ["No intervalo", "info"], FINALIZADO: ["Finalizado", "neutro"], AGUARDANDO: ["Aguardando entrada", "neutro"], SEM_MARCACAO: ["Sem marcação", "erro"],
+  EM_SERVICO: ["Em serviço", "ok"], NO_INTERVALO: ["No intervalo", "info"], FINALIZADO: ["Finalizado", "neutro"], AGUARDANDO: ["Aguardando entrada", "neutro"], SEM_MARCACAO: ["Marcação faltante", "erro"], MARCACAO_FALTANTE: ["Marcação faltante", "erro"], SEM_ENTRADA: ["Sem entrada (em andamento)", "alerta"],
   FOLGA: ["Folga", "neutro"], FERIAS: ["Férias", "neutro"], AFASTAMENTO: ["Afastado", "neutro"], SEM_ESCALA: ["Sem escala", "alerta"], MARCOU_SEM_ESCALA: ["Marcou sem escala", "alerta"],
 };
 const hm = (min) => `${Math.floor(min / 60)}h${String(min % 60).padStart(2, "0")}`;
@@ -186,12 +222,12 @@ export function hojeNaOperacao(dados, { erro = null } = {}) {
   if (erro || !dados?.totais) return `<section class="ho ho--vazio"><h3>Hoje na operação</h3><p class="cx-vazio">${esc(erro ?? "Não foi possível carregar a operação do dia agora. Os demais números da tela continuam disponíveis.")}</p></section>`;
   const t = dados.totais;
   const k = (rot, v, nota = "", tom = "") => `<div class="ho-k${tom ? ` ho-k--${tom}` : ""}"><span>${esc(rot)}</span><strong>${esc(String(v))}</strong>${nota ? `<small>${esc(nota)}</small>` : ""}</div>`;
-  const ordem = ["SEM_MARCACAO", "MARCOU_SEM_ESCALA", "EM_SERVICO", "NO_INTERVALO", "AGUARDANDO", "FINALIZADO", "FOLGA", "FERIAS", "AFASTAMENTO", "SEM_ESCALA"];
+  const ordem = ["MARCACAO_FALTANTE", "SEM_MARCACAO", "SEM_ENTRADA", "MARCOU_SEM_ESCALA", "EM_SERVICO", "NO_INTERVALO", "AGUARDANDO", "FINALIZADO", "FOLGA", "FERIAS", "AFASTAMENTO", "SEM_ESCALA"];
   const linhas = [...dados.linhas].sort((a, b) => ordem.indexOf(a.situacao) - ordem.indexOf(b.situacao) || a.nome.localeCompare(b.nome, "pt-BR"));
-  const tabela = linhas.length ? `<div class="ea-rolagem ho-rol"><table class="ho-tab"><thead><tr><th scope="col">Colaborador</th><th scope="col">Situação</th><th scope="col">Escala do dia</th><th scope="col">1ª marcação</th><th scope="col">Atraso</th><th scope="col">Trabalhado</th><th scope="col">Origem da escala</th></tr></thead><tbody>${linhas.map((l) => { const [txt, tom] = SIT[l.situacao] ?? [l.situacao, "neutro"]; return `<tr><th scope="row">${esc(l.nome)}</th><td><span class="ho-sel ho-sel--${tom}">${esc(txt)}</span>${l.aviso ? `<small class="ho-av">${esc(l.aviso)}</small>` : ""}</td><td>${l.entrada ? `${esc(l.entrada)}–${esc(l.saida)}${l.viraNoite ? " (+1)" : ""}` : "—"}</td><td>${esc(l.primeiraMarcacao ?? "—")}</td><td>${l.atrasoMin ? `${esc(String(l.atrasoMin))} min` : "—"}</td><td>${l.marcacoes ? esc(hm(l.trabalhadoMin)) : "—"}</td><td>${l.escalaFonte === "GESTAO" ? "Gestão" : l.escalaFonte === "AVANTEONE" ? "AvanteOne" : "—"}</td></tr>`; }).join("")}</tbody></table></div>` : '<p class="cx-vazio">Nenhum colaborador ativo nesta unidade.</p>';
+  const tabela = linhas.length ? `<div class="ea-rolagem ho-rol"><table class="ho-tab"><thead><tr><th scope="col">Colaborador</th><th scope="col">Situação</th><th scope="col">Escala do dia</th><th scope="col">1ª marcação</th><th scope="col">Atraso</th><th scope="col">Trabalhado</th><th scope="col">Origem da escala</th></tr></thead><tbody>${linhas.map((l) => { const [txt, tom] = SIT[l.situacao] ?? [l.situacao, "neutro"]; return `<tr><th scope="row">${esc(l.nome)}</th><td><span class="ho-sel ho-sel--${tom}">${esc(txt)}</span>${l.aviso ? `<small class="ho-av">${esc(l.aviso)}</small>` : ""}</td><td>${l.entrada ? `${esc(l.entrada)}–${esc(l.saida)}${l.viraNoite ? " (+1)" : ""}` : "—"}</td><td>${esc(l.primeiraMarcacao ?? "—")}</td><td>${l.atrasoMin ? `${esc(String(l.atrasoMin))} min` : l.atrasoEmCursoMin > (dados.regras?.toleranciaOperacionalMin ?? 0) ? `${esc(String(l.atrasoEmCursoMin))} min (em curso)` : "—"}${l.alertaJornadaLonga ? '<small class="ho-av">jornada longa: alerta</small>' : ""}</td><td>${l.marcacoes ? esc(hm(l.trabalhadoMin)) : "—"}</td><td>${l.escalaFonte === "GESTAO" ? "Gestão" : l.escalaFonte === "AVANTEONE" ? "AvanteOne" : "—"}</td></tr>`; }).join("")}</tbody></table></div>` : '<p class="cx-vazio">Nenhum colaborador ativo nesta unidade.</p>';
   return `<section class="ho" aria-label="Hoje na operação"><div class="ho-topo"><h3>Hoje na operação <small>${esc(diaBR(dados.dia))}</small></h3>
 <span class="ho-acoes"><button type="button" class="cx-ir" data-secao-colab="escalas">Escalas</button><button type="button" class="cx-ir" data-secao-colab="calendario">Ponto e jornada</button></span></div>
-<div class="ho-kpis">${k("Ativos", t.ativos)}${k("Escalados hoje", t.escalados)}${k("Presentes", t.presentes, "com marcação")}${k("Em serviço", t.emServico, t.noIntervalo ? `${t.noIntervalo} no intervalo` : "")}${k("Folgas", t.folgas, t.ferias || t.afastamentos ? `${t.ferias} férias · ${t.afastamentos} afastados` : "")}${k("Atrasos", t.atrasos, "acima de 10 min", t.atrasos ? "alerta" : "")}${k("Marcação faltante", t.semMarcacao, "já passou da entrada", t.semMarcacao ? "erro" : "")}${k("Horas hoje", hm(t.trabalhadoMin), "somadas das marcações")}</div>
+<div class="ho-kpis">${k("Ativos", t.ativos)}${k("Escalados hoje", t.escalados)}${k("Presentes", t.presentes, "com marcação")}${k("Em serviço", t.emServico, t.noIntervalo ? `${t.noIntervalo} no intervalo` : "")}${k("Folgas", t.folgas, t.ferias || t.afastamentos ? `${t.ferias} férias · ${t.afastamentos} afastados` : "")}${k("Atrasos operacionais", t.atrasos, dados.regras?.toleranciaOperacionalMin ? `acima de ${dados.regras.toleranciaOperacionalMin} min` : "sem tolerância fixa", t.atrasos ? "alerta" : "")}${k("Sem entrada", t.semEntrada ?? 0, "jornada ainda em andamento", t.semEntrada ? "alerta" : "")}${k("Marcação faltante", t.marcacaoFaltante ?? 0, "jornada encerrada sem marcação", t.marcacaoFaltante ? "erro" : "")}${k("Horas hoje", hm(t.trabalhadoMin), "somadas das marcações")}</div>
 ${t.semEscala || t.marcouSemEscala ? `<p class="ho-aviso">${t.semEscala ? `${t.semEscala} pessoa(s) sem escala hoje (nada é inferido). ` : ""}${t.marcouSemEscala ? `${t.marcouSemEscala} marcou(aram) sem escala.` : ""}</p>` : ""}
-${dados.aviso ? `<p class="ho-aviso">${esc(dados.aviso)}</p>` : ""}${tabela}</section>`;
+${dados.aviso ? `<p class="ho-aviso">${esc(dados.aviso)}</p>` : ""}<p class="ho-aviso">Atraso operacional é só acompanhamento; desconto trabalhista depende da regra configurada${dados.regras?.atrasoTrabalhista ? ` (${esc(String(dados.regras.atrasoTrabalhista))})` : " e do cálculo oficial"}. ${dados.ultimaSincronizacao?.ultimaConsultaEm ? `Última sincronização do AvanteOne: ${esc(new Date(dados.ultimaSincronizacao.ultimaConsultaEm).toLocaleString("pt-BR", { timeZone: "America/Fortaleza" }))}.` : "AvanteOne: nenhuma sincronização registrada."}</p>${tabela}</section>`;
 }
