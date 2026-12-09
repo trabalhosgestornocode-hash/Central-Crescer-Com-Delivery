@@ -52,6 +52,30 @@ const inicioPrevisto = (e) => {
   return xs.length ? Math.min(...xs) : null;
 };
 
+/** Pausa prevista na escala (s): soma das pausas informadas; sem elas, as lacunas entre os intervalos de trabalho. Sem dado: null. */
+export function pausaDaEscalaSeg(e) {
+  if (Array.isArray(e?.pausas) && e.pausas.length) return e.pausas.reduce((t, p) => t + (Number.isInteger(p?.duration_seconds) ? p.duration_seconds : 0), 0);
+  const xs = (Array.isArray(e?.intervalos) ? e.intervalos : []).map((i) => [Date.parse(i?.start_at), Date.parse(i?.end_at)]).filter(([a, b]) => Number.isFinite(a) && Number.isFinite(b)).sort((x, y) => x[0] - y[0]);
+  if (xs.length < 2) return Array.isArray(e?.pausas) ? 0 : null;
+  let s = 0; for (let i = 1; i < xs.length; i += 1) s += Math.max(0, xs[i][0] - xs[i - 1][1]);
+  return Math.round(s / 1000);
+}
+
+/**
+ * Agrupa os pares (entrada→saída) em JORNADAS: um par que começa até 4 h depois do fim do anterior, sem a jornada passar do turno
+ * máximo, é a volta do intervalo e pertence ao dia em que a jornada começou (plantão 18:00→06:00 com retorno após 00:00 não se divide).
+ */
+export function agruparJornadas(pares, { maxTurnoMin = 16 * 60, maxIntervaloMin = 4 * 60 } = {}) {
+  const out = []; let inicioJornada = null; let anterior = null;
+  for (const p of [...pares].sort((a, b) => a.inicioSeg - b.inicioSeg)) {
+    if (anterior && p.inicioSeg - anterior.fimSeg <= maxIntervaloMin * 60 && p.fimSeg - inicioJornada.inicioSeg <= maxTurnoMin * 60) {
+      out.push({ ...p, dia: inicioJornada.dia, diaDoRelogio: p.dia });
+    } else { inicioJornada = p; out.push({ ...p }); }
+    anterior = p;
+  }
+  return out;
+}
+
 /** Distribui o excedente do dia nas faixas da regra HORA_EXTRA (ateMinutos por faixa; a última pode ser ilimitada). */
 export function excedentePorFaixa(excedenteSeg, regraHoraExtra) {
   if (!regraHoraExtra || !excedenteSeg) return null;
@@ -76,13 +100,20 @@ export function apurarJornada({ marcacoes = [], escalas = [], regras = [], inici
   const ignoradas = []; const validas = [];
   for (const m of marcacoes) { const c = marcacaoConsideradaNaOrigem(m); if (c.considerada) validas.push({ ...m, tipo: m.tipo ?? "INDEFINIDA" }); else ignoradas.push({ id: m.id, motivo: c.motivo, dia: diaLocal(m.momento, deslocamentoMin) }); }
   validas.sort((a, b) => Date.parse(a.momento) - Date.parse(b.momento));
-  const { pares, inconsistencias } = parearMarcacoes(validas, { deslocamentoMin, maxTurnoMin });
+  const pareado = parearMarcacoes(validas, { deslocamentoMin, maxTurnoMin });
+  const pares = agruparJornadas(pareado.pares, { maxTurnoMin });
+  const { inconsistencias } = pareado;
   const inferido = validas.some((m) => m.tipo === "INDEFINIDA");
   const escalaDoDia = new Map(escalas.map((e) => [e.data, e]));
+  // A marcação pertence ao dia da JORNADA (o início do turno), não ao dia do relógio: a saída 06:00 de um plantão iniciado às 18:00
+  // é do dia anterior; sem isso o plantão noturno aparecia dividido em dois dias.
+  const diaDaMarcacao = new Map();
+  for (const p of pares) { diaDaMarcacao.set(p.entradaId, p.dia); diaDaMarcacao.set(p.saidaId, p.dia); }
+  const diaDe = (m) => diaDaMarcacao.get(m.id) ?? diaLocal(m.momento, deslocamentoMin);
   const primeiraDoDia = new Map();
-  for (const m of validas) { const d = diaLocal(m.momento, deslocamentoMin); if (!primeiraDoDia.has(d)) primeiraDoDia.set(d, Date.parse(m.momento)); }
+  for (const m of validas) { const d = diaDe(m); if (!primeiraDoDia.has(d)) primeiraDoDia.set(d, Date.parse(m.momento)); }
   const marcasPorDia = new Map();
-  for (const m of validas) { const d = diaLocal(m.momento, deslocamentoMin); marcasPorDia.set(d, (marcasPorDia.get(d) ?? 0) + 1); }
+  for (const m of validas) { const d = diaDe(m); marcasPorDia.set(d, (marcasPorDia.get(d) ?? 0) + 1); }
 
   const dias = diasEntre(inicio, fim).map((dia) => {
     const ps = pares.filter((p) => p.dia === dia).sort((a, b) => a.inicioSeg - b.inicioSeg);
@@ -105,7 +136,11 @@ export function apurarJornada({ marcacoes = [], escalas = [], regras = [], inici
     const consistente = inc.length === 0;
     // Antes de o ponto entrar em uso no ambiente (1ª marcação registrada nele), ausência de marcação não diz nada.
     const antesDoUso = inicioDoUso != null && dia < inicioDoUso;
-    const previstoSeg = antesDoUso ? null : classe === "TRABALHO" ? e.previstoSeg ?? null : classe === "FOLGA" ? 0 : null;
+    const pausaPrevistaSeg = pausaDaEscalaSeg(e);
+    // counts_breaks: o previsto do fornecedor inclui a pausa. O intervalo não é trabalho (regra da gestão) — o previsto comparável às
+    // marcações é o previsto MENOS a pausa; sem isso cada dia mostrava ~1 h de "déficit" (e nenhuma hora fictícia é somada ao realizado).
+    const previstoBruto = classe === "TRABALHO" ? e.previstoSeg ?? null : classe === "FOLGA" ? 0 : null;
+    const previstoSeg = antesDoUso ? null : previstoBruto != null && classe === "TRABALHO" && e.contaPausas === true && pausaPrevistaSeg ? Math.max(0, previstoBruto - pausaPrevistaSeg) : previstoBruto;
     const conclusivo = consistente && previstoSeg != null;
     const excedenteSeg = conclusivo ? Math.max(0, realizadoSeg - previstoSeg) : null;
     const deficitSeg = conclusivo && classe === "TRABALHO" ? Math.max(0, previstoSeg - realizadoSeg) : null;
@@ -119,7 +154,8 @@ export function apurarJornada({ marcacoes = [], escalas = [], regras = [], inici
     if (classe === "DESCONHECIDA") sinais.push(`TIPO_DE_ESCALA_DESCONHECIDO:${e.tipo}`);
     if (!consistente) sinais.push("MARCACOES_INCONSISTENTES");
     return {
-      dia, escala: classe, tipoNaOrigem: e?.tipo ?? null, previstoSeg, realizadoSeg, intervaloSeg, pausaPrevistaSeg: Array.isArray(e?.pausas) ? e.pausas.reduce((t, p) => t + (Number.isInteger(p?.duration_seconds) ? p.duration_seconds : 0), 0) : null,
+      dia, escala: classe, tipoNaOrigem: e?.tipo ?? null, previstoSeg, previstoNaOrigemSeg: antesDoUso ? null : previstoBruto,
+      pausaDescontadaDoPrevisto: previstoSeg != null && previstoBruto != null && previstoSeg !== previstoBruto, realizadoSeg, intervaloSeg, pausaPrevistaSeg,
       noturnoRelogioSeg, noturnoReduzidoSeg, excedenteSeg, deficitSeg, excedentePorFaixa: excedentePorFaixa(excedenteSeg, rs.HORA_EXTRA), atrasoSeg,
       marcacoes: marcasPorDia.get(dia) ?? 0, ignoradas: ignoradas.filter((x) => x.dia === dia).length, pares: ps.length, inconsistencias: inc, sinais,
     };

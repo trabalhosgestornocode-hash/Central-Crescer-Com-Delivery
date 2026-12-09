@@ -68,7 +68,7 @@ test("paginação: segue o `next` (http:// do mesmo host vira https), lê todas 
   assert.deepEqual([l.registros.length, l.paginas, l.total, l.completo], [5, 3, 5, true]);
   assert.ok(sim.chamadas.every((c) => c.url.startsWith("https://loja-ficticia.avanteone.com/")), "nunca por http");
   assert.ok(sim.chamadas.every((c) => c.redirect === "manual"), "redirecionamento nunca é seguido");
-  assert.deepEqual(new URL(sim.chamadas[0].url).searchParams.toString(), "status=active&unit_id=1&page_size=50", "só os parâmetros documentados");
+  assert.deepEqual(new URL(sim.chamadas[0].url).searchParams.toString(), "status=all&unit_id=1&page_size=50", "só os parâmetros documentados — ativos E inativos (cobertura histórica)");
 });
 
 test("segurança: `next` para outro domínio é recusado e a credencial NÃO é enviada; redirecionamento 3xx não é seguido", async () => {
@@ -249,4 +249,59 @@ test("servidor: ambientes autorizados (falha fechada), endereço gravado precisa
   await assert.rejects(umaPorConexao("cx1", async () => 1), (e) => e.motivo === "SINCRONIZACAO_EM_ANDAMENTO");
   solta(1); await primeira;
   assert.equal(await umaPorConexao("cx1", async () => 2), 2);
+});
+
+// ── Correções da auditoria de novembro/2026 (dados fictícios) ────────────────────────────────────────────────────────────
+test("regressão: plantão noturno 12x36 (4 batidas) é UMA jornada no dia da entrada — retorno antes ou depois da meia-noite", () => {
+  const casos = [
+    // retorno antes da meia-noite (padrão 18:00–06:00 com intervalo 21:10–22:10)
+    ["2026-10-02T18:04:00-03:00", "2026-10-02T21:14:00-03:00", "2026-10-02T22:14:00-03:00", "2026-10-03T06:02:00-03:00"],
+    // intervalo que atravessa a meia-noite (antes era dividido em dois dias)
+    ["2026-10-02T18:00:00-03:00", "2026-10-02T23:40:00-03:00", "2026-10-03T00:40:00-03:00", "2026-10-03T06:16:00-03:00"],
+  ];
+  for (const [i, f, r, s] of casos) {
+    const ap = apurarJornada({ inicio: "2026-10-02", fim: "2026-10-03", regras: NOTURNO, escalas: [E("2026-10-02", "work", 11 * 3600), E("2026-10-03", "day_off")], marcacoes: [M("a", i), M("b", f), M("c", r), M("d", s)] });
+    const [d1, d2] = ap.dias;
+    const esperado = (Date.parse(f) - Date.parse(i) + Date.parse(s) - Date.parse(r)) / 1000;
+    assert.equal(d1.realizadoSeg, esperado, "as duas metades somam no dia da entrada");
+    assert.equal(d1.intervaloSeg, 3600, "o intervalo não é trabalho");
+    assert.equal(d1.marcacoes, 4);
+    assert.deepEqual([d2.realizadoSeg, d2.marcacoes, d2.sinais.includes("TRABALHO_EM_FOLGA")], [0, 0, false], "a manhã seguinte (folga) não recebe pedaço do plantão");
+    assert.equal(d1.sinais.includes("MARCACOES_INCONSISTENTES"), false);
+  }
+});
+
+test("regressão: duas jornadas no mesmo dia com mais de 4 h entre elas NÃO são unidas", () => {
+  const ap = apurarJornada({ inicio: "2026-10-02", fim: "2026-10-03", escalas: [], marcacoes: [M("a", "2026-10-02T08:00:00-03:00"), M("b", "2026-10-02T10:00:00-03:00"), M("c", "2026-10-03T08:00:00-03:00"), M("d", "2026-10-03T10:00:00-03:00")] });
+  assert.deepEqual(ap.dias.map((d) => d.realizadoSeg), [7200, 7200]);
+});
+
+test("counts_breaks: o previsto do fornecedor inclui a pausa — comparamos sem ela; nenhuma hora fictícia é somada", () => {
+  const intervalos = [{ start_at: "2026-10-02T11:00:00-03:00", end_at: "2026-10-02T15:00:00-03:00" }, { start_at: "2026-10-02T16:00:00-03:00", end_at: "2026-10-02T19:00:00-03:00" }];
+  const e = { data: "2026-10-02", tipo: "work", previstoSeg: 8 * 3600, intervalos, pausas: [{ duration_seconds: 3600 }], contaPausas: true };
+  const marcs = [M("a", "2026-10-02T11:00:00-03:00"), M("b", "2026-10-02T15:00:00-03:00"), M("c", "2026-10-02T16:00:00-03:00"), M("d", "2026-10-02T19:00:00-03:00")];
+  const d = apurarJornada({ inicio: "2026-10-02", fim: "2026-10-02", escalas: [e], marcacoes: marcs }).dias[0];
+  assert.deepEqual([d.previstoNaOrigemSeg, d.previstoSeg, d.realizadoSeg, d.deficitSeg, d.excedenteSeg, d.pausaDescontadaDoPrevisto], [8 * 3600, 7 * 3600, 7 * 3600, 0, 0, true]);
+  const semPausa = apurarJornada({ inicio: "2026-10-02", fim: "2026-10-02", escalas: [{ ...e, pausas: [] }], marcacoes: marcs }).dias[0];
+  assert.equal(semPausa.previstoSeg, 7 * 3600, "sem pausas informadas, a lacuna entre os intervalos é a pausa");
+  const naoConta = apurarJornada({ inicio: "2026-10-02", fim: "2026-10-02", escalas: [{ ...e, contaPausas: false, previstoSeg: 7 * 3600 }], marcacoes: marcs }).dias[0];
+  assert.deepEqual([naoConta.previstoSeg, naoConta.pausaDescontadaDoPrevisto], [7 * 3600, false]);
+});
+
+test("apuração mensal do fornecedor (month-register): parâmetros documentados, competência conferida, preservada como REFERÊNCIA", async () => {
+  const rel = { employee: { id: 4, name: "Pessoa Fictícia" }, period: { year: 2026, month: 10, start: "2026-10-01", end: "2026-10-31" }, report_calculate_night_hours: true,
+    rows: [{ date: "2026-10-02", schedule_code: "00001", entry: "18:00", interval: "21:00 22:00", exit: "06:00*", delay_absence: "00:00", extra: "01:00", extra_holiday: "00:00", bonus: "00:00", reason_code: "", night_worked: "07:00:00" },
+      { date: "2026-10-03", schedule_code: "", entry: "-- FALTA --", interval: "", exit: "", delay_absence: "11:00", extra: "00:00", extra_holiday: "00:00", bonus: "00:00", reason_code: "", record_review: "Conferir marcações" }],
+    totals: { worked_total: "12:00", extra_50_total: "01:00", net_extra_50_total: "00:00", absences_total: 1 }, reason_items: [], schedule_items: [{ code: "00001", label: "18:00 21:00 22:00 06:00" }] };
+  const sim = avanteSimulado({ extra: { "/api/rh/reports/month-register/": (url, op) => {
+    const ok = op.headers?.authorization === `Bearer ${TOKEN}` && url.searchParams.get("employee_id") === "4";
+    return { status: ok ? 200 : 400, headers: { get: () => null }, json: async () => (ok ? rel : { month: ["Este campo é obrigatório."] }) }; // sempre outubro: pedir setembro tem de ser recusado
+  } } });
+  const { adaptador, transporte } = montarConector(sim);
+  const r = await adaptador.apuracaoMensal(transporte, { colaboradorExterno: "4", ano: 2026, mes: 10 });
+  assert.deepEqual(new URL(sim.chamadas.at(-1).url).searchParams.toString(), "employee_id=4&month=10&year=2026", "só employee_id, month e year");
+  assert.deepEqual([r.natureza, r.referencia, r.dias.length, r.dias[0].escala, r.dias[1].entrada, r.dias[1].conferir, r.totais.worked_total], ["APURACAO_DO_FORNECEDOR", true, 2, "18:00 21:00 22:00 06:00", "-- FALTA --", "Conferir marcações", "12:00"]);
+  await assert.rejects(adaptador.apuracaoMensal(transporte, { colaboradorExterno: "4", ano: 2026, mes: 9 }), /outra competência/);
+  await assert.rejects(adaptador.apuracaoMensal(transporte, { colaboradorExterno: "4", ano: 2026, mes: 13 }), /Competência/);
+  await assert.rejects(adaptador.apuracaoMensal(transporte, { colaboradorExterno: "4 or 1", ano: 2026, mes: 10 }), /funcionário/);
 });

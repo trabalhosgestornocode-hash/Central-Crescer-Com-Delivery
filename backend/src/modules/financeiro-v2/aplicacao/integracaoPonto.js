@@ -420,7 +420,33 @@ export function operacoesDeIntegracaoDoPonto(b, { gravarMarcacoes, mapaDeIdentif
     });
   }
 
+  /**
+   * Apuração mensal do FORNECEDOR (month-register) de um colaborador já vinculado nesta conexão — leitura AO VIVO, nada é gravado nem
+   * somado: fica ao lado do cálculo independente (consultarJornadaApurada) e dos eventos da contabilidade, rotulada como referência.
+   */
+  async function consultarApuracaoDoFornecedor(ctx, { conexaoId, colaboradorId, competencia, cliente }) {
+    b.autorizarContexto(ctx, ACAO.COLABORADORES_CONFERIR);
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(String(competencia ?? ""))) falhar(CODIGO.ENTRADA_INVALIDA, "Competência inválida (AAAA-MM).", { campo: "competencia" });
+    const { cx, idExterno } = await ler(ctx, async (c, tx) => {
+      const conexao = await conexaoOuFalhar(tx, c, conexaoId);
+      const id = exigirUuid(colaboradorId, "colaboradorId");
+      const ident = (await lista(tx, c, TIPO.IDENTIFICADOR_EXTERNO, { tipo: "PONTO_EXTERNO" })).find((i) => i.fonte === fonteDe(conexao) && i.situacao === "ATIVO" && i.colaboradorId === id);
+      if (!ident) falhar(CODIGO.OPERACAO_INVALIDA, "Colaborador sem vínculo confirmado neste ambiente do ponto.", { motivo: "SEM_VINCULO_NO_PONTO" });
+      return { cx: conexao, idExterno: ident.valor };
+    });
+    const cli = await resolverCliente(ctx, cx.id, cliente);
+    if (typeof cli.apuracaoMensal !== "function") falhar(CODIGO.OPERACAO_INVALIDA, "O conector não oferece a apuração mensal.", { motivo: "SEM_APURACAO_MENSAL" });
+    const [ano, mes] = competencia.split("-").map(Number);
+    const r = await cli.apuracaoMensal({ colaboradorExterno: idExterno, ano, mes });
+    return { ...r, colaboradorId, competencia, fonte: fonteDe(cx), avisos: [
+      "Referência do fornecedor: não substitui o cálculo do Financeiro nem os eventos da contabilidade.",
+      "O total trabalhado do fornecedor inclui o intervalo; hora extra diária e sem tolerância; noturno só em hora de relógio.",
+      "Feriados dependem do cadastro do ambiente; dias anteriores ao uso do ponto podem aparecer como falta.",
+    ] };
+  }
+
   return {
+    consultarApuracaoDoFornecedor,
     configurarConexaoDoPonto, desativarConexaoDoPonto, testarConexaoDoPonto, sincronizarColaboradoresDoPonto, confirmarCorrespondenciaDoPonto,
     sincronizarMarcacoesDoPonto, sincronizarEscalasDoPonto, importarPeriodoHistoricoDoPonto, janelasAbertas,
     consultarIntegracoesDoPonto, consultarCorrespondenciasDoPonto, consultarLogsDoPonto, consultarJornadaApurada,

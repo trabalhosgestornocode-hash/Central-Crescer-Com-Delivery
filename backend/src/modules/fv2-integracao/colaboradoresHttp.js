@@ -47,6 +47,7 @@ export const CONSULTAS_COLABORADORES = Object.freeze({
   // Fase 4 (0042) — AvanteOne
   "/colaboradores/integracoes/correspondencias": se((n, c, p) => n.consultarCorrespondenciasDoPonto(c, { conexaoId: id(p.conexao) })),
   "/colaboradores/integracoes/logs": se((n, c, p) => n.consultarLogsDoPonto(c, { conexaoId: id(p.conexao) })),
+  "/colaboradores/integracoes/apuracao-fornecedor": se((n, c, p) => { exigirPonto(); return n.consultarApuracaoDoFornecedor(c, { conexaoId: id(p.conexao), colaboradorId: id(p.colaborador), competencia: comp(p), cliente: clienteDoServidor }); }),
   "/colaboradores/jornada": se((n, c, p) => n.consultarJornadaApurada(c, { colaboradorId: id(p.colaborador), inicio: String(p.inicio ?? ""), fim: String(p.fim ?? "") })),
   // Fase 3 (0041)
   "/colaboradores/gestao": comProvisao((n, c, p) => n.consultarGestaoSalarial(c, { competencia: comp(p), ...(opc(p.lotacao) ? { lotacao: id(p.lotacao) } : {}), ...(opc(p.busca) ? { busca: String(p.busca).slice(0, 80) } : {}) })),

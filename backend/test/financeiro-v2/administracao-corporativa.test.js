@@ -207,6 +207,12 @@ test("0023 — concessão: sem autoconcessão, conta compartilhada recusada, pes
   const gravadas = (await dono.query("select acoes from financeiro_v2.fv2_concessao where unidade_id = $1 and usuario_id = $2 and situacao = 'ATIVA'", [UNI_A, PESSOA_OP])).rows[0].acoes;
   for (const a of ["financeiro_v2.enviar_documento", "financeiro_v2.conceder", "financeiro_v2.revogar", "financeiro_v2.homologar", "financeiro_v2.reabrir", "financeiro_v2.baixar_por_comprovante", "financeiro_v2.registrar_obrigacao", "financeiro_v2.registrar_juros"]) assert.ok(gravadas.includes(a), a);
   assert.equal((await adm(`/corporativo/pessoas?unidade=${UNI_A}`)).corpo.pessoas.find((p) => p.perfilId === PESSOA_OP).nivel, "COMPLETO");
+  // 08/12: o COMPLETO NÃO inclui pessoas e salários — esse acesso é um nível à parte, escolhido de propósito
+  assert.equal(gravadas.some((a) => a.startsWith("financeiro_v2.colaboradores_")), false, "completo sem colaboradores");
+  assert.equal((await dar({ unidade: UNI_A, perfil: PESSOA_OP, nivel: "COMPLETO_COM_COLABORADORES" })).status, 200);
+  const comColab = (await dono.query("select acoes from financeiro_v2.fv2_concessao where unidade_id = $1 and usuario_id = $2 and situacao = 'ATIVA'", [UNI_A, PESSOA_OP])).rows[0].acoes;
+  assert.ok(["financeiro_v2.colaboradores_ver", "financeiro_v2.colaboradores_sensivel"].every((a) => comColab.includes(a)));
+  assert.equal((await adm(`/corporativo/pessoas?unidade=${UNI_A}`)).corpo.pessoas.find((p) => p.perfilId === PESSOA_OP).nivel, "COMPLETO_COM_COLABORADORES");
   assert.equal((await dar({ unidade: UNI_A, perfil: PESSOA_OP, nivel: "FINANCEIRO" })).status, 200, "volta ao financeiro");
   const aud = (await dono.query("select finalidade, operacao, sessao_id, ator from financeiro_v2.fv2_auditoria_concessao where finalidade = 'ADMINISTRACAO_CORPORATIVA' order by seq")).rows;
   assert.ok(aud.length >= 4 && aud.every((a) => a.sessao_id === null && a.ator === PESSOA_ADMIN));

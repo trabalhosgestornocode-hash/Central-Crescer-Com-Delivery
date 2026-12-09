@@ -27,6 +27,8 @@ export const CAMINHOS_AVANTEONE = Object.freeze({
   COLABORADORES: "/api/rh/integrations/v1/employees/",
   MARCACOES: "/api/rh/integrations/v1/time-records/",
   ESCALAS: "/api/rh/integrations/v1/schedules/",
+  // Relatório "espelho do mês" do fornecedor (homologado em 08/12/2026: GET com employee_id, month e year; 400 sem eles; sem paginação).
+  APURACAO_MENSAL: "/api/rh/reports/month-register/",
 });
 /** Tamanho de página documentado (só no endpoint de funcionários). */
 export const PAGINA_DE_COLABORADORES = 50;
@@ -113,6 +115,31 @@ export function traduzirEscala(s) {
   };
 }
 
+/**
+ * Apuração mensal do FORNECEDOR (month-register), preservada como veio e marcada como REFERÊNCIA: não substitui o cálculo do
+ * Financeiro nem os eventos da contabilidade. Achados da auditoria (nov/2026): total trabalhado inclui o intervalo, hora extra é
+ * diária e sem tolerância, noturno só em hora de relógio, feriados dependem do cadastro do ambiente e dias anteriores ao uso do ponto
+ * aparecem como falta. Por isso nada daqui é somado, descontado ou convertido em evento.
+ */
+export function traduzirApuracaoMensal(r, { ano, mes }) {
+  if (!r || typeof r !== "object" || !Array.isArray(r.rows) || !r.period) throw new ErroDoConector(MOTIVO_CONECTOR.RESPOSTA, "Resposta do relatório mensal sem período ou linhas.");
+  if (Number(r.period.year) !== ano || Number(r.period.month) !== mes) throw new ErroDoConector(MOTIVO_CONECTOR.RESPOSTA, "O relatório mensal devolveu outra competência.", { ano: r.period.year, mes: r.period.month });
+  const legenda = (xs) => Object.fromEntries((Array.isArray(xs) ? xs : []).map((x) => [txt(x?.code), txt(x?.label)]));
+  const escalas = legenda(r.schedule_items); const motivos = legenda(r.reason_items);
+  return {
+    natureza: "APURACAO_DO_FORNECEDOR", referencia: true,
+    colaboradorExterno: txt(r.employee?.id), nomeNaOrigem: txt(r.employee?.name),
+    periodo: { inicio: txt(r.period.start), fim: txt(r.period.end) }, noturnoCalculado: r.report_calculate_night_hours === true,
+    dias: r.rows.map((x) => ({
+      data: txt(x?.date), escala: escalas[txt(x?.schedule_code)] ?? null, entrada: txt(x?.entry), intervalo: txt(x?.interval), saida: txt(x?.exit),
+      atrasoFalta: txt(x?.delay_absence), extra: txt(x?.extra), extraFeriado: txt(x?.extra_holiday), detalheFeriado: txt(x?.extra_holiday_breakdown ?? null),
+      motivo: motivos[txt(x?.reason_code)] ?? txt(x?.reason_code) ?? null, noturno: txt(x?.night_worked ?? null), conferir: x?.record_review ? txt(x.record_review) : null,
+    })),
+    totais: Object.fromEntries(Object.entries(r.totals ?? {}).map(([k, v]) => [k, v == null ? null : String(v)])),
+    revisao: impressaoDeConteudo(r),
+  };
+}
+
 // ── Adaptador ────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 function pagina(resposta, caminho) {
@@ -153,13 +180,22 @@ export function criarAdaptadorAvanteOne({ ambiente, baseUrl }) {
     async empresa(transporte) {
       return traduzirEmpresa(await transporte.requisitar(CAMINHOS_AVANTEONE.EMPRESA));
     },
+    /** Relatório mensal do fornecedor de UM funcionário (só leitura; parâmetros documentados: employee_id, month, year). */
+    async apuracaoMensal(transporte, { colaboradorExterno, ano, mes }) {
+      if (colaboradorExterno == null || !/^[0-9A-Za-z-]{1,40}$/.test(String(colaboradorExterno))) throw new ErroDoConector(MOTIVO_CONECTOR.RESPOSTA, "Informe o funcionário do AvanteOne (employee_id).");
+      if (!Number.isInteger(ano) || ano < 2020 || ano > 2100 || !Number.isInteger(mes) || mes < 1 || mes > 12) throw new ErroDoConector(MOTIVO_CONECTOR.RESPOSTA, "Competência inválida.");
+      const r = await transporte.requisitar(CAMINHOS_AVANTEONE.APURACAO_MENSAL, { consulta: { employee_id: String(colaboradorExterno), month: mes, year: ano } });
+      return traduzirApuracaoMensal(r, { ano, mes });
+    },
     async listar(recurso, filtro = {}, transporte) {
       const { cursor = null } = filtro;
       let caminho; let consulta = {}; let traduzir;
       if (recurso === RECURSO.COLABORADORES) {
         caminho = CAMINHOS_AVANTEONE.COLABORADORES; traduzir = traduzirColaborador;
         if (filtro.unidadeExterna == null) throw new ErroDoConector(MOTIVO_CONECTOR.RESPOSTA, "Informe a unidade do AvanteOne (unit_id).");
-        consulta = { status: "active", unit_id: filtro.unidadeExterna, page_size: PAGINA_DE_COLABORADORES };
+        // Cobertura histórica (auditoria de novembro/2026): ativos E inativos. A elegibilidade na competência é decidida pela vigência
+        // contratual (contratos), nunca pelo status de hoje — desligados no mês continuam com marcações e folha a conferir.
+        consulta = { status: "all", unit_id: filtro.unidadeExterna, page_size: PAGINA_DE_COLABORADORES };
       } else if (recurso === RECURSO.MARCACOES) {
         caminho = CAMINHOS_AVANTEONE.MARCACOES; traduzir = traduzirMarcacao;
         if (!DATA.test(String(filtro.inicio)) || !DATA.test(String(filtro.fim))) throw new ErroDoConector(MOTIVO_CONECTOR.RESPOSTA, "Período das marcações inválido.");

@@ -47,7 +47,7 @@ export function clienteDaConexao(conexao, { env, fetch = globalThis.fetch, log =
   });
   const adaptador = criarAdaptadorAvanteOne({ ambiente: a.ambiente, baseUrl: a.baseUrl });
   const conector = criarConectorDePonto({ habilitado: true, adaptador, transporte, maxPaginas: 200, log });
-  return Object.freeze({ fonte: adaptador.nome, empresa: () => adaptador.empresa(transporte), buscar: (recurso, filtro) => conector.buscar(recurso, filtro) });
+  return Object.freeze({ fonte: adaptador.nome, empresa: () => adaptador.empresa(transporte), buscar: (recurso, filtro) => conector.buscar(recurso, filtro), apuracaoMensal: (filtro) => adaptador.apuracaoMensal(transporte, filtro) });
 }
 
 /** Uma execução por conexão neste processo (a trava gravada na conexão cobre vários processos). */
