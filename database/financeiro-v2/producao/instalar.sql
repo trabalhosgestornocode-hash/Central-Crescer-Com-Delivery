@@ -8116,7 +8116,7 @@ grant execute on function fv2_abrir_sessao_leitura_lotacao(uuid, uuid, uuid, uui
 revoke create on schema financeiro_v2 from fv2_guardiao; revoke fv2_guardiao from current_user;
 insert into financeiro_v2.fv2_migracao (nome, sha256, sha256_aplicado) values ('0044_leitura_por_lotacao.sql', 'f243e70c2cd8ada759c791f031cd1a3d2c76d026651e53ed2fa3ce27816039f7', '45be20496c2e778652af77ee5695d4ad4d963c61dc1851a0360732c0c20324bc');
 
--- ------------------------------------------------------------------------- 0045_escala_gestao.sql (arquivo 302ec944c88992b12af072ef72325fe782da7b908aa2294fea1159954476ff9b)
+-- ------------------------------------------------------------------------- 0045_escala_gestao.sql (arquivo 6978fc53404d33fe44e7b6be4700e5d8f1eb32642a7ecc348d5846ced625b905)
 grant fv2_guardiao to current_user; grant create on schema financeiro_v2 to fv2_guardiao;
 -- Financeiro v2 — migração 0045: COLABORADORES 3.0 — ESCALA DA GESTÃO (10/12/2026)
 -- A escala APROVADA pela gestão é a referência operacional; a escala do ponto (AvanteOne, fv2_escala_ponto) continua como fonte externa de comparação.
@@ -8162,6 +8162,8 @@ create policy fv2_escala_gestao_escopo on fv2_escala_gestao
 create policy fv2_escala_gestao_ler on fv2_escala_gestao as restrictive for select using ((select fv2_sessao_operacional()) and (select fv2_tem_acao(array['financeiro_v2.colaboradores_ver'])));
 create policy fv2_escala_gestao_incluir on fv2_escala_gestao as restrictive for insert with check ((select fv2_tem_acao(array['financeiro_v2.colaboradores_gerir'])));
 create policy fv2_escala_gestao_alterar on fv2_escala_gestao as restrictive for update using ((select fv2_tem_acao(array['financeiro_v2.colaboradores_gerir']))) with check ((select fv2_tem_acao(array['financeiro_v2.colaboradores_gerir'])));
+-- No modo de leitura por lotação (0044) esta tabela NÃO aparece: escala e valores de benefício são da unidade de origem, nunca de quem só consulta a lotação.
+create policy fv2_escala_gestao_fora_leitura_lotacao on fv2_escala_gestao as restrictive for select to fv2_app using ((select fv2__fora_da_leitura_lotacao()));
 grant select, insert, update on fv2_escala_gestao to fv2_app;
 create index fv2_escala_gestao_competencia on fv2_escala_gestao (organizacao_id, unidade_id, competencia, numero);
 
@@ -8191,9 +8193,9 @@ create or replace function fv2_tabela_do_tipo(p_tipo text) returns regclass lang
   end::regclass
 $$;
 revoke create on schema financeiro_v2 from fv2_guardiao; revoke fv2_guardiao from current_user;
-insert into financeiro_v2.fv2_migracao (nome, sha256, sha256_aplicado) values ('0045_escala_gestao.sql', '302ec944c88992b12af072ef72325fe782da7b908aa2294fea1159954476ff9b', '302ec944c88992b12af072ef72325fe782da7b908aa2294fea1159954476ff9b');
+insert into financeiro_v2.fv2_migracao (nome, sha256, sha256_aplicado) values ('0045_escala_gestao.sql', '6978fc53404d33fe44e7b6be4700e5d8f1eb32642a7ecc348d5846ced625b905', '6978fc53404d33fe44e7b6be4700e5d8f1eb32642a7ecc348d5846ced625b905');
 
--- ------------------------------------------------------------------------- 0046_config_beneficio.sql (arquivo 50c3b9660b91af13a91226bbc3d3a06f2160a9c6573295764c6e84896d0da13e)
+-- ------------------------------------------------------------------------- 0046_config_beneficio.sql (arquivo 03dd30ebc0ed13175fc85106b4d71a63c47d94c8aa0361657c406d118ce568c4)
 grant fv2_guardiao to current_user; grant create on schema financeiro_v2 to fv2_guardiao;
 -- Financeiro v2 — migração 0046: COLABORADORES 3.0 — CONFIGURAÇÃO DE VR/VT POR UNIDADE E POR COLABORADOR (10/12/2026)
 -- Valor do VR/VT vinculado ao ID da unidade (nunca ao nome), com vigência e histórico; configuração individual por colaborador
@@ -8242,6 +8244,8 @@ create policy fv2_config_beneficio_escopo on fv2_config_beneficio
 create policy fv2_config_beneficio_ler on fv2_config_beneficio as restrictive for select using ((select fv2_sessao_operacional()) and (select fv2_tem_acao(array['financeiro_v2.colaboradores_ver'])));
 create policy fv2_config_beneficio_incluir on fv2_config_beneficio as restrictive for insert with check ((select fv2_tem_acao(array['financeiro_v2.colaboradores_gerir'])));
 create policy fv2_config_beneficio_alterar on fv2_config_beneficio as restrictive for update using ((select fv2_tem_acao(array['financeiro_v2.colaboradores_gerir']))) with check ((select fv2_tem_acao(array['financeiro_v2.colaboradores_gerir'])));
+-- No modo de leitura por lotação (0044) esta tabela NÃO aparece: escala e valores de benefício são da unidade de origem, nunca de quem só consulta a lotação.
+create policy fv2_config_beneficio_fora_leitura_lotacao on fv2_config_beneficio as restrictive for select to fv2_app using ((select fv2__fora_da_leitura_lotacao()));
 grant select, insert, update on fv2_config_beneficio to fv2_app;
 create index fv2_config_beneficio_busca on fv2_config_beneficio (organizacao_id, unidade_id, tipo, escopo, vigencia_inicio);
 
@@ -8272,7 +8276,7 @@ create or replace function fv2_tabela_do_tipo(p_tipo text) returns regclass lang
   end::regclass
 $$;
 revoke create on schema financeiro_v2 from fv2_guardiao; revoke fv2_guardiao from current_user;
-insert into financeiro_v2.fv2_migracao (nome, sha256, sha256_aplicado) values ('0046_config_beneficio.sql', '50c3b9660b91af13a91226bbc3d3a06f2160a9c6573295764c6e84896d0da13e', '50c3b9660b91af13a91226bbc3d3a06f2160a9c6573295764c6e84896d0da13e');
+insert into financeiro_v2.fv2_migracao (nome, sha256, sha256_aplicado) values ('0046_config_beneficio.sql', '03dd30ebc0ed13175fc85106b4d71a63c47d94c8aa0361657c406d118ce568c4', '03dd30ebc0ed13175fc85106b4d71a63c47d94c8aa0361657c406d118ce568c4');
 
 -- ======================================================== A5: nenhuma função do módulo executável por PUBLIC
 do $$ declare f record; begin

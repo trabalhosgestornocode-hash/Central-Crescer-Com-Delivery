@@ -118,7 +118,7 @@ export function operacoesDeEscalasGestao(b) {
           texto = `Modelo ${acao.modelo?.modelo} aplicado a ${(acao.colaboradores ?? []).length} pessoa(s)`;
         } else if (acao?.tipo === "MASSA") { grade = aplicarEmMassa(grade, { colaboradores: acao.colaboradores ?? [], datas: acao.datas ?? [], dia: acao.dia ?? null }); texto = "Edição em massa"; }
         else if (acao?.tipo === "TROCA") { grade = trocarPlantao(grade, { a: acao.a, b: acao.b, dataA: acao.dataA, dataB: acao.dataB ?? null, motivo: acao.motivo ?? null }); texto = "Troca de plantão"; }
-        else if (acao?.tipo === "LIMPAR_PESSOA") { for (const col of acao.colaboradores ?? []) delete grade[col]; texto = "Escala da pessoa removida do rascunho"; }
+        else if (acao?.tipo === "LIMPAR_PESSOA") { grade = Object.fromEntries(Object.entries(grade ?? {}).filter(([col]) => !(acao.colaboradores ?? []).includes(col))); texto = "Escala da pessoa removida do rascunho"; }
         else if (acao?.tipo === "NOME") { patch.nome = exigirTexto(acao.nome, "nome", { max: 120 }); texto = "Nome alterado"; }
         else falhar(CODIGO.ENTRADA_INVALIDA, "Ação de edição inválida.", { campo: "acao" });
         if (acao.tipo !== "NOME") patch.grade = validarGrade(grade, e.competencia);

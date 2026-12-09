@@ -9,6 +9,9 @@ import { reversaoDa0040 } from "../../scripts/fv2/reversao0040.mjs";
 import { reversaoDa0041 } from "../../scripts/fv2/reversao0041.mjs";
 import { reversaoDa0042 } from "../../scripts/fv2/reversao0042.mjs";
 import { reversaoDa0043 } from "../../scripts/fv2/reversao0043.mjs";
+import { reversaoDa0044 } from "../../scripts/fv2/reversao0044.mjs";
+import { reversaoDa0045 } from "../../scripts/fv2/reversao0045.mjs";
+import { reversaoDa0046 } from "../../scripts/fv2/reversao0046.mjs";
 import { atualizar, BASE_INSTALADA } from "../../scripts/fv2/pacoteProducao.mjs";
 import { motivoParaPular, repositorioPostgresDeTeste } from "./helpers/postgres.js";
 import { ESCOPOS_PADRAO } from "./helpers/cenario.js";
@@ -50,6 +53,9 @@ test("KIT-0039 ensaio: reversão exata para a 0038, ida e volta idêntica, recus
       (select json_agg(conname || ':' || pg_get_constraintdef(oid) order by conname) from pg_constraint where connamespace = 'financeiro_v2'::regnamespace) restricoes,
       (select json_agg(relname order by relname) from pg_class where relnamespace = 'financeiro_v2'::regnamespace and relkind = 'r') tabelas`)).rows[0];
   await comoMigrador(`begin;
+${reversaoDa0046()}
+${reversaoDa0045()}
+${reversaoDa0044()}
 ${reversaoDa0043()}
 ${reversaoDa0042()}
 ${reversaoDa0041()}

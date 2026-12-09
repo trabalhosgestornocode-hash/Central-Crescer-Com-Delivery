@@ -19,6 +19,7 @@ const hojeLocal = (agora) => new Date(new Date(agora ?? Date.now()).getTime() - 
 const rub = (calc, k) => calc?.rubricas?.find((r) => r.rubrica === k) ?? null;
 const parcelaDoPeriodo = (p) => (p.tipo === "MENSAL" ? 1 : p.tipo === "QUINZENAL" ? p.codigo : p.tipo === "SEMANAL" ? 10 + p.codigo : 20 + Number(p.inicio.slice(8)));
 
+const CENTAVOS_POR_REAL = 1_00;
 export function operacoesDeAcompanhamento(b, { consultarConferenciaSalarial, registrarBeneficio, folhaAtual }) {
   const lista = (tx, c, tipo, onde) => tx.listar(c, tipo, onde ? { onde } : undefined);
   const pessoasDaUnidade = async (tx, c, cp) => {
@@ -179,7 +180,7 @@ export function operacoesDeAcompanhamento(b, { consultarConferenciaSalarial, reg
   const GRUPO = { VR: { categoria: "VALE_REFEICAO", fornecedor: "Funcionários — Vale-refeição" }, VT: { categoria: "VALE_TRANSPORTE", fornecedor: "Funcionários — Vale-transporte" } };
   const dBR = (d) => `${d.slice(8)}/${d.slice(5, 7)}`;
   const descricaoDaObrigacao = (r, nome) => { const ds = [...(r.dias ?? [])].sort(); const [a, z] = [r.periodoInicio, r.periodoFim]; const diario = r.valorDiarioCentavos; const n = ds.length;
-    return `${r.tipo} - ${nome} | Período: ${dBR(a)} a ${dBR(z)}/${z.slice(0, 4)} | Dias contemplados: ${ds.map((d) => d.slice(8)).join(", ")} | ${n} dia(s)${diario ? ` x R$ ${(diario / 100).toFixed(2).replace(".", ",")}` : ""}`.slice(0, 480); };
+    return `${r.tipo} - ${nome} | Período: ${dBR(a)} a ${dBR(z)}/${z.slice(0, 4)} | Dias contemplados: ${ds.map((d) => d.slice(8)).join(", ")} | ${n} dia(s)${diario ? ` x R$ ${Math.trunc(diario / CENTAVOS_POR_REAL)},${String(diario % CENTAVOS_POR_REAL).padStart(2, "0")}` : ""}`.slice(0, 480); };
   async function montarPrevia(tx, c, { competencia, periodo }) {
     const cp = comp(competencia); const p = periodoDe({ competencia: cp, ...periodo }); const marca = p.marca;
     const [regs, cols, obrs] = await Promise.all([lista(tx, c, TIPO.BENEFICIO_COLABORADOR), lista(tx, c, TIPO.COLABORADOR), lista(tx, c, TIPO.OBRIGACAO)]);

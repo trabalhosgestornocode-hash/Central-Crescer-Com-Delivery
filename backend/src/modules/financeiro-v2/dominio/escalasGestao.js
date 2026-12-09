@@ -105,10 +105,9 @@ export function aplicarEmMassa(grade, { colaboradores, datas, dia }) {
   const v = dia == null ? null : validarDia(dia, "dia");
   for (const c of colaboradores) {
     nova[c] ??= {};
-    for (const d of datas) { if (v == null) delete nova[c][d]; else nova[c][d] = structuredClone(v); }
-    if (!Object.keys(nova[c]).length) delete nova[c];
+    for (const d of datas) { if (v == null) nova[c] = omitirChave(nova[c], d); else nova[c][d] = structuredClone(v); }
   }
-  return nova;
+  return Object.fromEntries(Object.entries(nova).filter(([, v]) => Object.keys(v ?? {}).length));
 }
 
 /** Troca de plantão: a pessoa A passa a ter o dia de B e vice-versa, nas datas informadas; registra a troca nos dois lados. */
@@ -120,7 +119,7 @@ export function trocarPlantao(grade, { a, b, dataA, dataB, motivo }) {
   const troca = (com) => ({ com, motivo: motivo ?? null });
   const recebeB = diaB?.tipo === TIPO_DIA.TRABALHO;
   // remove os dois plantões antes de entregar (a mesma data nos dois lados é uma troca simples, sem um apagar o outro)
-  delete nova[a][dataA]; if (recebeB) delete nova[b][dataB];
+  nova[a] = omitirChave(nova[a], dataA); if (recebeB) nova[b] = omitirChave(nova[b], dataB);
   nova[b][dataA] = { ...diaA, troca: troca(a) };
   if (recebeB) nova[a][dataB] = { ...diaB, troca: troca(b) };
   return nova;
@@ -384,6 +383,9 @@ export function lerPlanilhaDeEscala({ abas, competencia, colaboradores, mapeamen
   for (const [n, p] of Object.entries(parciais)) erros.push({ mensagem: `“${n}” pode ser ${p.nome}: confirme o mapeamento para usar.`, mapeamentoSugerido: { nome: n, colaboradorId: p.colaboradorId } });
   return { grade, erros, avisos, linhasLidas, pessoas: Object.keys(grade).length, dias: Object.values(grade).reduce((s, d) => s + Object.keys(d).length, 0), naoEncontrados: [...naoEncontrados], sugestoes: Object.entries(parciais).map(([nome, p]) => ({ nome, ...p })) };
 }
+
+/** Cópia do objeto sem a chave (a escala é um rascunho em memória; nada é apagado do banco). */
+export const omitirChave = (o, k) => Object.fromEntries(Object.entries(o ?? {}).filter(([x]) => x !== k));
 
 // ── Ligação com o motor trabalhista ────────────────────────────────────────────────────────────────────────────
 /**

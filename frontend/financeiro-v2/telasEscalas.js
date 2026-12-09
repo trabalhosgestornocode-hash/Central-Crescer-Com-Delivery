@@ -4,7 +4,7 @@ import { competencia as nomeCompetencia, esc } from "./formatar.js";
 
 const DIAS_SEMANA = ["dom", "seg", "ter", "qua", "qui", "sex", "sáb"];
 const ESTADO_TXT = { RASCUNHO: "Rascunho", APROVADA: "Aprovada", SUBSTITUIDA: "Substituída" };
-const ORIGEM_TXT = { EDITOR: "Editor", IMPORTACAO: "Importada do AvanteOne", DUPLICACAO: "Duplicada" };
+const ORIGEM_TXT = { EDITOR: "Editor", IMPORTACAO: "Importada (AvanteOne ou planilha da gestão)", DUPLICACAO: "Duplicada" };
 const dow = (d) => new Date(`${d}T00:00:00Z`).getUTCDay();
 const curto = (h) => (h.endsWith(":00") ? String(Number(h.slice(0, 2))) : h);
 const turnoDe = (h) => { const n = Number(h.slice(0, 2)); return n < 12 ? "M" : n < 18 ? "T" : "N"; };
