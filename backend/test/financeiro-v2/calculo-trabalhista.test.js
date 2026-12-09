@@ -104,7 +104,7 @@ test("12x36: plantão de 11 h não gera HE; acima da tolerância gera só o exce
 test("critério do feriado por dia civil divide o plantão que atravessa a meia-noite", () => {
   const ct = { ...CT, regime: "12X36" };
   const fer = jornadasDe(["2026-11-19T18:00:00-03:00", "2026-11-20T00:00:00-03:00", "2026-11-20T01:00:00-03:00", "2026-11-20T06:00:00-03:00"]);
-  const inicio = calc({ contrato: ct, jornadas: fer }); const civil = calc({ contrato: ct, jornadas: fer, cenario: { ...CENARIOS.BASE, feriadoCriterio: "DIA_CIVIL" } });
+  const inicio = calc({ contrato: ct, jornadas: fer, cenario: CENARIOS.FERIADO_DIA_DE_INICIO }); const civil = calc({ contrato: ct, jornadas: fer }); // o critério do dono (09/12) é o BASE
   assert.equal(inicio.horas.feriadoSeg, 0); assert.equal(civil.horas.feriadoSeg, 5 * 3600); // 00:00–06:00 menos 1 h de intervalo = 5 h no dia 20
 });
 
@@ -238,4 +238,25 @@ test("folga trabalhada e feriado com marcação: dia de folga na escala sem DSR 
   assert.ok(rub(comp, RUBRICA.HE100).valorCentavos < rub(r, RUBRICA.HE100).valorCentavos, "adicional de 100% vale menos que o dobro");
   const sem = calc({ jornadas: jornadasDe(dia8("2026-11-19")) });
   assert.equal(rub(sem, RUBRICA.HE100).quantidadeSeg ?? 0, 0);
+});
+
+test("feriado pela data civil: jornada iniciada na véspera conta só as horas dentro do feriado e a parte de fora NÃO vira HE100 nem some", () => {
+  const ct = { ...CT, regime: "12X36" };
+  const fer = jornadasDe(["2026-11-19T18:00:00-03:00", "2026-11-20T00:00:00-03:00", "2026-11-20T01:00:00-03:00", "2026-11-20T08:00:00-03:00"]); // 18h–24h + 01h–08h = 13 h; 7 h dentro do dia 20
+  const c = calc({ contrato: ct, jornadas: fer });
+  assert.equal(c.horas.feriadoSeg, 7 * 3600);
+  const j = c.memoria.jornadas[0]; assert.equal(j.dia, "2026-11-19"); // continua agrupada no dia da entrada
+  assert.deepEqual(j.segmentosFeriado.map((x) => [x.data, x.seg]), [["2026-11-20", 7 * 3600]]);
+  assert.equal(j.naoFeriadoSeg, 6 * 3600);
+  // sem duplicidade: o excedente do plantão (13 h − 12 h = 1 h) cai dentro do feriado, que já é HE100 — não gera HE50
+  assert.equal(rub(c, RUBRICA.HE50).quantidadeSeg, 0); // o 2º h acima das 11 h do plantão cai dentro do feriado
+  assert.equal(rub(c, RUBRICA.HE100).quantidadeSeg, 7 * 3600);
+  assert.equal(c.horas.he50Seg + c.horas.he100Seg + c.horas.normaisSeg <= c.horas.trabalhadasSeg + 1, true);
+});
+
+test("feriado pela data civil: jornada iniciada NO feriado e que passa da meia-noite só paga HE100 até a meia-noite", () => {
+  const fer = jornadasDe(["2026-11-20T12:00:00-03:00", "2026-11-20T18:00:00-03:00", "2026-11-20T19:00:00-03:00", "2026-11-21T01:00:00-03:00"]); // 6 h + 6 h; 5 h depois das 19h no dia 20 + 1 h no dia 21
+  const c = calc({ contrato: { ...CT, regime: "12X36" }, jornadas: fer });
+  assert.equal(c.horas.feriadoSeg, 11 * 3600); // 12h–18h (6 h) + 19h–24h (5 h)
+  assert.equal(c.memoria.jornadas[0].naoFeriadoSeg, 1 * 3600);
 });

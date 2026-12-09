@@ -72,7 +72,7 @@ export const CENARIO_BASE = Object.freeze({
   metodoHoraExtra12x36: "EXCESSO_DO_PLANTAO",  // EXCESSO_DO_PLANTAO | DIARIO_ESCALA
   feriado: "HORAS_EM_DOBRO",                    // HORAS_EM_DOBRO (×2 sobre a hora, como a folha) | ADICIONAL_100 (×1 sobre o salário mensal) | COMPENSADO (sem adicional)
   feriado12x36: "IGUAL_AOS_DEMAIS",             // IGUAL_AOS_DEMAIS | COMPENSADO
-  feriadoCriterio: "DIA_DE_INICIO",             // DIA_DE_INICIO | DIA_CIVIL
+  feriadoCriterio: "DIA_CIVIL",                 // DIA_CIVIL (decisão do dono, 09/12: só as horas dentro da data civil do feriado, mesmo em jornada iniciada na véspera) | DIA_DE_INICIO (legado)
   semanaDeBorda: "PENDENTE",                    // PENDENTE | PELO_FECHAMENTO
   horaNoturnaReduzida: true,
   prorrogacaoNoturna: "JANELA_COBERTA",        // JANELA_COBERTA (começa na janela OU jornada mista que cobre 22h–05h) | SUMULA_60_INTEGRAL (só se começa na janela) | SEMPRE | NENHUMA
@@ -83,6 +83,7 @@ export const CENARIO_BASE = Object.freeze({
 
 export const CENARIOS = Object.freeze({
   BASE: CENARIO_BASE,
+  FERIADO_DIA_DE_INICIO: Object.freeze({ ...CENARIO_BASE, id: "FERIADO_DIA_DE_INICIO", nome: "Feriado pelo dia da ENTRADA (critério anterior: a jornada inteira)", feriadoCriterio: "DIA_DE_INICIO" }),
   FERIADO_ADICIONAL_100: Object.freeze({ ...CENARIO_BASE, id: "FERIADO_ADICIONAL_100", nome: "Feriado: só o adicional de 100% (mensalista já recebe o dia)", feriado: "ADICIONAL_100" }),
   FERIADO_12X36_COMPENSADO: Object.freeze({ ...CENARIO_BASE, id: "FERIADO_12X36_COMPENSADO", nome: "Feriado no 12x36 compensado pela remuneração mensal", feriado12x36: "COMPENSADO" }),
   SEMANAL_SEM_DUPLICAR: Object.freeze({ ...CENARIO_BASE, id: "SEMANAL_SEM_DUPLICAR", nome: "Hora extra semanal sem duplicar o excedente diário", metodoHoraExtra44h: "SEMANAL_SEM_DUPLICAR" }),

@@ -80,11 +80,15 @@ export function calcularCompetencia({ competencia, colaborador = {}, jornadas = 
     const relogioTot = rAN ? relogio + prorrog : null;
     const reduzido = rAN ? (cen.horaNoturnaReduzida ? Math.round((relogioTot * 3600) / rAN.parametros.segundosHoraNoturna) : relogioTot) : null;
     // feriado: por dia de início da jornada, ou por dia civil de cada par
-    let feriadoSeg = 0; let feriadoNome = null;
-    if (cen.feriadoCriterio === "DIA_CIVIL") { for (const p of j.pares) { for (let s = p.inicioSeg; s < p.fimSeg;) { const d = dia(s); const fimDia = (Math.floor(s / DIA) + 1) * DIA; const fatia = Math.min(p.fimSeg, fimDia) - s; if (feriadoDe.has(d)) { feriadoSeg += fatia; feriadoNome = feriadoDe.get(d); } s += fatia; } } }
+    // Feriado: FATO (quanto se trabalhou dentro da data civil do feriado, por segmento) separado da REGRA FINANCEIRA (cenário). A jornada
+    // continua agrupada no dia da entrada; cada segmento trabalhado (par entrada/saída, já sem o intervalo) é fatiado pela data efetiva.
+    let feriadoSeg = 0; let feriadoNome = null; const segmentosPorData = {}; const pedacos = []; // pedacos: [inicio, fim, éFeriado] em ordem cronológica
+    for (const p of j.pares) for (let s = p.inicioSeg; s < p.fimSeg;) { const d = dia(s); const fimDia = (Math.floor(s / DIA) + 1) * DIA; const fatia = Math.min(p.fimSeg, fimDia) - s; segmentosPorData[d] = (segmentosPorData[d] ?? 0) + fatia; pedacos.push([s, s + fatia, cen.feriadoCriterio === "DIA_CIVIL" ? feriadoDe.has(d) : feriadoDe.has(j.dia)]); s += fatia; }
+    const segmentosFeriado = Object.entries(segmentosPorData).filter(([d]) => feriadoDe.has(d)).map(([d, seg]) => ({ data: d, nome: feriadoDe.get(d), seg }));
+    if (cen.feriadoCriterio === "DIA_CIVIL") { feriadoSeg = segmentosFeriado.reduce((t, x) => t + x.seg, 0); feriadoNome = segmentosFeriado.at(-1)?.nome ?? null; }
     else if (feriadoDe.has(j.dia)) { feriadoSeg = j.trabalhadoSeg; feriadoNome = feriadoDe.get(j.dia); }
     const e = escalaDe.get(j.dia) ?? null;
-    return { ...base, relogioNoturnoSeg: relogioTot, prorrogacaoSeg: rAN ? prorrog : null, reduzidoNoturnoSeg: reduzido, feriadoSeg, feriadoNome, previstoSeg: e?.tipo === "work" ? e.previstoSeg ?? null : null, escala: e?.tipo ?? null, he50Seg: 0, he100Seg: 0, atrasoSeg: 0, intervaloSuprimidoSeg: 0, origem: { sinais: j.sinais } };
+    return { ...base, relogioNoturnoSeg: relogioTot, prorrogacaoSeg: rAN ? prorrog : null, reduzidoNoturnoSeg: reduzido, feriadoSeg, feriadoNome, segmentosFeriado, segmentosPorData, pedacos, naoFeriadoSeg: Math.max(0, j.trabalhadoSeg - feriadoSeg), previstoSeg: e?.tipo === "work" ? e.previstoSeg ?? null : null, escala: e?.tipo ?? null, he50Seg: 0, he100Seg: 0, atrasoSeg: 0, intervaloSuprimidoSeg: 0, origem: { sinais: j.sinais } };
   });
   const dosDaComp = jornadasInfo.filter((j) => emComp(j.dia));
   const ambiguas = new Set(dosDaComp.filter((j) => j.sinais.includes("ASSOCIACAO_A_CONFERIR")).map((j) => j.dia));
@@ -97,17 +101,19 @@ export function calcularCompetencia({ competencia, colaborador = {}, jornadas = 
     j.he100Seg = feriadoCompensado(j) ? 0 : j.feriadoSeg;
     if (feriadoCompensado(j)) { nota("FERIADO_COMPENSADO", `${j.dia} (${j.feriadoNome}): feriado tratado como compensado pelo cenário "${cen.id}" — sem adicional.`, { dia: j.dia }); continue; }
     const mult = cen.feriado === "ADICIONAL_100" ? [1, 1] : [2, 1];
-    parcelas[RUBRICA.HE100].push({ ref: j.dia, dia: j.dia, seg: j.feriadoSeg, mult: `${mult[0]}`, valorCentavos: valorDe(j.feriadoSeg, mult[0], mult[1]), descricao: `Feriado ${j.feriadoNome}: ${hm(j.feriadoSeg)} × valor-hora × ${mult[0]}${cen.feriado === "ADICIONAL_100" ? " (só o adicional; o dia já está no salário mensal)" : " (hora em dobro, critério da folha original)"}`, sinais: j.sinais });
+    parcelas[RUBRICA.HE100].push({ ref: j.dia, dia: j.dia, seg: j.feriadoSeg, mult: `${mult[0]}`, valorCentavos: valorDe(j.feriadoSeg, mult[0], mult[1]), segmentos: j.segmentosFeriado, descricao: `Feriado ${j.feriadoNome}${j.segmentosFeriado.length && j.segmentosFeriado.some((x) => x.data !== j.dia) ? ` (horas dentro da data civil do feriado; jornada iniciada em ${j.dia})` : ""}: ${hm(j.feriadoSeg)} × valor-hora × ${mult[0]}${cen.feriado === "ADICIONAL_100" ? " (só o adicional; o dia já está no salário mensal)" : " (hora em dobro, critério da folha original)"}`, sinais: j.sinais });
   }
 
   // ── Hora extra 50% ──────────────────────────────────────────────────────────────────────────────
   const semanas = [];
-  const naoFeriado = dosDaComp.filter((j) => !j.feriadoSeg);
+  // O excedente de um plantão/dia ocupa o FINAL da jornada: o que cair dentro do feriado já é HE100 e não pode ser contado de novo como HE50.
+  const excForaDoFeriado = (j, exc) => { let resta = exc; let fora = 0; for (const [i, f, fer] of [...j.pedacos].reverse()) { if (resta <= 0) break; const t = Math.min(resta, f - i); if (!fer) fora += t; resta -= t; } return fora; };
+  const naoFeriado = dosDaComp.filter((j) => j.naoFeriadoSeg > 0); // hora de feriado é HE100 (nunca também HE50): só o que está FORA da data do feriado entra na HE 50%
   if (!rHE50) nota("SEM_REGRA_HE50", "Sem regra de hora extra vigente no pacote: quantidade de excedente apurada, rubrica PENDENTE.");
   if (regime === "12X36" && r12) {
     const tol = (rTOL?.parametros.maximoDiarioMinutos ?? 0) * 60;
     for (const j of naoFeriado) {
-      const exc = j.trabalhadoSeg - r12.parametros.plantaoTrabalhadoSeg;
+      const exc = excForaDoFeriado(j, j.trabalhadoSeg - r12.parametros.plantaoTrabalhadoSeg);
       if (exc > tol) { j.he50Seg = exc; parcelas[RUBRICA.HE50].push({ ref: j.dia, dia: j.dia, seg: exc, mult: "+50%", valorCentavos: valorDe(exc, 3, 2), descricao: `Plantão 12x36 de ${j.dia}: ${hm(j.trabalhadoSeg)} trabalhadas − limite ${hm(r12.parametros.plantaoTrabalhadoSeg)} = ${hm(exc)} (tolerância ${rTOL?.parametros.maximoDiarioMinutos ?? 0} min)`, sinais: j.sinais }); }
     }
   } else if (regime === "44H" && rJOR && cen.metodoHoraExtra44h !== "DIARIO_ESCALA") {
@@ -119,14 +125,14 @@ export function calcularCompetencia({ competencia, colaborador = {}, jornadas = 
       const cruza = seg2 < d0 || fim > dn;
       const dsSemana = Array.from({ length: 7 }, (_, i) => somaDias(seg2, i));
       const uteis = dsSemana.filter((d) => diaDaSemana(d) !== 0 && !feriadoDe.has(d) && noVinculo(d)).length;
-      const trabalhadas = jornadasInfo.filter((j) => dentro(j.dia) && !j.feriadoSeg);
-      const trabSeg = trabalhadas.reduce((t, j) => t + j.trabalhadoSeg, 0);
+      const trabalhadas = jornadasInfo.filter((j) => dentro(j.dia) && j.naoFeriadoSeg > 0);
+      const trabSeg = trabalhadas.reduce((t, j) => t + j.naoFeriadoSeg, 0);
       const incompletaNaSemana = jornadas.some((j) => j.incompleta && dentro(j.dia));
       const limite = limiteSemanaPorDia * uteis;
       let exc = Math.max(0, trabSeg - limite);
       let descontoDiario = 0;
       if (cen.metodoHoraExtra44h === "SEMANAL_SEM_DUPLICAR") {
-        const diario = trabalhadas.reduce((t, j) => t + Math.max(0, j.trabalhadoSeg - rJOR.parametros.diariaSeg - ((rTOL?.parametros.maximoDiarioMinutos ?? 0) * 60)), 0);
+        const diario = trabalhadas.reduce((t, j) => t + Math.max(0, j.naoFeriadoSeg - rJOR.parametros.diariaSeg - ((rTOL?.parametros.maximoDiarioMinutos ?? 0) * 60)), 0);
         descontoDiario = diario; exc = diario + Math.max(0, trabSeg - diario - limite);
       }
       const registro = { semanaInicio: seg2, semanaFim: fim, diasUteis: uteis, limiteSeg: limite, trabalhadoSeg: trabSeg, excedenteSeg: exc, cruzaCompetencia: cruza, status: "APURADA", jornadas: trabalhadas.map((j) => j.dia) };
@@ -144,7 +150,7 @@ export function calcularCompetencia({ competencia, colaborador = {}, jornadas = 
     const tol = (rTOL?.parametros.maximoDiarioMinutos ?? 0) * 60;
     for (const j of naoFeriado) {
       if (j.previstoSeg == null) { nota("SEM_PREVISTO_NA_ESCALA", `${j.dia}: sem jornada prevista na escala — excedente diário não apurado.`, { dia: j.dia }); continue; }
-      const exc = j.trabalhadoSeg - j.previstoSeg;
+      const exc = excForaDoFeriado(j, j.trabalhadoSeg - j.previstoSeg);
       if (exc > tol) { j.he50Seg = exc; parcelas[RUBRICA.HE50].push({ ref: j.dia, dia: j.dia, seg: exc, mult: "+50%", valorCentavos: valorDe(exc, 3, 2), descricao: `${j.dia}: ${hm(j.trabalhadoSeg)} − previsto ${hm(j.previstoSeg)} = ${hm(exc)}`, sinais: j.sinais }); }
     }
   }
