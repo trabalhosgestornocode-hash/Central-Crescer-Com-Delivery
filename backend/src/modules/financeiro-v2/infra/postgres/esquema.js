@@ -241,6 +241,7 @@ export const ESQUEMA = Object.freeze({
   [TIPO.EXPORTACAO_EVENTOS]: tabela("fv2_exportacao_eventos", { tipo: c("tipo", "texto"), competencia: c("competencia", "texto"), formato: c("formato", "texto"), versaoExportacao: c("versao_exportacao", "inteiro"), sha256: c("sha256", "texto"), situacao: c("situacao", "texto") }),
   [TIPO.CONEXAO_PONTO]: tabela("fv2_conexao_ponto", { fornecedor: c("fornecedor", "texto"), ambiente: c("ambiente", "texto"), baseUrl: c("base_url", "texto"), situacao: c("situacao", "texto") }),
   [TIPO.ESCALA_PONTO]: tabela("fv2_escala_ponto", { colaboradorId: c("colaborador_id", "uuid"), fonte: c("fonte", "texto"), colaboradorExterno: c("colaborador_externo", "texto"), data: c("data", "data"), tipo: c("tipo", "texto"), previstoSeg: c("previsto_segundos", "inteiro"), revisao: c("revisao", "texto"), situacao: c("situacao", "texto") }),
+  [TIPO.ESCALA_GESTAO]: tabela("fv2_escala_gestao", { competencia: c("competencia", "texto"), numero: c("numero", "inteiro"), nome: c("nome", "texto"), estado: c("estado", "texto"), origem: c("origem", "texto"), grade: c("grade", "json") }),
   [TIPO.ABERTURA]: tabela("fv2_abertura", {
     competenciaInicio: c("competencia_inicio"), dataDeCorte: c("data_de_corte", "data"), situacao: c("situacao"), observacao: c("observacao"),
   }),

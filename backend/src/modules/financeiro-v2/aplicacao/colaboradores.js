@@ -23,6 +23,7 @@ import { CENARIOS, PACOTES, regrasUnificadas } from "../dominio/pacoteRegrasTrab
 import { RECURSO, VERSAO_CONTRATO_PONTO } from "../integracao/ponto/contrato.js";
 import { operacoesDeImportacaoDaFolha } from "./importacaoFolha.js";
 import { operacoesDeGestaoSalarial } from "./gestaoSalarial.js";
+import { operacoesDeEscalasGestao } from "./escalasGestao.js";
 import { operacoesDeIntegracaoDoPonto } from "./integracaoPonto.js";
 
 /**
@@ -730,6 +731,7 @@ export function operacoesDeColaboradores(b, { cifra = null, cofre = null } = {})
     importarFolha, conferirFolha, justificarDivergencia, aprovarFolha, registrarBeneficio,
     consultarColaboradores, consultarOrigensDeLotacao, consultarPonto, consultarAdicionais, consultarFolhas, consultarBeneficios, consultarConferenciaSalarial,
     ...integracaoDoPonto,
+    ...operacoesDeEscalasGestao(b),
     revelarDadosSensiveis, previaDeObrigacoesDaFolha,
   };
 }

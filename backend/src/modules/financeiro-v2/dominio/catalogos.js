@@ -21,6 +21,8 @@ export const TIPO = enumerar(
   "BENEFICIO_COLABORADOR", "SINCRONIZACAO_PONTO", "CONSULTA_SENSIVEL",
   // Financeiro 3.0 (0041): COLABORADORES fase 3 — empresa empregadora por fonte, eventos, provisão salarial e exportações.
   "VINCULO_EMPREGATICIO", "EVENTO_COLABORADOR", "PROVISAO_SALARIAL", "EXPORTACAO_EVENTOS",
+  // Colaboradores 3.0 (0045): escala aprovada pela gestão (referência operacional; a do AvanteOne é só comparação).
+  "ESCALA_GESTAO",
   // Financeiro 3.0 (0042): COLABORADORES fase 4 — conexão com o ponto (AvanteOne) por unidade e escala diária recebida.
   "CONEXAO_PONTO", "ESCALA_PONTO",
 );
