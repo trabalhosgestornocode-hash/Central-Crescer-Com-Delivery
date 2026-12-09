@@ -622,8 +622,9 @@ ${brutas.length ? `<section class="pd-sec"><h4>Marcações originais e ajustadas
 }
 
 function escolherPessoa(r, destino, titulo) {
-  const pessoas = (r.colaboradores ?? []).filter((c) => c.situacao !== "DESLIGADO");
-  return `<div class="cx-escolher"><p class="cx-escolher-t">${esc(titulo)}</p><ul class="cx-escolher-lista">${pessoas.map((c) => `<li><button type="button" data-secao-colab="${esc(destino)}" data-colaborador="${esc(c.id)}">${avatar(c.nome)}<span><strong>${esc(c.nome)}</strong><small>${esc(c.cargo ?? "—")} · ${esc(c.lotacao?.unidadeLotacaoNome ?? "sem lotação")}</small></span></button></li>`).join("") || '<li class="cx-vazio">Nenhum colaborador ativo.</li>'}</ul></div>`;
+  // Desligado DENTRO da competência continua na lista (teve ponto e valores no mês): a pessoa não some de uma tela e aparece em outra.
+  const pessoas = (r.colaboradores ?? []).filter((c) => c.situacao !== "DESLIGADO" || (c.desligamento && r.competencia && String(c.desligamento) >= `${r.competencia}-01`));
+  return `<div class="cx-escolher"><p class="cx-escolher-t">${esc(titulo)}</p><ul class="cx-escolher-lista">${pessoas.map((c) => `<li><button type="button" data-secao-colab="${esc(destino)}" data-colaborador="${esc(c.id)}">${avatar(c.nome)}<span><strong>${esc(c.nome)}</strong><small>${esc(c.cargo ?? "—")} · ${esc(c.lotacao?.unidadeLotacaoNome ?? "sem lotação")}${c.situacao === "DESLIGADO" ? " · desligado" : ""}</small></span></button></li>`).join("") || '<li class="cx-vazio">Nenhum colaborador ativo.</li>'}</ul></div>`;
 }
 
 function trocarPessoa(ctx, atual, destino) {
