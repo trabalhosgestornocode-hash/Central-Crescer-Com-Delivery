@@ -552,3 +552,15 @@ test("COL-3.0: acompanhamento financeiro, VR/VT e fluxo do fechamento — penden
   assert.deepEqual(consultaPrincipalDeColaboradores({ secao: "vrvt", tipo: "QUINZENAL", quinzena: "1" })[1], { tipo: "QUINZENAL", quinzena: "1" });
   assert.equal(consultaPrincipalDeColaboradores({ secao: "fluxo" })[0], "colaboradores/fluxo-fechamento");
 });
+
+test("COL-3.0: perfil respeita a competência em todas as abas, preserva o histórico contratual e documentos têm origem real", async () => {
+  const { perfilDaCompetencia } = await import("../financeiro-v2/telasColaboradores.js");
+  const r = { contratos: [{ cargo: "Antigo" }], vinculosInformados: [{ id: 1 }], lotacoes: [{ unidadeLotacaoId: "u" }],
+    beneficios: [{ competencia: "2026-11", tipo: "VR" }, { competencia: "2026-12", tipo: "VR" }], folhas: [{ competencia: "2026-11" }], pagamentos: [{ competencia: "2026-12" }],
+    eventos: [{ tipo: "FERIAS", inicio: "2026-11-20", fim: "2026-12-05" }, { tipo: "FALTA", inicio: "2026-11-02" }], divergencias: [{ competencia: "2026-11" }],
+    documentos: [{ competencia: "2026-12", origem: "FOLHA_OFICIAL" }, { competencia: "2026-11", origem: "COMPROVANTE" }], obrigacoes: [{ competencia: "2026-12" }], historicoMensal: [{ competencia: "2026-10" }, { competencia: "2027-01" }] };
+  const d = perfilDaCompetencia(r, "2026-12");
+  assert.deepEqual([d.beneficios.length, d.folhas.length, d.pagamentos.length, d.eventos.length, d.divergencias.length, d.documentos.length, d.obrigacoes.length, d.historicoMensal.length], [1, 0, 1, 1, 0, 1, 1, 1]); // férias que atravessam o mês aparecem; falta de novembro não
+  assert.equal(d.contratos.length, 1); assert.equal(d.vinculosInformados.length, 1); assert.equal(d.lotacoes.length, 1); // histórico contratual intacto
+  assert.equal(perfilDaCompetencia(r, "").beneficios.length, 2);
+});
