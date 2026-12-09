@@ -280,17 +280,22 @@ export function operacoesDeGestaoSalarial(b, { folhaAtual }) {
         // 09/12: quem aparece = lotação operacional na competência (nunca a empregadora); lotação escolhida no filtro = regra de antes.
         const pres = presencaNaUnidade(d.lots.filter((x) => x.colaboradorId === col.id), c.unidadeId, comp);
         if (lotacao ? l.unidade?.id !== lotacao : !pres.aparece) continue;
-        l.presenca = { custoNestaUnidade: lotacao ? true : pres.custoAqui, semLotacao: pres.semLotacao };
+        l.presenca = lotacao ? { custoNestaUnidade: true, fracaoBp: 10000, distribuicaoPendente: false, semLotacao: false }
+          : { custoNestaUnidade: pres.custoAqui, fracaoBp: pres.fracaoBp, distribuicaoPendente: pres.distribuicaoPendente, compartilhado: pres.compartilhado, semLotacao: pres.semLotacao };
         if (termo && !String(col.nomeNormalizado ?? col.nome).includes(termo)) continue;
         linhas.push(l);
       }
       linhas.sort((a, b2) => String(a.nome).localeCompare(String(b2.nome)));
-      // Totais: só quem tem a lotação PRINCIPAL nesta unidade (pessoa em duas unidades conta uma vez; sem rateio presumido).
-      const soma = (k) => (sensivel ? linhas.filter((l) => l.presenca?.custoNestaUnidade !== false).reduce((s, l) => s + (l[k] ?? 0), 0) : null);
+      // Totais OPERACIONAIS da unidade: fração de cada pessoa aqui (10.000 = toda; rateio registrado = a fração; compartilhado sem
+      // rateio = 0 e entra em "distribuição pendente"). Nada é atribuído automaticamente à lotação principal.
+      const fr = (l) => (l.presenca?.fracaoBp ?? 10000);
+      const soma = (k) => (sensivel ? linhas.reduce((s, l) => s + Math.round(((l[k] ?? 0) * fr(l)) / 10000), 0) : null);
+      const pendentes = linhas.filter((l) => l.presenca?.distribuicaoPendente);
       const gravadas = d.provs.filter((p) => p.estado !== "ENCERRADA");
       return {
         competencia: comp, hoje, sensivelDisponivel: sensivel, colaboradores: linhas,
         totais: { colaboradores: linhas.length, brutoPrevistoCentavos: soma("brutoPrevistoCentavos"), liquidoPrevistoCentavos: soma("liquidoPrevistoCentavos"), acumuladoAteHojeCentavos: soma("acumuladoAteHojeCentavos"), adicionaisEstimadosCentavos: soma("adicionaisEstimadosCentavos"),
+          distribuicaoPendente: { colaboradores: pendentes.length, brutoPrevistoCentavos: sensivel ? pendentes.reduce((s, l) => s + (l.brutoPrevistoCentavos ?? 0), 0) : null },
           parciais: linhas.filter((l) => l.situacaoProvisao === "PARCIAL").length, semSalario: linhas.filter((l) => l.situacaoProvisao === "SEM_SALARIO").length, empresaPendente: linhas.filter((l) => l.empresa?.situacao !== "CONFIRMADO").length, empresaDivergente: linhas.filter((l) => l.empresa?.divergente).length },
         provisao: { gravadas: gravadas.length, ultimaAtualizacao: gravadas.map((p) => p.atualizadoEm).sort().at(-1) ?? null },
         vencimentoDaCompetencia: vencimento({ competencia: comp, regras: d.regras }),
@@ -707,13 +712,19 @@ export function operacoesDeGestaoSalarial(b, { folhaAtual }) {
       const comps = [comp]; for (let i = 1; i < n; i += 1) comps.unshift(mesAnterior(comps[0]));
       const d = await dadosDaCompetencia(tx, c, comp);
       // 09/12: indicadores da UNIDADE — custo de quem tem a lotação principal aqui na competência (nunca pela empregadora).
-      const custoAqui = (colId, k = comp) => presencaNaUnidade(d.lots.filter((x) => x.colaboradorId === colId), c.unidadeId, k).custoAqui;
-      const provs = d.cols.filter((col) => custoAqui(col.id)).map((col) => ({ col, p: calcular(d, col, comp, hoje) })).filter((x) => x.p.situacao !== "SEM_VINCULO");
+      const presDe = (colId, k = comp) => presencaNaUnidade(d.lots.filter((x) => x.colaboradorId === colId), c.unidadeId, k);
+      const custoAqui = (colId, k = comp) => presDe(colId, k).custoAqui;
+      const fracao = (colId, k = comp) => presDe(colId, k).fracaoBp;
+      const todosProvs = d.cols.map((col) => ({ col, p: calcular(d, col, comp, hoje) })).filter((x) => x.p.situacao !== "SEM_VINCULO");
+      // Indicadores operacionais: só a parte de cada pessoa que é DESTA unidade (fração); compartilhado sem rateio fica fora e pendente.
+      const provs = todosProvs.filter((x) => custoAqui(x.col.id)).map((x) => { const f = fracao(x.col.id); if (f === 10000) return x;
+        const k2 = (v) => (v == null ? v : Math.round((v * f) / 10000));
+        return { col: x.col, p: { ...x.p, brutoPrevistoCentavos: k2(x.p.brutoPrevistoCentavos), encargosEstimadosCentavos: k2(x.p.encargosEstimadosCentavos), beneficiosCentavos: k2(x.p.beneficiosCentavos), componentes: x.p.componentes.map((c2) => ({ ...c2, valorCentavos: k2(c2.valorCentavos) })) } }; });
       const ultimo = diasDaCompetencia(comp).at(-1);
       const v = (x) => (sensivel ? x : null);
       const soma = (fn) => provs.reduce((s, x) => s + (fn(x) ?? 0), 0);
-      // Folha oficial na unidade = as linhas da folha das pessoas com custo aqui (o documento não é alterado nem rateado).
-      const itensAqui = d.oficial ? d.oficial.itens.filter((i) => custoAqui(i.colaboradorId)) : null;
+      // Folha oficial na unidade = as linhas da folha das pessoas desta unidade, na fração delas (o documento não é alterado).
+      const itensAqui = d.oficial ? d.oficial.itens.filter((i) => custoAqui(i.colaboradorId)).map((i) => { const f = fracao(i.colaboradorId); return f === 10000 ? i : { ...i, valorCentavos: Math.round((i.valorCentavos * f) / 10000) }; }) : null;
       const tot = d.oficial ? totaisDaFolha(itensAqui) : null;
       const heComp = (x) => x.p.componentes.filter((k) => /^HORA_EXTRA/.test(k.codigo));
       const heSeg = soma((x) => heComp(x).reduce((s, k) => s + (k.segundos ?? 0), 0));
@@ -736,9 +747,9 @@ export function operacoesDeGestaoSalarial(b, { folhaAtual }) {
       // Evolução mensal (provisões gravadas + folhas oficiais).
       const [todasProvs, todasFolhas] = await Promise.all([lista(tx, c, TIPO.PROVISAO_SALARIAL), lista(tx, c, TIPO.FOLHA_COMPETENCIA)]);
       const evolucao = comps.map((k) => {
-        const ps = todasProvs.filter((p) => p.competencia === k && p.estado !== "ENCERRADA" && custoAqui(p.colaboradorId, k));
+        const ps = todasProvs.filter((p) => p.competencia === k && p.estado !== "ENCERRADA" && custoAqui(p.colaboradorId, k)).map((p) => ({ ...p, brutoPrevistoCentavos: Math.round((p.brutoPrevistoCentavos * fracao(p.colaboradorId, k)) / 10000) }));
         const f = todasFolhas.filter((x) => x.competencia === k && x.origem === "FOLHA_OFICIAL" && x.estado !== ESTADO_FOLHA.SUBSTITUIDA).sort((x, y) => y.versaoFolha - x.versaoFolha)[0];
-        const t = f ? totaisDaFolha(f.itens.filter((i) => custoAqui(i.colaboradorId, k))) : null;
+        const t = f ? totaisDaFolha(f.itens.filter((i) => custoAqui(i.colaboradorId, k)).map((i) => ({ ...i, valorCentavos: Math.round((i.valorCentavos * fracao(i.colaboradorId, k)) / 10000) }))) : null;
         return { competencia: k, previstoCentavos: v(ps.length ? ps.reduce((s, p) => s + p.brutoPrevistoCentavos, 0) : null), oficialCentavos: v(t?.proventosCentavos ?? null), custoEmpresaCentavos: v(t?.custoEmpresaCentavos ?? null), colaboradores: ps.length || (t?.porColaborador.length ?? 0) };
       });
       const ranking = provs.map((x) => ({ colaboradorId: x.col.id, nome: x.col.nome, segundos: heComp(x).reduce((s, k) => s + (k.segundos ?? 0), 0), valorCentavos: v(heComp(x).reduce((s, k) => s + (k.valorCentavos ?? 0), 0)) })).filter((x) => x.segundos > 0).sort((a, b2) => b2.segundos - a.segundos).slice(0, 10);
@@ -750,7 +761,20 @@ export function operacoesDeGestaoSalarial(b, { folhaAtual }) {
         empresaNaoConfirmada: provs.filter((x) => x.p.empregador?.situacao !== "CONFIRMADO").length,
         semSalario: provs.filter((x) => x.p.situacao === "SEM_SALARIO").length,
       };
-      return { competencia: comp, sensivelDisponivel: sensivel, colaboradores: provs.length, indicadores, evolucao, rankingHorasExtras: ranking, desembolsoPrevisto: desembolso, divergenciasPendentes: divergencias };
+      // Reconciliação com a EMPREGADORA (origem contábil desta unidade, intacta): total = operacional aqui + pendente + outras unidades.
+      const custoPessoa = (x) => (d.oficial ? (totaisDaFolha(d.oficial.itens.filter((i) => i.colaboradorId === x.col.id)).custoEmpresaCentavos) : x.p.brutoPrevistoCentavos + x.p.encargosEstimadosCentavos);
+      const rec = { empregadora: 0, operacional: 0, distribuicaoPendente: 0, outrasUnidades: 0 };
+      for (const x of todosProvs) {
+        const total = custoPessoa(x) ?? 0; const p = presDe(x.col.id); const aqui = Math.round((total * p.fracaoBp) / 10000);
+        rec.empregadora += total; rec.operacional += aqui;
+        if (p.distribuicaoPendente) rec.distribuicaoPendente += total; else rec.outrasUnidades += total - aqui;
+      }
+      const reconciliacao = {
+        natureza: d.oficial ? "REALIZADO" : "ESTIMADO", fecha: rec.empregadora === rec.operacional + rec.distribuicaoPendente + rec.outrasUnidades,
+        empregadoraCentavos: v(rec.empregadora), operacionalDaUnidadeCentavos: v(rec.operacional), distribuicaoPendenteCentavos: v(rec.distribuicaoPendente), emOutrasUnidadesCentavos: v(rec.outrasUnidades),
+        colaboradoresDistribuicaoPendente: todosProvs.filter((x) => presDe(x.col.id).distribuicaoPendente).map((x) => ({ colaboradorId: x.col.id, nome: x.col.nome })),
+      };
+      return { competencia: comp, sensivelDisponivel: sensivel, colaboradores: provs.length, indicadores, reconciliacao, evolucao, rankingHorasExtras: ranking, desembolsoPrevisto: desembolso, divergenciasPendentes: divergencias };
     });
   }
 

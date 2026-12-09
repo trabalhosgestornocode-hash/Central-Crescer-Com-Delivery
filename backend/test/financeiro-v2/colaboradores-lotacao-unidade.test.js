@@ -10,16 +10,19 @@ const A = ctx();
 const OUTRA = UNI_A2;
 const lot = (unidadeLotacaoId, vigenciaInicio, vigenciaFim = null, principal = true) => ({ unidadeLotacaoId, vigenciaInicio, vigenciaFim, principal, situacao: "ATIVA" });
 
-test("domínio: aparece pela lotação da competência; custo só na principal; sem lotação aparece marcado", () => {
-  assert.deepEqual(presencaNaUnidade([], UNI_A, "2026-11"), { aparece: true, custoAqui: true, semLotacao: true, unidades: [] });
+test("domínio: aparece pela lotação da competência; compartilhado sem rateio = distribuição pendente; rateio registrado = fração", () => {
+  assert.deepEqual(presencaNaUnidade([], UNI_A, "2026-11"), { aparece: true, custoAqui: true, fracaoBp: 10000, distribuicaoPendente: false, semLotacao: true, compartilhado: false, unidades: [] });
   const so = presencaNaUnidade([lot(OUTRA, "2026-11-01")], UNI_A, "2026-11");
   assert.deepEqual([so.aparece, so.custoAqui], [false, false], "lotado só em outra unidade: não aparece aqui");
   const ceo = [lot(UNI_A, "2026-11-01"), lot(OUTRA, "2026-11-01", null, false)];
-  assert.deepEqual([presencaNaUnidade(ceo, UNI_A, "2026-11").custoAqui, presencaNaUnidade(ceo, OUTRA, "2026-11").aparece, presencaNaUnidade(ceo, OUTRA, "2026-11").custoAqui], [true, true, false],
-    "duas unidades: aparece nas duas, custo uma vez");
-  // transferência no meio do mês: aparece nas duas no mês; o custo fica onde está a principal no fim do período coberto
+  const pa = presencaNaUnidade(ceo, UNI_A, "2026-11"); const pb = presencaNaUnidade(ceo, OUTRA, "2026-11");
+  assert.deepEqual([pa.aparece, pb.aparece, pa.fracaoBp, pb.fracaoBp, pa.distribuicaoPendente, pb.distribuicaoPendente], [true, true, 0, 0, true, true],
+    "duas unidades sem rateio: aparece nas duas, custo NÃO é atribuído automaticamente à principal (pendente)");
+  const comRateio = [{ ...lot(UNI_A, "2026-11-01"), percentualRateioBp: 6000 }, { ...lot(OUTRA, "2026-11-01", null, false), percentualRateioBp: 4000 }];
+  assert.deepEqual([presencaNaUnidade(comRateio, UNI_A, "2026-11").fracaoBp, presencaNaUnidade(comRateio, OUTRA, "2026-11").fracaoBp], [6000, 4000], "rateio registrado: a fração de cada unidade");
+  // transferência no meio do mês: aparece nas duas; sem rateio registrado, distribuição pendente (não se presume)
   const transf = [lot(UNI_A, "2026-11-01", "2026-11-15"), lot(OUTRA, "2026-11-16")];
-  assert.deepEqual([presencaNaUnidade(transf, UNI_A, "2026-11").aparece, presencaNaUnidade(transf, UNI_A, "2026-11").custoAqui, presencaNaUnidade(transf, OUTRA, "2026-11").custoAqui], [true, false, true]);
+  assert.deepEqual([presencaNaUnidade(transf, UNI_A, "2026-11").aparece, presencaNaUnidade(transf, UNI_A, "2026-11").distribuicaoPendente, presencaNaUnidade(transf, OUTRA, "2026-11").distribuicaoPendente], [true, true, true]);
   assert.equal(presencaNaUnidade(transf, UNI_A, "2026-12").aparece, false, "mês seguinte: só na nova");
   assert.equal(presencaNaUnidade([lot(OUTRA, "2026-10-01", "2026-10-31")], UNI_A, "2026-11").semLotacao, true, "lotação encerrada antes do mês não conta");
 });
@@ -56,14 +59,32 @@ test("benefícios e acompanhamento: totais só de quem tem custo aqui (sem dupli
   const { n, local, fora, ceo } = await cenario();
   const ben = await n.consultarBeneficios(A, { competencia: "2026-11" });
   assert.deepEqual(new Set(ben.beneficios.map((b) => b.colaboradorId)), new Set([local.id, ceo.id]));
+  assert.equal(ben.beneficios.find((b) => b.colaboradorId === ceo.id).distribuicaoPendente, true, "compartilhado: aparece, distribuição pendente");
   const g = await n.consultarGestaoSalarial(A, { competencia: "2026-11" });
   const nomes = g.colaboradores.map((l) => l.colaboradorId);
   assert.ok(nomes.includes(local.id) && nomes.includes(ceo.id) && !nomes.includes(fora.id));
-  const soma = g.colaboradores.filter((l) => l.presenca.custoNestaUnidade).reduce((s, l) => s + (l.brutoPrevistoCentavos ?? 0), 0);
-  assert.equal(g.totais.brutoPrevistoCentavos, soma, "total = só quem tem a lotação principal aqui");
+  const soma = g.colaboradores.filter((l) => l.presenca.fracaoBp === 10000).reduce((s, l) => s + (l.brutoPrevistoCentavos ?? 0), 0);
+  assert.equal(g.totais.brutoPrevistoCentavos, soma, "total operacional = só a parte desta unidade (compartilhado sem rateio fora)");
+  assert.deepEqual([g.totais.distribuicaoPendente.colaboradores, g.totais.distribuicaoPendente.brutoPrevistoCentavos > 0], [1, true]);
+  // painel: a reconciliação com a empregadora fecha (operacional + pendente + outras unidades = total)
+  const painel = await n.consultarPainelDeColaboradores(A, { competencia: "2026-11" });
+  const r = painel.reconciliacao;
+  assert.equal(r.fecha, true);
+  assert.equal(r.empregadoraCentavos, r.operacionalDaUnidadeCentavos + r.distribuicaoPendenteCentavos + r.emOutrasUnidadesCentavos);
+  assert.deepEqual(r.colaboradoresDistribuicaoPendente.map((x) => x.colaboradorId), [ceo.id]);
   // filtro explícito por lotação (regra de antes) continua funcionando: a lotação da outra loja mostra quem é principal lá
   const outra = await n.consultarGestaoSalarial(A, { competencia: "2026-11", lotacao: OUTRA });
   assert.deepEqual(outra.colaboradores.map((l) => l.colaboradorId), [fora.id]);
   // nada foi gravado/alterado pela leitura: o cadastro continua com as 4 pessoas
   assert.equal((await n.consultarColaboradores(A, { competencia: "2026-11", todasAsLotacoes: true })).colaboradores.length, 4);
+});
+
+
+test("contrato: carga mensal (divisor) individual do documento; inválida recusada; nunca trocada pelo padrão da unidade", async () => {
+  const m = montar(); const n = m.nucleo;
+  const p = await n.cadastrarColaborador(A, { nome: "Pessoa Carga Fictícia", admissao: "2026-01-10", chave: "carga" });
+  const k = await n.registrarContrato(A, { colaboradorId: p.id, cargo: "Cargo fictício", salarioBaseCentavos: 167500, cargaMensalHoras: 210, vigenciaInicio: "2026-11-01", fonte: "Documento fictício", justificativa: "Do documento" });
+  assert.equal(k.cargaMensalHoras, 210);
+  const { CODIGO } = await import("../../src/modules/financeiro-v2/index.js");
+  await assert.rejects(n.registrarContrato(A, { colaboradorId: p.id, cargo: "x", salarioBaseCentavos: 100, cargaMensalHoras: 999, vigenciaInicio: "2026-12-01", fonte: "x", justificativa: "x" }), (e) => e.codigo === CODIGO.ENTRADA_INVALIDA);
 });

@@ -131,6 +131,7 @@ export function operacoesDeColaboradores(b, { cifra = null, cofre = null } = {})
     return b.executar(ctx, ACAO.COLABORADORES_GERIR, async (c, tx) => {
       const col = await colaboradorOuFalhar(tx, c, e.colaboradorId);
       if (!Number.isInteger(e.salarioBaseCentavos) || e.salarioBaseCentavos <= 0) falhar(CODIGO.ENTRADA_INVALIDA, "Salário base em centavos inteiros.", { campo: "salarioBaseCentavos" });
+      if (e.cargaMensalHoras != null && !(Number.isInteger(e.cargaMensalHoras) && e.cargaMensalHoras >= 1 && e.cargaMensalHoras <= 440)) falhar(CODIGO.ENTRADA_INVALIDA, "Carga mensal em horas inteiras (1 a 440), conforme o documento.", { campo: "cargaMensalHoras" });
       const folha = await folhaAtual(tx, c, competenciaDe(e.vigenciaInicio));
       const retroativo = Boolean(folha && FOLHA_FECHADA.includes(folha.estado));
       const r = await novaVersao(tx, c, TIPO.CONTRATO_COLABORADOR, { colaboradorId: col.id }, {
@@ -518,7 +519,7 @@ export function operacoesDeColaboradores(b, { cifra = null, cofre = null } = {})
           outrasLotacoes: lot.todas.filter((l) => l !== lot.principal).map((l) => ({ unidadeLotacaoId: l.unidadeLotacaoId, unidadeLotacaoNome: l.unidadeLotacaoNome, percentualRateioBp: l.percentualRateioBp })),
           identificadores: ids.filter((i) => i.colaboradorId === col.id).map((i) => ({ tipo: i.tipo, fonte: i.fonte, valor: i.tipo === "PIS" ? "•••" : i.valor })),
           horas: consMarc?.totais ?? null, inconsistencias: consMarc?.inconsistencias?.length ?? 0,
-          presenca: { nestaUnidade: presenca.aparece, custoNestaUnidade: presenca.custoAqui, semLotacao: presenca.semLotacao },
+          presenca: { nestaUnidade: presenca.aparece, custoNestaUnidade: presenca.custoAqui, fracaoBp: presenca.fracaoBp, distribuicaoPendente: presenca.distribuicaoPendente, compartilhado: presenca.compartilhado, semLotacao: presenca.semLotacao },
         };
       });
       // Quem aparece: pela lotação operacional na competência (nunca pela empregadora). Unidade explícita no filtro = a de antes.
@@ -595,8 +596,9 @@ export function operacoesDeColaboradores(b, { cifra = null, cofre = null } = {})
     return ler(ctx, async (c, tx) => {
       const comp = exigirCompetencia(competencia);
       const [bs0, cols, lotsB] = await Promise.all([lista(tx, c, TIPO.BENEFICIO_COLABORADOR, { competencia: comp }), lista(tx, c, TIPO.COLABORADOR), lista(tx, c, TIPO.LOTACAO_COLABORADOR)]);
-      // 09/12: benefícios da unidade = de quem tem a lotação PRINCIPAL aqui (custo uma vez só, sem rateio presumido).
-      const bs = bs0.filter((x) => presencaNaUnidade(lotsB.filter((l) => l.colaboradorId === x.colaboradorId), c.unidadeId, comp).custoAqui);
+      // 09/12: benefícios de quem trabalha na unidade (lotação); compartilhado sem rateio aparece com a distribuição PENDENTE.
+      const presB = (colId) => presencaNaUnidade(lotsB.filter((l) => l.colaboradorId === colId), c.unidadeId, comp);
+      const bs = bs0.filter((x) => presB(x.colaboradorId).aparece).map((x) => { const p = presB(x.colaboradorId); return { ...x, fracaoBp: p.fracaoBp, distribuicaoPendente: p.distribuicaoPendente }; });
       const nome = new Map(cols.map((x) => [x.id, x.nome]));
       return { competencia: comp, beneficios: bs.map((x) => ({ ...x, nome: nome.get(x.colaboradorId) ?? "?", valorCentavos: podeSensivel(c) ? x.valorCentavos : null })), porTipo: Object.fromEntries(Object.entries(agruparPor(bs, (x) => x.tipo)).map(([t, l]) => [t, { quantidade: l.length, vinculadosAConta: l.filter((x) => x.obrigacaoId).length }])) };
     });

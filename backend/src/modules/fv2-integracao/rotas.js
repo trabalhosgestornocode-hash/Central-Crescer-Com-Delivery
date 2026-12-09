@@ -48,6 +48,8 @@ function responderErro(res, e, registrar) {
   const status = STATUS_POR_CODIGO[e?.codigo];
   if (status) return res.status(status).json(corpo(e.codigo, e.message, e?.detalhes?.motivo ?? null));
   registrar({ tipo: "FALHA_INESPERADA", codigo: e?.codigo ?? null, sqlstate: e?.detalhes?.sqlstate ?? e?.code ?? null });
+  // 09/12: diagnóstico mínimo no log do servidor (só o TIPO do erro e onde ocorreu — nenhum dado, valor ou mensagem do usuário).
+  try { console.error(JSON.stringify({ evento: "fv2.falha_inesperada", tipo: e?.name ?? typeof e, codigo: e?.codigo ?? null, sqlstate: e?.detalhes?.sqlstate ?? e?.code ?? null, onde: String(e?.stack ?? "").split("\n").slice(1, 4).map((l) => l.trim().replace(/\(.*[\\/](src[\\/].*)\)/, "($1)")) })); } catch { /* nunca derruba a resposta */ }
   return res.status(500).json(corpo("FALHA_DA_CONSULTA", "Não foi possível concluir agora. Nada foi alterado sem confirmação."));
 }
 
