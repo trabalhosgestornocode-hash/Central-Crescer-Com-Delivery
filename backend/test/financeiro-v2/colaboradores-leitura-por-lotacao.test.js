@@ -117,6 +117,15 @@ test("0044 no banco: gestor SÓ da unidade que consulta (nada na origem) abre a 
   await recusa(ler("insert into fv2_colaborador (id, organizacao_id, unidade_id, versao, criado_em, criado_por, atualizado_em, atualizado_por, nome, situacao) values (gen_random_uuid(), $1, $2, 1, now(), $3, now(), $3, 'x', 'ATIVO')", ORG_A, UNI_A, SO_B), "42501");
   // financeiro da origem e tabelas sensíveis ficam vazios/fechados nesse modo (a concessão da pessoa na origem não existe)
   assert.equal((await ler("select count(*)::int as n from fv2_conta")).rows[0].n, 0, "financeiro da origem: nada");
+  // 10/12 (0045/0046): escalas da gestão e configurações de VR/VT da ORIGEM não aparecem na sessão de leitura por lotação; quem tem acesso legítimo à origem continua vendo e gravando
+  await n.configurarBeneficio(origem, { escopo: "UNIDADE", tipo: "VR", valorCentavos: 1500, vigenciaInicio: "2026-12-01", justificativa: "Valor confirmado pela gestão" });
+  const esc = await n.criarEscalaGestao(origem, { competencia: "2026-12", grade: { [so.id]: { "2026-12-01": { tipo: "TRABALHO", entrada: "11:00", saida: "20:00" } } } });
+  await n.aprovarEscalaGestao(origem, { escalaId: esc.id });
+  for (const t of ["fv2_escala_gestao", "fv2_config_beneficio"]) assert.equal((await ler(`select count(*)::int as n from ${t}`)).rows[0].n, 0, `${t}: a sessão de leitura por lotação não vê a origem`);
+  await recusa(ler("insert into fv2_config_beneficio (id, organizacao_id, unidade_id, versao, criado_em, criado_por, atualizado_em, atualizado_por, escopo, tipo, vigencia_inicio) values (gen_random_uuid(), $1, $2, 1, now(), $3, now(), $3, 'UNIDADE', 'VR', '2026-12-01')", ORG_A, UNI_A, SO_B));
+  assert.equal((await n.consultarConfigBeneficios(origem, {})).configuracoes.length, 1, "o acesso legítimo na origem continua funcionando");
+  assert.equal((await comToken(await token(USUARIO, A), (cl) => cl.query("select count(*)::int as n from fv2_escala_gestao"))).rows[0].n, 1);
+  assert.equal((await comToken(await token(USUARIO, B), (cl) => cl.query("select count(*)::int as n from fv2_escala_gestao"))).rows[0].n, 0, "outra unidade/organização com acesso comum também não vê");
   // políticas do modo existem em todas as tabelas de pessoas e nas tabelas fechadas
   const pol = (await dono.query("select count(*)::int n from pg_policies where policyname like '%\\_leitura\\_lotacao' or policyname like '%\\_fora\\_leitura\\_lotacao'")).rows[0].n;
   assert.ok(pol >= 18, `políticas do modo de leitura: ${pol}`);
