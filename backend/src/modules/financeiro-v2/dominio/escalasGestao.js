@@ -202,39 +202,185 @@ export function compararComPonto(grade, ponto, competencia) {
 
 // ── Operação do dia (Visão geral) ───────────────────────────────────────────────────────────────────────────
 // Escalado × marcado, em horário local da unidade (America/Fortaleza = UTC−3, sem horário de verão). Não inventa nada:
-// sem escala do dia e sem marcação = "SEM ESCALA"; marcação sem escala = "MARCOU SEM ESCALA". Marcações após a meia-noite
-// pertencem ao dia civil em que ocorreram (plantão noturno: a saída aparece no dia seguinte e é avisada, não adivinhada).
+// sem escala do dia e sem marcação = "SEM ESCALA"; marcação sem escala = "MARCOU SEM ESCALA".
+// Jornada em andamento NUNCA é "marcação faltante": só depois do fim previsto (+ margem configurável) uma jornada incompleta vira pendência.
+// Plantão que atravessa a meia-noite: as marcações da madrugada seguinte pertencem ao dia da ESCALA (não ao dia civil em que ocorreram).
+// Atraso OPERACIONAL (entrada depois da escala, limiar configurável, padrão 0) ≠ desconto TRABALHISTA (decidido pelo motor, pelo pacote de regras).
 const OFFSET_MIN = -180;
 export const localDe = (iso) => { const t = new Date(new Date(iso).getTime() + OFFSET_MIN * 60000); return { data: t.toISOString().slice(0, 10), min: t.getUTCHours() * 60 + t.getUTCMinutes() }; };
+const diasEntre = (a, b) => Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86400000);
+/** Minutos corridos desde 00:00 do dia de referência (pode passar de 1440 ou ser negativo). */
+const absDe = (iso, dia) => { const l = localDe(iso); return diasEntre(dia, l.data) * MIN_DIA + l.min; };
 
 /**
- * @param dia   AAAA-MM-DD (dia civil local)
- * @param agora instante ISO "de agora" (para saber se já passou da entrada)
- * @param pessoas [{ id, nome, escala: dia|null, escalaFonte: 'GESTAO'|'AVANTEONE'|null, marcacoes: [iso…] }]
+ * @param dia   AAAA-MM-DD (dia da escala)
+ * @param agora instante ISO
+ * @param pessoas [{ id, nome, escala, escalaAnterior?, escalaFonte, marcacoes: [iso…] (do dia anterior ao seguinte) }]
+ * @param regras { toleranciaOperacionalMin (padrão 0), margemEncerramentoMin (padrão 60), alertaJornadaLongaH (padrão 12) } — todas configuráveis e devolvidas na resposta
  */
-export function situacaoDoDia({ dia, agora, pessoas, toleranciaMin = 10 }) {
-  const ag = localDe(agora); const ehHoje = ag.data === dia; const agoraMin = ehHoje ? ag.min : (ag.data > dia ? MIN_DIA : -1);
+export function situacaoDoDia({ dia, agora, pessoas, regras = {} }) {
+  const R = { toleranciaOperacionalMin: regras.toleranciaOperacionalMin ?? 0, margemEncerramentoMin: regras.margemEncerramentoMin ?? 60, alertaJornadaLongaH: regras.alertaJornadaLongaH ?? 12 };
+  const agoraAbs = absDe(agora, dia);
   const linhas = pessoas.map((p) => {
-    const marcas = (p.marcacoes ?? []).map(localDe).filter((m) => m.data === dia).map((m) => m.min).sort((x, y) => x - y);
-    const e = p.escala; const n = marcas.length;
+    const e = p.escala; const ant = p.escalaAnterior;
+    // madrugada do plantão da véspera: pertence à véspera
+    const fimAnt = ant?.tipo === TIPO_DIA.TRABALHO && minutos(ant.saida) <= minutos(ant.entrada) ? minutos(ant.saida) + R.margemEncerramentoMin + 120 : -1;
+    const todas = (p.marcacoes ?? []).map((m) => absDe(m, dia)).sort((x, y) => x - y);
+    const viraNoite = e?.tipo === TIPO_DIA.TRABALHO && minutos(e.saida) <= minutos(e.entrada);
+    const ini = fimAnt >= 0 ? fimAnt + 1 : 0; const fim = viraNoite ? MIN_DIA + minutos(e.saida) + R.margemEncerramentoMin + 120 : MIN_DIA - 1;
+    const marcas = todas.filter((m) => m >= ini && m <= fim);
+    const n = marcas.length;
     let trabalhadoMin = 0;
-    for (let i = 0; i < n; i += 2) trabalhadoMin += (i + 1 < n ? marcas[i + 1] : Math.max(agoraMin, marcas[i])) - marcas[i];
-    const base = { colaboradorId: p.id, nome: p.nome, escalaFonte: p.escalaFonte ?? null, marcacoes: n, trabalhadoMin: Math.max(0, trabalhadoMin), primeiraMarcacao: n ? hhmm(marcas[0]) : null };
+    for (let i = 0; i < n; i += 2) trabalhadoMin += (i + 1 < n ? marcas[i + 1] : Math.max(agoraAbs, marcas[i])) - marcas[i];
+    trabalhadoMin = Math.max(0, trabalhadoMin);
+    const base = { colaboradorId: p.id, nome: p.nome, escalaFonte: p.escalaFonte ?? null, marcacoes: n, trabalhadoMin, primeiraMarcacao: n ? hhmm(marcas[0]) : null, alertaJornadaLonga: trabalhadoMin > R.alertaJornadaLongaH * 60 };
     if (!e) return { ...base, situacao: n ? "MARCOU_SEM_ESCALA" : "SEM_ESCALA" };
     if (e.tipo !== TIPO_DIA.TRABALHO) return { ...base, situacao: e.tipo, ...(n ? { aviso: "Há marcação em dia de folga/ausência na escala." } : {}) };
-    const entrada = minutos(e.entrada); const saida = minutos(e.saida);
-    const viraNoite = saida <= entrada; const atrasoMin = n ? Math.max(0, marcas[0] - entrada) : 0;
-    const comum = { ...base, entrada: e.entrada, saida: e.saida, viraNoite, atrasoMin: atrasoMin > toleranciaMin ? atrasoMin : 0, previstoMin: cargaDoDia(e).liquidoMin };
-    if (!n) return { ...comum, situacao: agoraMin < 0 || agoraMin <= entrada + toleranciaMin ? "AGUARDANDO" : "SEM_MARCACAO" };
-    if (n >= 4 || (n === 2 && !e.saidaIntervalo)) return { ...comum, situacao: "FINALIZADO" };
+    const entrada = minutos(e.entrada); const saidaAbs = viraNoite ? MIN_DIA + minutos(e.saida) : minutos(e.saida);
+    const encerraEm = saidaAbs + R.margemEncerramentoMin; const encerrada = agoraAbs >= encerraEm;
+    const atrasoMin = n ? Math.max(0, marcas[0] - entrada) : 0;
+    const comum = { ...base, entrada: e.entrada, saida: e.saida, viraNoite, atrasoMin: atrasoMin > R.toleranciaOperacionalMin ? atrasoMin : 0, previstoMin: cargaDoDia(e).liquidoMin };
+    const completa = n >= 4 || (n === 2 && !e.saidaIntervalo);
+    if (!n) {
+      if (agoraAbs <= entrada + R.toleranciaOperacionalMin) return { ...comum, situacao: "AGUARDANDO" };
+      if (!encerrada) return { ...comum, situacao: "SEM_ENTRADA", atrasoEmCursoMin: agoraAbs - entrada }; // em andamento: atraso operacional, NÃO marcação faltante
+      return { ...comum, situacao: "SEM_MARCACAO" };
+    }
+    if (completa) return { ...comum, situacao: "FINALIZADO" };
+    if (encerrada) return { ...comum, situacao: "MARCACAO_FALTANTE", aviso: n % 2 ? "Jornada encerrada sem a marcação de saída." : "Jornada encerrada sem a marcação de retorno/saída." };
     return { ...comum, situacao: n === 2 ? "NO_INTERVALO" : "EM_SERVICO" };
   });
   const c = (...k) => linhas.filter((l) => k.includes(l.situacao)).length;
   return {
-    dia, totais: {
+    dia, regras: { ...R, origem: "PARAMETROS_DA_TELA", atrasoTrabalhista: "Decidido pelo motor trabalhista conforme o pacote de regras da unidade (tolerância e desconto próprios); não é este limiar." }, totais: {
       ativos: linhas.length, escalados: linhas.filter((l) => l.entrada).length, folgas: c("FOLGA"), ferias: c("FERIAS"), afastamentos: c("AFASTAMENTO"), semEscala: c("SEM_ESCALA"),
-      presentes: linhas.filter((l) => l.marcacoes > 0 && l.entrada).length, emServico: c("EM_SERVICO"), noIntervalo: c("NO_INTERVALO"), finalizados: c("FINALIZADO"), aguardando: c("AGUARDANDO"),
-      atrasos: linhas.filter((l) => l.atrasoMin > 0).length, semMarcacao: c("SEM_MARCACAO"), marcouSemEscala: c("MARCOU_SEM_ESCALA"), trabalhadoMin: linhas.reduce((s, l) => s + l.trabalhadoMin, 0),
+      presentes: linhas.filter((l) => l.marcacoes > 0 && l.entrada).length, emServico: c("EM_SERVICO"), noIntervalo: c("NO_INTERVALO"), finalizados: c("FINALIZADO"), aguardando: c("AGUARDANDO"), semEntrada: c("SEM_ENTRADA"),
+      atrasos: linhas.filter((l) => l.atrasoMin > 0 || (l.atrasoEmCursoMin ?? 0) > R.toleranciaOperacionalMin).length, marcacaoFaltante: c("SEM_MARCACAO", "MARCACAO_FALTANTE"), marcouSemEscala: c("MARCOU_SEM_ESCALA"), jornadasLongas: linhas.filter((l) => l.alertaJornadaLonga).length, trabalhadoMin: linhas.reduce((s, l) => s + l.trabalhadoMin, 0),
     }, linhas,
   };
+}
+
+// ── Validação (conflitos, jornadas noturnas, vigências, cobertura) ─────────────────────────────────────────────
+const absIni = (data, d) => diasEntre("1970-01-01", data) * MIN_DIA + minutos(d.entrada);
+const absFim = (data, d) => { const e = minutos(d.entrada); const s = minutos(d.saida); return diasEntre("1970-01-01", data) * MIN_DIA + (s <= e ? MIN_DIA + s : s); };
+
+/**
+ * Valida a grade. Retorna { erros, avisos }: ERRO impede aprovar/importar; AVISO pede olhar. Nada é corrigido sozinho.
+ * @param vigencias { [colaboradorId]: { admissao, desligamento } }  @param ausencias [{ colaboradorId, inicio, fim, tipo }]
+ */
+export function validarEscala(grade, competencia, { vigencias = {}, ausencias = [], coberturaMinima = 1, ativos = null } = {}) {
+  const erros = []; const avisos = []; const dias = diasDaCompetencia(competencia);
+  for (const [col, porDia] of Object.entries(grade ?? {})) {
+    const trabalhos = dias.filter((d) => porDia[d]?.tipo === TIPO_DIA.TRABALHO);
+    let seguidos = 0;
+    for (const d of dias) {
+      const x = porDia[d]; seguidos = x?.tipo === TIPO_DIA.TRABALHO ? seguidos + 1 : 0;
+      if (seguidos === 7) avisos.push({ codigo: "MAIS_DE_6_DIAS_SEGUIDOS", colaboradorId: col, data: d, mensagem: "Sete dias seguidos de trabalho (descanso semanal): confira." });
+      if (x?.tipo === TIPO_DIA.TRABALHO) {
+        const v = vigencias[col];
+        if (v?.admissao && d < v.admissao) erros.push({ codigo: "ANTES_DA_ADMISSAO", colaboradorId: col, data: d, mensagem: `Trabalho escalado antes da admissão (${v.admissao}).` });
+        if (v?.desligamento && d > v.desligamento) erros.push({ codigo: "APOS_O_DESLIGAMENTO", colaboradorId: col, data: d, mensagem: `Trabalho escalado após o desligamento (${v.desligamento}).` });
+        const aus = ausencias.find((a) => a.colaboradorId === col && a.inicio <= d && (a.fim ?? d) >= d);
+        if (aus) avisos.push({ codigo: "TRABALHO_EM_AUSENCIA", colaboradorId: col, data: d, mensagem: `Escalado em dia de ${aus.tipo === "FERIAS" ? "férias" : "afastamento"} cadastrado(a).` });
+        const dur = absFim(d, x) - absIni(d, x);
+        if (dur > 12 * 60) avisos.push({ codigo: "JORNADA_ACIMA_DE_12H", colaboradorId: col, data: d, mensagem: `Jornada prevista de ${Math.floor(dur / 60)}h${String(dur % 60).padStart(2, "0")}: alerta (não é erro automático).` });
+        if (dur < 60) erros.push({ codigo: "JORNADA_MUITO_CURTA", colaboradorId: col, data: d, mensagem: "Jornada prevista menor que 1 hora." });
+      }
+    }
+    for (let i = 0; i < trabalhos.length - 1; i += 1) {
+      const a = trabalhos[i]; const b = trabalhos[i + 1];
+      const folgaMin = absIni(b, porDia[b]) - absFim(a, porDia[a]);
+      if (folgaMin < 0) erros.push({ codigo: "SOBREPOSICAO_DE_TURNOS", colaboradorId: col, data: b, mensagem: `O turno de ${b} começa antes do fim do turno de ${a} (plantão que atravessa a meia-noite).` });
+      else if (folgaMin < 11 * 60) avisos.push({ codigo: "INTERSTICIO_MENOR_QUE_11H", colaboradorId: col, data: b, mensagem: `Menos de 11h entre o fim do turno de ${a} e o início de ${b}.` });
+    }
+  }
+  const ids = ativos ?? Object.keys(grade ?? {});
+  for (const c of coberturaPorDia(grade, competencia, ids)) if (ids.length && c.trabalhando < coberturaMinima) avisos.push({ codigo: "DIA_SEM_COBERTURA", data: c.data, mensagem: `Cobertura de ${c.trabalhando} pessoa(s) em ${c.data} (mínimo ${coberturaMinima}).` });
+  return { erros, avisos };
+}
+
+// ── Importação de planilha da gestão (.xlsx/.csv) ─────────────────────────────────────────────────────────────
+const semAcento = (t) => String(t ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/\(.*?\)/g, " ").replace(/[^a-z0-9 ]/g, " ").replace(/\s+/g, " ").trim();
+const hora = (v) => {
+  if (v == null || v === "") return null;
+  if (typeof v === "number" && v >= 0 && v < 1) { const m = Math.round(v * 1440); return hhmm(m); } // fração de dia do Excel
+  const t = String(v).trim().replace("h", ":").replace(/^(\d{1,2})$/, "$1:00").replace(/^(\d{1,2}):(\d)$/, "$1:0$2"); const m = /^(\d{1,2}):(\d{2})$/.exec(t);
+  return m && Number(m[1]) < 24 && Number(m[2]) < 60 ? `${m[1].padStart(2, "0")}:${m[2]}` : undefined;
+};
+const dataIso = (v, competencia) => {
+  if (typeof v === "number" && v > 40000) return new Date(Date.UTC(1899, 11, 30) + Math.round(v) * 86400000).toISOString().slice(0, 10); // série do Excel
+  const t = String(v ?? "").trim(); let m = /^(\d{4})-(\d{2})-(\d{2})/.exec(t); if (m) return `${m[1]}-${m[2]}-${m[3]}`;
+  m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(t); if (m) return `${m[3]}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}`;
+  m = /^(\d{1,2})\/(\d{1,2})$/.exec(t); if (m) return `${competencia.slice(0, 4)}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}`;
+  m = /^(\d{1,2})$/.exec(t); if (m && Number(m[1]) >= 1 && Number(m[1]) <= 31) return `${competencia}-${m[1].padStart(2, "0")}`;
+  return null;
+};
+const TIPOS = { trabalho: "TRABALHO", t: "TRABALHO", folga: "FOLGA", f: "FOLGA", ferias: "FERIAS", fer: "FERIAS", fe: "FERIAS", afastamento: "AFASTAMENTO", afast: "AFASTAMENTO", af: "AFASTAMENTO", atestado: "AFASTAMENTO" };
+const tipoDe = (v) => TIPOS[semAcento(v).replace(/\./g, "")] ?? null;
+
+/** Texto de célula → dia da escala. "11:00-20:00", "11-20", "18:00-06:00", "11:00-15:00/16:00-20:00" (dois trechos = intervalo), "Folga", "Férias"… ; vazio = sem escala. */
+export function diaDeCelula(valor) {
+  const t = String(valor ?? "").trim(); if (!t) return { vazio: true };
+  const tp = tipoDe(t); if (tp && tp !== "TRABALHO") return { dia: { tipo: tp } };
+  const trechos = t.split(/\s*[/+]\s*/).map((x) => /^(\d{1,2}(?::\d{2})?)\s*(?:-|–|às|as|a)\s*(\d{1,2}(?::\d{2})?)$/i.exec(x.trim()));
+  if (!trechos.length || trechos.some((x) => !x) || trechos.length > 2) return { erro: `Não reconheci “${t}”. Use 11:00-20:00, 11:00-15:00/16:00-20:00, Folga, Férias ou Afastamento.` };
+  const h = (x) => hora(x);
+  const e = h(trechos[0][1]); const s = h(trechos.at(-1)[2]);
+  if (!e || !s) return { erro: `Horário inválido em “${t}”.` };
+  if (trechos.length === 2) { const si = h(trechos[0][2]); const re = h(trechos[1][1]); if (!si || !re) return { erro: `Horário de intervalo inválido em “${t}”.` }; return { dia: { tipo: "TRABALHO", entrada: e, saidaIntervalo: si, retornoIntervalo: re, saida: s } }; }
+  return { dia: { tipo: "TRABALHO", entrada: e, saida: s } };
+}
+
+/** Lê abas (matriz de células) em formato LONGO (Colaborador | Data | Tipo | Entrada | Saída intervalo | Retorno | Saída) ou MATRIZ (nomes nas linhas, dias nas colunas). */
+export function lerPlanilhaDeEscala({ abas, competencia, colaboradores, mapeamentos = {} }) {
+  const erros = []; const avisos = []; const grade = {}; const naoEncontrados = new Set(); const parciais = {};
+  const dias = new Set(diasDaCompetencia(competencia));
+  const porNome = new Map(); for (const c of colaboradores) { const k = semAcento(c.nome); porNome.set(k, [...(porNome.get(k) ?? []), c]); }
+  const achar = (nome) => {
+    if (mapeamentos[nome]) return colaboradores.find((c) => c.id === mapeamentos[nome]) ?? null;
+    const k = semAcento(nome); const ex = porNome.get(k); if (ex?.length === 1) return ex[0];
+    if (ex?.length > 1) { erros.push({ mensagem: `O nome “${nome}” corresponde a mais de uma pessoa: informe o mapeamento.` }); return null; }
+    const toks = k.split(" ").filter(Boolean); if (!toks.length) return null;
+    const parc = colaboradores.filter((c) => { const n = semAcento(c.nome).split(" "); return toks.every((t) => n.includes(t)); });
+    if (parc.length === 1) { parciais[nome] = { colaboradorId: parc[0].id, nome: parc[0].nome }; return null; }
+    naoEncontrados.add(nome); return null;
+  };
+  const guardar = (col, data, dia, ref) => {
+    if (!dias.has(data)) { erros.push({ ...ref, mensagem: `A data ${data} está fora de ${competencia}.` }); return; }
+    if (grade[col.id]?.[data]) { erros.push({ ...ref, mensagem: `Há duas linhas para ${col.nome} em ${data}.` }); return; }
+    try { (grade[col.id] ??= {})[data] = validarDia(dia, data); } catch (e) { erros.push({ ...ref, mensagem: String(e.message) }); }
+  };
+  let linhasLidas = 0;
+  for (const aba of abas ?? []) {
+    const L = aba.linhas ?? []; const cab = L.findIndex((r) => (r ?? []).some((c) => /colaborador|nome|funcionario/.test(semAcento(c))) && (r ?? []).some((c) => /^data$/.test(semAcento(c))));
+    if (cab >= 0) { // formato longo
+      const h = L[cab].map(semAcento); const ix = (re) => h.findIndex((x) => re.test(x));
+      const iN = ix(/colaborador|nome|funcionario/); const iD = ix(/^data$/); const iT = ix(/^tipo|situacao/); const iE = ix(/^entrada$/); const iSI = ix(/(saida|ida).*(interv|almoco)|^saida intervalo/); const iR = ix(/retorno/); const iS = ix(/^saida( final)?$/);
+      for (let i = cab + 1; i < L.length; i += 1) {
+        const r = L[i] ?? []; if (!r.some((c) => c != null && String(c).trim() !== "")) continue; linhasLidas += 1;
+        const ref = { aba: aba.nome, linha: i + 1 }; const nome = String(r[iN] ?? "").trim(); if (!nome) { erros.push({ ...ref, mensagem: "Linha sem colaborador." }); continue; }
+        const col = achar(nome); if (!col) continue;
+        const data = dataIso(r[iD], competencia); if (!data) { erros.push({ ...ref, mensagem: `Data inválida (“${r[iD]}”).` }); continue; }
+        const e = hora(r[iE]); const s = hora(r[iS]); const si = iSI >= 0 ? hora(r[iSI]) : null; const re = iR >= 0 ? hora(r[iR]) : null;
+        if (e === undefined || s === undefined || si === undefined || re === undefined) { erros.push({ ...ref, mensagem: "Horário inválido (use HH:MM)." }); continue; }
+        const tp = iT >= 0 && r[iT] ? tipoDe(r[iT]) : (e && s ? "TRABALHO" : null);
+        if (!tp) { erros.push({ ...ref, mensagem: "Informe o tipo (Trabalho, Folga, Férias, Afastamento) ou os horários." }); continue; }
+        guardar(col, data, tp === "TRABALHO" ? { tipo: tp, entrada: e, saida: s, ...(si && re ? { saidaIntervalo: si, retornoIntervalo: re } : {}) } : { tipo: tp }, ref);
+      }
+      continue;
+    }
+    // formato matriz: linha de cabeçalho com dias (1..31, 01/12, AAAA-MM-DD)
+    const hi = L.findIndex((r) => (r ?? []).filter((c) => dataIso(c, competencia) && dias.has(dataIso(c, competencia))).length >= 5);
+    if (hi < 0) { avisos.push({ aba: aba.nome, mensagem: "Aba ignorada: não encontrei colunas de dias nem o formato Colaborador/Data." }); continue; }
+    const colDia = L[hi].map((c) => dataIso(c, competencia));
+    for (let i = hi + 1; i < L.length; i += 1) {
+      const r = L[i] ?? []; const nome = String(r[0] ?? "").trim(); if (!nome || /^(cobertura|total|legenda)/i.test(semAcento(nome))) continue; linhasLidas += 1;
+      const col = achar(nome); if (!col) continue;
+      colDia.forEach((d, j) => { if (!d || j === 0) return; const x = diaDeCelula(r[j]); const ref = { aba: aba.nome, linha: i + 1, data: d };
+        if (x.erro) erros.push({ ...ref, mensagem: x.erro }); else if (x.dia) guardar(col, d, x.dia, ref); });
+    }
+  }
+  for (const n of naoEncontrados) erros.push({ mensagem: `“${n}” não corresponde a nenhum colaborador desta unidade (nada foi presumido).` });
+  for (const [n, p] of Object.entries(parciais)) erros.push({ mensagem: `“${n}” pode ser ${p.nome}: confirme o mapeamento para usar.`, mapeamentoSugerido: { nome: n, colaboradorId: p.colaboradorId } });
+  return { grade, erros, avisos, linhasLidas, pessoas: Object.keys(grade).length, dias: Object.values(grade).reduce((s, d) => s + Object.keys(d).length, 0), naoEncontrados: [...naoEncontrados], sugestoes: Object.entries(parciais).map(([nome, p]) => ({ nome, ...p })) };
 }

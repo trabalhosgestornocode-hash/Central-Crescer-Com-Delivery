@@ -81,25 +81,41 @@ test("aplicação: rascunho → edição → aprovação; aprovar substitui a an
   await assert.rejects(() => n.aprovarEscalaGestao(A, { escalaId: vazia.id }), /vazia/);
 });
 
-test("operação do dia: aguardando, em serviço, intervalo, finalizado, atraso, sem marcação, folga, marcou sem escala (horário local UTC−3)", async () => {
+test("operação do dia: jornada em andamento nunca é marcação faltante; atraso operacional ≠ desconto; madrugada pertence ao plantão da véspera (UTC−3)", async () => {
   const { situacaoDoDia } = await import("../../src/modules/financeiro-v2/dominio/escalasGestao.js");
-  const dia = "2026-12-09"; const t = (hm) => `${dia}T${hm}:00-03:00`;
+  const dia = "2026-12-09"; const t = (hm, d = dia) => `${d}T${hm}:00-03:00`;
   const trab = { tipo: "TRABALHO", entrada: "11:00", saidaIntervalo: "15:00", retornoIntervalo: "16:00", saida: "20:00" };
+  const noite = { tipo: "TRABALHO", entrada: "18:00", saida: "06:00" };
   const r = situacaoDoDia({ dia, agora: t("16:30"), pessoas: [
     { id: "a", nome: "A", escala: trab, marcacoes: [t("10:58"), t("15:02"), t("16:00")] },
     { id: "b", nome: "B", escala: trab, marcacoes: [t("11:25"), t("15:00")] },
     { id: "c", nome: "C", escala: trab, marcacoes: [] },
     { id: "d", nome: "D", escala: { tipo: "FOLGA" }, marcacoes: [] },
     { id: "e", nome: "E", escala: null, marcacoes: [t("12:00")] },
-    { id: "f", nome: "F", escala: { ...trab, entrada: "17:00" }, marcacoes: [] },
+    { id: "f", nome: "F", escala: { ...trab, entrada: "17:00", saida: "23:00", saidaIntervalo: undefined, retornoIntervalo: undefined }, marcacoes: [] },
     { id: "g", nome: "G", escala: trab, marcacoes: [t("11:00"), t("15:00"), t("16:00"), t("20:05")] },
+    { id: "h", nome: "H", escala: trab, marcacoes: [t("11:00")] },
+    { id: "n", nome: "N", escala: { tipo: "FOLGA" }, escalaAnterior: noite, marcacoes: [t("18:00", "2026-12-08"), t("05:58")] }, // saiu de madrugada: marcação da véspera, não de hoje
   ] });
   const s = Object.fromEntries(r.linhas.map((l) => [l.nome, l]));
-  assert.equal(s.A.situacao, "EM_SERVICO"); assert.equal(s.A.trabalhadoMin, 244 + 30); // 10:58–15:02 + 16:00–16:30
+  assert.equal(s.A.situacao, "EM_SERVICO"); assert.equal(s.A.trabalhadoMin, 244 + 30);
   assert.equal(s.B.situacao, "NO_INTERVALO"); assert.equal(s.B.atrasoMin, 25);
-  assert.equal(s.C.situacao, "SEM_MARCACAO"); assert.equal(s.D.situacao, "FOLGA"); assert.equal(s.E.situacao, "MARCOU_SEM_ESCALA");
-  assert.equal(s.F.situacao, "AGUARDANDO"); assert.equal(s.G.situacao, "FINALIZADO");
-  assert.deepEqual([r.totais.escalados, r.totais.atrasos, r.totais.semMarcacao, r.totais.folgas, r.totais.emServico], [5, 1, 1, 1, 1]);
+  assert.equal(s.C.situacao, "SEM_ENTRADA"); assert.equal(s.C.atrasoEmCursoMin, 330); // em andamento: NÃO é marcação faltante
+  assert.equal(s.D.situacao, "FOLGA"); assert.equal(s.E.situacao, "MARCOU_SEM_ESCALA"); assert.equal(s.F.situacao, "AGUARDANDO"); assert.equal(s.G.situacao, "FINALIZADO"); assert.equal(s.H.situacao, "EM_SERVICO");
+  assert.equal(s.N.marcacoes, 0); assert.equal(s.N.situacao, "FOLGA");
+  assert.equal(r.totais.marcacaoFaltante, 0);
+  assert.equal(r.regras.toleranciaOperacionalMin, 0); assert.match(r.regras.atrasoTrabalhista, /motor trabalhista/);
+  // depois do fim previsto (+ margem), a jornada incompleta vira pendência real; limiar operacional configurável
+  const tarde = situacaoDoDia({ dia, agora: t("21:30"), regras: { toleranciaOperacionalMin: 30 }, pessoas: [
+    { id: "c", nome: "C", escala: trab, marcacoes: [] }, { id: "h", nome: "H", escala: trab, marcacoes: [t("11:00")] }, { id: "b", nome: "B", escala: trab, marcacoes: [t("11:25"), t("15:00"), t("16:00"), t("20:00")] } ] });
+  const u = Object.fromEntries(tarde.linhas.map((l) => [l.nome, l]));
+  assert.equal(u.C.situacao, "SEM_MARCACAO"); assert.equal(u.H.situacao, "MARCACAO_FALTANTE"); assert.equal(u.B.atrasoMin, 0); // 25 min < limiar de 30
+  // plantão noturno em andamento passando da meia-noite
+  const noiteI = { ...noite, saidaIntervalo: "22:00", retornoIntervalo: "23:00" };
+  const madruga = situacaoDoDia({ dia, agora: `2026-12-10T02:00:00-03:00`, pessoas: [{ id: "n", nome: "N", escala: noiteI, marcacoes: [t("17:58"), t("22:01"), t("23:02")] }] });
+  assert.equal(madruga.linhas[0].situacao, "EM_SERVICO"); assert.equal(madruga.linhas[0].viraNoite, true);
+  const longa = situacaoDoDia({ dia, agora: `2026-12-10T08:00:00-03:00`, pessoas: [{ id: "n", nome: "N", escala: noite, marcacoes: [t("18:00"), t("22:00"), t("23:00"), `2026-12-10T07:30:00-03:00`] }] });
+  assert.equal(longa.linhas[0].situacao, "FINALIZADO"); assert.equal(longa.linhas[0].alertaJornadaLonga, true); // 12h30: alerta, não erro
 });
 
 test("operação do dia (aplicação): usa a escala aprovada e marcações do dia; sem escala aprovada nem do ponto, ninguém vira falta", async () => {
@@ -109,9 +125,48 @@ test("operação do dia (aplicação): usa a escala aprovada e marcações do di
   await n.registrarLotacao(A, { colaboradorId: p.id, unidadeLotacaoId: UNI_A, unidadeLotacaoNome: "Loja Fictícia A", vigenciaInicio: "2026-01-01", justificativa: "Lotação fictícia" });
   await n.importarMarcacoes(A, { fonte: "SINTETICO", registros: [{ idExterno: "m1", colaboradorExterno: "op-1", momento: "2026-12-09T11:02:00-03:00", tipo: "INDEFINIDA", revisao: "1" }] });
   const sem = await n.consultarOperacaoDoDia(A, { dia: "2026-12-09", agora: "2026-12-09T12:00:00-03:00" });
-  assert.equal(sem.linhas[0].situacao, "MARCOU_SEM_ESCALA"); assert.ok(sem.aviso);
+  assert.equal(sem.linhas[0].situacao, "MARCOU_SEM_ESCALA"); assert.ok(sem.aviso); assert.ok(sem.ultimaSincronizacao);
   const e = await n.criarEscalaGestao(A, { competencia: "2026-12", grade: { [p.id]: { "2026-12-09": { tipo: "TRABALHO", entrada: "11:00", saida: "20:00" } } } });
   await n.aprovarEscalaGestao(A, { escalaId: e.id });
   const com = await n.consultarOperacaoDoDia(A, { dia: "2026-12-09", agora: "2026-12-09T12:00:00-03:00" });
   assert.equal(com.linhas[0].situacao, "EM_SERVICO"); assert.equal(com.linhas[0].escalaFonte, "GESTAO"); assert.equal(com.totais.presentes, 1);
+});
+
+test("validação: plantão noturno sobreposto, interstício < 11h, vigência, férias, jornada >12h como alerta e cobertura", async () => {
+  const { validarEscala } = await import("../../src/modules/financeiro-v2/dominio/escalasGestao.js");
+  const noite = { tipo: "TRABALHO", entrada: "18:00", saida: "06:00" };
+  const g = { [C1]: { "2026-12-01": noite, "2026-12-02": { ...noite, entrada: "05:00", saida: "10:00" }, "2026-12-04": { tipo: "TRABALHO", entrada: "08:00", saida: "21:00" }, "2026-12-05": { tipo: "TRABALHO", entrada: "06:00", saida: "10:00" } } };
+  const r = validarEscala(g, "2026-12", { vigencias: { [C1]: { admissao: "2026-12-03" } }, ausencias: [{ colaboradorId: C1, inicio: "2026-12-04", fim: "2026-12-04", tipo: "FERIAS" }], coberturaMinima: 1, ativos: [C1] });
+  const cod = (x) => x.map((y) => y.codigo);
+  assert.ok(cod(r.erros).includes("SOBREPOSICAO_DE_TURNOS")); assert.ok(cod(r.erros).includes("ANTES_DA_ADMISSAO"));
+  assert.ok(cod(r.avisos).includes("INTERSTICIO_MENOR_QUE_11H")); assert.ok(cod(r.avisos).includes("TRABALHO_EM_AUSENCIA")); assert.ok(cod(r.avisos).includes("JORNADA_ACIMA_DE_12H")); assert.ok(cod(r.avisos).includes("DIA_SEM_COBERTURA"));
+  assert.ok(!cod(r.erros).includes("JORNADA_ACIMA_DE_12H"), "jornada longa é alerta, nunca erro automático");
+  const ok = validarEscala({ [C1]: { "2026-12-01": noite, "2026-12-03": noite } }, "2026-12", { ativos: [C1], coberturaMinima: 0 });
+  assert.deepEqual(ok.erros, []); // 12x36 regular: sem conflito
+});
+
+test("planilha da gestão (.xlsx real): formato matriz e longo; nome parcial exige mapeamento; erros por linha; importa como rascunho; aprovação bloqueada por conflito", async () => {
+  const XLSX = (await import("xlsx")).default ?? (await import("xlsx"));
+  const { abasDaPlanilha } = await import("../../src/modules/fv2-integracao/leitorDocumentosFolha.js");
+  const n = montar({ cifraDeDadosPessoais: cifra }).nucleo;
+  const mk = async (nome) => { const p = await n.cadastrarColaborador(A, { nome, chave: nome, admissao: "2026-01-05" }); await n.registrarLotacao(A, { colaboradorId: p.id, unidadeLotacaoId: UNI_A, unidadeLotacaoNome: "Loja Fictícia A", vigenciaInicio: "2026-01-05", justificativa: "Lotação fictícia" }); return p; };
+  const ana = await mk("Ana Souza Fictícia"); const bia = await mk("Bia Lima Fictícia");
+  const xlsxDe = (abas) => { const wb = XLSX.utils.book_new(); for (const [nm, rows] of abas) XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(rows), nm); return new Uint8Array(XLSX.write(wb, { type: "buffer", bookType: "xlsx" })); };
+  const matriz = xlsxDe([["Dezembro", [["Colaborador", 1, 2, 3, 4, 5], ["Ana Souza Fictícia", "11:00-20:00", "11-20", "Folga", "18:00-06:00", "Férias"], ["Bia", "11:00-15:00/16:00-20:00", "", "Folga", "Afast.", "11:00-20:00"]]].map((x) => x)]);
+  const p1 = await n.previaPlanilhaDeEscala(A, { competencia: "2026-12", abas: abasDaPlanilha(matriz, "escala.xlsx") });
+  assert.equal(p1.podeImportar, false); assert.ok(p1.erros.some((e) => /pode ser Bia Lima/.test(e.mensagem)), "nome parcial não é presumido");
+  assert.equal(p1.sugestoes[0].colaboradorId, bia.id);
+  const p2 = await n.previaPlanilhaDeEscala(A, { competencia: "2026-12", abas: abasDaPlanilha(matriz, "escala.xlsx"), mapeamentos: { Bia: bia.id } });
+  assert.equal(p2.erros.length, 0); assert.equal(p2.pessoas, 2); assert.equal(p2.resumoPessoas.find((r) => r.colaboradorId === ana.id).diasTrabalho, 3);
+  const r = await n.importarPlanilhaDeEscala(A, { competencia: "2026-12", abas: abasDaPlanilha(matriz, "escala.xlsx"), mapeamentos: { Bia: bia.id } });
+  assert.equal(r.estado, "RASCUNHO"); assert.equal(r.origem, "IMPORTACAO");
+  const longa = xlsxDe([["Escala", [["Colaborador", "Data", "Tipo", "Entrada", "Saída intervalo", "Retorno", "Saída"], ["Ana Souza Fictícia", "2026-12-10", "Trabalho", "11:00", "15:00", "16:00", "20:00"], ["Ana Souza Fictícia", "11/12/2026", "Folga", null, null, null, null], ["Ana Souza Fictícia", "2026-12-10", "Folga"], ["Fulana Inexistente", "2026-12-12", "Folga"], ["Bia Lima Fictícia", "2027-01-02", "Folga"], ["Bia Lima Fictícia", "2026-12-14", "Trabalho", "25:00", null, null, "20:00"]]]]);
+  const pl = await n.previaPlanilhaDeEscala(A, { competencia: "2026-12", abas: abasDaPlanilha(longa, "longa.xlsx") });
+  const msgs = pl.erros.map((e) => e.mensagem).join(" | ");
+  assert.match(msgs, /duas linhas para Ana/); assert.match(msgs, /Fulana Inexistente/); assert.match(msgs, /fora de 2026-12/); assert.match(msgs, /Horário inválido/);
+  await assert.rejects(() => n.importarPlanilhaDeEscala(A, { competencia: "2026-12", abas: abasDaPlanilha(longa, "longa.xlsx") }), /erro\(s\)/);
+  // rascunho com sobreposição não aprova
+  const c = await n.criarEscalaGestao(A, { competencia: "2026-12", grade: { [ana.id]: { "2026-12-01": { tipo: "TRABALHO", entrada: "18:00", saida: "06:00" }, "2026-12-02": { tipo: "TRABALHO", entrada: "05:00", saida: "10:00" } } } });
+  await assert.rejects(() => n.aprovarEscalaGestao(A, { escalaId: c.id }), /conflito/);
+  const v = await n.validarEscalaGestao(A, { escalaId: c.id }); assert.equal(v.erros[0].codigo, "SOBREPOSICAO_DE_TURNOS");
 });
