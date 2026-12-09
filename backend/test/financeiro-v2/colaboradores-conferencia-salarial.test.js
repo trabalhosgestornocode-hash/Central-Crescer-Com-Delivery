@@ -90,10 +90,21 @@ test("exportação: mesmos números da tela, valor desconhecido vazio, separando
   assert.ok(enc && qs, "abas de encaminhamento e de questões/documentos");
   assert.ok(enc.linhas.every((r) => /^(Pronto para encaminhar|Estimativa|Bloqueado)/.test(r[0])));
   assert.ok(enc.linhas.filter((r) => r[0].startsWith("Pronto")).every((r) => !r[6].includes("CRITERIO_DE_FERIADO_A_VALIDAR")), "o que tem critério pendente nunca sai como pronto");
-  assert.ok(qs.linhas.some((r) => r[0] === "COMPROVANTES_DE_PAGAMENTO") && qs.linhas.some((r) => r[0] === "CCT_DA_UNIDADE"));
+  assert.ok(qs.linhas.some((r) => r[0] === "COMPROVANTES_DE_PAGAMENTO") && qs.linhas.some((r) => r[0] === "REGRAS_NAO_HOMOLOGADAS") && qs.linhas.some((r) => r[0] === "SEM_APURACAO"));
   const xlsx = arquivoDaConferencia(conf, { formato: "XLSX" }); assert.equal(Buffer.from(xlsx.bytes.slice(0, 2)).toString(), "PK");
   const pdf = arquivoDaConferencia(conf, { formato: "PDF" }); assert.equal(Buffer.from(pdf.bytes.slice(0, 5)).toString(), "%PDF-");
+  const ana2 = arquivoDaConferencia(conf, { formato: "PDF_ANALITICO" }); assert.equal(Buffer.from(ana2.bytes.slice(0, 5)).toString(), "%PDF-"); assert.ok(ana2.nome.endsWith("-analitico.pdf") && pdf.nome.endsWith("-resumo.pdf"));
+  if (process.env.PDF_AMOSTRA) { (await import("node:fs")).writeFileSync(process.env.PDF_AMOSTRA + "-resumo.pdf", pdf.bytes); (await import("node:fs")).writeFileSync(process.env.PDF_AMOSTRA + "-analitico.pdf", ana2.bytes); }
   const csv = Buffer.from(arquivoDaConferencia(conf, { formato: "CSV" }).bytes).toString("utf8"); assert.ok(csv.includes("Ana Fictícia"));
   const ind = arquivoDaConferencia(conf, { formato: "CSV", escopo: "COLABORADOR", colaboradorId: ana.id }); assert.ok(Buffer.from(ind.bytes).toString("utf8").split("\n").filter((x) => x.includes("Fictícia")).length === 1);
   assert.deepEqual(arquivoDaConferencia(conf, { formato: "XLSX" }).bytes, xlsx.bytes, "determinístico");
+});
+
+test("PDF: quebra por palavra sem cortar nem estourar a coluna; moeda pt-BR; símbolos fora da WinAnsi não viram lixo", async () => {
+  const { quebrar, larguraTexto, brl } = await import("../../src/modules/fv2-integracao/exportadorConferenciaPdf.js");
+  const ls = quebrar("Fabrícia Cristina da Conceição Albuquerque de Sousa Neto — diferença −R$ 155,68", 90, 7);
+  assert.ok(ls.length > 1 && ls.every((l) => larguraTexto(l, 7) <= 90 + 0.01), "nenhuma linha passa da coluna");
+  assert.equal(ls.join(" ").replace(/\s+/g, " ").includes("Albuquerque"), true, "nada é cortado");
+  assert.equal(brl(702883), "R$ 7.028,83"); assert.equal(brl(-15568), "-R$ 155,68"); assert.equal(brl(null), "—"); assert.equal(brl(0), "R$ 0,00");
+  const longa = quebrar("X".repeat(80), 40, 7); assert.ok(longa.every((l) => larguraTexto(l, 7) <= 40.01));
 });

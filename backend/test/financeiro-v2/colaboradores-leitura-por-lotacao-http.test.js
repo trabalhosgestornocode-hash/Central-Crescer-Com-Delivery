@@ -182,3 +182,26 @@ test("LP-4 sentido inverso: A consulta e não vê ninguém de B (B não tem gent
   assert.equal(r.status, 200, r.texto);
   assert.deepEqual([json(r).origens.length, json(r).semAcesso], [0, 0]);
 });
+
+test("LP-5 MESMA lista em todas as telas: equipe, horas (adicionais), acompanhamento (gestão), benefícios e folha trazem quem trabalha em B e é de A, sem duplicar e sem vazar", pular, async () => {
+  const esperados = ["Gestora das Duas Lojas Sintética", "Pessoa Lotada em B Sintética"];
+  const nomesDe = (arr, k) => arr.map((x) => x[k]);
+  const eq = json(await get(`/colaboradores?competencia=${COMP}`));
+  const gest = json(await get(`/colaboradores/gestao?competencia=${COMP}`));
+  const ad = json(await get(`/colaboradores/adicionais?competencia=${COMP}`));
+  const ben = json(await get(`/colaboradores/beneficios?competencia=${COMP}`));
+  const fol = json(await get(`/colaboradores/folha?competencia=${COMP}`));
+  const naEquipe = eq.colaboradores.filter((x) => x.deOutraEmpresa).map((x) => x.nome).sort();
+  assert.deepEqual(naEquipe, esperados, "equipe");
+  assert.equal(eq.incluiOutrasEmpresas, true);
+  assert.equal(new Set(eq.colaboradores.map((x) => x.id)).size, eq.colaboradores.length, "ninguém duplicado");
+  const naGestao = gest.colaboradores.filter((x) => x.deOutraEmpresa).map((x) => x.nome).sort();
+  for (const n of naGestao) assert.ok(esperados.includes(n), `gestão só traz quem trabalha em B: ${n}`);
+  assert.ok(gest.colaboradores.every((x) => naEquipe.includes(x.nome) || !x.deOutraEmpresa), "o que a gestão mostra de outra empresa está na equipe");
+  assert.equal(gest.totais.colaboradores, gest.colaboradores.length, "totais somam as mesmas linhas");
+  for (const l of ad.linhas.filter((x) => x.deOutraEmpresa)) assert.ok(esperados.includes(l.nome));
+  for (const l of ben.beneficios.filter((x) => x.deOutraEmpresa)) assert.ok(esperados.includes(l.nome));
+  assert.ok(Array.isArray(fol.folhasDeOutrasEmpresas), "folha de outras empresas vem como resumo");
+  for (const t of [eq, gest, ad, ben, fol]) assert.ok(!JSON.stringify(t).includes("Pessoa Só de A"), "nenhum dado de quem não trabalha em B");
+  assert.ok(nomesDe(eq.colaboradores, "nome").length >= naEquipe.length);
+});

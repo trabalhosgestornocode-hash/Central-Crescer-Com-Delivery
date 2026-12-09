@@ -16,6 +16,12 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const NENHUM = "00000000-0000-4000-8000-000000000000";
 const id = (v) => (typeof v === "string" && UUID.test(v) ? v.toLowerCase() : NENHUM);
 const centavos = (v) => { if (Number.isInteger(v)) return v; const t = String(v ?? "").trim().replace(/\./g, ""); const m = /^(\d{1,9})(?:,(\d{1,2}))?$/.exec(t); return m ? Number(m[1]) * 100 + Number((m[2] ?? "0").padEnd(2, "0")) : t; };
+/** Horário local (UTC-3, o fuso das unidades) informado como dia + HH:MM; "diaSeguinte" para saída depois da meia-noite. Valida o formato: nada inventado. */
+const momentoLocal = (dia, horario, diaSeguinte) => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(dia)) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(String(horario))) throw new ErroFinanceiro(CODIGO.ENTRADA_INVALIDA, "Informe o dia (AAAA-MM-DD) e o horário (HH:MM).", { campo: "horario" });
+  const d = diaSeguinte === true || diaSeguinte === "true" || diaSeguinte === "on" ? new Date(Date.parse(`${dia}T00:00:00Z`) + 86400000).toISOString().slice(0, 10) : dia;
+  return `${d}T${horario}:00-03:00`;
+};
 const opc = (v) => (v === undefined || v === null || String(v).trim() === "" ? undefined : v);
 /** Itens digitados/colados na tela: "id;RUBRICA;NATUREZA;valor" por linha (valor em reais com vírgula). */
 export const itensDoTexto = (t) => String(t ?? "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean).map((l) => { const [colaboradorId, rubrica, natureza, v] = l.split(";").map((x) => x.trim()); return { colaboradorId, rubrica, natureza, valorCentavos: v }; });
@@ -81,8 +87,33 @@ async function conferenciaCompleta(n, c, p, extra) {
   linhas.sort((x, y) => x.nome.localeCompare(y.nome, "pt-BR"));
   const visiveis = propria.valoresVisiveis && outras.origens.every((o) => o.valoresVisiveis);
   const base = totaisDaConferencia(linhas);
-  return { ...propria, linhas, valoresVisiveis: visiveis, semAcessoOutrasEmpresas: outras.semAcesso, totais: visiveis ? base : { colaboradores: base.colaboradores, porSituacao: base.porSituacao } };
+  // Folha original reconhecida em QUALQUER empresa do grupo com pessoas lotadas aqui (ex.: folha da AF na Subway Saci): identificada pela empresa, nunca como "sem folha".
+  const folhasOriginais = [propria.folhaOriginal && { ...propria.folhaOriginal, deOutraEmpresa: false }, ...outras.origens.map((o) => o.folhaOriginal && { ...o.folhaOriginal, deOutraEmpresa: true, origemUnidadeId: o.origem.unidadeId })].filter(Boolean);
+  return { ...propria, folhasOriginais, linhas, valoresVisiveis: visiveis, semAcessoOutrasEmpresas: outras.semAcesso, totais: visiveis ? base : { colaboradores: base.colaboradores, porSituacao: base.porSituacao } };
 }
+
+/**
+ * UMA lista de pessoas para TODAS as telas: a própria unidade + quem trabalha aqui e é empregado de outra empresa do grupo (mesma lotação
+ * operacional, vigência e permissão). Cada consulta abaixo passa por aqui, para a pessoa não aparecer numa tela e sumir noutra.
+ * Linhas de outra empresa carregam deOutraEmpresa/origemUnidadeId e nunca duplicam a pessoa.
+ */
+async function comOutrasEmpresas(n, c, extra, propria, { fazer, chave, id: chaveId }) {
+  if (!extra?.lerDeOutraUnidade) return { ...propria, incluiOutrasEmpresas: false, semAcessoOutrasEmpresas: 0 };
+  const outras = await naOrigem(n, c, extra, fazer);
+  const vistos = new Set((propria[chave] ?? []).map((l) => l[chaveId])); const linhas = [...(propria[chave] ?? [])];
+  for (const o of outras.origens) for (const l of o[chave] ?? []) { if (vistos.has(l[chaveId])) continue; vistos.add(l[chaveId]); linhas.push({ ...l, deOutraEmpresa: true, origemUnidadeId: o.origem.unidadeId }); }
+  return { ...propria, [chave]: linhas, incluiOutrasEmpresas: true, semAcessoOutrasEmpresas: outras.semAcesso, _origens: outras.origens };
+}
+/** Soma dos totais operacionais do acompanhamento (própria + outras): valor desconhecido em qualquer parte ⇒ total desconhecido (nunca 0). */
+function somarTotaisGestao(base = {}, partes = []) {
+  const ps = partes.filter(Boolean); if (!ps.length) return base;
+  const soma = (k) => [base, ...ps].reduce((a, t) => (a == null || t[k] == null ? null : a + Number(t[k])), 0);
+  const cont = (k) => [base, ...ps].reduce((a, t) => a + Number(t[k] ?? 0), 0);
+  const pend = (k) => [base.distribuicaoPendente, ...ps.map((t) => t.distribuicaoPendente)].filter(Boolean).reduce((a, d) => (a == null || d[k] == null ? null : a + Number(d[k])), 0);
+  return { ...base, colaboradores: cont("colaboradores"), brutoPrevistoCentavos: soma("brutoPrevistoCentavos"), liquidoPrevistoCentavos: soma("liquidoPrevistoCentavos"), acumuladoAteHojeCentavos: soma("acumuladoAteHojeCentavos"), adicionaisEstimadosCentavos: soma("adicionaisEstimadosCentavos"),
+    distribuicaoPendente: { colaboradores: pend("colaboradores"), brutoPrevistoCentavos: pend("brutoPrevistoCentavos") }, parciais: cont("parciais"), semSalario: cont("semSalario"), empresaPendente: cont("empresaPendente"), empresaDivergente: cont("empresaDivergente") };
+}
+const semInterno = ({ _origens, ...resto }) => resto;
 
 export const CONSULTAS_COLABORADORES = Object.freeze({
   "/colaboradores/de-outras-empresas": se(async (n, c, p, extra) => {
@@ -94,19 +125,39 @@ export const CONSULTAS_COLABORADORES = Object.freeze({
     return { competencia, semAcesso: r.semAcesso, origens: r.origens.map((o) => ({ origemUnidadeId: o.origem.unidadeId, equipe: o.equipe, acompanhamento: o.acompanhamento })) };
   }),
   // 09/12: padrão = quem tem lotação operacional NESTA unidade na competência; "lotacao=todas" = visão da empregadora (mesma permissão).
-  "/colaboradores": se((n, c, p) => n.consultarColaboradores(c, { competencia: comp(p), ...(p.lotacao === "todas" ? { todasAsLotacoes: true } : opc(p.lotacao) ? { unidadeLotacaoId: id(p.lotacao) } : {}), ...(opc(p.busca) ? { busca: String(p.busca).slice(0, 80) } : {}), ...(opc(p.situacao) ? { situacao: p.situacao } : {}) })),
+  "/colaboradores": se(async (n, c, p, extra) => {
+    const opcs = { competencia: comp(p), ...(p.lotacao === "todas" ? { todasAsLotacoes: true } : opc(p.lotacao) ? { unidadeLotacaoId: id(p.lotacao) } : {}), ...(opc(p.busca) ? { busca: String(p.busca).slice(0, 80) } : {}), ...(opc(p.situacao) ? { situacao: p.situacao } : {}) };
+    const propria = await n.consultarColaboradores(c, opcs);
+    if (p.lotacao === "todas" || opc(p.lotacao)) return propria; // visão da empregadora / filtro explícito: só esta empresa
+    return semInterno(await comOutrasEmpresas(n, c, extra, propria, { chave: "colaboradores", id: "id", fazer: (nO, cO) => nO.consultarColaboradores(cO, { ...opcs, unidadeLotacaoId: c.unidadeId }) }));
+  }),
   "/colaboradores/ponto": se((n, c, p, extra) => (ORIGEM(p) ? pessoaNaOrigem(n, c, extra, ORIGEM(p), (nO, cO) => nO.consultarPonto(cO, { competencia: comp(p), colaboradorId: id(p.colaborador), exigirLotacaoEm: c.unidadeId })) : n.consultarPonto(c, { competencia: comp(p), colaboradorId: id(p.colaborador) }))),
-  "/colaboradores/adicionais": se((n, c, p) => n.consultarAdicionais(c, { competencia: comp(p) })),
-  "/colaboradores/folha": se((n, c, p) => n.consultarFolhas(c, { competencia: comp(p) })),
+  "/colaboradores/adicionais": se(async (n, c, p, extra) => {
+    const propria = await n.consultarAdicionais(c, { competencia: comp(p) });
+    return semInterno(await comOutrasEmpresas(n, c, extra, propria, { chave: "linhas", id: "colaboradorId", fazer: (nO, cO) => nO.consultarAdicionais(cO, { competencia: comp(p), unidadeLotacaoId: c.unidadeId }) }));
+  }),
+  "/colaboradores/folha": se(async (n, c, p, extra) => {
+    const propria = await n.consultarFolhas(c, { competencia: comp(p) });
+    if (!extra?.lerDeOutraUnidade) return propria;
+    const outras = await naOrigem(n, c, extra, (nO, cO) => nO.consultarFolhas(cO, { competencia: comp(p) }));
+    // Folha original de OUTRA empresa com pessoas lotadas aqui (ex.: AF na Subway Saci): reconhecida e identificada pela empregadora, sem copiar documento nem valores.
+    return { ...propria, incluiOutrasEmpresas: true, semAcessoOutrasEmpresas: outras.semAcesso, folhasDeOutrasEmpresas: outras.origens.flatMap((o) => (o.folhas ?? []).map((f) => ({ ...f, origemUnidadeId: o.origem.unidadeId, deOutraEmpresa: true }))) };
+  }),
   "/colaboradores/conferencia-salarial": comProvisao((n, c, p, extra) => conferenciaCompleta(n, c, p, extra)),
   "/colaboradores/conferencia-salarial/exportar": comProvisao(async (n, c, p, extra) => {
     const conf = await conferenciaCompleta(n, c, p, extra);
-    const formato = ["XLSX", "CSV", "PDF"].includes(p.formato) ? p.formato : "XLSX";
+    const formato = ["XLSX", "CSV", "PDF", "PDF_ANALITICO"].includes(p.formato) ? p.formato : "XLSX";
     const escopo = ["COLABORADOR", "EMPREGADOR"].includes(p.escopo) ? p.escopo : "UNIDADE";
     const arq = arquivoDaConferencia(conf, { formato, escopo, colaboradorId: id(p.colaborador), empregador: opc(p.empregador) ? String(p.empregador).slice(0, 200) : null });
     return { nomeArquivo: arq.nome, tipoMime: arq.tipoMime, sha256: createHash("sha256").update(arq.bytes).digest("hex"), arquivoBase64: Buffer.from(arq.bytes).toString("base64"), colaboradores: conf.linhas.length, valoresVisiveis: conf.valoresVisiveis };
   }),
-  "/colaboradores/beneficios": se((n, c, p) => n.consultarBeneficios(c, { competencia: comp(p) })),
+  "/colaboradores/beneficios": se(async (n, c, p, extra) => {
+    const propria = await n.consultarBeneficios(c, { competencia: comp(p) });
+    const r = await comOutrasEmpresas(n, c, extra, propria, { chave: "beneficios", id: "id", fazer: (nO, cO) => nO.consultarBeneficios(cO, { competencia: comp(p), unidadeLotacaoId: c.unidadeId }) });
+    const porTipo = { ...(propria.porTipo ?? {}) };
+    for (const o of r._origens ?? []) for (const [t, v] of Object.entries(o.porTipo ?? {})) porTipo[t] = { quantidade: (porTipo[t]?.quantidade ?? 0) + v.quantidade, vinculadosAConta: (porTipo[t]?.vinculadosAConta ?? 0) + v.vinculadosAConta };
+    return { ...semInterno(r), porTipo };
+  }),
   "/colaboradores/integracoes": se((n, c) => n.consultarIntegracoesDoPonto(c, { conector: conectorDoPontoParaTela() })),
   // Fase 4 (0042) — AvanteOne
   "/colaboradores/integracoes/correspondencias": se((n, c, p) => n.consultarCorrespondenciasDoPonto(c, { conexaoId: id(p.conexao) })),
@@ -114,7 +165,13 @@ export const CONSULTAS_COLABORADORES = Object.freeze({
   "/colaboradores/integracoes/apuracao-fornecedor": se((n, c, p) => { exigirPonto(); return n.consultarApuracaoDoFornecedor(c, { conexaoId: id(p.conexao), colaboradorId: id(p.colaborador), competencia: comp(p), cliente: clienteDoServidor }); }),
   "/colaboradores/jornada": se((n, c, p, extra) => (ORIGEM(p) ? pessoaNaOrigem(n, c, extra, ORIGEM(p), (nO, cO) => nO.consultarJornadaApurada(cO, { colaboradorId: id(p.colaborador), inicio: String(p.inicio ?? ""), fim: String(p.fim ?? ""), exigirLotacaoEm: c.unidadeId })) : n.consultarJornadaApurada(c, { colaboradorId: id(p.colaborador), inicio: String(p.inicio ?? ""), fim: String(p.fim ?? "") }))),
   // Fase 3 (0041)
-  "/colaboradores/gestao": comProvisao((n, c, p) => n.consultarGestaoSalarial(c, { competencia: comp(p), ...(opc(p.lotacao) ? { lotacao: id(p.lotacao) } : {}), ...(opc(p.busca) ? { busca: String(p.busca).slice(0, 80) } : {}) })),
+  "/colaboradores/gestao": comProvisao(async (n, c, p, extra) => {
+    const opcs = { competencia: comp(p), ...(opc(p.lotacao) ? { lotacao: id(p.lotacao) } : {}), ...(opc(p.busca) ? { busca: String(p.busca).slice(0, 80) } : {}) };
+    const propria = await n.consultarGestaoSalarial(c, opcs);
+    if (opc(p.lotacao)) return propria;
+    const r = await comOutrasEmpresas(n, c, extra, propria, { chave: "colaboradores", id: "colaboradorId", fazer: (nO, cO) => nO.consultarGestaoSalarial(cO, { competencia: comp(p), lotacao: c.unidadeId, ...(opc(p.busca) ? { busca: String(p.busca).slice(0, 80) } : {}) }) });
+    return { ...semInterno(r), totais: somarTotaisGestao(propria.totais, (r._origens ?? []).map((o) => o.totais)) };
+  }),
   "/colaboradores/perfil": comProvisao((n, c, p, extra) => (ORIGEM(p) ? pessoaNaOrigem(n, c, extra, ORIGEM(p), (nO, cO) => nO.consultarPerfilColaborador(cO, { colaboradorId: id(p.colaborador), competencia: comp(p), exigirLotacaoEm: c.unidadeId })) : n.consultarPerfilColaborador(c, { colaboradorId: id(p.colaborador), competencia: comp(p) }))),
   "/colaboradores/fechamento": comProvisao((n, c, p) => n.montarFechamento(c, { competencia: comp(p), ...escopoDoFechamento(p) })),
   "/colaboradores/painel": comProvisao(async (n, c, p) => n.consultarPainelDeColaboradores(c, { competencia: comp(p), meses: inteiro(p.meses ?? 6), faturamentoCentavos: await faturamentoDa(n, c, comp(p)) })),
@@ -175,7 +232,7 @@ export const ESCRITAS_COLABORADORES = Object.freeze({
   // 09/12: carga mensal (divisor salarial) INDIVIDUAL do documento; em branco = sem divisor individual (nunca o padrão da unidade gravado no contrato).
   "/colaboradores/contrato": { campos: ["colaborador", "cargo", "salarioBase", "cargaMensalHoras", "vigenciaInicio", "vigenciaFim", "fonte", "justificativa"], fazer: ligada((n, c, b) => n.registrarContrato(c, { colaboradorId: id(b.colaborador), cargo: b.cargo, salarioBaseCentavos: centavos(b.salarioBase), ...(opc(b.cargaMensalHoras) ? { cargaMensalHoras: inteiro(b.cargaMensalHoras) } : {}), vigenciaInicio: b.vigenciaInicio, ...(opc(b.vigenciaFim) ? { vigenciaFim: b.vigenciaFim } : {}), fonte: b.fonte, justificativa: b.justificativa })) },
   "/colaboradores/lotacao": { campos: ["colaborador", "unidadeLotacao", "unidadeLotacaoNome", "centroCusto", "principal", "percentualRateioBp", "vigenciaInicio", "vigenciaFim", "justificativa"], fazer: ligada((n, c, b) => n.registrarLotacao(c, { colaboradorId: id(b.colaborador), unidadeLotacaoId: id(b.unidadeLotacao), unidadeLotacaoNome: b.unidadeLotacaoNome ?? null, centroCusto: b.centroCusto ?? null, principal: b.principal !== false && b.principal !== "false", ...(Number.isInteger(b.percentualRateioBp) ? { percentualRateioBp: b.percentualRateioBp } : {}), vigenciaInicio: b.vigenciaInicio, ...(opc(b.vigenciaFim) ? { vigenciaFim: b.vigenciaFim } : {}), justificativa: b.justificativa })) },
-  "/colaboradores/ajuste-ponto": { campos: ["colaborador", "tipo", "marcacao", "novoMomento", "tipoMarcacao", "justificativa", "chave"], fazer: ligada((n, c, b) => n.ajustarPonto(c, { colaboradorId: id(b.colaborador), tipo: b.tipo, ...(opc(b.marcacao) ? { marcacaoId: id(b.marcacao) } : {}), ...(opc(b.novoMomento) ? { novoMomento: b.novoMomento } : {}), ...(opc(b.tipoMarcacao) ? { tipoMarcacao: b.tipoMarcacao } : {}), justificativa: b.justificativa, chave: b.chave })) },
+  "/colaboradores/ajuste-ponto": { campos: ["colaborador", "tipo", "marcacao", "novoMomento", "horario", "dia", "diaSeguinte", "tipoMarcacao", "justificativa", "chave"], fazer: ligada((n, c, b) => n.ajustarPonto(c, { colaboradorId: id(b.colaborador), tipo: b.tipo, ...(opc(b.marcacao) ? { marcacaoId: id(b.marcacao) } : {}), ...(opc(b.novoMomento) ? { novoMomento: b.novoMomento } : opc(b.horario) ? { novoMomento: momentoLocal(b.dia, b.horario, b.diaSeguinte) } : {}), ...(opc(b.tipoMarcacao) ? { tipoMarcacao: b.tipoMarcacao } : {}), justificativa: b.justificativa, chave: b.chave })) },
   "/colaboradores/sincronizar": { campos: ["inicio", "fim", "modo", "chave"], fazer: ligada((n, c, b) => n.sincronizarPonto(c, { conector: conectorDoAmbiente(), inicio: b.inicio, fim: b.fim, modo: b.modo === "INCREMENTAL" ? "INCREMENTAL" : "MANUAL", chave: b.chave })) },
   "/colaboradores/consolidar": { campos: ["competencia"], fazer: ligada((n, c, b) => n.consolidarCompetencia(c, { competencia: b.competencia })) },
   "/colaboradores/folha/importar": { campos: ["competencia", "origem", "itens", "itensCsv", "arquivoNome", "justificativa"], fazer: ligada((n, c, b) => n.importarFolha(c, { competencia: b.competencia, origem: b.origem, itens: (Array.isArray(b.itens) ? b.itens : itensDoTexto(b.itensCsv)).slice(0, 5000).map((i) => ({ ...i, colaboradorId: id(i?.colaboradorId), valorCentavos: centavos(i?.valorCentavos) })), ...(opc(b.arquivoNome) ? { arquivoNome: b.arquivoNome } : {}), ...(opc(b.justificativa) ? { justificativa: b.justificativa } : {}) })) },

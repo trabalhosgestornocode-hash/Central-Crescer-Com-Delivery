@@ -3,6 +3,8 @@
 // e bloqueado. Nenhuma dependência nova (o PDF é o mínimo de texto em tabela do exportador de eventos).
 import XLSX from "xlsx";
 import { caber, pdfTexto } from "./exportadorEventos.js";
+import { gerarPdfResumoContabilidade, gerarPdfAnalitico } from "./exportadorConferenciaPdf.js";
+import { resumoDaResolucao } from "../financeiro-v2/dominio/resolucaoPendencias.js";
 
 const hhmm = (s) => (s == null ? "" : `${Math.trunc(s / 3600)}:${String(Math.trunc((s % 3600) / 60)).padStart(2, "0")}`);
 const reais = (c) => (c == null ? "" : `${c < 0 ? "-" : ""}${Math.trunc(Math.abs(c) / 100)},${String(Math.abs(c) % 100).padStart(2, "0")}`);
@@ -41,25 +43,15 @@ export function tabelasDaConferencia(conf) {
   const ROT = { CONFERIVEL: "Pronto para encaminhar", ESTIMATIVA: "Estimativa (não encaminhar como definitivo)", BLOQUEADO: "Bloqueado (sem valor)" };
   const encaminhamento = { titulo: "Eventos corrigidos para a contabilidade (separados por situação)", colunas: ["Situação", "Colaborador", "Rubrica", "Quantidade", "Valor recalculado", "Valor original", "Motivos / pendência"],
     linhas: ["CONFERIVEL", "ESTIMATIVA", "BLOQUEADO"].flatMap((s) => L.flatMap((l) => l.calculo.rubricas.filter((r) => r.natureza === "PROVENTO" && r.rubrica !== "ATRASOS" && r.situacao === s && (r.quantidadeSeg || r.valorCentavos != null || s === "BLOQUEADO")).map((r) => { const o = l.comparacao.linhas.find((x) => x.rubrica === r.rubrica); return [ROT[s], l.nome, NOME_RUBRICA[r.rubrica] ?? r.rubrica, hhmm(r.quantidadeSeg), reais(r.valorCentavos), reais(o?.originalCentavos ?? null), r.motivos.filter((m) => m !== "REGRAS_NAO_HOMOLOGADAS").join(", ")]; }))) };
-  const PERGUNTA = {
-    CRITERIO_DE_FERIADO_A_VALIDAR: "Feriado trabalhado: pagar em dobro (Lei 605/49 art. 9º, Súm. 146 TST, CCT) ou há folga compensatória no prazo da CCT? Qual o critério da folha original?",
-    SEMANA_PENDENTE: "Semana que cruza o mês: pagar a HE no mês em que a semana fecha ou proporcional? (depende das marcações do mês vizinho)",
-    PRORROGACAO_NOTURNA_A_VALIDAR: "Prorrogação do adicional noturno em jornada mista ou 12x36 (Súm. 60 II TST × CLT art. 59-A parágrafo único): a folha deve pagar?",
-    DSR_PROPORCIONAL_A_VALIDAR: "DSR em mês de admissão, férias ou desligamento: proporcional ao vínculo (sistema) ou mês inteiro (folha original)?",
-    JORNADA_COM_ASSOCIACAO_A_CONFERIR: "Jornada com batidas a associar (turno improvável ou ímpar): conferir com o ponto do AvanteOne.",
-    HA_JORNADA_INCOMPLETA: "Jornada incompleta (batida faltando ou sobrando): ponto a regularizar antes de valorar.",
-    REGRAS_NAO_HOMOLOGADAS: "Homologar o pacote de regras (fonte, vigência, abrangência) — enquadramento sindical da unidade.",
-    SEM_SALARIO_OU_DIVISOR: "Informar salário contratual e divisor da pessoa.", SEM_MARCACOES: "Sem marcações no mês: ponto dispensado, ausência, férias ou falha de registro?",
-    REGIME_NAO_DEFINIDO: "Definir o regime de jornada (44h, 12x36, 6x1) do contrato.",
-  };
-  const porMotivo = new Map();
-  for (const l of L) for (const r of l.calculo.rubricas) for (const m of r.motivos) { if (!PERGUNTA[m]) continue; const o = porMotivo.get(m) ?? { pessoas: new Set(), valor: 0 }; o.pessoas.add(l.nome); if (r.valorCentavos != null) o.valor += r.valorCentavos; porMotivo.set(m, o); }
-  const questoes = { titulo: "Questões a confirmar e documentos faltantes", colunas: ["Código", "Questão / documento necessário", "Pessoas", "Valor em jogo (rubricas afetadas)", "Quem"],
-    linhas: [...porMotivo.entries()].map(([m, o]) => [m, PERGUNTA[m], String(o.pessoas.size), reais(o.valor), [...o.pessoas].join("; ")]).concat([
-      ["COMPROVANTES_DE_PAGAMENTO", "Comprovantes e natureza dos PIX/pagamentos de novembro (salário, adiantamento, benefício): o complemento líquido segue PENDENTE.", "", "", ""],
-      ["CONTROLE_DE_JORNADA", "Jornada dos sócios/supervisores sem ponto: documento que comprove a dispensa do controle (CLT 62) — não presumida.", "", "", ""],
-      ["CCT_DA_UNIDADE", "Confirmar o enquadramento sindical de cada unidade (Teresina/PI e Fortaleza/CE — CE001512/2026 fast food) e o texto aplicável.", "", "", ""]]) };
-  return [resumo, rubricas, memoria, jornadas, cenarios, pendencias, regras, encaminhamento, questoes];
+  const res = conf.resumoResolucao ?? resumoDaResolucao(L);
+  const CAT = { CONTABILIDADE: "Contabilidade", GESTAO: "Gestão (Central de resolução)", CADASTRO: "Cadastro" };
+  const questoes = { titulo: "Questões a confirmar e documentos faltantes", colunas: ["Código", "Quem responde", "Questão / documento necessário", "Pessoas", "Valor em jogo (rubricas afetadas)", "Quem (valor por pessoa)"],
+    linhas: res.criterios.map((c) => [c.codigo, CAT[c.categoria] ?? c.categoria, c.pergunta, String(c.pessoas.length), reais(c.valorCentavos), c.pessoas.map((p) => `${p.nome} ${reais(p.valorCentavos)}`).join("; ")])
+      .concat(res.semApuracao.map((p) => ["SEM_APURACAO", "Gestão / DP", `${p.nome}: ${p.texto} Evidências: ${(p.evidencias ?? []).join(" | ")}. Faltam: ${(p.documentosFaltantes ?? []).join("; ") || "—"}`, "1", "", p.nome]))
+      .concat([["COMPROVANTES_DE_PAGAMENTO", "Contabilidade / DP", "Comprovantes e natureza dos PIX/pagamentos do mês (salário, adiantamento, benefício): o complemento líquido segue PENDENTE.", "", "", ""]]) };
+  const central = { titulo: "Central de resolução (perguntas por dia à gestão)", colunas: ["Colaborador", "Unidade", "Data", "Marcações", "Escala", "Tipo", "Valor do dia", "Rubricas em estimativa por esta pendência", "Pergunta", "Informação necessária"],
+    linhas: L.flatMap((l) => (l.resolucao?.questoes ?? []).map((q) => [q.nome, q.unidade ?? "", q.dia, q.marcacoes.map((m) => m.hora + (m.mais1 ? "(+1)" : "")).join(" "), q.escala ? (q.escala.tipo === "work" ? "trabalho" : q.escala.tipo) : "sem escala", q.tipo, reais(q.valorDoDiaCentavos), (q.valorBloqueadoPorEsta ?? []).map((x) => `${NOME_RUBRICA[x.rubrica] ?? x.rubrica} ${reais(x.valorCentavos)}`).join("; "), q.pergunta, q.informacaoNecessaria]).concat((l.resolucao?.inferidasPorHabitualidade ?? []).map((x) => [l.nome, "", x.dia, x.marcacoes.map((m) => m.hora + (m.mais1 ? "(+1)" : "")).join(" "), "", "INFERENCIA_POR_HABITUALIDADE (não comprovada)", "", "", `Jornada aceita só pelo padrão habitual da pessoa (${x.entrada}–${x.saida}, ${x.duracao}; ${x.referencias} outras jornadas). Confirmar?`, "Confirmar ou corrigir o horário; até lá o valor que depende dela fica em estimativa."]))) };
+  return [resumo, rubricas, memoria, jornadas, cenarios, pendencias, regras, encaminhamento, questoes, central];
 }
 
 export function gerarCsvDaConferencia(conf) {
@@ -71,7 +63,7 @@ export function gerarCsvDaConferencia(conf) {
 export function gerarXlsxDaConferencia(conf) {
   const wb = XLSX.utils.book_new();
   wb.Props = { Title: `Conferência salarial ${mes(conf.competencia)}`, CreatedDate: new Date(`${conf.competencia}-01T00:00:00Z`), ModifiedDate: new Date(`${conf.competencia}-01T00:00:00Z`) };
-  const nomes = ["Resumo", "Rubricas", "Memória", "Jornadas", "Cenários", "Pendências", "Regras", "Encaminhamento", "Questões"];
+  const nomes = ["Resumo", "Rubricas", "Memória", "Jornadas", "Cenários", "Pendências", "Regras", "Encaminhamento", "Questões", "Central de resolução"];
   tabelasDaConferencia(conf).forEach((t, i) => {
     const ws = XLSX.utils.aoa_to_sheet([[t.titulo], [], t.colunas, ...t.linhas]);
     ws["!cols"] = t.colunas.map((c, k) => ({ wch: k === 0 ? 34 : /Como foi|Descrição|Fonte|Motivos|Sinais/.test(c) ? 70 : 16 }));
@@ -81,40 +73,13 @@ export function gerarXlsxDaConferencia(conf) {
   return new Uint8Array(XLSX.write(wb, { type: "buffer", bookType: "xlsx", compression: true }));
 }
 
-export function gerarPdfDaConferencia(conf) {
-  const W = 842; const H = 595; const M = 24; const tam = 6.5; const lh = 9.5;
-  const paginas = [];
-  for (const t of tabelasDaConferencia(conf)) {
-    const pesos = t.colunas.map((c, k) => (k === 0 ? 3 : /Como foi|Descrição|Fonte|Motivos|Sinais|Regra$/.test(c) ? 6 : 1.4)); const tot = pesos.reduce((a, b) => a + b, 0); const larg = pesos.map((p) => ((W - 2 * M) * p) / tot);
-    const porPag = Math.floor((H - 2 * M - 46) / lh);
-    for (let i = 0; i < Math.max(1, t.linhas.length); i += porPag) paginas.push({ t, larg, linhas: t.linhas.slice(i, i + porPag), continua: i > 0 });
-  }
-  const conteudos = paginas.map((p, ip) => {
-    const ops = []; const txt = (x, y, s, tm = tam, neg = false) => ops.push(`BT /${neg ? "F2" : "F1"} ${tm} Tf ${x.toFixed(2)} ${y.toFixed(2)} Td (${pdfTexto(s)}) Tj ET`);
-    txt(M, H - M, `Conferência salarial — ${mes(conf.competencia)} — ${p.t.titulo}${p.continua ? " (cont.)" : ""}`, 10, true);
-    txt(M, H - M - 12, `Página ${ip + 1} de ${paginas.length} · motor ${conf.geradoPeloMotor ?? "—"} · regras não homologadas: valores com critério pendente são ESTIMATIVA · folha original intacta`, 6);
-    let y = H - M - 30; let x = M; p.t.colunas.forEach((c, k) => { txt(x + 1, y, caber(c, p.larg[k] - 2, tam), tam, true); x += p.larg[k]; });
-    ops.push(`${M} ${(y - 2.5).toFixed(2)} m ${W - M} ${(y - 2.5).toFixed(2)} l S`);
-    for (const r of p.linhas) { y -= lh; x = M; r.forEach((s, k) => { txt(x + 1, y, caber(String(s ?? ""), p.larg[k] - 2, tam), tam); x += p.larg[k]; }); }
-    return ops.join("\n");
-  });
-  const objs = []; const add = (s) => { objs.push(s); return objs.length; };
-  const cat = add(null); const raiz = add(null);
-  const f1 = add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"); const f2 = add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>");
-  const kids = [];
-  for (const c of conteudos) { const corpo = Buffer.from(c, "latin1"); const cs = add(`<< /Length ${corpo.length} >>\nstream\n${c}\nendstream`); kids.push(add(`<< /Type /Page /Parent ${raiz} 0 R /MediaBox [0 0 ${W} ${H}] /Resources << /Font << /F1 ${f1} 0 R /F2 ${f2} 0 R >> >> /Contents ${cs} 0 R >>`)); }
-  objs[raiz - 1] = `<< /Type /Pages /Kids [${kids.map((k) => `${k} 0 R`).join(" ")}] /Count ${kids.length} >>`; objs[cat - 1] = `<< /Type /Catalog /Pages ${raiz} 0 R >>`;
-  let saida = "%PDF-1.4\n%\xe2\xe3\xcf\xd3\n"; const pos = [];
-  objs.forEach((o, i) => { pos.push(Buffer.byteLength(saida, "latin1")); saida += `${i + 1} 0 obj\n${o}\nendobj\n`; });
-  const xref = Buffer.byteLength(saida, "latin1");
-  saida += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n${pos.map((p) => `${String(p).padStart(10, "0")} 00000 n \n`).join("")}trailer\n<< /Size ${objs.length + 1} /Root ${cat} 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
-  return new Uint8Array(Buffer.from(saida, "latin1"));
-}
+export const gerarPdfDaConferencia = gerarPdfResumoContabilidade;
 
 export function arquivoDaConferencia(conf, { formato = "XLSX", escopo = "UNIDADE", colaboradorId = null, empregador = null } = {}) {
   const r = recorteDaConferencia(conf, { escopo, colaboradorId, empregador });
   const base = `conferencia-salarial-${conf.competencia}${escopo === "COLABORADOR" ? "-individual" : escopo === "EMPREGADOR" ? "-empregador" : "-unidade"}`;
   if (formato === "CSV") return { bytes: gerarCsvDaConferencia(r), nome: `${base}.csv`, tipoMime: "text/csv" };
-  if (formato === "PDF") return { bytes: gerarPdfDaConferencia(r), nome: `${base}.pdf`, tipoMime: "application/pdf" };
+  if (formato === "PDF_ANALITICO") return { bytes: gerarPdfAnalitico(r), nome: `${base}-analitico.pdf`, tipoMime: "application/pdf" };
+  if (formato === "PDF") return { bytes: gerarPdfDaConferencia(r), nome: `${base}-resumo.pdf`, tipoMime: "application/pdf" };
   return { bytes: gerarXlsxDaConferencia(r), nome: `${base}.xlsx`, tipoMime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" };
 }

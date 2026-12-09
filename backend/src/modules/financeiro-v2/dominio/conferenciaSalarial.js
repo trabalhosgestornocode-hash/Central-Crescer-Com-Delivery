@@ -4,6 +4,7 @@
 // desconhecidos são null (nunca R$ 0,00); o que depende de decisão trabalhista fica como ESTIMATIVA com cenários lado a lado.
 import { marcacoesEfetivas, reconstruirJornadas } from "./colaboradores.js";
 import { calcularCompetencia, compararComFolha, RUBRICA, SITUACAO } from "./calculoTrabalhista.js";
+import { aplicarConferenciaDaGestao, aplicarHabitualidade, diagnosticoSemApuracao, questoesDeResolucao } from "./resolucaoPendencias.js";
 import { CENARIOS, PACOTES, PACOTE_FORTALEZA, PACOTE_TERESINA, regraDoPacote } from "./pacoteRegrasTrabalhistas.js";
 
 export const SITUACAO_CONFERENCIA = Object.freeze({ PRONTO: "PRONTO_PARA_CONTABILIDADE", COM_PENDENCIAS: "COM_PENDENCIAS", SEM_PONTO: "SEM_PONTO_NA_COMPETENCIA", BLOQUEADO: "BLOQUEADO_SEM_SALARIO_OU_DIVISOR" });
@@ -44,9 +45,10 @@ export function contratoParaCalculo({ contrato, folhaLeitura }) {
  * Conferência de UM colaborador. `folhaItens`: itens da folha oficial vigente do colaborador ({ rubrica, natureza, valorCentavos }) ou null (sem folha).
  * `cenarios`: ids a calcular lado a lado (o primeiro é o principal).
  */
-export function conferirColaborador({ competencia, colaborador, contrato, folhaLeitura = null, marcacoes = [], ajustes = [], escalas = [], eventos = [], folhaItens = null, pacote, cenarios = ["BASE"], deslocamentoMin = -180, podeVerValores = true }) {
+export function conferirColaborador({ competencia, colaborador, contrato, folhaLeitura = null, marcacoes = [], ajustes = [], escalas = [], eventos = [], folhaItens = null, pacote, cenarios = ["BASE"], deslocamentoMin = -180, podeVerValores = true, unidadeNome = null, marcacoesPorMes = {}, marcacoesIntervalo = null }) {
   const efetivas = marcacoesEfetivas(marcacoes, ajustes);
-  const rec = reconstruirJornadas(efetivas, { deslocamentoMin });
+  const rec0 = reconstruirJornadas(efetivas, { deslocamentoMin });
+  const rec = { ...rec0, jornadas: aplicarHabitualidade(aplicarConferenciaDaGestao(rec0.jornadas)) };
   const esc = escalas.map((e) => ({ data: e.data, tipo: e.tipo, previstoSeg: e.previstoSeg ?? null, inicioPrevistoSeg: inicioPrevisto(e, deslocamentoMin) }));
   const ct = contratoParaCalculo({ contrato, folhaLeitura });
   const ausencias = eventos.filter((e) => ["FERIAS", "AFASTAMENTO"].includes(e.tipo) && e.inicio && e.fim).map((e) => ({ inicio: e.inicio, fim: e.fim, tipo: e.tipo }));
@@ -66,7 +68,14 @@ export function conferirColaborador({ competencia, colaborador, contrato, folhaL
     contrato: { origemSalario: ct.origemSalario, origemDivisor: ct.origemDivisor, divisor: ct.divisor, regime: principal.regime, regimeInferido: principal.regimeInferido, salarioBaseCentavos: ct.salarioBaseCentavos, horaNormalCentavos: principal.horaNormalCentavosArredondado },
     situacao, calculo: principal, comparacao, original,
     cenarios: porCenario.map((c) => ({ id: c.cenario.id, nome: c.cenario.nome, totalAdicionaisCentavos: c.totalAdicionaisCentavos, rubricas: c.rubricas.map((r) => ({ rubrica: r.rubrica, quantidadeSeg: r.quantidadeSeg, valorCentavos: r.valorCentavos })) })),
+    resolucao: {
+      questoes: questoesDeResolucao({ competencia, colaborador: { id: colaborador.id, nome: colaborador.nome }, unidade: unidadeNome, jornadas: rec.jornadas, escalas: esc, calculo: principal, duplicadas: rec.duplicadas ?? [] }),
+      inferidasPorHabitualidade: rec.jornadas.filter((j) => j.conferidaPorPadrao && j.dia.startsWith(competencia)).map((j) => ({ dia: j.dia, criterio: "HABITUALIDADE", inferencia: true, ...j.conferidaPorPadrao, marcacoes: j.marcacoes.map((m) => ({ id: m.id, momento: m.momento, hora: m.hora, mais1: !!m.mais1 })), trabalhadoSeg: j.trabalhadoSeg })),
+      conferidasPelaGestao: rec.jornadas.filter((j) => j.conferidaPelaGestao && j.dia.startsWith(competencia)).map((j) => j.dia),
+      historico: (ajustes ?? []).filter((a) => a.situacao !== "CANCELADO" && a.competencia === competencia).map((a) => ({ id: a.id, tipo: a.tipo, justificativa: a.justificativa, criadoEm: a.criadoEm ?? null, criadoPor: a.criadoPor ?? null, momento: a.novoMomento ?? null })),
+    },
     jornadasIncompletas: rec.jornadas.filter((j) => j.incompleta && j.dia.startsWith(competencia)).map((j) => ({ dia: j.dia, sinais: j.sinais })),
+    diagnostico: principal.totalAdicionaisCentavos == null ? diagnosticoSemApuracao({ competencia, colaborador, vinculo, contrato: ct, escalas: esc, marcacoesPorMes, marcacoesNaCompetencia: marcacoes.filter((m) => String(m.momento).slice(0, 7) === competencia).length, marcacoesIntervalo, folhaLeitura, original, salarioConhecido: ct.salarioBaseCentavos != null, divisorConhecido: ct.divisor != null }) : null,
     pagamentos: { comprovadosCentavos: null, motivo: "COMPROVANTES_NAO_INFORMADOS" },
     complemento: { brutoCentavos: comparacao.diferencaTotalCentavos, situacao: "PENDENTE_DE_VALIDACAO", observacao: "Diferença BRUTA de adicionais; o líquido depende de INSS/IRRF, comprovantes e validação da contabilidade." },
   };
@@ -83,6 +92,7 @@ export function ocultarValores(l) {
   for (const r of c.calculo.rubricas) { r.valorCentavos = null; for (const p of r.parcelas) p.valorCentavos = null; }
   c.comparacao = { linhas: c.comparacao.linhas.map((x) => ({ ...x, originalCentavos: null, recalculadoCentavos: null, diferencaCentavos: null })), totalOriginalCentavos: null, totalRecalculadoCentavos: null, diferencaTotalCentavos: null };
   c.cenarios = c.cenarios.map((s) => ({ ...s, totalAdicionaisCentavos: null, rubricas: s.rubricas.map((r) => ({ ...r, valorCentavos: null })) }));
+  for (const q of c.resolucao?.questoes ?? []) { q.valorDoDiaCentavos = null; for (const x of [...(q.rubricasDoDia ?? []), ...(q.valorBloqueadoPorEsta ?? [])]) x.valorCentavos = null; }
   c.complemento.brutoCentavos = null; c.valoresOcultos = true;
   return c;
 }

@@ -72,7 +72,7 @@ export const CENARIO_BASE = Object.freeze({
   metodoHoraExtra12x36: "EXCESSO_DO_PLANTAO",  // EXCESSO_DO_PLANTAO | DIARIO_ESCALA
   feriado: "HORAS_EM_DOBRO",                    // HORAS_EM_DOBRO (×2 sobre a hora, como a folha) | ADICIONAL_100 (×1 sobre o salário mensal) | COMPENSADO (sem adicional)
   feriado12x36: "IGUAL_AOS_DEMAIS",             // IGUAL_AOS_DEMAIS | COMPENSADO
-  feriadoCriterio: "DIA_DE_INICIO",             // DIA_DE_INICIO | DIA_CIVIL
+  feriadoCriterio: "DIA_CIVIL",                 // DIA_CIVIL (decisão do dono, 09/12: só as horas dentro da data civil do feriado, mesmo em jornada iniciada na véspera) | DIA_DE_INICIO (legado)
   semanaDeBorda: "PENDENTE",                    // PENDENTE | PELO_FECHAMENTO
   horaNoturnaReduzida: true,
   prorrogacaoNoturna: "JANELA_COBERTA",        // JANELA_COBERTA (começa na janela OU jornada mista que cobre 22h–05h) | SUMULA_60_INTEGRAL (só se começa na janela) | SEMPRE | NENHUMA
@@ -83,6 +83,7 @@ export const CENARIO_BASE = Object.freeze({
 
 export const CENARIOS = Object.freeze({
   BASE: CENARIO_BASE,
+  FERIADO_DIA_DE_INICIO: Object.freeze({ ...CENARIO_BASE, id: "FERIADO_DIA_DE_INICIO", nome: "Feriado pelo dia da ENTRADA (critério anterior: a jornada inteira)", feriadoCriterio: "DIA_DE_INICIO" }),
   FERIADO_ADICIONAL_100: Object.freeze({ ...CENARIO_BASE, id: "FERIADO_ADICIONAL_100", nome: "Feriado: só o adicional de 100% (mensalista já recebe o dia)", feriado: "ADICIONAL_100" }),
   FERIADO_12X36_COMPENSADO: Object.freeze({ ...CENARIO_BASE, id: "FERIADO_12X36_COMPENSADO", nome: "Feriado no 12x36 compensado pela remuneração mensal", feriado12x36: "COMPENSADO" }),
   SEMANAL_SEM_DUPLICAR: Object.freeze({ ...CENARIO_BASE, id: "SEMANAL_SEM_DUPLICAR", nome: "Hora extra semanal sem duplicar o excedente diário", metodoHoraExtra44h: "SEMANAL_SEM_DUPLICAR" }),
@@ -91,3 +92,19 @@ export const CENARIOS = Object.freeze({
   PRORROGACAO_SEMPRE: Object.freeze({ ...CENARIO_BASE, id: "PRORROGACAO_SEMPRE", nome: "Prorrogação noturna em toda jornada que passa das 5h", prorrogacaoNoturna: "SEMPRE" }),
   SEMANA_DE_BORDA_NO_FECHAMENTO: Object.freeze({ ...CENARIO_BASE, id: "SEMANA_DE_BORDA_NO_FECHAMENTO", nome: "Semana que cruza o mês paga no mês em que fecha", semanaDeBorda: "PELO_FECHAMENTO" }),
 });
+
+const TEMA_PARA_TIPO = Object.freeze({ "Adicional noturno": "ADICIONAL_NOTURNO", "Hora extra — dias úteis": "HORA_EXTRA", "Hora extra — domingos e feriados": "HORA_EXTRA", "Hora extra — domingos de folga, feriados e folgas não compensadas": "HORA_EXTRA", "Jornada semanal": "JORNADA", "Feriados nacionais 2026": "FERIADO" });
+/**
+ * UMA lista de regras para as telas e exportações: o que o motor aplica (pacote por cidade), de onde vem (fonte), se foi LIDO na fonte ou
+ * apenas INFORMADO, se ESTÁ cadastrado no banco e se o pacote já foi HOMOLOGADO. Um mesmo vocabulário em todos os lugares:
+ *   aplicada (usada no cálculo) · inferida (fonte informada e não conferida, ou aplicabilidade a confirmar) · aguardando homologação · cadastrada no banco.
+ */
+export function regrasUnificadas(regrasDoBanco = []) {
+  const doBanco = (r) => regrasDoBanco.some((b) => b.situacao === "ATIVA" && (b.tipo === TEMA_PARA_TIPO[r.tema] || b.codigo === r.id));
+  return Object.values(PACOTES).flatMap((p) => p.regras.map((r) => {
+    const aplicabilidadeAConfirmar = /A_CONFIRMAR/.test(String(p.abrangencia?.aplicabilidade ?? ""));
+    const inferida = r.situacaoFonte !== SITUACAO_FONTE.CONFERIDA || aplicabilidadeAConfirmar;
+    const estados = ["APLICADA_NO_CALCULO", ...(inferida ? ["INFERIDA"] : []), ...(p.homologacao === "HOMOLOGADA" ? ["HOMOLOGADA"] : ["AGUARDANDO_HOMOLOGACAO"]), doBanco(r) ? "CADASTRADA_NO_BANCO" : "SO_NO_PACOTE_DO_MOTOR"];
+    return { pacote: p.id, pacoteVersao: p.versao, cidade: p.abrangencia?.cidade ?? null, id: r.id, tema: r.tema, referencia: r.referencia, vigenciaInicio: r.vigenciaInicio ?? null, vigenciaFim: r.vigenciaFim ?? null, situacaoFonte: r.situacaoFonte, aplicabilidade: aplicabilidadeAConfirmar ? "A_CONFIRMAR" : "CONFIRMADA", estados, obs: r.obs ?? null };
+  }));
+}
