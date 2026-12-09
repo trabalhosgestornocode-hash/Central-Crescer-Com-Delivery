@@ -380,10 +380,11 @@ function visao(r, ctx, x) {
   const gest = complementar(x, "gestao");
   const integ = complementar(x, "integracoes");
   const linhasG = gest?.colaboradores ?? [];
+  const externasAtivas = (complementar(x, "externas")?.origens ?? []).flatMap((o) => o.equipe?.colaboradores ?? []).filter((c) => c.situacao === "ATIVO").length;
   const pagos = linhasG.filter((l) => l.statusFinanceiro === "PAGO").length;
   const aPagar = (r.desembolsoPrevisto ?? []).reduce((s, d) => (d.liquidoPrevistoCentavos == null || s == null ? null : s + Number(d.liquidoPrevistoCentavos)), 0);
   const kpis = `<div class="ck-faixa">
-${kpi("Ativos", `${esc(String(res?.ativos ?? "—"))}`, { nota: res ? `${esc(String(res.desligados ?? 0))} desligado(s) · ${esc(String(res.afastados ?? 0))} afastado(s)` : erroComplementar(x, "resumo", "Equipe indisponível") || "—" })}
+${kpi("Ativos", `${esc(String(res ? res.ativos + externasAtivas : "—"))}`, { nota: res ? `${externasAtivas ? `${esc(String(externasAtivas))} de outra empresa · ` : ""}${esc(String(res.desligados ?? 0))} desligado(s) · ${esc(String(res.afastados ?? 0))} afastado(s)` : erroComplementar(x, "resumo", "Equipe indisponível") || "—" })}
 ${kpi("Custo salarial previsto", dinheiro(i.folhaPrevista?.valorCentavos, restrito), { nota: `${naturezaDe(i.folhaPrevista?.natureza)} ${i.folhaPrevista?.parciais ? `${esc(String(i.folhaPrevista.parciais))} parcial(is)` : ""}`, dica: "Soma das previsões individuais da competência (salário proporcional, horas extras e adicionais com regra cadastrada)." })}
 ${kpi("Folha oficial", i.folhaOficial?.valorCentavos === undefined ? '<span class="cx-nd">Não importada</span>' : dinheiro(i.folhaOficial.valorCentavos, restrito), { nota: i.folhaOficial?.estado ? selo(ESTADO_FOLHA[i.folhaOficial.estado] ?? [i.folhaOficial.estado, "neutro"]) : "Aguardando o DP" })}
 ${kpi("Pagamentos", linhasG.length ? `${esc(String(pagos))}<small> de ${esc(String(linhasG.length))}</small>` : "—", { nota: "colaboradores com salário pago", dica: "Situação financeira de cada vínculo (conta gerada e baixa no extrato)." })}
@@ -719,12 +720,29 @@ ${(d.pendenciasDoFornecedor ?? []).length ? `<ul class="mr-pend">${d.pendenciasD
 }
 export const BLOCOS_COLABORADORES = Object.freeze({ apuracao: blocoApuracaoDoFornecedor });
 
+/**
+ * 09/12: totais OPERACIONAIS da unidade = os da própria unidade + os de cada empregadora de origem (cada origem já devolve seus
+ * totais na fração DESTA unidade, com a mesma regra do servidor). Valor nulo em qualquer parcela deixa o total nulo (pendente),
+ * nunca zero; contagens somam. Sem origens, devolve os totais originais.
+ */
+export function somarTotaisOperacionais(base = {}, origens = []) {
+  const partes = origens.map((o) => o.acompanhamento?.totais).filter(Boolean);
+  if (!partes.length) return base;
+  const soma = (k) => [base, ...partes].reduce((s, t) => (s == null || t[k] == null ? null : s + Number(t[k])), 0);
+  const cont = (k) => [base, ...partes].reduce((s, t) => s + Number(t[k] ?? 0), 0);
+  const pend = (k) => [base.distribuicaoPendente, ...partes.map((t) => t.distribuicaoPendente)].filter(Boolean).reduce((s, d) => (s == null || d[k] == null ? null : s + Number(d[k])), 0);
+  return { ...base, colaboradores: cont("colaboradores"), brutoPrevistoCentavos: soma("brutoPrevistoCentavos"), liquidoPrevistoCentavos: soma("liquidoPrevistoCentavos"),
+    acumuladoAteHojeCentavos: soma("acumuladoAteHojeCentavos"), adicionaisEstimadosCentavos: soma("adicionaisEstimadosCentavos"),
+    distribuicaoPendente: { colaboradores: pend("colaboradores"), brutoPrevistoCentavos: pend("brutoPrevistoCentavos") },
+    parciais: cont("parciais"), semSalario: cont("semSalario"), empresaPendente: cont("empresaPendente"), empresaDivergente: cont("empresaDivergente") };
+}
+
 // ── Folha e benefícios: acompanhamento salarial ──────────────────────────────────────────────────────────────────────────
 function acompanhamento(r0, ctx, x) {
   // 09/12: linhas de quem trabalha aqui e é empregado por outra empresa (já na fração DESTA unidade; sem rateio presumido).
   const origens = complementar(x, "externas")?.origens ?? [];
   const deOutras = origens.flatMap((o) => (o.acompanhamento?.colaboradores ?? []).map((l) => ({ ...l, origemUnidadeId: o.origemUnidadeId, deOutraEmpresa: true })));
-  const r = deOutras.length ? { ...r0, colaboradores: [...(r0.colaboradores ?? []), ...deOutras] } : r0;
+  const r = deOutras.length ? { ...r0, colaboradores: [...(r0.colaboradores ?? []), ...deOutras], totais: somarTotaisOperacionais(r0.totais ?? {}, origens) } : r0;
   const t = r.totais ?? {};
   const restrito = r.sensivelDisponivel === false;
   const v = r.vencimentoDaCompetencia;
@@ -755,7 +773,7 @@ function acompanhamento(r0, ctx, x) {
   return {
     acoes: acoes.botao,
     corpo: `<div class="ck-faixa ck-faixa--5">
-${kpi("Com vínculo", esc(String(t.colaboradores ?? 0)), { nota: `${esc(String(t.parciais ?? 0))} parcial(is) · ${esc(String(t.semSalario ?? 0))} sem salário` })}
+${kpi("Com vínculo", esc(String(t.colaboradores ?? 0)), { nota: `${esc(String(t.parciais ?? 0))} parcial(is) · ${esc(String(t.semSalario ?? 0))} sem salário${t.distribuicaoPendente?.colaboradores ? ` · ${esc(String(t.distribuicaoPendente.colaboradores))} com distribuição pendente` : ""}` })}
 ${kpi("Bruto previsto", dinheiro(t.brutoPrevistoCentavos, restrito), { nota: `acumulado até hoje ${restrito ? "•••" : t.acumuladoAteHojeCentavos == null ? "pendente" : esc(moeda(t.acumuladoAteHojeCentavos))}` })}
 ${kpi("Líquido previsto", dinheiro(t.liquidoPrevistoCentavos, restrito), { nota: "antes de INSS e IRRF do empregado" })}
 ${kpi("Vencimento do salário", v?.vencimentoLegal ? esc(dataBR(v.vencimentoLegal)) : "—", { nota: esc(v?.memoria ?? ""), dica: v?.regra?.padraoDeLei ? "Padrão da CLT (art. 459)" : "" })}
