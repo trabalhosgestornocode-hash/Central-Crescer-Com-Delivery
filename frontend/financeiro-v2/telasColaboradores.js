@@ -317,7 +317,7 @@ function fechamento(r, ctx) {
   const modelos = r.modelos ?? [];
   const exportar = pode(ctx, "colaboradores_conferir") ? `<form class="acao" data-acao="/api/fv2/acoes/colaboradores/fechamento/exportar" data-baixar-resultado>
 ${oculto("competencia", r.competencia)}${oculto("escopo", r.escopo)}${oculto("lotacao", r.lotacao ?? "")}${oculto("cnpj", r.cnpj ?? "")}${oculto("colaborador", r.colaboradorId ?? "")}
-<label>Formato <select name="formato"><option value="XLSX">Excel (.xlsx)</option><option value="CSV">CSV</option><option value="PDF">PDF (resumo)</option><option value="PDF_ANALITICO">PDF (analítico)</option></select></label>
+<label>Formato <select name="formato"><option value="XLSX">Excel (.xlsx)</option><option value="CSV">CSV</option><option value="PDF">PDF</option></select></label>
 <label>Modelo <select name="modelo"><option value="">Padrão (modelo North Shopping, ampliado)</option>${modelos.map((m) => `<option value="${esc(m.id)}">${esc(m.nome)}</option>`).join("")}</select></label>
 <label class="caixa-marcar"><input type="checkbox" name="confirmar" required> Gerar o arquivo (fica registrado: versão, impressão digital e quem gerou).</label>
 <button type="submit" class="botao botao--primario">Gerar e baixar</button><p class="resultado-acao" role="status" aria-live="polite"></p></form>` : "";

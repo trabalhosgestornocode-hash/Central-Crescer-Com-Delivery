@@ -215,7 +215,7 @@ export const ESCRITAS_COLABORADORES = Object.freeze({
   /** Gera o arquivo (XLSX/CSV/PDF), registra a versão (SHA-256 + cofre) e devolve os bytes em base64 para o download. */
   "/colaboradores/fechamento/exportar": { campos: ["competencia", "formato", "escopo", "lotacao", "cnpj", "colaborador", "modelo"], fazer: async (n, c, b) => {
     exigirProvisao();
-    const formato = ["XLSX", "CSV", "PDF", "PDF_ANALITICO"].includes(b.formato) ? b.formato : "XLSX";
+    const formato = ["XLSX", "CSV", "PDF"].includes(b.formato) ? b.formato : "XLSX";
     const { escopo, ...filtro } = escopoDoFechamento(b);
     const f = await n.montarFechamento(c, { competencia: b.competencia, escopo, ...filtro });
     const arq = gerarArquivoDoFechamento(f, { formato, modeloId: opc(b.modelo) ? id(b.modelo) : null });
