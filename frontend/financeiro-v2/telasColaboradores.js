@@ -227,6 +227,8 @@ ${formAcao({ url: "/colaboradores/integracoes/testar", titulo: "Testar conexão"
 ${formAcao({ url: "/colaboradores/integracoes/colaboradores", titulo: "Sincronizar colaboradores", rotulo: "Consultar e classificar", aviso: "Gera só a PRÉVIA de correspondências; ninguém é vinculado automaticamente.", campos: `${oculto("conexao", cx.id)}${oculto("chave", chaveNova("colab"))}` })}
 ${formAcao({ url: "/colaboradores/integracoes/ponto", titulo: "Sincronizar ponto", rotulo: "Sincronizar marcações", aviso: "Lê as marcações dos colaboradores vinculados (idempotente; nada é apagado).", campos: periodo("ponto") })}
 ${formAcao({ url: "/colaboradores/integracoes/escalas", titulo: "Sincronizar escalas", rotulo: "Sincronizar escalas", aviso: "Lê as escalas diárias (dia sem escala não é falta).", campos: periodo("escalas") })}
+${pode(ctx, "colaboradores_gerir") ? formAcao({ url: "/colaboradores/integracoes/escopo", titulo: "Lista fechada (quem esta organização pode ver)", rotulo: "Salvar lista", aviso: "Com a lista fechada, só os ids do ponto listados são lidos, gravados e exibidos aqui; os demais são descartados no servidor antes de gravar.",
+  campos: `${oculto("conexao", cx.id)}<label class="caixa-marcar"><input type="checkbox" name="restrito" value="true"${cx.escopo?.restrito ? " checked" : ""}> Restringir a esta lista</label><label>Ids do ponto autorizados (separados por vírgula) <textarea name="autorizados" rows="3">${esc((cx.escopo?.autorizados ?? []).join(", "))}</textarea></label>${campo("Justificativa", "justificativa", { obrigatorio: true, extra: 'maxlength="300"' })}` }) : ""}
 ${formAcao({ url: "/colaboradores/integracoes/historico", titulo: "Importar período histórico", rotulo: "Importar período", aviso: "Escalas e marcações do período (até 62 dias por vez); reconsolida as horas e atualiza só as previsões existentes.", campos: periodo("hist") })}
 ` : "";
   const corr = cx.correspondencias;
@@ -246,7 +248,7 @@ ${campo("Justificativa", "justificativa", { obrigatorio: true, extra: 'maxlength
   const ind = (n, rot, tom = "") => `<div class="ci-ind${tom ? ` ci-ind--${tom}` : ""}"><b>${esc(String(n ?? "—"))}</b><span>${esc(rot)}</span></div>`;
   const pendCorr = (corr?.itens ?? []).filter((it) => !it.vinculadoA).length;
   return `<article class="ci" data-conexao="${esc(cx.id)}">
-<header class="ci-cab"><div><h3>${esc(cx.empresa?.nome ?? cx.ambiente)}</h3><p class="ci-sub">Ambiente ${esc(cx.ambiente)} · somente leitura${cx.empresa?.cnpj ? ` · CNPJ informado pela fonte ${cnpjTexto(cx.empresa.cnpj)}` : ""}</p></div>
+<header class="ci-cab"><div><h3>${esc(cx.empresa?.nome ?? cx.ambiente)}</h3><p class="ci-sub">Ambiente ${esc(cx.ambiente)} · somente leitura · ${cx.escopo?.restrito ? `lista fechada: ${esc(String((cx.escopo.autorizados ?? []).length))} autorizado(s)` : "lista aberta"}${cx.empresa?.cnpj ? ` · CNPJ informado pela fonte ${cnpjTexto(cx.empresa.cnpj)}` : ""}</p></div>
 <div class="ci-estado">${seloConexao(cx)}${comCred === false ? selo(["Sem credencial no servidor", "erro"]) : ""}${cx.emExecucao ? selo(["Sincronizando", "info"]) : ""}${acoes ? botaoGaveta(`con-${cx.id}`, "Sincronizar ou testar") : ""}</div></header>
 ${t?.falha ? `<p class="cx-aviso-suave">Último teste: ${esc(t.falha.mensagem)}</p>` : ""}${div ? `<p class="cx-aviso-suave">${esc(String(div))} vínculo(s) com CNPJ diferente do informado pela fonte (só informação: nada é alterado).</p>` : ""}
 <div class="ci-inds">${ind(i.colaboradoresLocalizados, "funcionários encontrados")}${ind(i.colaboradoresVinculados ?? 0, "vinculados")}${ind(i.marcacoesImportadas ?? 0, "marcações importadas")}${ind(i.marcacoesAlteradas ?? 0, "alteradas na origem", i.marcacoesAlteradas ? "alerta" : "")}${ind(i.escalasImportadas ?? 0, "escalas")}${ind(i.pendencias ?? 0, "pendências", i.pendencias ? "alerta" : "")}${ind(i.errosUltimaExecucao ?? 0, "erros na última execução", i.errosUltimaExecucao ? "erro" : "")}</div>
@@ -269,7 +271,7 @@ function integracoesArea(r, ctx) {
   const conexoes = r.conexoes ?? [];
   const livres = ambientes.filter((a) => !conexoes.some((c) => c.ambiente === a.ambiente && c.situacao === "ATIVA"));
   const nova = pode(ctx, "colaboradores_gerir") && r.conector?.habilitado && livres.length ? formAcao({ url: "/colaboradores/integracoes/conexao", titulo: "Conectar esta unidade a um ambiente do ponto", rotulo: "Conectar", aviso: "Um ambiente fica ligado a UMA unidade. A credencial já está no servidor e nunca aparece aqui.",
-    campos: `<label>Ambiente <select name="ambiente" required>${livres.map((a) => `<option value="${esc(a.ambiente)}">${esc(a.ambiente)}${a.comCredencial ? "" : " (sem credencial)"}</option>`).join("")}</select></label>${oculto("baseUrl", "")}` }) : "";
+    campos: `<label>Ambiente <select name="ambiente" required>${livres.map((a) => `<option value="${esc(a.ambiente)}">${esc(a.ambiente)}${a.comCredencial ? "" : " (sem credencial)"}</option>`).join("")}</select></label>${oculto("baseUrl", "")}<label>Lista fechada (opcional): ids do ponto autorizados, separados por vírgula <textarea name="autorizados" rows="2" placeholder="Em branco = lista aberta"></textarea></label>` }) : "";
   const acoes = acoesDaVisao("conectar", "Conectar ao ponto", nova, "Conectar unidade");
   return { acoes: acoes.botao, corpo: `<div class="ci-topo"><p>${r.conector?.habilitado ? selo(["Integração ligada", "ok"]) : selo(["Integração desligada neste ambiente", "neutro"])} <span class="nota">${esc(String(ambientes.length))} ambiente(s) autorizado(s) no servidor</span></p>
 <p class="cx-explica">Somente leitura no AvanteOne; a credencial fica no servidor e nunca aparece aqui. Marcações alteradas ou removidas na origem são guardadas e distinguidas; ausência numa consulta não é exclusão. Horas apuradas não viram valores sem regra trabalhista com fonte.</p></div>
@@ -509,7 +511,7 @@ function diasDaCompetenciaLocal(comp) {
 const diaSemana = (dia) => new Date(`${dia}T12:00:00Z`).getUTCDay();
 
 /** Junta as três fontes (marcações, apuração por dia, calendário do perfil) num estado por dia. Nunca transforma "sem registro" em falta. */
-function diasDoCalendario({ comp, ponto, jornada, perfil, hoje }) {
+export function diasDoCalendario({ comp, ponto, jornada, perfil, hoje }) {
   const jd = new Map((jornada?.dias ?? []).map((d) => [d.dia, d]));
   const cal = new Map((perfil?.calendario ?? []).map((d) => [d.dia, d]));
   const det = new Map((ponto?.consolidado?.detalhe ?? []).map((d) => [d.dia, d]));
@@ -527,7 +529,9 @@ function diasDoCalendario({ comp, ponto, jornada, perfil, hoje }) {
     else if (eventos.some((e) => ["AFASTAMENTO", "ATESTADO"].includes(e))) estado = "afastamento";
     else if (eventos.includes("FALTA")) estado = "falta";
     else if (/FERIADO/i.test(j?.tipoNaOrigem ?? "") && !marcas) estado = "feriado";
-    else if (!marcas) estado = hoje && dia >= hoje ? "futuro" : prevMin ? "sem-registro" : "folga";
+    // 09/12: folga só quando a escala (ou a jornada contratada) diz que o dia não tem trabalho previsto (0). Sem escala conhecida
+    // (null) o dia é "sem registro" — nunca se presume folga nem falta.
+    else if (!marcas) estado = hoje && dia >= hoje ? "futuro" : prevMin === 0 ? "folga" : "sem-registro";
     else if (marcas % 2 || (j?.inconsistencias ?? []).length || js.some((x) => x.marcas.length % 2)) estado = "incompleta";
     else if ((j?.atrasoSeg ?? 0) > 0 || (j?.sinais ?? []).some((s) => s !== "TRABALHO_SEM_ESCALA") || eventos.includes("ATRASO")) estado = "divergencia";
     else estado = "completa";

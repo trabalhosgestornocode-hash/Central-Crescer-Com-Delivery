@@ -370,3 +370,14 @@ test("COL-2.0d: formulários saem da página para a gaveta; sem permissão não 
   const sem = colaboradores(lista, { secao: "equipe" }, { permissoes: VER, competencia: "2026-11" });
   assert.ok(!/data-colab-gaveta="equipe"|cg-equipe/.test(sem));
 });
+
+// 09/12/2026 — sem batida e sem escala conhecida NÃO é folga (nunca se presume folga nem falta).
+test("COL-2.0e: calendário — dia sem batida e sem escala é 'sem registro'; folga só com previsto zero", async () => {
+  const { diasDoCalendario } = await import("../financeiro-v2/telasColaboradores.js");
+  const base = { comp: "2026-11", ponto: { marcacoesBrutas: [] }, perfil: { jornadas: [] }, hoje: "2026-12-09" };
+  const semEscala = diasDoCalendario({ ...base, jornada: { dias: [] } });
+  assert.ok(semEscala.every((d) => d.estado === "sem-registro"), "sem escala: sem registro");
+  const comFolga = diasDoCalendario({ ...base, jornada: { dias: [{ dia: "2026-11-03", previstoSeg: 0 }, { dia: "2026-11-04", previstoSeg: 28800 }] } });
+  assert.equal(comFolga.find((d) => d.dia === "2026-11-03").estado, "folga");
+  assert.equal(comFolga.find((d) => d.dia === "2026-11-04").estado, "sem-registro");
+});
