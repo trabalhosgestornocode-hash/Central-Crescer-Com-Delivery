@@ -268,6 +268,7 @@ export function compararComFolha({ calculo, original }) {
     const r = calculo.rubricas.find((x) => x.rubrica === rub); const o = original?.[k] ?? null;
     return { rubrica: rub, originalCentavos: o, recalculadoCentavos: r.valorCentavos, diferencaCentavos: o != null && r.valorCentavos != null ? r.valorCentavos - o : null, situacao: r.situacao };
   });
-  const comTudo = linhas.filter((l) => l.diferencaCentavos != null);
-  return { linhas, totalOriginalCentavos: original ? linhas.reduce((t, l) => t + (l.originalCentavos ?? 0), 0) : null, totalRecalculadoCentavos: calculo.totalAdicionaisCentavos, diferencaTotalCentavos: comTudo.length === linhas.length ? comTudo.reduce((t, l) => t + l.diferencaCentavos, 0) : null };
+  // Só entram na diferença as rubricas que a folha original TEM (original conhecido); intervalo indenizatório não existe na folha e não impede o total.
+  const comOriginal = linhas.filter((l) => l.originalCentavos != null); const comTudo = comOriginal.filter((l) => l.diferencaCentavos != null);
+  return { linhas, totalOriginalCentavos: original ? linhas.reduce((t, l) => t + (l.originalCentavos ?? 0), 0) : null, totalRecalculadoCentavos: calculo.totalAdicionaisCentavos, diferencaTotalCentavos: original && comOriginal.length && comTudo.length === comOriginal.length ? comTudo.reduce((t, l) => t + l.diferencaCentavos, 0) : null };
 }

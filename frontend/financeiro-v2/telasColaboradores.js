@@ -167,7 +167,9 @@ ${div ? `<div class="tabela-rolagem"><table class="tabela"><caption>Divergência
 <label class="caixa-marcar"><input type="checkbox" name="confirmar" required> Abrir (fica registrado como consulta a dado sensível).</label>
 <button type="submit" class="botao">Ver distribuição</button><p class="resultado-acao" role="status" aria-live="polite"></p></form><div data-previa></div></details>` : "";
   const acoes = acoesDaVisao("folha", "Importar e conferir a folha", conferir, "Importar ou conferir");
-  return { acoes: acoes.botao, corpo: `${blocos || '<div class="cx-estado"><p>Nenhuma folha importada nesta competência.</p><p class="nota">Importe a folha do Fortes (PDF) ou o relatório de eventos do DP em “Importar ou conferir”.</p></div>'}${distribuir}${retro ? bloco("Ajustes retroativos", `<ul class="cx-lista">${retro}</ul>`) : ""}${acoes.gaveta}` };
+  const deOutras = (r.folhasDeOutrasEmpresas ?? []).map((f) => `<li><strong>Folha ${esc(ORIGEM[f.origem] ?? f.origem)} de ${esc(f.empresaNome ?? "outra empresa")}</strong> ${selo([String(f.estado ?? "").toLowerCase(), "info"])}<span>versão ${esc(String(f.versaoFolha))} · ${esc(String(f.divergenciasEmAberto))} divergência(s) em aberto de ${esc(String(f.divergenciasTotal))}</span></li>`).join("");
+  const blocoOutras = deOutras ? bloco("Folha original de outra empresa do grupo", `<ul class="cx-lista">${deOutras}</ul><p class="nota">Pessoas desta unidade empregadas por outra empresa: a folha original é a da empregadora (documento e valores ficam lá, intactos). A conferência dos valores está na Conferência salarial, identificada como folha original com divergências.</p>`) : "";
+  return { acoes: acoes.botao, corpo: `${blocoOutras}${blocos || (deOutras ? "" : '<div class="cx-estado"><p>Nenhuma folha importada nesta competência.</p><p class="nota">Importe a folha do Fortes (PDF) ou o relatório de eventos do DP em “Importar ou conferir”.</p></div>')}${distribuir}${retro ? bloco("Ajustes retroativos", `<ul class="cx-lista">${retro}</ul>`) : ""}${acoes.gaveta}` };
 }
 
 function beneficiosArea(r, ctx) {
@@ -382,13 +384,18 @@ function visao(r, ctx, x) {
   const linhasG = gest?.colaboradores ?? [];
   const externasAtivas = (complementar(x, "externas")?.origens ?? []).flatMap((o) => o.equipe?.colaboradores ?? []).filter((c) => c.situacao === "ATIVO").length;
   const pagos = linhasG.filter((l) => l.statusFinanceiro === "PAGO").length;
+  const comValorPrev = linhasG.filter((l) => l.brutoPrevistoCentavos != null); const semValorPrev = linhasG.length - comValorPrev.length;
+  const previstoParcial = comValorPrev.reduce((s0, l) => s0 + Number(l.brutoPrevistoCentavos), 0);
+  const folhasOrig = complementar(x, "conferencia")?.folhasOriginais ?? [];
+  const folhaDeOutra = i.folhaOficial?.valorCentavos === undefined ? folhasOrig.find((f) => f.deOutraEmpresa) ?? null : null;
+  const semConciliar = linhasG.filter((l) => l.statusFinanceiro !== "PAGO").length;
   const aPagar = (r.desembolsoPrevisto ?? []).reduce((s, d) => (d.liquidoPrevistoCentavos == null || s == null ? null : s + Number(d.liquidoPrevistoCentavos)), 0);
   const kpis = `<div class="ck-faixa">
 ${kpi("Ativos", `${esc(String(res ? res.ativos + externasAtivas : "—"))}`, { nota: res ? `${externasAtivas ? `${esc(String(externasAtivas))} de outra empresa · ` : ""}${esc(String(res.desligados ?? 0))} desligado(s) · ${esc(String(res.afastados ?? 0))} afastado(s)` : erroComplementar(x, "resumo", "Equipe indisponível") || "—" })}
-${kpi("Custo salarial previsto", dinheiro(i.folhaPrevista?.valorCentavos, restrito), { nota: `${naturezaDe(i.folhaPrevista?.natureza)} ${i.folhaPrevista?.parciais ? `${esc(String(i.folhaPrevista.parciais))} parcial(is)` : ""}`, dica: "Soma das previsões individuais da competência (salário proporcional, horas extras e adicionais com regra cadastrada)." })}
-${kpi("Folha oficial", i.folhaOficial?.valorCentavos === undefined ? '<span class="cx-nd">Não importada</span>' : dinheiro(i.folhaOficial.valorCentavos, restrito), { nota: i.folhaOficial?.estado ? selo(ESTADO_FOLHA[i.folhaOficial.estado] ?? [i.folhaOficial.estado, "neutro"]) : "Aguardando o DP" })}
+${kpi("Custo salarial previsto", restrito ? dinheiro(null, true) : comValorPrev.length ? `${esc(moeda(previstoParcial))}${semValorPrev ? '<small class="cx-sub-num"> parcial</small>' : ""}` : dinheiro(i.folhaPrevista?.valorCentavos, restrito), { nota: comValorPrev.length ? `${esc(String(comValorPrev.length))} de ${esc(String(linhasG.length))} com valor${semValorPrev ? ` · ${esc(String(semValorPrev))} pendente(s) de salário ou dados (não é zero)` : ""}` : `${naturezaDe(i.folhaPrevista?.natureza)}`, dica: "Soma das previsões individuais da competência (salário proporcional, horas extras e adicionais com regra cadastrada)." })}
+${kpi("Folha oficial", i.folhaOficial?.valorCentavos === undefined ? (folhaDeOutra ? `<span class="cx-nd">Folha de ${esc(folhaDeOutra.empresaNome ?? "outra empresa")}</span>` : '<span class="cx-nd">Não importada</span>') : dinheiro(i.folhaOficial.valorCentavos, restrito), { nota: i.folhaOficial?.estado ? selo(ESTADO_FOLHA[i.folhaOficial.estado] ?? [i.folhaOficial.estado, "neutro"]) : folhaDeOutra ? `folha original da empresa empregadora (${esc(String(folhaDeOutra.estado ?? "").toLowerCase())}) reconhecida; divergências na Conferência salarial` : "Aguardando o DP" })}
 ${kpi("Pagamentos", linhasG.length ? `${esc(String(pagos))}<small> de ${esc(String(linhasG.length))}</small>` : "—", { nota: "colaboradores com salário pago", dica: "Situação financeira de cada vínculo (conta gerada e baixa no extrato)." })}
-${kpi("A pagar (previsto)", restrito ? valor(null) : aPagar == null ? '<span class="selo selo--alerta">Pendente</span>' : (r.desembolsoPrevisto ?? []).length ? esc(moeda(aPagar)) : '<span class="cx-nd">—</span>', { nota: (r.desembolsoPrevisto ?? []).length ? `vencimento ${esc(dataBR(r.desembolsoPrevisto[0].data))}` : "sem vencimento previsto" })}
+${kpi("A pagar (previsto)", restrito ? valor(null) : aPagar == null || (semConciliar && !(r.desembolsoPrevisto ?? []).length) || (aPagar === 0 && semConciliar) ? '<span class="selo selo--alerta">Pendente</span>' : (r.desembolsoPrevisto ?? []).length ? esc(moeda(aPagar)) : '<span class="cx-nd">—</span>', { nota: semConciliar && !(r.desembolsoPrevisto ?? []).length ? `${esc(String(semConciliar))} sem pagamento conciliado: valor a pagar ainda não apurado (não é R$ 0,00)` : (r.desembolsoPrevisto ?? []).length ? `vencimento ${esc(dataBR(r.desembolsoPrevisto[0].data))}` : "sem vencimento previsto" })}
 ${kpi("Custo total de pessoal", dinheiro(i.custoTotalPessoal?.valorCentavos, restrito), { nota: `${naturezaDe(i.custoTotalPessoal?.natureza)}${i.custoSobreFaturamento?.pontosBase != null && i.custoSobreFaturamento.pontosBase < 10000 ? ` ${esc(pct(i.custoSobreFaturamento.pontosBase))} do faturamento` : ""}` })}
 </div>`;
   const composicao = barraSegmentada([
@@ -458,8 +465,9 @@ function equipe(r, ctx, x) {
   const ordem = { ATIVO: 0, AFASTADO: 1, FERIAS: 1, DESLIGADO: 2 };
   // 09/12: quem TRABALHA nesta unidade mas é empregado por outra empresa do grupo (leitura por lotação, sem copiar nada).
   const origens = complementar(x, "externas")?.origens ?? [];
-  const deOutras = origens.flatMap((o) => (o.equipe?.colaboradores ?? []).map((c) => ({ ...c, deOutraEmpresa: true, origemUnidadeId: o.origemUnidadeId })));
-  for (const o of origens) for (const l of (o.acompanhamento?.colaboradores ?? [])) gest.set(l.colaboradorId, l);
+  const jaNoServidor = new Set((r.colaboradores ?? []).map((c) => c.id));
+  const deOutras = r.incluiOutrasEmpresas ? [] : origens.flatMap((o) => (o.equipe?.colaboradores ?? []).map((c) => ({ ...c, deOutraEmpresa: true, origemUnidadeId: o.origemUnidadeId }))).filter((c) => !jaNoServidor.has(c.id));
+  for (const o of origens) for (const l of (o.acompanhamento?.colaboradores ?? [])) if (!gest.has(l.colaboradorId)) gest.set(l.colaboradorId, l);
   const pessoas = [...(r.colaboradores ?? []), ...deOutras].sort((a, b2) => (ordem[a.situacao] ?? 3) - (ordem[b2.situacao] ?? 3) || String(a.nome).localeCompare(String(b2.nome)));
   const opc = (vals) => [...new Set(vals.filter(Boolean))].sort().map((v) => `<option value="${esc(v)}">${esc(v)}</option>`).join("");
   const linhas = pessoas.map((c) => {
@@ -757,7 +765,7 @@ export function somarTotaisOperacionais(base = {}, origens = []) {
 function acompanhamento(r0, ctx, x) {
   // 09/12: linhas de quem trabalha aqui e é empregado por outra empresa (já na fração DESTA unidade; sem rateio presumido).
   const origens = complementar(x, "externas")?.origens ?? [];
-  const deOutras = origens.flatMap((o) => (o.acompanhamento?.colaboradores ?? []).map((l) => ({ ...l, origemUnidadeId: o.origemUnidadeId, deOutraEmpresa: true })));
+  const deOutras = r0.incluiOutrasEmpresas ? [] : origens.flatMap((o) => (o.acompanhamento?.colaboradores ?? []).map((l) => ({ ...l, origemUnidadeId: o.origemUnidadeId, deOutraEmpresa: true })));
   const r = deOutras.length ? { ...r0, colaboradores: [...(r0.colaboradores ?? []), ...deOutras], totais: somarTotaisOperacionais(r0.totais ?? {}, origens) } : r0;
   const t = r.totais ?? {};
   const restrito = r.sensivelDisponivel === false;

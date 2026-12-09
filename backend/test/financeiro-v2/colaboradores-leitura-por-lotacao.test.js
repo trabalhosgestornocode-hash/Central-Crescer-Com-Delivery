@@ -60,9 +60,12 @@ test("nucleo: no modo de leitura por lotação só 4 consultas funcionam, a unid
   // pessoa que não trabalha em B: nada, mesmo pedindo outra unidade de referência
   await assert.rejects(n.consultarPonto(leitura, { competencia: "2026-11", colaboradorId: fora.id, exigirLotacaoEm: UNI_A }), (e) => e.codigo === "FV2_NAO_ENCONTRADO");
   assert.equal((await n.consultarPonto(leitura, { competencia: "2026-11", colaboradorId: aqui.id })).colaborador.id, aqui.id);
-  // consultas fora da lista (folha, benefícios, adicionais, integrações, correspondências, fechamento, painel): recusadas
-  for (const f of [() => n.consultarFolhas(leitura, { competencia: "2026-11" }), () => n.consultarBeneficios(leitura, { competencia: "2026-11" }), () => n.consultarAdicionais(leitura, { competencia: "2026-11" }),
-    () => n.consultarIntegracoesDoPonto(leitura, {}), () => n.consultarOrigensDeLotacao(leitura), () => n.consultarPainelDeColaboradores(leitura, { competencia: "2026-11" })]) {
+  // 09/12: equipe, perfil, ponto, jornada, conferência, adicionais, gestão, benefícios e o RESUMO da folha funcionam por lotação (mesma lista em todas as telas)
+  const ad = await n.consultarAdicionais(leitura, { competencia: "2026-11" }); assert.ok(ad.linhas.every((l) => l.colaboradorId !== fora.id), "adicionais: só quem trabalha em B");
+  const be = await n.consultarBeneficios(leitura, { competencia: "2026-11" }); assert.ok(be.beneficios.every((x) => x.colaboradorId !== fora.id));
+  const fo = await n.consultarFolhas(leitura, { competencia: "2026-11" }); assert.ok(fo.folhas.every((f) => f.totais === undefined && f.documento === undefined && f.colaboradores === undefined), "folha de outra empresa: só o resumo, sem valores, nomes ou documento");
+  // consultas que continuam recusadas (integrações, origens, painel de valores)
+  for (const f of [() => n.consultarIntegracoesDoPonto(leitura, {}), () => n.consultarOrigensDeLotacao(leitura), () => n.consultarPainelDeColaboradores(leitura, { competencia: "2026-11" })]) {
     await assert.rejects(f(), (e) => e.codigo === "FV2_PERMISSAO_INSUFICIENTE");
   }
   // nada se grava: cadastro, lotação e revelar dados sensíveis são escritas

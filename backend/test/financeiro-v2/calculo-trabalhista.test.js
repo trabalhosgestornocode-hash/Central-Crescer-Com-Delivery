@@ -273,3 +273,11 @@ test("DSR derivado de base em estimativa NUNCA é conferível (reflete a situaç
   const sem = calc({ contrato: { ...CT, regime: "12X36" }, jornadas: jornadasDe(["2026-11-09T08:00:00-03:00", "2026-11-09T12:00:00-03:00"]) });
   assert.ok(!rub(sem, RUBRICA.DSR).motivos.includes("BASE_DO_DSR_EM_ESTIMATIVA"));
 });
+
+test("diferença total existe mesmo sem 'intervalo' na folha original (só entram as rubricas que a folha tem)", () => {
+  const c = calc({ contrato: { ...CT, regime: "12X36" }, jornadas: jornadasDe(["2026-11-20T08:00:00-03:00", "2026-11-20T13:00:00-03:00", "2026-11-20T14:00:00-03:00", "2026-11-20T19:00:00-03:00"]) });
+  const cmp = compararComFolha({ calculo: c, original: { HE50: 0, HE100: 1000, AN: 0, DSR: 0 } });
+  assert.notEqual(cmp.diferencaTotalCentavos, null);
+  assert.equal(cmp.diferencaTotalCentavos, ["HE50", "HE100", "AN", "DSR"].reduce((t, k) => t + (cmp.linhas.find((l) => l.rubrica === ({ HE50: RUBRICA.HE50, HE100: RUBRICA.HE100, AN: RUBRICA.AN, DSR: RUBRICA.DSR })[k]).diferencaCentavos), 0));
+  assert.equal(compararComFolha({ calculo: c, original: null }).diferencaTotalCentavos, null, "sem folha: sem diferença");
+});

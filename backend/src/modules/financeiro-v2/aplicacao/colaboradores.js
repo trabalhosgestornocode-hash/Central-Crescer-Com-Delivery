@@ -574,11 +574,11 @@ export function operacoesDeColaboradores(b, { cifra = null, cofre = null } = {})
     }, true);
   }
 
-  async function consultarAdicionais(ctx, { competencia }) {
+  async function consultarAdicionais(ctx, { competencia, unidadeLotacaoId = null }) {
     return ler(ctx, async (c, tx) => {
       const comp = exigirCompetencia(competencia);
       const [cons0, regras, cols, lotsA] = await Promise.all([lista(tx, c, TIPO.CONSOLIDADO_HORAS, { competencia: comp }), lista(tx, c, TIPO.REGRA_TRABALHISTA), lista(tx, c, TIPO.COLABORADOR), lista(tx, c, TIPO.LOTACAO_COLABORADOR)]);
-      const cons = cons0.filter((x) => presencaNaUnidade(lotsA.filter((l) => l.colaboradorId === x.colaboradorId), c.unidadeId, comp).aparece);
+      const cons = cons0.filter((x) => presencaNaUnidade(lotsA.filter((l) => l.colaboradorId === x.colaboradorId), c.leituraPorLotacaoDe ?? unidadeLotacaoId ?? c.unidadeId, comp).aparece);
       const nome = new Map(cols.map((x) => [x.id, x.nome]));
       const linhas = Object.values(agruparPor(cons, (x) => x.colaboradorId)).map((g) => ({
         colaboradorId: g[0].colaboradorId, nome: nome.get(g[0].colaboradorId) ?? "?",
@@ -586,13 +586,17 @@ export function operacoesDeColaboradores(b, { cifra = null, cofre = null } = {})
         inconsistencias: g.find((x) => x.origem === ORIGEM_VALOR.MARCACOES)?.inconsistencias ?? [],
       }));
       return { competencia: comp, linhas, regrasDoMotor: regrasUnificadas(regras), regrasVigentes: regras.filter((r) => r.situacao === "ATIVA" && r.vigenciaInicio <= `${comp}-31` && (r.vigenciaFim == null || r.vigenciaFim >= `${comp}-01`)), avisoEstimativa: "Horas apuradas pelas marcações e pelas regras cadastradas. Valores, quando exibidos, são estimativas — a folha validada pelo DP é a referência." };
-    });
+    }, true);
   }
 
   /** Folhas da competência. Valores por colaborador só na leitura sensível (auditada); aqui, só totais agregados e estados. */
   async function consultarFolhas(ctx, { competencia }) {
     return ler(ctx, async (c, tx) => {
       const comp = exigirCompetencia(competencia);
+      if (c.leituraPorLotacaoDe) { // outra empresa lendo por lotação: só o RESUMO da folha (empresa, estado, versão, nº de divergências) — nada de nomes, valores ou documento
+        const fs0 = await lista(tx, c, TIPO.FOLHA_COMPETENCIA, { competencia: comp });
+        return { competencia: comp, folhas: fs0.filter((f) => f.estado !== ESTADO_FOLHA.SUBSTITUIDA).sort((x, y) => x.origem.localeCompare(y.origem) || y.versaoFolha - x.versaoFolha).map((f) => ({ id: f.id, origem: f.origem, versaoFolha: f.versaoFolha, estado: f.estado, empresaNome: f.documento?.empresaNome ?? null, empresaCnpj: f.documento?.empresaCnpj ?? null, divergenciasEmAberto: (f.divergencias ?? []).filter((d) => !d.justificativa).length, divergenciasTotal: (f.divergencias ?? []).length })), ajustesRetroativos: [] };
+      }
       const [folhas, retro, cols] = await Promise.all([lista(tx, c, TIPO.FOLHA_COMPETENCIA, { competencia: comp }), lista(tx, c, TIPO.AJUSTE_RETROATIVO, { competencia: comp }), lista(tx, c, TIPO.COLABORADOR)]);
       const nome = new Map(cols.map((x) => [x.id, x.nome]));
       const resumo = (f) => ({ id: f.id, origem: f.origem, versaoFolha: f.versaoFolha, estado: f.estado, arquivoNome: f.arquivoNome, criadoEm: f.criadoEm, aprovadaEm: f.aprovadaEm,
@@ -608,19 +612,19 @@ export function operacoesDeColaboradores(b, { cifra = null, cofre = null } = {})
         totaisDoDocumento: f.leitura?.totais ?? null,
         contabilizacao: f.estado === ESTADO_FOLHA.CONTABILIZADA ? { contas: (f.contas ?? []).length, custos: (f.custosLancados ?? []).map((k) => ({ classe: k.classe, categoria: k.categoria, valorCentavos: podeSensivel(c) ? k.valorCentavos : null })), conciliacao: podeSensivel(c) ? f.conciliacaoContabil ?? null : (f.conciliacaoContabil ? { fechado: f.conciliacaoContabil.fechado } : null) } : null });
       return { competencia: comp, folhas: folhas.sort((x, y) => x.origem.localeCompare(y.origem) || y.versaoFolha - x.versaoFolha).map(resumo), ajustesRetroativos: retro.map((r) => (podeSensivel(c) ? r : { ...r, antesCentavos: null, depoisCentavos: null, diferencaCentavos: null })) };
-    });
+    }, true);
   }
 
-  async function consultarBeneficios(ctx, { competencia }) {
+  async function consultarBeneficios(ctx, { competencia, unidadeLotacaoId = null }) {
     return ler(ctx, async (c, tx) => {
       const comp = exigirCompetencia(competencia);
       const [bs0, cols, lotsB] = await Promise.all([lista(tx, c, TIPO.BENEFICIO_COLABORADOR, { competencia: comp }), lista(tx, c, TIPO.COLABORADOR), lista(tx, c, TIPO.LOTACAO_COLABORADOR)]);
       // 09/12: benefícios de quem trabalha na unidade (lotação); compartilhado sem rateio aparece com a distribuição PENDENTE.
-      const presB = (colId) => presencaNaUnidade(lotsB.filter((l) => l.colaboradorId === colId), c.unidadeId, comp);
+      const presB = (colId) => presencaNaUnidade(lotsB.filter((l) => l.colaboradorId === colId), c.leituraPorLotacaoDe ?? unidadeLotacaoId ?? c.unidadeId, comp);
       const bs = bs0.filter((x) => presB(x.colaboradorId).aparece).map((x) => { const p = presB(x.colaboradorId); return { ...x, fracaoBp: p.fracaoBp, distribuicaoPendente: p.distribuicaoPendente }; });
       const nome = new Map(cols.map((x) => [x.id, x.nome]));
       return { competencia: comp, beneficios: bs.map((x) => ({ ...x, nome: nome.get(x.colaboradorId) ?? "?", valorCentavos: podeSensivel(c) ? x.valorCentavos : null })), porTipo: Object.fromEntries(Object.entries(agruparPor(bs, (x) => x.tipo)).map(([t, l]) => [t, { quantidade: l.length, vinculadosAConta: l.filter((x) => x.obrigacaoId).length }])) };
-    });
+    }, true);
   }
 
 

@@ -112,7 +112,7 @@ const ROT = { HORA_EXTRA_50: "HE 50%", HORA_EXTRA_100: "HE 100%", ADICIONAL_NOTU
 const RUB4 = ["HORA_EXTRA_50", "HORA_EXTRA_100", "ADICIONAL_NOTURNO", "DSR"];
 const valRub = (l, k) => l.calculo.rubricas.find((r) => r.rubrica === k)?.valorCentavos ?? null;
 const origRub = (l, k) => l.comparacao.linhas.find((x) => x.rubrica === k)?.originalCentavos ?? null;
-const AVISO = "Valores calculados pelo sistema a partir das marcações do ponto, escalas e contratos; a folha original da contabilidade e as marcações originais permanecem intactas. ESTIMATIVA = critério trabalhista ainda não validado (feriado, semana de borda, prorrogação noturna, DSR proporcional). Nada foi pago, baixado ou contabilizado.";
+const AVISO = "Valores calculados pelo sistema a partir das marcações do ponto, escalas e contratos; a folha original da contabilidade e as marcações originais permanecem intactas. ESTIMATIVA = critério trabalhista ainda não validado (semana de borda, prorrogação noturna, DSR proporcional). Critério de feriados: orientação operacional da gestão (HE 100% = horas trabalhadas dentro da data civil do feriado nacional, inclusive em jornada iniciada na véspera; demais extras HE 50%), sujeita à validação contratual/coletiva. Nada foi pago, baixado ou contabilizado.";
 
 /** RESUMO para a contabilidade. */
 export function gerarPdfResumoContabilidade(conf) {
@@ -123,7 +123,8 @@ export function gerarPdfResumoContabilidade(conf) {
   doc.titulo("Totais");
   doc.tabela([{ titulo: "Indicador", larg: 4 }, { titulo: "Valor", larg: 2, alinhar: "d" }, { titulo: "Observação", larg: 8 }], [
     ["Adicionais recalculados pelo sistema", brl(L.some((l) => l.calculo.totalAdicionaisCentavos != null) ? somaN((l) => l.calculo.totalAdicionaisCentavos) : null), "Soma de quem tem valor calculável (HE 50%, HE 100%, adicional noturno e DSR)."],
-    ["Folha original (adicionais)", brl(t?.originalCentavos ?? somaN((l) => l.comparacao.totalOriginalCentavos)), "Como veio da contabilidade, sem alteração."],
+    ["Folha original (adicionais) — quem tem valor recalculado", brl(t?.originalCentavos ?? null), "Como veio da contabilidade, sem alteração; base da diferença abaixo."],
+    ["Folha original (adicionais) — todos os colaboradores", brl(somaN((l) => l.comparacao.totalOriginalCentavos)), "Inclui quem ainda não tem valor recalculado (sem ponto ou sem salário/divisor)."],
     ["Diferença (recalculado − original)", brl(t?.diferencaCentavos ?? null), "Só entre quem tem valor recalculado."],
     ["Conferível", brl(cls("CONFERIVEL")), "Sem critério pendente."],
     ["Estimativa", brl(cls("ESTIMATIVA")), "Depende de critério trabalhista ainda não validado; não encaminhar como definitivo."],
