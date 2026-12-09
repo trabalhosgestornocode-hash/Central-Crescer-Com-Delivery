@@ -316,7 +316,13 @@ const pontoDados = { colaborador: { id: "c1", nome: "Pessoa" }, marcacoesBrutas:
   marc("2026-11-02", "11:00", "ENTRADA"), marc("2026-11-02", "15:00", "SAIDA"), marc("2026-11-02", "16:00", "ENTRADA"), marc("2026-11-02", "19:20", "SAIDA"), // completa (08:00–16:20 local)
   marc("2026-11-03", "11:00", "ENTRADA"), // ímpar → incompleta
   marc("2026-11-05", "21:00", "ENTRADA"), marc("2026-11-06", "05:00", "SAIDA"), // 18:00 → 02:00 local: atravessa a meia-noite
-], consolidado: { detalhe: [] } };
+], consolidado: { detalhe: [] },
+  // jornadas reconstruídas PELO SERVIDOR (motor único): a tela só desenha, não reagrupa por data civil
+  jornadas: [
+    { dia: "2026-11-02", incompleta: false, sinais: [], atravessaMeiaNoite: false, trabalhadoSeg: 28800, intervaloSeg: 3600, marcacoes: [{ hora: "08:00", papel: "ENTRADA", mais1: false }, { hora: "12:00", papel: "SAIDA_INTERVALO", mais1: false }, { hora: "13:00", papel: "RETORNO", mais1: false }, { hora: "16:20", papel: "SAIDA", mais1: false }] },
+    { dia: "2026-11-03", incompleta: true, sinais: ["MARCACAO_SEM_PAR"], atravessaMeiaNoite: false, trabalhadoSeg: 0, intervaloSeg: 0, marcacoes: [{ hora: "08:00", papel: "SOLTA", mais1: false }] },
+    { dia: "2026-11-05", incompleta: false, sinais: [], atravessaMeiaNoite: true, trabalhadoSeg: 28800, intervaloSeg: 0, marcacoes: [{ hora: "18:00", papel: "ENTRADA", mais1: false }, { hora: "02:00", papel: "SAIDA", mais1: true }] },
+  ] };
 const jornadaDados = { fuso: "America/Fortaleza", deslocamentoMin: -180, dias: [
   { dia: "2026-11-02", previstoSeg: 26400, realizadoSeg: 26400, excedentePorFaixa: [], inconsistencias: [], sinais: [] },
   { dia: "2026-11-04", previstoSeg: 26400, realizadoSeg: 0, inconsistencias: [], sinais: [] },
@@ -424,4 +430,16 @@ test("COL-2.1: totais operacionais somam os da unidade com os de cada origem; nu
   assert.deepEqual(t.distribuicaoPendente, { colaboradores: 2, brutoPrevistoCentavos: 0 });
   const nulo = somarTotaisOperacionais(base, [{ acompanhamento: { totais: { ...origem.acompanhamento.totais, brutoPrevistoCentavos: null } } }]);
   assert.equal(nulo.brutoPrevistoCentavos, null, "parcela pendente nunca vira zero");
+});
+
+test("COL-2.1b: caso real da Maria — jornada 15:03→00:11 aparece COMPLETA no dia 02/11 e o dia 03/11 NÃO ganha uma 'entrada' fantasma", async () => {
+  const { diasDoCalendario } = await import("../financeiro-v2/telasColaboradores.js");
+  const jornadas = [{ dia: "2026-11-02", incompleta: false, sinais: [], atravessaMeiaNoite: true, trabalhadoSeg: 28566, intervaloSeg: 4337,
+    marcacoes: [{ hora: "15:03", papel: "ENTRADA", mais1: false }, { hora: "18:00", papel: "SAIDA_INTERVALO", mais1: false }, { hora: "19:12", papel: "RETORNO", mais1: false }, { hora: "00:11", papel: "SAIDA", mais1: true }] }];
+  const dias = diasDoCalendario({ comp: "2026-11", ponto: { jornadas, consolidado: { detalhe: [{ dia: "2026-11-02", trabalhadosMin: 476 }] } }, jornada: { dias: [{ dia: "2026-11-02", realizadoSeg: 28566, inconsistencias: [], sinais: [] }] }, perfil: {}, hoje: "2026-12-09" });
+  const d2 = dias.find((d) => d.dia === "2026-11-02"); const d3 = dias.find((d) => d.dia === "2026-11-03");
+  assert.equal(d2.estado, "completa"); assert.equal(d2.marcas, 4);
+  assert.deepEqual(d2.jornadas[0].marcas.map((x) => [x.hora, x.papel, x.mais1]), [["15:03", "ENTRADA", false], ["18:00", "SAIDA_INTERVALO", false], ["19:12", "RETORNO", false], ["00:11", "SAIDA", true]]);
+  assert.equal(d3.marcas, 0); assert.notEqual(d3.estado, "incompleta");
+  assert.equal(dias.filter((d) => d.estado === "incompleta").length, 0);
 });

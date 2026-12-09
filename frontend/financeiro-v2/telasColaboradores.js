@@ -2,7 +2,7 @@
 // Nada é calculado aqui: horas, divergências, estados e prévias chegam prontos do backend. Salários, CPF e valores por colaborador
 // só aparecem pela leitura SENSÍVEL (ação própria + motivo + registro da consulta); sem ela, a tela mostra "•••".
 import { competencia as nomeCompetencia, dataBR, esc, moeda } from "./formatar.js";
-import { barraSegmentada, barrasHorizontais, colunasMensais, hhmm, iniciais, jornadasPorDia, linhaAcumulada, quatroMarcacoes, reguaDaJornada } from "./colaboradoresVisual.js";
+import { barraSegmentada, barrasHorizontais, colunasMensais, hhmm, iniciais, jornadasDoServidor, linhaAcumulada, quatroMarcacoes, reguaDaJornada } from "./colaboradoresVisual.js";
 
 // 09/12 — COLABORADORES 2.0: CINCO áreas (Visão geral, Equipe, Ponto e jornada, Folha e benefícios, Integrações). Cada visão
 // usa UMA consulta principal e, em paralelo, consultas COMPLEMENTARES já existentes (nenhuma rota nova no servidor). Uma
@@ -515,7 +515,7 @@ const ESTADO_DIA = {
 };
 const SEMANA = ["Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"];
 const SEMANA_LONGA = ["domingo", "segunda-feira", "terça-feira", "quarta-feira", "quinta-feira", "sexta-feira", "sábado"];
-const SINAL = { TRABALHO_SEM_ESCALA: "Trabalho sem escala recebida do ponto", TRABALHO_EM_FOLGA: "Trabalho em dia de folga", TRABALHO_EM_FERIADO: "Trabalho em feriado", INTERVALO_CURTO: "Intervalo menor que o previsto", SEM_INTERVALO: "Jornada sem intervalo" };
+const SINAL = { ASSOCIACAO_A_CONFERIR: "Associação das marcações a conferir (intervalo longo ou folga curta)", INTERVALO_ACIMA_DE_2H: "Intervalo acima de 2 h", SEPARADA_POR_FOLGA_DE_4H_A_6H: "Separada da jornada vizinha por 4 a 6 h", MARCACAO_SEM_PAR: "Marcação sem par (nada foi inventado)", TRABALHO_SEM_ESCALA: "Trabalho sem escala recebida do ponto", TRABALHO_EM_FOLGA: "Trabalho em dia de folga", TRABALHO_EM_FERIADO: "Trabalho em feriado", INTERVALO_CURTO: "Intervalo menor que o previsto", SEM_INTERVALO: "Jornada sem intervalo" };
 
 function diasDaCompetenciaLocal(comp) {
   const [a, m] = String(comp).split("-").map(Number);
@@ -530,7 +530,7 @@ export function diasDoCalendario({ comp, ponto, jornada, perfil, hoje }) {
   const jd = new Map((jornada?.dias ?? []).map((d) => [d.dia, d]));
   const cal = new Map((perfil?.calendario ?? []).map((d) => [d.dia, d]));
   const det = new Map((ponto?.consolidado?.detalhe ?? []).map((d) => [d.dia, d]));
-  const jornadas = jornadasPorDia(ponto?.marcacoesBrutas ?? [], jornada?.deslocamentoMin ?? -180);
+  const jornadas = jornadasDoServidor(ponto?.jornadas ?? []); // motor único: o servidor reconstrói as jornadas (meia-noite, intervalo, soltas)
   const jp = (perfil?.jornadas ?? []);
   const prevista = (dia) => { const v = jp.filter((j) => j.vigenciaInicio <= dia && (!j.vigenciaFim || j.vigenciaFim >= dia)).at(-1); return v ? (v.minutosPorDiaSemana ?? [])[diaSemana(dia)] ?? null : null; };
   return diasDaCompetenciaLocal(comp).map((dia) => {
@@ -547,8 +547,8 @@ export function diasDoCalendario({ comp, ponto, jornada, perfil, hoje }) {
     // 09/12: folga só quando a escala (ou a jornada contratada) diz que o dia não tem trabalho previsto (0). Sem escala conhecida
     // (null) o dia é "sem registro" — nunca se presume folga nem falta.
     else if (!marcas) estado = hoje && dia >= hoje ? "futuro" : prevMin === 0 ? "folga" : "sem-registro";
-    else if (marcas % 2 || (j?.inconsistencias ?? []).length || js.some((x) => x.marcas.length % 2)) estado = "incompleta";
-    else if ((j?.atrasoSeg ?? 0) > 0 || (j?.sinais ?? []).some((s) => s !== "TRABALHO_SEM_ESCALA") || eventos.includes("ATRASO")) estado = "divergencia";
+    else if ((j?.inconsistencias ?? []).length || js.some((x) => x.incompleta)) estado = "incompleta";
+    else if ((j?.atrasoSeg ?? 0) > 0 || js.some((x) => x.sinais.includes("ASSOCIACAO_A_CONFERIR")) || (j?.sinais ?? []).some((s) => s !== "TRABALHO_SEM_ESCALA") || eventos.includes("ATRASO")) estado = "divergencia";
     else estado = "completa";
     return { dia, estado, jornadas: js, marcas, apuracao: j, consolidado: d, eventos, previstoMin: prevMin,
       trabalhadoSeg: j?.realizadoSeg ?? (d?.trabalhadosMin != null ? d.trabalhadosMin * 60 : null), extrasSeg: d?.extrasMin != null ? d.extrasMin * 60 : (c?.extrasSeg ?? null) };

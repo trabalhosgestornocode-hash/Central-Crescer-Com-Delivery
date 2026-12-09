@@ -221,7 +221,7 @@ export function parearMarcacoes(efetivas, { deslocamentoMin = -180, maxTurnoMin 
       continue;
     }
     if (seg - aberta.seg > maxTurnoMin * 60 || seg <= aberta.seg) {
-      inconsistencias.push({ codigo: "TURNO_IMPROVAVEL", marcacaoId: aberta.m.id, dia: diaDoMinuto(aberta.min), minutos: min - aberta.min });
+      inconsistencias.push({ codigo: "TURNO_IMPROVAVEL", marcacaoId: aberta.m.id, marcacaoSaidaId: m.id, dia: diaDoMinuto(aberta.min), minutos: min - aberta.min });
       aberta = null;
       continue;
     }
@@ -230,6 +230,98 @@ export function parearMarcacoes(efetivas, { deslocamentoMin = -180, maxTurnoMin 
   }
   if (aberta) inconsistencias.push({ codigo: "ENTRADA_SEM_SAIDA", marcacaoId: aberta.m.id, dia: diaDoMinuto(aberta.min) });
   return { pares, inconsistencias };
+}
+
+/**
+ * 09/12/2026 — MOTOR ÚNICO DE JORNADAS (calendário, detalhe diário, consolidação, acompanhamento e fechamento usam ESTA reconstrução).
+ * Pares entrada→saída (parearMarcacoes) agrupados em JORNADAS: o intervalo entre pares de até `maxIntervaloMin` (4 h) e a duração total até
+ * `maxTurnoMin` (16 h) mantêm o mesmo turno, mesmo atravessando a meia-noite. O DIA DE REFERÊNCIA da jornada é o dia civil da primeira entrada;
+ * cada marcação guarda seu dia civil efetivo (`dia`) e `mais1` quando cai depois da meia-noite. Nada é agrupado só pela data civil.
+ * Cada par recebe `jornada` (índice) e, quando entra numa jornada iniciada antes, `diaDoRelogio` (seu dia civil original).
+ */
+export function agruparJornadas(pares, { maxTurnoMin = 16 * 60, maxIntervaloMin = 4 * 60 } = {}) {
+  const out = []; let inicioJornada = null; let anterior = null; let idx = -1;
+  for (const p of [...pares].sort((a, b) => a.inicioSeg - b.inicioSeg)) {
+    if (anterior && p.inicioSeg - anterior.fimSeg <= maxIntervaloMin * 60 && p.fimSeg - inicioJornada.inicioSeg <= maxTurnoMin * 60) {
+      out.push({ ...p, dia: inicioJornada.dia, diaDoRelogio: p.dia, jornada: idx });
+    } else { inicioJornada = p; idx += 1; out.push({ ...p, jornada: idx }); }
+    anterior = p;
+  }
+  return out;
+}
+
+const DESCANSO_ENTRE_TURNOS_MIN = 13 * 60; // folga ≥ 13 h separa clusters (maior que qualquer bloco de trabalho de 12 h; 12x36 e interjornada comum passam disso)
+const INTERVALO_LONGO_MIN = 2 * 60; // acima disso (e até maxIntervaloMin) o par fica na mesma jornada, mas SINALIZADO para conferência
+const FAIXA_AMBIGUA_MAX_MIN = 6 * 60; // separação entre maxIntervaloMin e este valor também é sinalizada
+const hhmmDeSeg = (seg) => `${String(Math.floor((seg % SEG_DIA) / 3600)).padStart(2, "0")}:${String(Math.floor((seg % 3600) / 60)).padStart(2, "0")}`;
+const diaDeSeg = (seg) => new Date(seg * 1000).toISOString().slice(0, 10);
+
+/**
+ * Reconstrói as jornadas a partir das marcações EFETIVAS (já com ajustes). Devolve:
+ *   { jornadas: [{ dia, inicioSeg, fimSeg, marcacoes:[{ id, momento, dia, hora, mais1, papel, tipo, alterada, ajustada, fonte }], pares, trabalhadoSeg,
+ *                  intervaloSeg, atravessaMeiaNoite, incompleta, sinais }], pares, inconsistencias, duplicadas }
+ * papel: ENTRADA | SAIDA_INTERVALO | RETORNO | SAIDA (inferido pela ordem; a API do ponto não informa o tipo). Marcações soltas (sem par) viram
+ * jornada `incompleta` — nenhuma batida é inventada nem reutilizada em duas jornadas. Marcação com o MESMO instante (segundo) de outra é
+ * duplicada: fica fora do cálculo e é listada. Faixas ambíguas (intervalo entre 2 h e 6 h) recebem o sinal ASSOCIACAO_A_CONFERIR.
+ */
+export function reconstruirJornadas(efetivas, { deslocamentoMin = -180, maxTurnoMin = 16 * 60, maxIntervaloMin = 4 * 60 } = {}) {
+  const vistos = new Set(); const duplicadas = []; const unicas = [];
+  for (const m of efetivas ?? []) {
+    const chave = Math.floor(Date.parse(m.momento) / 1000);
+    if (vistos.has(chave)) { duplicadas.push({ marcacaoId: m.id, momento: m.momento }); continue; }
+    vistos.add(chave); unicas.push(m);
+  }
+  // CLUSTERS = batidas separadas por folga de ≥ 13 h. O pareamento é feito DENTRO de cada cluster: um erro de paridade
+  // (batida faltante ou sobrando) fica contido no cluster e não desloca as saídas de todos os dias seguintes.
+  const clusterDe = new Map(); const tamanho = new Map(); const porCluster = new Map(); let cid = 0; let ult = null;
+  for (const mk of unicas) {
+    const t = Date.parse(mk.momento) / 1000; if (ult != null && t - ult >= DESCANSO_ENTRE_TURNOS_MIN * 60) cid += 1;
+    clusterDe.set(mk.id, cid); tamanho.set(cid, (tamanho.get(cid) ?? 0) + 1); (porCluster.get(cid) ?? porCluster.set(cid, []).get(cid)).push(mk); ult = t;
+  }
+  const crus = []; const inconsistencias = [];
+  for (const grupo of porCluster.values()) { const r = parearMarcacoes(grupo, { deslocamentoMin, maxTurnoMin }); crus.push(...r.pares); inconsistencias.push(...r.inconsistencias); }
+  const pares = agruparJornadas(crus, { maxTurnoMin, maxIntervaloMin });
+  const porId = new Map(unicas.map((m) => [m.id, m]));
+  const info = (m, diaRef, papel) => {
+    const seg = segundoLocal(m.momento, deslocamentoMin); const dia = diaDeSeg(seg);
+    return { id: m.id, momento: m.momento, dia, hora: hhmmDeSeg(seg), mais1: dia !== diaRef, papel, tipo: m.tipo ?? TIPO_MARCACAO.INDEFINIDA, alterada: Boolean(m.alteradaNaOrigem ?? m.origem?.ajustada), ajustada: Boolean(m.ajustada), fonte: m.fonte ?? null, revisao: m.revisao ?? null };
+  };
+  const grupos = new Map();
+  for (const p of pares) { (grupos.get(p.jornada) ?? grupos.set(p.jornada, []).get(p.jornada)).push(p); }
+  const jornadas = [];
+  for (const ps of grupos.values()) {
+    const diaRef = ps[0].dia; const marcacoes = []; let intervaloSeg = 0; const sinais = [];
+    ps.forEach((p, k) => {
+      marcacoes.push(info(porId.get(p.entradaId), diaRef, k === 0 ? "ENTRADA" : "RETORNO"));
+      marcacoes.push(info(porId.get(p.saidaId), diaRef, k === ps.length - 1 ? "SAIDA" : "SAIDA_INTERVALO"));
+      if (k > 0) { const gap = p.inicioSeg - ps[k - 1].fimSeg; intervaloSeg += gap; if (gap > INTERVALO_LONGO_MIN * 60) sinais.push("INTERVALO_ACIMA_DE_2H", "ASSOCIACAO_A_CONFERIR"); }
+    });
+    const inicioSeg = ps[0].inicioSeg; const fimSeg = ps.at(-1).fimSeg;
+    jornadas.push({ dia: diaRef, inicioSeg, fimSeg, marcacoes, pares: ps, trabalhadoSeg: ps.reduce((t, p) => t + (p.fimSeg - p.inicioSeg), 0), intervaloSeg,
+      atravessaMeiaNoite: diaDeSeg(fimSeg) !== diaDeSeg(inicioSeg), incompleta: false, sinais: [...new Set(sinais)] });
+  }
+  // separação ambígua: jornadas consecutivas com folga entre maxIntervaloMin e FAIXA_AMBIGUA_MAX_MIN
+  for (let i = 1; i < jornadas.length; i += 1) {
+    const gap = jornadas[i].inicioSeg - jornadas[i - 1].fimSeg;
+    if (gap > maxIntervaloMin * 60 && gap <= FAIXA_AMBIGUA_MAX_MIN * 60) for (const j of [jornadas[i - 1], jornadas[i]]) if (!j.sinais.includes("ASSOCIACAO_A_CONFERIR")) j.sinais.push("ASSOCIACAO_A_CONFERIR", "SEPARADA_POR_FOLGA_DE_4H_A_6H");
+  }
+  // marcações soltas: ficam visíveis, em jornada incompleta; nunca emparelhadas à força
+  const soltas = new Set(); for (const i of inconsistencias) { if (i.marcacaoId) soltas.add(i.marcacaoId); if (i.marcacaoSaidaId) soltas.add(i.marcacaoSaidaId); }
+  for (const id of soltas) {
+    const m = porId.get(id); if (!m) continue;
+    const seg = segundoLocal(m.momento, deslocamentoMin); const dia = diaDeSeg(seg);
+    jornadas.push({ dia, inicioSeg: seg, fimSeg: seg, marcacoes: [info(m, dia, "SOLTA")], pares: [], trabalhadoSeg: 0, intervaloSeg: 0, atravessaMeiaNoite: false, incompleta: true, sinais: ["MARCACAO_SEM_PAR", "ASSOCIACAO_A_CONFERIR"] });
+  }
+  // Cluster com número ÍMPAR de batidas = falta (ou sobra) uma batida em algum ponto: nada é descartado nem inventado; as jornadas do cluster
+  // ficam INCOMPLETAS e marcadas para conferência. Mais de 12 h de trabalho numa jornada também é sinalizado (provável batida faltante).
+  for (const j of jornadas) {
+    const impar = j.marcacoes.some((x) => (tamanho.get(clusterDe.get(x.id)) ?? 0) % 2 === 1);
+    if (impar) { if (!j.incompleta) j.incompleta = true; j.sinais.push("CLUSTER_COM_BATIDA_FALTANTE_OU_SOBRANDO", "ASSOCIACAO_A_CONFERIR"); }
+    if (j.trabalhadoSeg > 12 * 3600) j.sinais.push("TRABALHO_ACIMA_DE_12H", "ASSOCIACAO_A_CONFERIR");
+    j.sinais = [...new Set(j.sinais)];
+  }
+  jornadas.sort((a, b) => a.inicioSeg - b.inicioSeg);
+  return { jornadas, pares, inconsistencias, duplicadas };
 }
 
 /** Minutos de [inicio, fim) dentro da janela noturna diária [jIni, jFim) (que pode atravessar a meia-noite). */
@@ -329,7 +421,7 @@ export function regrasEm(regras, data) {
  */
 export function consolidarHoras({ competencia, marcacoes, ajustes, regras, jornadas, escalas = [], deslocamentoMin = -180 }) {
   const dias = new Set(diasDaCompetencia(competencia));
-  const { pares, inconsistencias } = parearMarcacoes(marcacoesEfetivas(marcacoes, ajustes), { deslocamentoMin });
+  const { pares, inconsistencias } = reconstruirJornadas(marcacoesEfetivas(marcacoes, ajustes), { deslocamentoMin });
   const porDia = new Map();
   for (const p of pares.filter((x) => dias.has(x.dia))) {
     const d = porDia.get(p.dia) ?? { dia: p.dia, trabalhadosMin: 0, trabalhadosSeg: 0, noturnosRelogioMin: null, noturnosRelogioSeg: null, noturnosReduzidosSeg: null, unidades: new Set(), pares: 0 };

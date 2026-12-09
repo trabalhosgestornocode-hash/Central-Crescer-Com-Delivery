@@ -10,7 +10,7 @@
 //     escala"; a classificação em faixas só existe com regra HORA_EXTRA vigente e com fonte).
 //   * Hora noturna (relógio e reduzida) só com regra ADICIONAL_NOTURNO vigente; sem regra, fica null.
 //   * Correspondência de colaboradores: nada é vinculado automaticamente por nome. Só um identificador já confirmado é CONFIRMADA.
-import { minutosNaJanela, minutosProrrogados, normalizarNome, parearMarcacoes, regrasEm, SITUACAO_MARCACAO, somenteDigitos } from "./colaboradores.js";
+import { agruparJornadas, minutosNaJanela, minutosProrrogados, normalizarNome, reconstruirJornadas, regrasEm, SITUACAO_MARCACAO, somenteDigitos } from "./colaboradores.js";
 
 const SEG_DIA = 86400;
 const hhmmSeg = (s) => { const m = /^(\d{2}):(\d{2})$/.exec(String(s)); return m ? (Number(m[1]) * 60 + Number(m[2])) * 60 : null; };
@@ -65,16 +65,7 @@ export function pausaDaEscalaSeg(e) {
  * Agrupa os pares (entrada→saída) em JORNADAS: um par que começa até 4 h depois do fim do anterior, sem a jornada passar do turno
  * máximo, é a volta do intervalo e pertence ao dia em que a jornada começou (plantão 18:00→06:00 com retorno após 00:00 não se divide).
  */
-export function agruparJornadas(pares, { maxTurnoMin = 16 * 60, maxIntervaloMin = 4 * 60 } = {}) {
-  const out = []; let inicioJornada = null; let anterior = null;
-  for (const p of [...pares].sort((a, b) => a.inicioSeg - b.inicioSeg)) {
-    if (anterior && p.inicioSeg - anterior.fimSeg <= maxIntervaloMin * 60 && p.fimSeg - inicioJornada.inicioSeg <= maxTurnoMin * 60) {
-      out.push({ ...p, dia: inicioJornada.dia, diaDoRelogio: p.dia });
-    } else { inicioJornada = p; out.push({ ...p }); }
-    anterior = p;
-  }
-  return out;
-}
+export { agruparJornadas };
 
 /** Distribui o excedente do dia nas faixas da regra HORA_EXTRA (ateMinutos por faixa; a última pode ser ilimitada). */
 export function excedentePorFaixa(excedenteSeg, regraHoraExtra) {
@@ -100,9 +91,9 @@ export function apurarJornada({ marcacoes = [], escalas = [], regras = [], inici
   const ignoradas = []; const validas = [];
   for (const m of marcacoes) { const c = marcacaoConsideradaNaOrigem(m); if (c.considerada) validas.push({ ...m, tipo: m.tipo ?? "INDEFINIDA" }); else ignoradas.push({ id: m.id, motivo: c.motivo, dia: diaLocal(m.momento, deslocamentoMin) }); }
   validas.sort((a, b) => Date.parse(a.momento) - Date.parse(b.momento));
-  const pareado = parearMarcacoes(validas, { deslocamentoMin, maxTurnoMin });
-  const pares = agruparJornadas(pareado.pares, { maxTurnoMin });
-  const { inconsistencias } = pareado;
+  const reconstruido = reconstruirJornadas(validas, { deslocamentoMin, maxTurnoMin });
+  const pares = reconstruido.pares;
+  const { inconsistencias } = reconstruido;
   const inferido = validas.some((m) => m.tipo === "INDEFINIDA");
   const escalaDoDia = new Map(escalas.map((e) => [e.data, e]));
   // A marcação pertence ao dia da JORNADA (o início do turno), não ao dia do relógio: a saída 06:00 de um plantão iniciado às 18:00
