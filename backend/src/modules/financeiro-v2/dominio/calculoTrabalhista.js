@@ -101,7 +101,7 @@ export function calcularCompetencia({ competencia, colaborador = {}, jornadas = 
     j.he100Seg = feriadoCompensado(j) ? 0 : j.feriadoSeg;
     if (feriadoCompensado(j)) { nota("FERIADO_COMPENSADO", `${j.dia} (${j.feriadoNome}): feriado tratado como compensado pelo cenário "${cen.id}" — sem adicional.`, { dia: j.dia }); continue; }
     const mult = cen.feriado === "ADICIONAL_100" ? [1, 1] : [2, 1];
-    parcelas[RUBRICA.HE100].push({ ref: j.dia, dia: j.dia, seg: j.feriadoSeg, mult: `${mult[0]}`, valorCentavos: valorDe(j.feriadoSeg, mult[0], mult[1]), segmentos: j.segmentosFeriado, descricao: `Feriado ${j.feriadoNome}${j.segmentosFeriado.length && j.segmentosFeriado.some((x) => x.data !== j.dia) ? ` (horas dentro da data civil do feriado; jornada iniciada em ${j.dia})` : ""}: ${hm(j.feriadoSeg)} × valor-hora × ${mult[0]}${cen.feriado === "ADICIONAL_100" ? " (só o adicional; o dia já está no salário mensal)" : " (hora em dobro, critério da folha original)"}`, sinais: j.sinais });
+    parcelas[RUBRICA.HE100].push({ ref: j.dia, dia: j.dia, seg: j.feriadoSeg, mult: `${mult[0]}`, valorCentavos: valorDe(j.feriadoSeg, mult[0], mult[1]), segmentos: j.segmentosFeriado, descricao: `Feriado ${j.feriadoNome}${j.segmentosFeriado.length && j.segmentosFeriado.some((x) => x.data !== j.dia) ? ` (horas dentro da data civil do feriado; jornada iniciada em ${j.dia})` : ""}: ${hm(j.feriadoSeg)} × valor-hora × ${mult[0]}${cen.feriado === "ADICIONAL_100" ? " (só o adicional; o dia já está no salário mensal)" : " (hora em dobro; orientação operacional da gestão, sujeita à validação)"}`, sinais: j.sinais });
   }
 
   // ── Hora extra 50% ──────────────────────────────────────────────────────────────────────────────

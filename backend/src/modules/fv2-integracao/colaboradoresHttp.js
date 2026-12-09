@@ -9,6 +9,7 @@ import { clienteDaConexao, lerAmbientesAvanteOne, umaPorConexao } from "./pontoA
 import { gerarArquivoDoFechamento } from "./exportadorEventos.js";
 import { arquivoDaConferencia } from "./exportadorConferenciaSalarial.js";
 import { totaisDaConferencia } from "../financeiro-v2/dominio/conferenciaSalarial.js";
+import { resumoDaResolucao } from "../financeiro-v2/dominio/resolucaoPendencias.js";
 import { arquivoDoBase64 } from "./arquivoBase64.js";
 import { abasDaPlanilha, paginasDoPdf } from "./leitorDocumentosFolha.js";
 
@@ -89,7 +90,7 @@ async function conferenciaCompleta(n, c, p, extra) {
   const base = totaisDaConferencia(linhas);
   // Folha original reconhecida em QUALQUER empresa do grupo com pessoas lotadas aqui (ex.: folha da AF na Subway Saci): identificada pela empresa, nunca como "sem folha".
   const folhasOriginais = [propria.folhaOriginal && { ...propria.folhaOriginal, deOutraEmpresa: false }, ...outras.origens.map((o) => o.folhaOriginal && { ...o.folhaOriginal, deOutraEmpresa: true, origemUnidadeId: o.origem.unidadeId })].filter(Boolean);
-  return { ...propria, folhasOriginais, linhas, valoresVisiveis: visiveis, semAcessoOutrasEmpresas: outras.semAcesso, totais: visiveis ? base : { colaboradores: base.colaboradores, porSituacao: base.porSituacao } };
+  return { ...propria, folhasOriginais, linhas, resumoResolucao: resumoDaResolucao(linhas), valoresVisiveis: visiveis, semAcessoOutrasEmpresas: outras.semAcesso, totais: visiveis ? base : { colaboradores: base.colaboradores, porSituacao: base.porSituacao } };
 }
 
 /**

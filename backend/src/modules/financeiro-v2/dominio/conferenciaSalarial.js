@@ -71,6 +71,7 @@ export function conferirColaborador({ competencia, colaborador, contrato, folhaL
     resolucao: {
       questoes: questoesDeResolucao({ competencia, colaborador: { id: colaborador.id, nome: colaborador.nome }, unidade: unidadeNome, jornadas: rec.jornadas, escalas: esc, calculo: principal, duplicadas: rec.duplicadas ?? [] }),
       inferidasPorHabitualidade: rec.jornadas.filter((j) => j.conferidaPorPadrao && j.dia.startsWith(competencia)).map((j) => ({ dia: j.dia, criterio: "HABITUALIDADE", inferencia: true, ...j.conferidaPorPadrao, marcacoes: j.marcacoes.map((m) => ({ id: m.id, momento: m.momento, hora: m.hora, mais1: !!m.mais1 })), trabalhadoSeg: j.trabalhadoSeg })),
+      alertasJornadaExcessiva: rec.jornadas.filter((j) => j.sinais.includes("ALERTA_JORNADA_EXCESSIVA") && j.dia.startsWith(competencia)).map((j) => ({ dia: j.dia, trabalhadoSeg: j.trabalhadoSeg, marcacoes: j.marcacoes.map((m) => ({ hora: m.hora, mais1: !!m.mais1 })) })),
       conferidasPelaGestao: rec.jornadas.filter((j) => j.conferidaPelaGestao && j.dia.startsWith(competencia)).map((j) => j.dia),
       historico: (ajustes ?? []).filter((a) => a.situacao !== "CANCELADO" && a.competencia === competencia).map((a) => ({ id: a.id, tipo: a.tipo, justificativa: a.justificativa, criadoEm: a.criadoEm ?? null, criadoPor: a.criadoPor ?? null, momento: a.novoMomento ?? null })),
     },

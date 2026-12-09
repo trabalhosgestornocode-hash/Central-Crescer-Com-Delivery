@@ -67,7 +67,7 @@ export function regraDoPacote(pacote, id, data) {
 
 /** CENÁRIOS configuráveis. Cada decisão trabalhista ainda não tomada é um parâmetro com a hipótese explícita; nada vira valor definitivo sozinho. */
 export const CENARIO_BASE = Object.freeze({
-  id: "BASE", nome: "Critério da folha original (reproduzido)",
+  id: "BASE", nome: "Critério da gestão (HE 100% na data civil do feriado; demais extras HE 50%)",
   metodoHoraExtra44h: "SEMANAL_PRORATA",       // SEMANAL_PRORATA | SEMANAL_SEM_DUPLICAR | DIARIO_ESCALA
   metodoHoraExtra12x36: "EXCESSO_DO_PLANTAO",  // EXCESSO_DO_PLANTAO | DIARIO_ESCALA
   feriado: "HORAS_EM_DOBRO",                    // HORAS_EM_DOBRO (×2 sobre a hora, como a folha) | ADICIONAL_100 (×1 sobre o salário mensal) | COMPENSADO (sem adicional)
