@@ -72,7 +72,7 @@ const semSegundos = (m) => /:00(\.0+)?Z$/.test(String(m.momento ?? ""));
 export function questoesDeResolucao({ competencia, colaborador, unidade = null, jornadas, escalas = [], calculo, duplicadas = [] }) {
   const padrao = padraoDaPessoa(jornadas);
   const esc = (dia) => { const e = escalas.find((x) => x.data === dia); return e ? { tipo: e.tipo, previstoSeg: e.previstoSeg ?? null } : null; };
-  const textoEscala = (e) => (!e ? "sem escala cadastrada" : e.tipo === "work" ? `escala de trabalho${e.previstoSeg ? ` de ${hm(e.previstoSeg)}` : ""}` : e.tipo === "day_off" ? "folga na escala" : `escala: ${e.tipo}`);
+  const textoEscala = (e) => (!e ? "sem escala cadastrada" : e.tipo === "work" ? `escala de trabalho${e.previstoSeg ? ` de ${hm(e.previstoSeg)}` : ""}` : e.tipo === "day_off" ? "folga na escala publicada no AvanteOne (confrontar com a escala da gestão: pode divergir)" : `escala: ${e.tipo}`);
   const bloqueadas = (codigo) => (calculo?.rubricas ?? []).filter((r) => (r.motivos ?? []).includes(codigo) && r.valorCentavos != null).map((r) => ({ rubrica: r.rubrica, valorCentavos: r.valorCentavos }));
   const itens = [];
   const porDia = new Map();
