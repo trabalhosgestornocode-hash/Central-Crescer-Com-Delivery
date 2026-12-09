@@ -31,15 +31,17 @@ export function diasDaCompetencia(comp) {
  * Calcula UM colaborador numa competência.
  * jornadas: saída de reconstruirJornadas(...).jornadas (pode cobrir semanas vizinhas; janelaCarregada diz o que foi carregado).
  * escalas:  [{ data, tipo:'work'|'day_off'|'unscheduled', previstoSeg, inicioPrevistoSeg? }]   contrato: { salarioBaseCentavos, divisor, regime? }
- * vinculo:  { inicio?: 'YYYY-MM-DD', fim?: 'YYYY-MM-DD' }    feriados: [{ data, nome }]
+ * vinculo:  { inicio?: 'YYYY-MM-DD', fim?: 'YYYY-MM-DD' }    ausencias: [{ inicio, fim, tipo }] (férias/afastamento: não geram DSR nem dia útil)    feriados: [{ data, nome }]
  */
-export function calcularCompetencia({ competencia, colaborador = {}, jornadas = [], escalas = [], contrato = {}, vinculo = {}, feriados = [], pacote, cenario = CENARIO_BASE, janelaCarregada = null }) {
+export function calcularCompetencia({ competencia, colaborador = {}, jornadas = [], escalas = [], contrato = {}, vinculo = {}, ausencias = [], feriados = [], pacote, cenario = CENARIO_BASE, janelaCarregada = null }) {
   const cen = { ...CENARIO_BASE, ...cenario };
   const dias = diasDaCompetencia(competencia); const d0 = dias[0]; const dn = dias.at(-1);
   const emComp = (d) => d >= d0 && d <= dn;
   const pendencias = []; const nota = (codigo, texto, extra = {}) => pendencias.push({ codigo, texto, ...extra });
   const feriadoDe = new Map(feriados.map((f) => [f.data, f.nome]));
   const escalaDe = new Map(escalas.map((e) => [e.data, e]));
+  const ausente = (d) => ausencias.some((a) => d >= a.inicio && d <= a.fim);
+  const noVinculo = (d) => (!vinculo.inicio || d >= vinculo.inicio) && (!vinculo.fim || d <= vinculo.fim) && !ausente(d);
   const rAN = regraDoPacote(pacote, "AN-01", dn); const rHE50 = regraDoPacote(pacote, "HE-01", dn); const rHE100 = regraDoPacote(pacote, "HE-02", dn);
   const rJOR = regraDoPacote(pacote, "JOR-44", dn); const rTOL = regraDoPacote(pacote, "TOL-01", dn); const rINT = regraDoPacote(pacote, "INT-01", dn); const r12 = regraDoPacote(pacote, "12X36-01", dn);
   const rDSR = regraDoPacote(pacote, "DSR-01", dn);
@@ -59,6 +61,8 @@ export function calcularCompetencia({ competencia, colaborador = {}, jornadas = 
   const incompletas = jornadas.filter((j) => j.incompleta && emComp(j.dia));
   for (const j of incompletas) nota("JORNADA_INCOMPLETA", `Jornada de ${j.dia} incompleta: não entra no cálculo de horas nem de valores até a conferência.`, { dia: j.dia });
   const regime = contrato.regime ?? inferirRegime(escalas) ?? null;
+  const semMarcacoes = !jornadas.some((j) => emComp(j.dia) && j.marcacoes?.length);
+  if (semMarcacoes) nota("SEM_MARCACOES_NA_COMPETENCIA", "Nenhuma marcação de ponto na competência: nada a calcular por ponto (não é zero — pode ser dispensa de ponto, ausência ou ponto em outra fonte).");
   const regimeInferido = !contrato.regime && regime != null;
   if (!regime) nota("REGIME_NAO_DEFINIDO", "Regime (44h, 12x36…) não definido nem inferível pelas escalas: hora extra PENDENTE.");
 
@@ -66,7 +70,10 @@ export function calcularCompetencia({ competencia, colaborador = {}, jornadas = 
   const jornadasInfo = todas.map((j, idx) => {
     const base = { idx: idx + 1, dia: j.dia, inicioSeg: j.inicioSeg, fimSeg: j.fimSeg, nMarcacoes: j.marcacoes.length, entrada: j.marcacoes[0].momento, saida: j.marcacoes.at(-1).momento, marcacoes: j.marcacoes.map((m) => `${m.hora}${m.mais1 ? "+1" : ""}`), trabalhadoSeg: j.trabalhadoSeg, intervaloSeg: j.intervaloSeg, atravessaMeiaNoite: j.atravessaMeiaNoite, sinais: j.sinais };
     let relogio = 0; let prorrog = 0;
-    if (rAN) for (const p of j.pares) { relogio += minutosNaJanela(p.inicioSeg, p.fimSeg, hhIni, hhFim, DIA); if (cen.prorrogacaoNoturna && rAN.parametros.prorrogacao) prorrog += minutosProrrogados(p.inicioSeg, p.fimSeg, hhIni, hhFim, DIA); }
+    // Prorrogação (Súmula 60 II TST): só quando a jornada foi cumprida INTEGRALMENTE no período noturno (começa dentro da janela) — plantão que começa às 18h não tem.
+    const tdia = ((j.inicioSeg % DIA) + DIA) % DIA; const comecaNoNoturno = hhIni != null && (hhIni > hhFim ? tdia >= hhIni || tdia < hhFim : tdia >= hhIni && tdia < hhFim);
+    const admiteProrrog = rAN && rAN.parametros.prorrogacao && (cen.prorrogacaoNoturna === "SEMPRE" || (cen.prorrogacaoNoturna === "SUMULA_60_INTEGRAL" && comecaNoNoturno));
+    if (rAN) for (const p of j.pares) { relogio += minutosNaJanela(p.inicioSeg, p.fimSeg, hhIni, hhFim, DIA); if (admiteProrrog) prorrog += minutosProrrogados(p.inicioSeg, p.fimSeg, hhIni, hhFim, DIA); }
     const relogioTot = rAN ? relogio + prorrog : null;
     const reduzido = rAN ? (cen.horaNoturnaReduzida ? Math.round((relogioTot * 3600) / rAN.parametros.segundosHoraNoturna) : relogioTot) : null;
     // feriado: por dia de início da jornada, ou por dia civil de cada par
@@ -108,7 +115,7 @@ export function calcularCompetencia({ competencia, colaborador = {}, jornadas = 
       const dentroDaCompleta = !janelaCarregada || (seg2 >= janelaCarregada.inicio && fim <= janelaCarregada.fim);
       const cruza = seg2 < d0 || fim > dn;
       const dsSemana = Array.from({ length: 7 }, (_, i) => somaDias(seg2, i));
-      const uteis = dsSemana.filter((d) => diaDaSemana(d) !== 0 && !feriadoDe.has(d) && (!vinculo.inicio || d >= vinculo.inicio) && (!vinculo.fim || d <= vinculo.fim)).length;
+      const uteis = dsSemana.filter((d) => diaDaSemana(d) !== 0 && !feriadoDe.has(d) && noVinculo(d)).length;
       const trabalhadas = jornadasInfo.filter((j) => dentro(j.dia) && !j.feriadoSeg);
       const trabSeg = trabalhadas.reduce((t, j) => t + j.trabalhadoSeg, 0);
       const incompletaNaSemana = jornadas.some((j) => j.incompleta && dentro(j.dia));
@@ -171,7 +178,7 @@ export function calcularCompetencia({ competencia, colaborador = {}, jornadas = 
   // ── DSR sobre HE e adicional noturno ────────────────────────────────────────────────────────────
   const dsrDiasNoMes = dias.filter((d) => diaDaSemana(d) === 0 || feriadoDe.has(d));
   const diasUteisMes = dias.length - dsrDiasNoMes.length;
-  const dsrNoVinculo = dsrDiasNoMes.filter((d) => (!vinculo.inicio || d >= vinculo.inicio) && (!vinculo.fim || d <= vinculo.fim));
+  const dsrNoVinculo = dsrDiasNoMes.filter(noVinculo);
   const soma = (k) => parcelas[k].reduce((t, p) => t + (p.valorCentavos ?? 0), 0);
   const baseDsr = soma(RUBRICA.HE50) + soma(RUBRICA.HE100) + soma(RUBRICA.AN);
   if (cen.dsr && rDSR) {
@@ -185,10 +192,11 @@ export function calcularCompetencia({ competencia, colaborador = {}, jornadas = 
   const semanaPendente = semanas.some((s) => s.status.startsWith("PENDENTE"));
   const rubricas = Object.values(RUBRICA).map((k) => {
     const ps = parcelas[k]; const quantidadeSeg = k === RUBRICA.DSR ? null : ps.reduce((t, p) => t + p.seg, 0);
-    const semValor = !valoriza || (k === RUBRICA.ATRASO && cen.atrasos !== "DESCONTAR");
+    const semValor = !valoriza || semMarcacoes || (k === RUBRICA.ATRASO && cen.atrasos !== "DESCONTAR");
     const valorCentavos = semValor ? null : ps.reduce((t, p) => t + (p.valorCentavos ?? 0), 0);
     const motivos = [];
     if (!valoriza) motivos.push("SEM_SALARIO_OU_DIVISOR");
+    if (semMarcacoes) motivos.push("SEM_MARCACOES");
     if (incompletas.length) motivos.push("HA_JORNADA_INCOMPLETA");
     if (contaAmb(k)) motivos.push("JORNADA_COM_ASSOCIACAO_A_CONFERIR");
     if (k === RUBRICA.HE50 && semanaPendente) motivos.push("SEMANA_PENDENTE");
@@ -198,13 +206,13 @@ export function calcularCompetencia({ competencia, colaborador = {}, jornadas = 
     if (!fonteOk(...(regraDe[k] ?? []).filter(Boolean))) motivos.push("REGRA_NAO_CONFERIDA_NA_FONTE");
     if (pacote?.homologacao !== "HOMOLOGADA") motivos.push("REGRAS_NAO_HOMOLOGADAS");
     if (k === RUBRICA.HE100) motivos.push("CRITERIO_DE_FERIADO_A_VALIDAR"); // decisão trabalhista pendente: sempre ESTIMATIVA até a validação
-    const bloqueada = !valoriza || (k === RUBRICA.HE50 && (!regime || !rHE50));
+    const bloqueada = !valoriza || semMarcacoes || (k === RUBRICA.HE50 && (!regime || !rHE50));
     const situacao = bloqueada ? SITUACAO.BLOQUEADO : motivos.some((m) => !["REGRAS_NAO_HOMOLOGADAS"].includes(m)) ? SITUACAO.ESTIMATIVA : SITUACAO.CONFERIVEL;
     return { rubrica: k, natureza: NATUREZA[k] ?? "PROVENTO", quantidadeSeg, valorCentavos, situacao, motivos, parcelas: ps, regras: (regraDe[k] ?? []).filter(Boolean).map((r) => ({ id: r.id, referencia: r.referencia, situacaoFonte: r.situacaoFonte })) };
   });
   const proventos = rubricas.filter((r) => r.natureza === "PROVENTO");
-  const totalAdicionaisCentavos = valoriza ? proventos.reduce((t, r) => t + (r.valorCentavos ?? 0), 0) : null;
-  const totalPorSituacao = valoriza ? Object.fromEntries(Object.values(SITUACAO).map((s) => [s, proventos.filter((r) => r.situacao === s).reduce((t, r) => t + (r.valorCentavos ?? 0), 0)])) : null;
+  const totalAdicionaisCentavos = valoriza && !semMarcacoes ? proventos.reduce((t, r) => t + (r.valorCentavos ?? 0), 0) : null;
+  const totalPorSituacao = valoriza && !semMarcacoes ? Object.fromEntries(Object.values(SITUACAO).map((s) => [s, proventos.filter((r) => r.situacao === s).reduce((t, r) => t + (r.valorCentavos ?? 0), 0)])) : null;
   const trabalhadasSeg = dosDaComp.reduce((t, j) => t + j.trabalhadoSeg, 0);
   const q = (k) => rubricas.find((r) => r.rubrica === k).quantidadeSeg ?? 0;
   const he50Seg = q(RUBRICA.HE50);
@@ -215,7 +223,7 @@ export function calcularCompetencia({ competencia, colaborador = {}, jornadas = 
     versaoMotor: VERSAO_MOTOR, competencia, colaboradorId: colaborador.id ?? null, nome: colaborador.nome ?? null, cenario: { id: cen.id, nome: cen.nome, parametros: cen }, pacote: { id: pacote?.id ?? null, versao: pacote?.versao ?? null, homologacao: pacote?.homologacao ?? null },
     regime, regimeInferido, salarioBaseCentavos: salario != null ? Number(salario) : null, divisor: divisor != null ? Number(divisor) : null,
     horaNormalCentavosArredondado: valoriza ? Number(arred(salario * 100n, divisor * 100n)) : null,
-    horas, rubricas, totalAdicionaisCentavos, totalPorSituacao, dsr: { diasUteisMes, diasDeDsrNoMes: dsrDiasNoMes, diasDeDsrNoVinculo: dsrNoVinculo, baseCentavos: valoriza ? baseDsr : null },
+    horas, rubricas, totalAdicionaisCentavos, totalPorSituacao, dsr: { diasUteisMes, diasDeDsrNoMes: dsrDiasNoMes, diasDeDsrNoVinculo: dsrNoVinculo, baseCentavos: valoriza && !semMarcacoes ? baseDsr : null },
     memoria: { jornadas: dosDaComp.map(({ origem: _o, ...j }) => j), semanas }, pendencias,
   };
 }

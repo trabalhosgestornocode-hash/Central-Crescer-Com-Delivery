@@ -147,6 +147,22 @@ test("North/Fortaleza: pacote sem CCT — não herda regras de Teresina; horas a
   assert.ok(r.rubricas.filter((x) => [RUBRICA.AN, RUBRICA.HE50].includes(x.rubrica)).every((x) => x.motivos.includes("SEM_REGRA_VIGENTE")));
 });
 
+test("prorrogação noturna (Súm. 60 II): plantão que começa às 18h NÃO tem; jornada iniciada às 22h tem; cenário SEMPRE força", () => {
+  const plantao = jornadasDe(["2026-11-10T18:00:00-03:00", "2026-11-11T00:00:00-03:00", "2026-11-11T01:00:00-03:00", "2026-11-11T06:00:00-03:00"]);
+  assert.equal(calc({ jornadas: plantao }).memoria.jornadas[0].prorrogacaoSeg, 0);
+  assert.equal(calc({ jornadas: plantao, cenario: CENARIOS.PRORROGACAO_SEMPRE }).memoria.jornadas[0].prorrogacaoSeg, 3600);
+  const noite = jornadasDe(["2026-11-10T22:00:00-03:00", "2026-11-11T06:00:00-03:00"]);
+  assert.equal(calc({ jornadas: noite }).memoria.jornadas[0].prorrogacaoSeg, 3600);
+});
+
+test("férias/afastamento: sem DSR nos dias de ausência e sem dia útil na semana; sem marcações na competência = PENDENTE (null), nunca zero", () => {
+  const r = calc({ jornadas: jornadasDe(dia8("2026-11-02")), ausencias: [{ inicio: "2026-11-03", fim: "2026-12-02", tipo: "FERIAS" }] });
+  assert.deepEqual(r.dsr.diasDeDsrNoVinculo, ["2026-11-01", "2026-11-02"]); // domingo e feriado antes das férias; os demais caem na ausência
+  const vazio = calc({ jornadas: [] });
+  assert.equal(vazio.totalAdicionaisCentavos, null); assert.ok(vazio.pendencias.some((p) => p.codigo === "SEM_MARCACOES_NA_COMPETENCIA"));
+  assert.ok(vazio.rubricas.every((x) => x.valorCentavos === null && x.situacao === SITUACAO.BLOQUEADO));
+});
+
 test("situação: regra não homologada nunca vira definitiva; jornada ambígua rebaixa a rubrica a ESTIMATIVA", () => {
   const r = calc({ jornadas: jornadasDe(["2026-11-10T22:00:00-03:00", "2026-11-11T01:00:00-03:00", "2026-11-11T05:00:00-03:00", "2026-11-11T07:00:00-03:00"]) });
   const an = rub(r, RUBRICA.AN);

@@ -15,7 +15,7 @@ export const PACOTE_TERESINA = Object.freeze({
   homologacao: "PENDENTE",
   regras: Object.freeze([
     { id: "AN-01", tema: "Adicional noturno", referencia: `${FONTE_CCT} — cl. 10ª (20%, 22h–05h); CLT art. 73 §§1º–2º (hora de 52′30″)`, vigenciaInicio: "2025-01-01", vigenciaFim: "2026-12-31", situacaoFonte: SITUACAO_FONTE.CONFERIDA,
-      parametros: { inicio: "22:00", fim: "05:00", percentualBp: 2000, segundosHoraNoturna: 3150, prorrogacao: true }, obs: "Prorrogação (Súmula 60 II TST) ainda não lida: cenário configurável." },
+      parametros: { inicio: "22:00", fim: "05:00", percentualBp: 2000, segundosHoraNoturna: 3150, prorrogacao: true }, obs: "Prorrogação (Súmula 60 II TST) ainda não lida: cenário configurável; por padrão só quando a jornada começa dentro do período noturno." },
     { id: "HE-01", tema: "Hora extra — dias úteis", referencia: `${FONTE_CCT} — cl. 9ª; CLT art. 59 §1º`, vigenciaInicio: "2025-01-01", vigenciaFim: "2026-12-31", situacaoFonte: SITUACAO_FONTE.CONFERIDA, parametros: { percentualBp: 5000 } },
     { id: "HE-02", tema: "Hora extra — domingos e feriados", referencia: `${FONTE_CCT} — cl. 9ª e cl. 24ª §§5º–6º`, vigenciaInicio: "2025-01-01", vigenciaFim: "2026-12-31", situacaoFonte: SITUACAO_FONTE.CONFERIDA, parametros: { percentualBp: 10000 },
       obs: "Feriado em plantão 12x36: não se presume HE 100% (CLT 59-A p.ú. diz que a remuneração mensal já compensa feriados) — cenário configurável." },
@@ -62,7 +62,8 @@ export const CENARIO_BASE = Object.freeze({
   feriado12x36: "IGUAL_AOS_DEMAIS",             // IGUAL_AOS_DEMAIS | COMPENSADO
   feriadoCriterio: "DIA_DE_INICIO",             // DIA_DE_INICIO | DIA_CIVIL
   semanaDeBorda: "PENDENTE",                    // PENDENTE | PELO_FECHAMENTO
-  horaNoturnaReduzida: true, prorrogacaoNoturna: true,
+  horaNoturnaReduzida: true,
+  prorrogacaoNoturna: "SUMULA_60_INTEGRAL",    // SUMULA_60_INTEGRAL (só se a jornada começa no período noturno) | SEMPRE | NENHUMA
   dsr: true, intervaloSuprimidoMinimo: "CCT",   // CCT (30 min) | CLT (60 min) | DESLIGADO
   atrasos: "SO_QUANTIDADE",                     // SO_QUANTIDADE | DESCONTAR
 });
@@ -72,5 +73,6 @@ export const CENARIOS = Object.freeze({
   FERIADO_ADICIONAL_100: Object.freeze({ ...CENARIO_BASE, id: "FERIADO_ADICIONAL_100", nome: "Feriado: só o adicional de 100% (mensalista já recebe o dia)", feriado: "ADICIONAL_100" }),
   FERIADO_12X36_COMPENSADO: Object.freeze({ ...CENARIO_BASE, id: "FERIADO_12X36_COMPENSADO", nome: "Feriado no 12x36 compensado pela remuneração mensal", feriado12x36: "COMPENSADO" }),
   SEMANAL_SEM_DUPLICAR: Object.freeze({ ...CENARIO_BASE, id: "SEMANAL_SEM_DUPLICAR", nome: "Hora extra semanal sem duplicar o excedente diário", metodoHoraExtra44h: "SEMANAL_SEM_DUPLICAR" }),
+  PRORROGACAO_SEMPRE: Object.freeze({ ...CENARIO_BASE, id: "PRORROGACAO_SEMPRE", nome: "Prorrogação noturna em toda jornada que passa das 5h", prorrogacaoNoturna: "SEMPRE" }),
   SEMANA_DE_BORDA_NO_FECHAMENTO: Object.freeze({ ...CENARIO_BASE, id: "SEMANA_DE_BORDA_NO_FECHAMENTO", nome: "Semana que cruza o mês paga no mês em que fecha", semanaDeBorda: "PELO_FECHAMENTO" }),
 });
