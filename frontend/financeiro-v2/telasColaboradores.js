@@ -537,7 +537,7 @@ const ESTADO_DIA = {
 };
 const SEMANA = ["Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"];
 const SEMANA_LONGA = ["domingo", "segunda-feira", "terça-feira", "quarta-feira", "quinta-feira", "sexta-feira", "sábado"];
-const SINAL = { ASSOCIACAO_A_CONFERIR: "Associação das marcações a conferir (intervalo longo ou folga curta)", INTERVALO_ACIMA_DE_2H: "Intervalo acima de 2 h", SEPARADA_POR_FOLGA_DE_4H_A_6H: "Separada da jornada vizinha por 4 a 6 h", MARCACAO_SEM_PAR: "Marcação sem par (nada foi inventado)", TRABALHO_SEM_ESCALA: "Trabalho sem escala recebida do ponto", TRABALHO_EM_FOLGA: "Trabalho em dia de folga", TRABALHO_EM_FERIADO: "Trabalho em feriado", INTERVALO_CURTO: "Intervalo menor que o previsto", SEM_INTERVALO: "Jornada sem intervalo" };
+const SINAL = { ASSOCIACAO_A_CONFERIR: "Associação das marcações a conferir (intervalo longo ou folga curta)", INTERVALO_ACIMA_DE_2H: "Intervalo acima de 2 h", ALERTA_JORNADA_EXCESSIVA: "Alerta: jornada acima de 12 h (quatro marcações coerentes; calculada normalmente, acompanhar a jornada máxima)", SEPARADA_POR_FOLGA_DE_4H_A_6H: "Separada da jornada vizinha por 4 a 6 h", MARCACAO_SEM_PAR: "Marcação sem par (nada foi inventado)", TRABALHO_SEM_ESCALA: "Trabalho sem escala recebida do ponto", TRABALHO_EM_FOLGA: "Trabalho em dia de folga", TRABALHO_EM_FERIADO: "Trabalho em feriado", INTERVALO_CURTO: "Intervalo menor que o previsto", SEM_INTERVALO: "Jornada sem intervalo" };
 
 function diasDaCompetenciaLocal(comp) {
   const [a, m] = String(comp).split("-").map(Number);

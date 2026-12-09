@@ -317,7 +317,12 @@ export function reconstruirJornadas(efetivas, { deslocamentoMin = -180, maxTurno
   for (const j of jornadas) {
     const impar = j.marcacoes.some((x) => (tamanho.get(clusterDe.get(x.id)) ?? 0) % 2 === 1);
     if (impar) { if (!j.incompleta) j.incompleta = true; j.sinais.push("CLUSTER_COM_BATIDA_FALTANTE_OU_SOBRANDO", "ASSOCIACAO_A_CONFERIR"); }
-    if (j.trabalhadoSeg > 12 * 3600) j.sinais.push("TRABALHO_ACIMA_DE_12H", "ASSOCIACAO_A_CONFERIR");
+    if (j.trabalhadoSeg > 12 * 3600) {
+      // Quatro marcações coerentes (2 pares, intervalo normal, cluster par) = trabalho extraordinário REAL: calcula normalmente e fica só o ALERTA de jornada excessiva
+      // (acompanhamento trabalhista). Qualquer outra forma (ímpar, intervalo longo, mais/menos de 4 batidas) continua dependendo de confirmação humana.
+      const coerente = !j.incompleta && j.pares.length === 2 && j.marcacoes.length === 4 && !j.sinais.includes("INTERVALO_ACIMA_DE_2H") && !j.sinais.includes("SEPARADA_POR_FOLGA_DE_4H_A_6H");
+      if (coerente) j.sinais.push("ALERTA_JORNADA_EXCESSIVA"); else j.sinais.push("TRABALHO_ACIMA_DE_12H", "ASSOCIACAO_A_CONFERIR");
+    }
     j.sinais = [...new Set(j.sinais)];
   }
   jornadas.sort((a, b) => a.inicioSeg - b.inicioSeg);

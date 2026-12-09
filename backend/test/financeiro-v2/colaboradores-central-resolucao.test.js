@@ -46,11 +46,11 @@ test("batida faltando: pergunta objetiva com padrão da pessoa, valor/rubricas a
 
 test("jornada acima de 12 h fora do padrão: pergunta; confirmar (ajuste sobre o mesmo horário) conclui sem mexer na marcação", async () => {
   const n = montar({ cifraDeDadosPessoais: cifra }).nucleo;
-  const longa = [`${dia(4)}T08:00:00-03:00`, `${dia(4)}T12:00:00-03:00`, `${dia(4)}T13:00:00-03:00`, `${dia(4)}T22:00:00-03:00`];
+  const longa = [`${dia(4)}T08:00:00-03:00`, `${dia(4)}T12:00:00-03:00`, `${dia(4)}T12:30:00-03:00`, `${dia(4)}T16:30:00-03:00`, `${dia(4)}T17:00:00-03:00`, `${dia(4)}T22:30:00-03:00`]; // 6 batidas (não são as quatro de uma jornada normal): depende de confirmação
   const p = await pessoa(n, "Eli Fictício", "e1", [2, 3, 5, 6, 9, 10].flatMap(normal).concat(longa));
   const l = await linhaDe(n, p.id);
   const q = l.resolucao.questoes.find((x) => x.dia === dia(4));
-  assert.equal(q.tipo, "JORNADA_LONGA"); assert.match(q.pergunta, /somam 13h00 trabalhadas/);
+  assert.equal(q.tipo, "JORNADA_LONGA"); assert.match(q.pergunta, /somam 13h30 trabalhadas/);
   const conf = q.acoes.find((a) => a.acao === "CONFIRMAR");
   await n.ajustarPonto(A, { colaboradorId: p.id, tipo: "ALTERAR_HORARIO", marcacaoId: conf.marcacaoId, novoMomento: conf.momento, justificativa: "Confirmado pela gestão", chave: "t2" });
   const d = await linhaDe(n, p.id);
@@ -60,7 +60,7 @@ test("jornada acima de 12 h fora do padrão: pergunta; confirmar (ajuste sobre o
 
 test("habitualidade: plantão de 12 h recorrente dentro do padrão da própria pessoa é resolvido pelo sistema e não vira pergunta; fora do padrão continua perguntando", async () => {
   const n = montar({ cifraDeDadosPessoais: cifra }).nucleo;
-  const plantao = (d) => [`${dia(d)}T12:00:00-03:00`, `${dia(d)}T18:00:00-03:00`, `${dia(d)}T19:00:00-03:00`, `${dia(d + 1)}T01:10:00-03:00`];
+  const plantao = (d) => [`${dia(d)}T12:00:00-03:00`, `${dia(d)}T16:00:00-03:00`, `${dia(d)}T16:30:00-03:00`, `${dia(d)}T20:30:00-03:00`, `${dia(d)}T21:00:00-03:00`, `${dia(d + 1)}T01:10:00-03:00`]; // 6 batidas, 12h10: só a habitualidade a resolve
   const p = await pessoa(n, "Fabi Fictícia", "f1", [1, 3, 5, 7, 9, 11].flatMap(plantao));
   const l = await linhaDe(n, p.id);
   assert.equal(l.resolucao.questoes.length, 0, "nada a perguntar");
@@ -74,7 +74,18 @@ test("habitualidade: plantão de 12 h recorrente dentro do padrão da própria p
   const dep = await linhaDe(n, p.id);
   assert.equal(dep.resolucao.inferidasPorHabitualidade.length, 5); assert.ok(dep.resolucao.conferidasPelaGestao.includes(j1.dia));
   // um plantão que termina 3 h depois do habitual NÃO é habitual
-  const q = await pessoa(n, "Gil Fictício", "g1", [1, 3, 5, 7, 9, 11].flatMap(plantao).slice(0, -4).concat([`${dia(11)}T12:00:00-03:00`, `${dia(11)}T18:00:00-03:00`, `${dia(11)}T19:00:00-03:00`, `${dia(12)}T03:30:00-03:00`]));
+  const q = await pessoa(n, "Gil Fictício", "g1", [1, 3, 5, 7, 9, 11].flatMap(plantao).slice(0, -4).concat([`${dia(11)}T12:00:00-03:00`, `${dia(11)}T16:00:00-03:00`, `${dia(11)}T16:30:00-03:00`, `${dia(11)}T20:30:00-03:00`, `${dia(11)}T21:00:00-03:00`, `${dia(12)}T03:30:00-03:00`]));
   const lg = await linhaDe(n, q.id);
   assert.equal(lg.resolucao.questoes.length, 1); assert.equal(lg.resolucao.questoes[0].dia, dia(11)); assert.equal(lg.resolucao.questoes[0].tipo, "JORNADA_LONGA");
+});
+
+test("quatro marcações coerentes acima de 12 h: trabalho extraordinário real; calcula normalmente, sem pergunta, e fica só o alerta de jornada excessiva", async () => {
+  const n = montar({ cifraDeDadosPessoais: cifra }).nucleo;
+  const longa = [`${dia(4)}T08:00:00-03:00`, `${dia(4)}T14:00:00-03:00`, `${dia(4)}T15:00:00-03:00`, `${dia(4)}T22:00:00-03:00`]; // 13h trabalhadas, intervalo de 1 h
+  const p = await pessoa(n, "Ivo Fictício", "i1", [2, 3, 5, 6, 9, 10].flatMap(normal).concat(longa));
+  const l = await linhaDe(n, p.id);
+  assert.equal(l.resolucao.questoes.length, 0, "nada a perguntar");
+  assert.equal(l.resolucao.inferidasPorHabitualidade.length, 0, "não é inferência: são marcações reais");
+  assert.deepEqual(l.resolucao.alertasJornadaExcessiva.map((x) => [x.dia, x.trabalhadoSeg]), [[dia(4), 13 * 3600]]);
+  for (const r of l.calculo.rubricas) assert.ok(!r.motivos.includes("JORNADA_COM_ASSOCIACAO_A_CONFERIR"), r.rubrica);
 });
