@@ -78,6 +78,9 @@ const consultorEvolucao = criarConsultor(); // rodada final: evolução mensal (
 const consultorCadastro = criarConsultor();
 const consultorOficiais = criarConsultor();
 const consultorNotificacoes = criarConsultor();
+// 09/12 (Colaboradores 2.0): UM consultor por consulta complementar da visão (saem juntas, em paralelo com a principal).
+const consultoresColab = new Map();
+const consultorColab = (nome) => { if (!consultoresColab.has(nome)) consultoresColab.set(nome, criarConsultor()); return consultoresColab.get(nome); };
 // Consulta da tela adiantada na plataforma (sai junto com a da sessão): consultor próprio, para uma não abortar a outra.
 const consultorAdiantado = criarConsultor();
 // Fontes de faturamento da unidade (decidem menu e canais): consultor próprio, para sair junto com a sessão sem abortar nada.
@@ -331,9 +334,9 @@ function consultaDaRota() {
     case "contas-entre-empresas": return `/api/fv2/contas-entre-empresas?${qs({ competencia: undefined })}`;
     case "despesas-compartilhadas": return `/api/fv2/despesas-compartilhadas?${qs({ competencia: undefined })}`;
     case "colaboradores": {
-      // 07/12 (0040): uma consulta por seção; a competência é a do cabeçalho; filtros de unidade de lotação, colaborador e busca.
-      const secao = colab.ENDPOINT_COLABORADORES[f.secao] ? f.secao : colab.SECAO_PADRAO_COLABORADORES;
-      return `/api/fv2/${colab.ENDPOINT_COLABORADORES[secao]}?${qs({ lotacao: f.unidade, colaborador: f.colaborador, busca: f.busca, ...(secao === "fechamento" ? { escopo: f.escopo, cnpj: f.cnpj } : {}) })}`;
+      // 2.0 (09/12): consulta PRINCIPAL da visão; as complementares saem em paralelo (consultasDeColaboradores).
+      const [endpoint, params] = colab.consultaPrincipalDeColaboradores(f);
+      return `/api/fv2/${endpoint}?${qs(params)}`;
     }
     case "conferencias": {
       const secao = ENDPOINT_DA_SECAO[f.secao] ? f.secao : "resumo";
@@ -356,6 +359,42 @@ function consultaDaRota() {
     }
     default: return `/api/fv2/visao-geral?${qs()}`;
   }
+}
+
+/** Contexto das telas de Colaboradores (lista de pessoas da UNIDADE da sessão, complementares e o "hoje" do servidor). */
+function ctxColab() {
+  return { unidadeNome: nomeUnidade(), permissoes: permissoesDaUnidade(), competencia: estado.competencia, listaBase: estado.colaboradoresBase ?? [], extras: estado.colabExtras ?? {}, hoje: estado.dataBase ?? null };
+}
+/** Complementares da visão de Colaboradores: [[nome, url]] (a lista de pessoas entra quando ainda não há uma desta unidade). */
+function consultasDeColaboradores() {
+  if (estado.rota !== "colaboradores") return null;
+  const extras = colab.consultasComplementaresDeColaboradores(estado.filtros.colaboradores ?? {}, estado.competencia);
+  if (!estado.colaboradoresBase && !extras.resumo) extras.lista = ["colaboradores", {}];
+  const itens = Object.entries(extras).map(([nome, [ep, params]]) => [nome, `/api/fv2/${ep}?${qs(params)}`]);
+  return itens.length ? itens : null;
+}
+
+/** 2.0: troca a visão (e a pessoa) de Colaboradores; o endereço guarda a visão para recarregar ou compartilhar o link. */
+function irParaColaboradores(secao, colaborador) {
+  document.body.classList.remove("cg-aberta");
+  const s = colab.normalizarSecao(secao);
+  estado.filtros.colaboradores = { ...(estado.filtros.colaboradores ?? {}), secao: s, ...(colaborador ? { colaborador } : {}) };
+  const f = estado.filtros.colaboradores;
+  history.replaceState(null, "", `#/colaboradores?${new URLSearchParams({ secao: s, ...(f.colaborador && ["perfil", "calendario"].includes(s) ? { colaborador: f.colaborador } : {}) })}`);
+  carregar().then(() => (document.querySelector(`.cx-visoes [data-secao-colab="${s}"]`) ?? document.querySelector(`.cx-areas [aria-current="page"]`))?.focus());
+}
+/** Consulta SOB DEMANDA de um bloco (ex.: relatório mensal do fornecedor): só leitura; desenha no alvo indicado. */
+async function carregarBlocoDeColaboradores(botao) {
+  const alvo = document.getElementById(botao.dataset.colabAlvo);
+  const desenhar2 = colab.BLOCOS_COLABORADORES[botao.dataset.colabBloco];
+  if (!alvo || !desenhar2) return;
+  const caminho = botao.dataset.colabConsulta;
+  if (!/^colaboradores\/[a-z/-]+(\?[\w=&%.-]*)?$/.test(caminho)) return; // só consultas do próprio módulo
+  botao.disabled = true; alvo.innerHTML = '<p class="nota">Consultando…</p>';
+  const r = await criarConsultor().consultar(`/api/fv2/${caminho}${caminho.includes("?") ? "&" : "?"}${qs({})}`, cabecalhos());
+  botao.disabled = false;
+  if (r === null) return;
+  alvo.innerHTML = r.ok ? desenhar2(r.dados) : `<p class="cx-vazio">${esc(r.mensagem || "Não foi possível consultar.")}</p>`;
 }
 
 function desenhar(dados) {
@@ -387,8 +426,8 @@ function desenhar(dados) {
     case "caixa-e-bancos": if (!f.contaId) f.contas = dados.contas.map((c) => ({ id: c.id, nome: c.nome })); return tes.caixaEBancos(dados, f, { permissoes: permissoesDaUnidade() });
     case "calendario": estado.calendario = dados; return tes.calendario(dados, { selecionado: estado.diaSelecionado?.startsWith(dados.mes) ? estado.diaSelecionado : null, ctx: ctxPainel() });
     case "contas-entre-empresas": return tes.contasEntreEmpresas(dados, { unidadeNome: nomeUnidade() });
-    case "colaboradores": if (!f.secao || f.secao === "visao-geral" || f.secao === "cadastro") estado.colaboradoresBase = dados?.colaboradores ?? estado.colaboradoresBase;
-      return colab.colaboradores(dados, f, { unidadeNome: nomeUnidade(), permissoes: permissoesDaUnidade(), competencia: estado.competencia, listaBase: estado.colaboradoresBase ?? [] });
+    case "colaboradores": if (Array.isArray(dados?.colaboradores) && dados.colaboradores[0]?.id) estado.colaboradoresBase = dados.colaboradores;
+      return colab.colaboradores(dados, f, ctxColab());
     case "despesas-compartilhadas": return dc.despesasCompartilhadas(dados, { unidadeNome: nomeUnidade(), permissoes: permissoesDaUnidade(), competencia: estado.competencia });
     case "fluxo-de-caixa": return tes.fluxoDeCaixa(dados, f);
     case "vendas-e-recebimentos": return ven.vendasERecebimentos(dados, f);
@@ -461,6 +500,8 @@ async function carregar() {
   const daCobertura = urlDaCobertura ? consultorCobertura.consultar(urlDaCobertura, cabecalhos()) : null;
   const urlsDoCadastro = consultasDoCadastro();
   const doCadastro = urlsDoCadastro ? Promise.all([consultorCadastro.consultar(urlsDoCadastro[0], cabecalhos()), consultorOficiais.consultar(urlsDoCadastro[1], cabecalhos()), consultorNotificacoes.consultar(urlsDoCadastro[2], cabecalhos())]) : null;
+  const urlsColab = consultasDeColaboradores();
+  const doColab = urlsColab ? Promise.all(urlsColab.map(([n, u]) => consultorColab(n).consultar(u, cabecalhos()).then((x) => [n, x]))) : null;
   const urlDaRota = consultaDaRota();
   const modulosDaTela = garantir(...(MODULOS_DA_ROTA[estado.rota] ?? [])); // em paralelo com a consulta
   let r;
@@ -485,6 +526,12 @@ async function carregar() {
       if (doCalendario) { const rc = await doCalendario; if (rc === null) return; estado.calCanal = rc.ok ? { dados: rc.dados } : { erro: rc.mensagem || "Não foi possível carregar o calendário deste canal." }; }
       if (meuCarregamento !== numeroDoCarregamento) return;
       conteudo.innerHTML = can.cascaDaFonte(estado.rota, ctxDaFonte(true), mensagemDeErro(r, { compacto: true }));
+      return;
+    }
+    if (estado.rota === "colaboradores") {
+      // 2.0: a casca (áreas e visões) fica de pé; só o corpo explica a falha — a navegação nunca some.
+      conteudo.innerHTML = colab.colaboradoresComErro(estado.filtros.colaboradores ?? {}, ctxColab(), mensagemDeErro(r, { compacto: true }));
+      colab.ligarColaboradores(conteudo);
       return;
     }
     conteudo.innerHTML = mensagemDeErro(r);
@@ -523,8 +570,17 @@ async function carregar() {
     conteudo.innerHTML = telas.estado("rede", "Não foi possível baixar esta tela. Confira a conexão e tente de novo; nada foi alterado.");
     return;
   }
+  estado.colabExtras = {};
+  if (doColab) {
+    const rs = await doColab;
+    if (rs.some(([, x]) => x === null)) return; // outra navegação mais nova já começou
+    estado.colabExtras = Object.fromEntries(rs.map(([n, x]) => [n, x.ok ? { dados: x.dados } : { erro: x.mensagem || "não foi possível carregar" }]));
+    const lista = estado.colabExtras.lista?.dados?.colaboradores ?? estado.colabExtras.resumo?.dados?.colaboradores;
+    if (Array.isArray(lista)) estado.colaboradoresBase = lista;
+  }
   if (meuCarregamento !== numeroDoCarregamento) return;
   conteudo.innerHTML = desenhar(r.dados);
+  if (estado.rota === "colaboradores") colab.ligarColaboradores(conteudo);
   aquecerModulos();
   definirDados("disponivel");
   definirBoot(BOOT.PRONTO);
@@ -1067,6 +1123,12 @@ function aplicarFiltrosDaUrl({ comRevisao = false } = {}) {
     const aba = new URLSearchParams(consulta).get("aba");
     if (/^[a-z]{3,20}$/.test(aba ?? "")) estado.filtros[estado.rota] = { ...(estado.filtros[estado.rota] ?? {}), aba };
   }
+  if (estado.rota === "colaboradores" && consulta) {
+    // 2.0: #/colaboradores?secao=<visão>&colaborador=<id> — só a visão e a pessoa; o resto é ignorado.
+    const p = new URLSearchParams(consulta);
+    const col = p.get("colaborador");
+    estado.filtros.colaboradores = { secao: colab.normalizarSecao(p.get("secao") ?? ""), ...(/^[\w-]{1,64}$/.test(col ?? "") ? { colaborador: col } : {}) };
+  }
   if (estado.rota === "conferencias" && consulta) {
     const p = new URLSearchParams(consulta);
     estado.filtros.conferencias = { secao: "resumo", ...Object.fromEntries(FILTROS_URL_CONFERENCIAS.filter((k) => p.get(k)).map((k) => [k, p.get(k)])) };
@@ -1200,10 +1262,11 @@ document.addEventListener("click", (e) => {
   const secaoColab = e.target.closest("[data-secao-colab]");
   if (secaoColab) {
     // Fase 3: a linha da tabela abre o PERFIL daquele colaborador (o filtro de colaborador vai junto).
-    estado.filtros.colaboradores = { ...(estado.filtros.colaboradores ?? {}), secao: secaoColab.dataset.secaoColab, ...(secaoColab.dataset.colaborador ? { colaborador: secaoColab.dataset.colaborador } : {}) };
-    carregar().then(() => document.querySelector(`nav [data-secao-colab="${secaoColab.dataset.secaoColab}"]`)?.focus());
+    irParaColaboradores(secaoColab.dataset.secaoColab, secaoColab.dataset.colaborador);
     return;
   }
+  const consultaColab = e.target.closest("[data-colab-consulta]");
+  if (consultaColab) { carregarBlocoDeColaboradores(consultaColab); return; }
   const secao = e.target.closest("[data-secao]");
   if (secao) {
     estado.filtros.conferencias = { secao: secao.dataset.secao };
@@ -1331,6 +1394,7 @@ function filtrarCadastro() {
 }
 document.addEventListener("input", (e) => { if (e.target.matches?.("[data-cad-busca]")) filtrarCadastro(); });
 document.addEventListener("change", (e) => { if (e.target.matches?.("[data-cad-situacao]")) filtrarCadastro(); });
+document.addEventListener("change", (e) => { const t = e.target.closest?.("[data-colab-trocar]"); if (t && t.value) irParaColaboradores(t.dataset.colabTrocar, t.value); });
 document.addEventListener("submit", (e) => {
   e.preventDefault();
   const acao = e.target.closest("[data-acao]");
@@ -1377,7 +1441,7 @@ document.addEventListener("keydown", (e) => { if (e.key === "Escape") fecharPain
 document.addEventListener("keydown", (e) => { const dia = e.target.closest?.("[data-cal-dia]"); if (dia) navegarNoCalendario(e, dia); });
 window.addEventListener("hashchange", rotear);
 $("#filtro-competencia").addEventListener("change", (e) => { estado.competencia = e.target.value; estado.pagina = {}; estado.diaSelecionado = null; estado.calDia = null; carregar(); });
-const reiniciarFiltros = () => { estado.filtros = filtrosIniciais(); estado.pagina = {}; estado.diaSelecionado = null; estado.calDia = null; estado.calCanal = null; estado.pessoas = null; estado.configuracoes = null; aplicarFiltrosDaUrl(); };
+const reiniciarFiltros = () => { estado.colaboradoresBase = null; estado.colabExtras = {}; estado.filtros = filtrosIniciais(); estado.pagina = {}; estado.diaSelecionado = null; estado.calDia = null; estado.calCanal = null; estado.pessoas = null; estado.configuracoes = null; aplicarFiltrosDaUrl(); };
 $("#filtro-unidade").addEventListener("change", (e) => { contadorDoMovaDa = null; estado.unidade = e.target.value; estado.fontesDaUnidade = null; reiniciarFiltros(); invalidarCache(); const nome = $("#topo-unidade"); if (nome) nome.textContent = nomeUnidade(); carregar(); });
 $("#filtro-sessao").addEventListener("change", (e) => { invalidarCache(); estado.sessao = e.target.value; estado.unidade = null; estado.unidades = []; estado.fontesDaUnidade = null; reiniciarFiltros(); carregar(); });
 iniciarMenuRecolhivel();

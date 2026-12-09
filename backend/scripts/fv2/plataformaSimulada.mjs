@@ -13,7 +13,7 @@ const TIPOS = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; ch
  * @param {{pasta:string, porta?:number, relogio?:()=>Date, atrasoApiMs?:number}} p `pasta` = a pasta `frontend` a servir.
  * @returns {Promise<{url:string, porta:number, fechar:()=>Promise<void>, requisicoesDeApi:string[], falharProximas:(n:number)=>void}>}
  */
-export async function iniciarPlataformaSimulada({ pasta, porta = 0, relogio = () => new Date("2026-11-25T15:00:00Z"), atrasoApiMs = 0, preparar = null, unidadeIndice = 0, atrasoPorRota = {}, atrasoPorAcao = {}, opcoesDaDemo = {} }) {
+export async function iniciarPlataformaSimulada({ pasta, porta = 0, relogio = () => new Date("2026-11-25T15:00:00Z"), atrasoApiMs = 0, preparar = null, unidadeIndice = 0, atrasoPorRota = {}, atrasoPorAcao = {}, injetarSessao = false, opcoesDaDemo = {} }) {
   // opcoesDaDemo (05/12): repositório/cofre externos para simular REINÍCIO do servidor com o mesmo banco e o mesmo armazenamento.
   const demo = await criarDemo({ relogio, ...(preparar ? { preparar } : {}), ...opcoesDaDemo });
   const raiz = normalize(pasta);
@@ -70,6 +70,12 @@ export async function iniciarPlataformaSimulada({ pasta, porta = 0, relogio = ()
       const etag = `W/"${info.size.toString(16)}-${Math.round(info.mtimeMs).toString(16)}"`;
       const cab = { "content-type": TIPOS[extname(arquivo)] ?? "application/octet-stream", "cache-control": "no-cache", etag };
       if (req.headers["if-none-match"] === etag) return res.writeHead(304, cab).end();
+      // Prévia navegável (09/12): no navegador de verdade não há login da plataforma; injeta a sessão FICTÍCIA só nesta simulação.
+      if (injetarSessao && rel.endsWith("/financeiro-v2/index.html")) {
+        const stub = "<script>try{sessionStorage.setItem('cd.contextToken','contexto-simulado')}catch(e){};window.supabase={createClient:()=>({auth:{getSession:async()=>({data:{session:{access_token:'simulado'}}}),refreshSession:async()=>({data:{session:{access_token:'simulado'}},error:null}),onAuthStateChange:()=>({data:{subscription:{unsubscribe(){}}}})}})};</script>";
+        const html = String(await readFile(arquivo)).replace("<head>", `<head>${stub}`);
+        return res.writeHead(200, { ...cab, "content-type": TIPOS[".html"], etag: `${etag}-s` }).end(html);
+      }
       return res.writeHead(200, cab).end(await readFile(arquivo));
     } catch (e) {
       return json(res, 500, { erro: "FALHA", mensagem: String(e?.message ?? e) });

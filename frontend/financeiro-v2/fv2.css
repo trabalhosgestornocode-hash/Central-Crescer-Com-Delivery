@@ -1204,7 +1204,7 @@ html[data-modo="plataforma"] .faixa-demo { display: none; }
   --sombra: 0 1px 2px rgba(20, 10, 12, .06); --sombra-media: 0 10px 28px rgba(20, 10, 12, .10);
 }
 :root[data-theme="dark"] { --menu-1: #1d0508; --menu-2: #0f0305; --grad-menu: linear-gradient(180deg, #1d0508 0%, #0f0305 100%); }
-.layout { background: linear-gradient(90deg, var(--menu-2) 248px, transparent 248px); }
+@media (min-width: 1081px) { .layout { background: linear-gradient(90deg, var(--menu-2) 248px, transparent 248px); } } /* 09/12: no tablet o menu tem 216px (regra acima); a faixa de 248px cobria o conteúdo */
 .navegacao { background: var(--grad-menu); border-right: 0; }
 .marca { border-left-color: var(--marca-viva); }
 .marca-produto { font-weight: 800; letter-spacing: -.2px; }
