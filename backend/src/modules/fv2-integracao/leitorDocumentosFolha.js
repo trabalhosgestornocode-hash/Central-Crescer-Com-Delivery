@@ -14,12 +14,28 @@ const comeca = (bytes, assinatura) => assinatura.every((b, i) => bytes[i] === b)
  */
 export async function paginasDoPdf(bytes) {
   if (!comeca(bytes, [0x25, 0x50, 0x44, 0x46])) throw recusa("O arquivo enviado não é um PDF.");
-  const paginas = await new Promise((resolver, rejeitar) => {
+  const naoLeu = () => recusa("Não foi possível ler o PDF: confirme que é o relatório gerado pelo sistema.");
+  // 1) worker descartável; 2) se o worker NÃO funcionar (ambiente), leitura no processo principal. A causa vai ao log (sem conteúdo do arquivo).
+  const doWorker = () => new Promise((resolver, rejeitar) => {
     const w = new Worker(new URL("./leitorPdfWorker.js", import.meta.url), { workerData: Uint8Array.from(bytes) });
-    const timer = setTimeout(() => { w.terminate(); rejeitar(recusa("A leitura do PDF demorou demais: tente de novo.")); }, 30_000);
-    w.once("message", (m) => { clearTimeout(timer); w.terminate(); m?.ok ? resolver(m.paginas) : rejeitar(recusa("Não foi possível ler o PDF: confirme que é o relatório gerado pelo sistema.")); });
-    w.once("error", () => { clearTimeout(timer); rejeitar(recusa("Não foi possível ler o PDF: confirme que é o relatório gerado pelo sistema.")); });
+    const timer = setTimeout(() => { w.terminate(); rejeitar(new Error("tempo-limite")); }, 30_000);
+    w.once("message", (m) => { clearTimeout(timer); w.terminate(); m?.ok ? resolver(m.paginas) : rejeitar(new Error(m?.erro ?? "falha")); });
+    w.once("error", (e) => { clearTimeout(timer); rejeitar(e); });
   });
+  const doPrincipal = async () => {
+    const { default: pdfParse } = await import("pdf-parse/lib/pdf-parse.js");
+    const paginas = [];
+    await pdfParse(Buffer.from(bytes), { max: 60, pagerender: async (pg) => { const tc = await pg.getTextContent(); paginas.push(tc.items.map((i) => ({ x: i.transform[4], y: i.transform[5], t: i.str }))); return ""; } });
+    return paginas;
+  };
+  const motivo = (e) => `${String(e?.name ?? "Erro")}: ${String(e?.message ?? "").replace(/[^\w .:/-]/g, "").slice(0, 120)}`;
+  let paginas;
+  try { paginas = await doWorker(); }
+  catch (e1) {
+    console.error(JSON.stringify({ evento: "fv2.leitor_pdf_worker_falhou", motivo: motivo(e1) }));
+    try { paginas = await doPrincipal(); }
+    catch (e2) { console.error(JSON.stringify({ evento: "fv2.leitor_pdf_principal_falhou", motivo: motivo(e2) })); throw naoLeu(); }
+  }
   if (!paginas.length || paginas.every((p) => !p.length)) throw recusa("PDF sem texto (digitalizado como imagem?): a folha precisa ser o relatório gerado pelo sistema.");
   return paginas;
 }

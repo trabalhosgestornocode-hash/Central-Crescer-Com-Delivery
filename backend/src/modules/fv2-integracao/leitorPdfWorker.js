@@ -12,5 +12,5 @@ try {
   });
   parentPort.postMessage({ ok: true, paginas });
 } catch (e) {
-  parentPort.postMessage({ ok: false, erro: String(e?.name ?? "Erro") });
+  parentPort.postMessage({ ok: false, erro: `${String(e?.name ?? "Erro")}: ${String(e?.message ?? "").replace(/[^\w .:/-]/g, "").slice(0, 120)}` });
 }
