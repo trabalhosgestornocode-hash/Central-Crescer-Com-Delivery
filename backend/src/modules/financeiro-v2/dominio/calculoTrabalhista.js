@@ -226,6 +226,16 @@ export function calcularCompetencia({ competencia, colaborador = {}, jornadas = 
     const situacao = bloqueada ? SITUACAO.BLOQUEADO : motivos.some((m) => !["REGRAS_NAO_HOMOLOGADAS"].includes(m)) ? SITUACAO.ESTIMATIVA : SITUACAO.CONFERIVEL;
     return { rubrica: k, natureza: NATUREZA[k] ?? "PROVENTO", quantidadeSeg, valorCentavos, situacao, motivos, parcelas: ps, regras: (regraDe[k] ?? []).filter(Boolean).map((r) => ({ id: r.id, referencia: r.referencia, situacaoFonte: r.situacaoFonte })) };
   });
+  // O DSR é DERIVADO de HE 50%, HE 100% e adicional noturno: se alguma dessas bases (com valor) ainda é estimativa, o DSR também é — nunca "conferível" sobre base pendente.
+  const dsrRub = rubricas.find((r) => r.rubrica === RUBRICA.DSR);
+  if (dsrRub && dsrRub.valorCentavos != null && dsrRub.situacao !== SITUACAO.BLOQUEADO) {
+    const bases = rubricas.filter((r) => [RUBRICA.HE50, RUBRICA.HE100, RUBRICA.AN].includes(r.rubrica) && (r.valorCentavos ?? 0) > 0 && r.situacao !== SITUACAO.CONFERIVEL);
+    if (bases.length) {
+      dsrRub.motivos = [...new Set([...dsrRub.motivos, "BASE_DO_DSR_EM_ESTIMATIVA"])];
+      dsrRub.dependeDe = bases.map((r) => ({ rubrica: r.rubrica, situacao: r.situacao, motivos: r.motivos.filter((m) => m !== "REGRAS_NAO_HOMOLOGADAS") }));
+      if (dsrRub.situacao === SITUACAO.CONFERIVEL) dsrRub.situacao = SITUACAO.ESTIMATIVA;
+    }
+  }
   const proventos = rubricas.filter((r) => r.natureza === "PROVENTO");
   const totalAdicionaisCentavos = valoriza && !semMarcacoes ? proventos.reduce((t, r) => t + (r.valorCentavos ?? 0), 0) : null;
   const totalPorSituacao = valoriza && !semMarcacoes ? Object.fromEntries(Object.values(SITUACAO).map((s) => [s, proventos.filter((r) => r.situacao === s).reduce((t, r) => t + (r.valorCentavos ?? 0), 0)])) : null;

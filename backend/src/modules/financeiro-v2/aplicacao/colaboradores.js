@@ -19,7 +19,7 @@ import {
 } from "../dominio/colaboradores.js";
 import { conferirColaborador, pacoteDaUnidade, totaisDaConferencia } from "../dominio/conferenciaSalarial.js";
 import { resumoDaResolucao } from "../dominio/resolucaoPendencias.js";
-import { CENARIOS, PACOTES } from "../dominio/pacoteRegrasTrabalhistas.js";
+import { CENARIOS, PACOTES, regrasUnificadas } from "../dominio/pacoteRegrasTrabalhistas.js";
 import { RECURSO, VERSAO_CONTRATO_PONTO } from "../integracao/ponto/contrato.js";
 import { operacoesDeImportacaoDaFolha } from "./importacaoFolha.js";
 import { operacoesDeGestaoSalarial } from "./gestaoSalarial.js";
@@ -585,7 +585,7 @@ export function operacoesDeColaboradores(b, { cifra = null, cofre = null } = {})
         marcacoes: g.find((x) => x.origem === ORIGEM_VALOR.MARCACOES)?.totais ?? null, pontoExterno: g.find((x) => x.origem === ORIGEM_VALOR.PONTO_EXTERNO)?.totais ?? null,
         inconsistencias: g.find((x) => x.origem === ORIGEM_VALOR.MARCACOES)?.inconsistencias ?? [],
       }));
-      return { competencia: comp, linhas, regrasVigentes: regras.filter((r) => r.situacao === "ATIVA" && r.vigenciaInicio <= `${comp}-31` && (r.vigenciaFim == null || r.vigenciaFim >= `${comp}-01`)), avisoEstimativa: "Horas apuradas pelas marcações e pelas regras cadastradas. Valores, quando exibidos, são estimativas — a folha validada pelo DP é a referência." };
+      return { competencia: comp, linhas, regrasDoMotor: regrasUnificadas(regras), regrasVigentes: regras.filter((r) => r.situacao === "ATIVA" && r.vigenciaInicio <= `${comp}-31` && (r.vigenciaFim == null || r.vigenciaFim >= `${comp}-01`)), avisoEstimativa: "Horas apuradas pelas marcações e pelas regras cadastradas. Valores, quando exibidos, são estimativas — a folha validada pelo DP é a referência." };
     });
   }
 

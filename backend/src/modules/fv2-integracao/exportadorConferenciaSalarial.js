@@ -3,6 +3,7 @@
 // e bloqueado. Nenhuma dependência nova (o PDF é o mínimo de texto em tabela do exportador de eventos).
 import XLSX from "xlsx";
 import { caber, pdfTexto } from "./exportadorEventos.js";
+import { gerarPdfResumoContabilidade, gerarPdfAnalitico } from "./exportadorConferenciaPdf.js";
 import { resumoDaResolucao } from "../financeiro-v2/dominio/resolucaoPendencias.js";
 
 const hhmm = (s) => (s == null ? "" : `${Math.trunc(s / 3600)}:${String(Math.trunc((s % 3600) / 60)).padStart(2, "0")}`);
@@ -72,40 +73,13 @@ export function gerarXlsxDaConferencia(conf) {
   return new Uint8Array(XLSX.write(wb, { type: "buffer", bookType: "xlsx", compression: true }));
 }
 
-export function gerarPdfDaConferencia(conf) {
-  const W = 842; const H = 595; const M = 24; const tam = 6.5; const lh = 9.5;
-  const paginas = [];
-  for (const t of tabelasDaConferencia(conf)) {
-    const pesos = t.colunas.map((c, k) => (k === 0 ? 3 : /Como foi|Descrição|Fonte|Motivos|Sinais|Regra$/.test(c) ? 6 : 1.4)); const tot = pesos.reduce((a, b) => a + b, 0); const larg = pesos.map((p) => ((W - 2 * M) * p) / tot);
-    const porPag = Math.floor((H - 2 * M - 46) / lh);
-    for (let i = 0; i < Math.max(1, t.linhas.length); i += porPag) paginas.push({ t, larg, linhas: t.linhas.slice(i, i + porPag), continua: i > 0 });
-  }
-  const conteudos = paginas.map((p, ip) => {
-    const ops = []; const txt = (x, y, s, tm = tam, neg = false) => ops.push(`BT /${neg ? "F2" : "F1"} ${tm} Tf ${x.toFixed(2)} ${y.toFixed(2)} Td (${pdfTexto(s)}) Tj ET`);
-    txt(M, H - M, `Conferência salarial — ${mes(conf.competencia)} — ${p.t.titulo}${p.continua ? " (cont.)" : ""}`, 10, true);
-    txt(M, H - M - 12, `Página ${ip + 1} de ${paginas.length} · motor ${conf.geradoPeloMotor ?? "—"} · regras não homologadas: valores com critério pendente são ESTIMATIVA · folha original intacta`, 6);
-    let y = H - M - 30; let x = M; p.t.colunas.forEach((c, k) => { txt(x + 1, y, caber(c, p.larg[k] - 2, tam), tam, true); x += p.larg[k]; });
-    ops.push(`${M} ${(y - 2.5).toFixed(2)} m ${W - M} ${(y - 2.5).toFixed(2)} l S`);
-    for (const r of p.linhas) { y -= lh; x = M; r.forEach((s, k) => { txt(x + 1, y, caber(String(s ?? ""), p.larg[k] - 2, tam), tam); x += p.larg[k]; }); }
-    return ops.join("\n");
-  });
-  const objs = []; const add = (s) => { objs.push(s); return objs.length; };
-  const cat = add(null); const raiz = add(null);
-  const f1 = add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"); const f2 = add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>");
-  const kids = [];
-  for (const c of conteudos) { const corpo = Buffer.from(c, "latin1"); const cs = add(`<< /Length ${corpo.length} >>\nstream\n${c}\nendstream`); kids.push(add(`<< /Type /Page /Parent ${raiz} 0 R /MediaBox [0 0 ${W} ${H}] /Resources << /Font << /F1 ${f1} 0 R /F2 ${f2} 0 R >> >> /Contents ${cs} 0 R >>`)); }
-  objs[raiz - 1] = `<< /Type /Pages /Kids [${kids.map((k) => `${k} 0 R`).join(" ")}] /Count ${kids.length} >>`; objs[cat - 1] = `<< /Type /Catalog /Pages ${raiz} 0 R >>`;
-  let saida = "%PDF-1.4\n%\xe2\xe3\xcf\xd3\n"; const pos = [];
-  objs.forEach((o, i) => { pos.push(Buffer.byteLength(saida, "latin1")); saida += `${i + 1} 0 obj\n${o}\nendobj\n`; });
-  const xref = Buffer.byteLength(saida, "latin1");
-  saida += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n${pos.map((p) => `${String(p).padStart(10, "0")} 00000 n \n`).join("")}trailer\n<< /Size ${objs.length + 1} /Root ${cat} 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
-  return new Uint8Array(Buffer.from(saida, "latin1"));
-}
+export const gerarPdfDaConferencia = gerarPdfResumoContabilidade;
 
 export function arquivoDaConferencia(conf, { formato = "XLSX", escopo = "UNIDADE", colaboradorId = null, empregador = null } = {}) {
   const r = recorteDaConferencia(conf, { escopo, colaboradorId, empregador });
   const base = `conferencia-salarial-${conf.competencia}${escopo === "COLABORADOR" ? "-individual" : escopo === "EMPREGADOR" ? "-empregador" : "-unidade"}`;
   if (formato === "CSV") return { bytes: gerarCsvDaConferencia(r), nome: `${base}.csv`, tipoMime: "text/csv" };
-  if (formato === "PDF") return { bytes: gerarPdfDaConferencia(r), nome: `${base}.pdf`, tipoMime: "application/pdf" };
+  if (formato === "PDF_ANALITICO") return { bytes: gerarPdfAnalitico(r), nome: `${base}-analitico.pdf`, tipoMime: "application/pdf" };
+  if (formato === "PDF") return { bytes: gerarPdfDaConferencia(r), nome: `${base}-resumo.pdf`, tipoMime: "application/pdf" };
   return { bytes: gerarXlsxDaConferencia(r), nome: `${base}.xlsx`, tipoMime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" };
 }

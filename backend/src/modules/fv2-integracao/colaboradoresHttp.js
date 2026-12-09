@@ -107,7 +107,7 @@ export const CONSULTAS_COLABORADORES = Object.freeze({
   "/colaboradores/conferencia-salarial": comProvisao((n, c, p, extra) => conferenciaCompleta(n, c, p, extra)),
   "/colaboradores/conferencia-salarial/exportar": comProvisao(async (n, c, p, extra) => {
     const conf = await conferenciaCompleta(n, c, p, extra);
-    const formato = ["XLSX", "CSV", "PDF"].includes(p.formato) ? p.formato : "XLSX";
+    const formato = ["XLSX", "CSV", "PDF", "PDF_ANALITICO"].includes(p.formato) ? p.formato : "XLSX";
     const escopo = ["COLABORADOR", "EMPREGADOR"].includes(p.escopo) ? p.escopo : "UNIDADE";
     const arq = arquivoDaConferencia(conf, { formato, escopo, colaboradorId: id(p.colaborador), empregador: opc(p.empregador) ? String(p.empregador).slice(0, 200) : null });
     return { nomeArquivo: arq.nome, tipoMime: arq.tipoMime, sha256: createHash("sha256").update(arq.bytes).digest("hex"), arquivoBase64: Buffer.from(arq.bytes).toString("base64"), colaboradores: conf.linhas.length, valoresVisiveis: conf.valoresVisiveis };
@@ -215,7 +215,7 @@ export const ESCRITAS_COLABORADORES = Object.freeze({
   /** Gera o arquivo (XLSX/CSV/PDF), registra a versão (SHA-256 + cofre) e devolve os bytes em base64 para o download. */
   "/colaboradores/fechamento/exportar": { campos: ["competencia", "formato", "escopo", "lotacao", "cnpj", "colaborador", "modelo"], fazer: async (n, c, b) => {
     exigirProvisao();
-    const formato = ["XLSX", "CSV", "PDF"].includes(b.formato) ? b.formato : "XLSX";
+    const formato = ["XLSX", "CSV", "PDF", "PDF_ANALITICO"].includes(b.formato) ? b.formato : "XLSX";
     const { escopo, ...filtro } = escopoDoFechamento(b);
     const f = await n.montarFechamento(c, { competencia: b.competencia, escopo, ...filtro });
     const arq = gerarArquivoDoFechamento(f, { formato, modeloId: opc(b.modelo) ? id(b.modelo) : null });

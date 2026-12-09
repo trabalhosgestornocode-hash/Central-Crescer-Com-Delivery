@@ -92,3 +92,19 @@ export const CENARIOS = Object.freeze({
   PRORROGACAO_SEMPRE: Object.freeze({ ...CENARIO_BASE, id: "PRORROGACAO_SEMPRE", nome: "Prorrogação noturna em toda jornada que passa das 5h", prorrogacaoNoturna: "SEMPRE" }),
   SEMANA_DE_BORDA_NO_FECHAMENTO: Object.freeze({ ...CENARIO_BASE, id: "SEMANA_DE_BORDA_NO_FECHAMENTO", nome: "Semana que cruza o mês paga no mês em que fecha", semanaDeBorda: "PELO_FECHAMENTO" }),
 });
+
+const TEMA_PARA_TIPO = Object.freeze({ "Adicional noturno": "ADICIONAL_NOTURNO", "Hora extra — dias úteis": "HORA_EXTRA", "Hora extra — domingos e feriados": "HORA_EXTRA", "Hora extra — domingos de folga, feriados e folgas não compensadas": "HORA_EXTRA", "Jornada semanal": "JORNADA", "Feriados nacionais 2026": "FERIADO" });
+/**
+ * UMA lista de regras para as telas e exportações: o que o motor aplica (pacote por cidade), de onde vem (fonte), se foi LIDO na fonte ou
+ * apenas INFORMADO, se ESTÁ cadastrado no banco e se o pacote já foi HOMOLOGADO. Um mesmo vocabulário em todos os lugares:
+ *   aplicada (usada no cálculo) · inferida (fonte informada e não conferida, ou aplicabilidade a confirmar) · aguardando homologação · cadastrada no banco.
+ */
+export function regrasUnificadas(regrasDoBanco = []) {
+  const doBanco = (r) => regrasDoBanco.some((b) => b.situacao === "ATIVA" && (b.tipo === TEMA_PARA_TIPO[r.tema] || b.codigo === r.id));
+  return Object.values(PACOTES).flatMap((p) => p.regras.map((r) => {
+    const aplicabilidadeAConfirmar = /A_CONFIRMAR/.test(String(p.abrangencia?.aplicabilidade ?? ""));
+    const inferida = r.situacaoFonte !== SITUACAO_FONTE.CONFERIDA || aplicabilidadeAConfirmar;
+    const estados = ["APLICADA_NO_CALCULO", ...(inferida ? ["INFERIDA"] : []), ...(p.homologacao === "HOMOLOGADA" ? ["HOMOLOGADA"] : ["AGUARDANDO_HOMOLOGACAO"]), doBanco(r) ? "CADASTRADA_NO_BANCO" : "SO_NO_PACOTE_DO_MOTOR"];
+    return { pacote: p.id, pacoteVersao: p.versao, cidade: p.abrangencia?.cidade ?? null, id: r.id, tema: r.tema, referencia: r.referencia, vigenciaInicio: r.vigenciaInicio ?? null, vigenciaFim: r.vigenciaFim ?? null, situacaoFonte: r.situacaoFonte, aplicabilidade: aplicabilidadeAConfirmar ? "A_CONFIRMAR" : "CONFIRMADA", estados, obs: r.obs ?? null };
+  }));
+}

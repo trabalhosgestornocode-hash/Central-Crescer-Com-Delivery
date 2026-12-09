@@ -260,3 +260,16 @@ test("feriado pela data civil: jornada iniciada NO feriado e que passa da meia-n
   assert.equal(c.horas.feriadoSeg, 11 * 3600); // 12h–18h (6 h) + 19h–24h (5 h)
   assert.equal(c.memoria.jornadas[0].naoFeriadoSeg, 1 * 3600);
 });
+
+test("DSR derivado de base em estimativa NUNCA é conferível (reflete a situação das bases)", () => {
+  // 12x36 com feriado trabalhado: HE100 é estimativa (critério trabalhista a validar) → o DSR sobre ela também
+  const fer = jornadasDe(["2026-11-20T08:00:00-03:00", "2026-11-20T13:00:00-03:00", "2026-11-20T14:00:00-03:00", "2026-11-20T19:00:00-03:00"]);
+  const c = calc({ contrato: { ...CT, regime: "12X36" }, jornadas: fer });
+  const dsr = rub(c, RUBRICA.DSR); const he100 = rub(c, RUBRICA.HE100);
+  assert.ok(he100.valorCentavos > 0 && he100.situacao !== "CONFERIVEL");
+  assert.ok(dsr.valorCentavos > 0); assert.notEqual(dsr.situacao, "CONFERIVEL"); assert.ok(dsr.motivos.includes("BASE_DO_DSR_EM_ESTIMATIVA"));
+  assert.ok(dsr.dependeDe.some((d) => d.rubrica === RUBRICA.HE100));
+  // sem base pendente, o DSR segue a própria situação
+  const sem = calc({ contrato: { ...CT, regime: "12X36" }, jornadas: jornadasDe(["2026-11-09T08:00:00-03:00", "2026-11-09T12:00:00-03:00"]) });
+  assert.ok(!rub(sem, RUBRICA.DSR).motivos.includes("BASE_DO_DSR_EM_ESTIMATIVA"));
+});
