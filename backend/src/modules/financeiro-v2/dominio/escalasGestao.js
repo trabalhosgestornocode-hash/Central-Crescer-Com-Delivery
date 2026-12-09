@@ -370,7 +370,7 @@ export function lerPlanilhaDeEscala({ abas, competencia, colaboradores, mapeamen
       continue;
     }
     // formato matriz: linha de cabeçalho com dias (1..31, 01/12, AAAA-MM-DD)
-    const hi = L.findIndex((r) => (r ?? []).filter((c) => dataIso(c, competencia) && dias.has(dataIso(c, competencia))).length >= 5);
+    const hi = L.findIndex((r) => (r ?? []).filter((c) => dataIso(c, competencia) && dias.has(dataIso(c, competencia))).length >= 2);
     if (hi < 0) { avisos.push({ aba: aba.nome, mensagem: "Aba ignorada: não encontrei colunas de dias nem o formato Colaborador/Data." }); continue; }
     const colDia = L[hi].map((c) => dataIso(c, competencia));
     for (let i = hi + 1; i < L.length; i += 1) {

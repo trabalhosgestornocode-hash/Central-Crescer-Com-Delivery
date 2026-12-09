@@ -532,3 +532,7 @@ body.cg-aberta { overflow: hidden; }
 .fx-et--ok .fx-n { background: var(--ok-bg); color: var(--ok); } .fx-et--atual { border-color: var(--erro); box-shadow: 0 0 0 1px var(--erro) inset; } .fx-et--alerta .fx-n { background: var(--alerta-bg); color: var(--alerta); }
 .ea-vl { list-style: none; margin: 8px 0; padding: 0; display: grid; gap: 4px; font-size: 13px; } .ea-v { padding: 6px 10px; border-radius: 8px; } .ea-v--erro { background: var(--erro-bg); color: var(--erro); } .ea-v--alerta { background: var(--alerta-bg); color: var(--alerta); }
 .pf-comp { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 6px 0; } .pf-comp strong { min-width: 150px; text-align: center; } .pf-comp small { color: var(--suave); font-size: 12px; }
+/* homologação visual (10/12): valores monetários sem quebra e primeira coluna legível */
+.ho-kpis { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); } .ho-k strong { font-size: 20px; white-space: nowrap; }
+.ac-tab th[scope="row"] { min-width: 210px; white-space: nowrap; text-align: left; font-weight: 600; }
+.ac-tab td.num { padding-left: 10px; padding-right: 10px; }
