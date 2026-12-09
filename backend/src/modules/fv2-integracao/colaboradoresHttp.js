@@ -159,6 +159,10 @@ export const CONSULTAS_COLABORADORES = Object.freeze({
     for (const o of r._origens ?? []) for (const [t, v] of Object.entries(o.porTipo ?? {})) porTipo[t] = { quantidade: (porTipo[t]?.quantidade ?? 0) + v.quantidade, vinculadosAConta: (porTipo[t]?.vinculadosAConta ?? 0) + v.vinculadosAConta };
     return { ...semInterno(r), porTipo };
   }),
+  // Colaboradores 3.0 (0045) — escala da gestão
+  "/colaboradores/escalas": se((n, c, p) => n.consultarEscalasGestao(c, { competencia: comp(p), ...(opc(p.escala) ? { escalaId: id(p.escala) } : {}) })),
+  "/colaboradores/operacao-dia": se((n, c, p) => { const agora = new Date().toISOString(); const hojeLocal = new Date(Date.now() - 3 * 3600000).toISOString().slice(0, 10); return n.consultarOperacaoDoDia(c, { dia: /^\d{4}-\d{2}-\d{2}$/.test(String(p.dia ?? "")) ? p.dia : hojeLocal, agora }); }),
+  "/colaboradores/escalas/comparar": se((n, c, p) => n.compararEscalaGestao(c, { escalaId: id(p.escala) })),
   "/colaboradores/integracoes": se((n, c) => n.consultarIntegracoesDoPonto(c, { conector: conectorDoPontoParaTela() })),
   // Fase 4 (0042) — AvanteOne
   "/colaboradores/integracoes/correspondencias": se((n, c, p) => n.consultarCorrespondenciasDoPonto(c, { conexaoId: id(p.conexao) })),
@@ -227,6 +231,11 @@ export const ESCRITAS_COLABORADORES = Object.freeze({
   "/colaboradores/integracoes/ponto": { campos: ["conexao", "inicio", "fim", "chave"], fazer: comPonto((n, c, b, conexaoId) => n.sincronizarMarcacoesDoPonto(c, { conexaoId, cliente: clienteDoServidor, ...periodo(b), chave: b.chave })) },
   "/colaboradores/integracoes/escalas": { campos: ["conexao", "inicio", "fim", "chave"], fazer: comPonto((n, c, b, conexaoId) => n.sincronizarEscalasDoPonto(c, { conexaoId, cliente: clienteDoServidor, ...periodo(b), chave: b.chave })) },
   "/colaboradores/integracoes/historico": { campos: ["conexao", "inicio", "fim", "chave"], fazer: comPonto((n, c, b, conexaoId) => n.importarPeriodoHistoricoDoPonto(c, { conexaoId, cliente: clienteDoServidor, ...periodo(b), chave: b.chave })) },
+  "/colaboradores/escalas/criar": { campos: ["competencia", "nome", "grade", "chave"], fazer: ligada((n, c, b) => n.criarEscalaGestao(c, { competencia: b.competencia, ...(opc(b.nome) ? { nome: b.nome } : {}), grade: b.grade ?? {}, ...(opc(b.chave) ? { chave: String(b.chave).slice(0, 200) } : {}) })) },
+  "/colaboradores/escalas/importar-ponto": { campos: ["competencia", "nome"], fazer: ligada((n, c, b) => n.importarEscalaDoPonto(c, { competencia: b.competencia, ...(opc(b.nome) ? { nome: b.nome } : {}) })) },
+  "/colaboradores/escalas/duplicar": { campos: ["escala", "competenciaDestino", "nome"], fazer: ligada((n, c, b) => n.duplicarEscalaGestao(c, { escalaId: id(b.escala), competenciaDestino: b.competenciaDestino, ...(opc(b.nome) ? { nome: b.nome } : {}) })) },
+  "/colaboradores/escalas/editar": { campos: ["escala", "acao"], fazer: ligada((n, c, b) => n.editarEscalaGestao(c, { escalaId: id(b.escala), acao: b.acao })) },
+  "/colaboradores/escalas/aprovar": { campos: ["escala", "justificativa"], fazer: ligada((n, c, b) => n.aprovarEscalaGestao(c, { escalaId: id(b.escala), ...(opc(b.justificativa) ? { justificativa: b.justificativa } : {}) })) },
   "/colaboradores/cadastrar": { campos: ["nome", "nomeSocial", "documento", "admissao", "chave"], fazer: ligada((n, c, b) => n.cadastrarColaborador(c, { nome: b.nome, ...(opc(b.nomeSocial) ? { nomeSocial: b.nomeSocial } : {}), ...(opc(b.documento) ? { documento: b.documento } : {}), ...(opc(b.admissao) ? { admissao: b.admissao } : {}), chave: b.chave })) },
   "/colaboradores/situacao": { campos: ["colaborador", "situacao", "data", "justificativa"], fazer: ligada((n, c, b) => n.alterarSituacaoDoColaborador(c, { colaboradorId: id(b.colaborador), situacao: b.situacao, data: b.data, justificativa: b.justificativa })) },
   "/colaboradores/identificador": { campos: ["colaborador", "tipo", "fonte", "valor"], fazer: ligada((n, c, b) => n.vincularIdentificador(c, { colaboradorId: id(b.colaborador), tipo: b.tipo, fonte: b.fonte, valor: b.valor })) },

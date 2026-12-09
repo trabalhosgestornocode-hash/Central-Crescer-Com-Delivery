@@ -12,6 +12,7 @@ import * as fm from "./telasFechamentoMes.js";
 import * as cb from "./telasConciliacaoBancaria.js";
 import * as dc from "./telasDespesasCompartilhadas.js";
 import * as colab from "./telasColaboradores.js";
+import { ligarEscalas } from "./telasEscalas.js";
 import * as cimp from "./telasCentroUnificado.js";
 import { definirFontesDaUnidade, esc, sistemaDeLoja } from "./formatar.js";
 import { iniciarMenuRecolhivel } from "./menu.js";
@@ -598,7 +599,14 @@ async function carregar() {
   }
   if (meuCarregamento !== numeroDoCarregamento) return;
   conteudo.innerHTML = desenhar(r.dados);
-  if (estado.rota === "colaboradores") colab.ligarColaboradores(conteudo);
+  if (estado.rota === "colaboradores") {
+    colab.ligarColaboradores(conteudo);
+    ligarEscalas(conteudo, {
+      enviar: (url, corpo) => enviar(url, { ...corpo, confirmar: true, unidade: estado.unidade }, { ...cabecalhos(), "x-fv2-csrf": estado.csrf ?? "" }),
+      recarregar: () => { invalidarCache(); carregar(); },
+      mudarFiltro: (chave, valor) => { estado.filtros.colaboradores = { ...(estado.filtros.colaboradores ?? {}), secao: "escalas", [chave]: valor }; history.replaceState(null, "", `#/colaboradores?${new URLSearchParams({ secao: "escalas", ...(valor ? { [chave]: valor } : {}) })}`); invalidarCache(); carregar(); },
+    });
+  }
   aquecerModulos();
   definirDados("disponivel");
   definirBoot(BOOT.PRONTO);
@@ -1145,7 +1153,7 @@ function aplicarFiltrosDaUrl({ comRevisao = false } = {}) {
     // 2.0: #/colaboradores?secao=<visão>&colaborador=<id> — só a visão e a pessoa; o resto é ignorado.
     const p = new URLSearchParams(consulta);
     const col = p.get("colaborador");
-    estado.filtros.colaboradores = { secao: colab.normalizarSecao(p.get("secao") ?? ""), ...(/^[\w-]{1,64}$/.test(col ?? "") ? { colaborador: col } : {}), ...(/^[\w-]{1,64}$/.test(col ?? "") && /^[0-9a-f-]{36}$/i.test(p.get("origem") ?? "") ? { origem: p.get("origem") } : {}), ...(p.get("lotacao") === "todas" ? { lotacao: "todas" } : {}) };
+    estado.filtros.colaboradores = { secao: colab.normalizarSecao(p.get("secao") ?? ""), ...(/^[\w-]{1,64}$/.test(col ?? "") ? { colaborador: col } : {}), ...(/^[\w-]{1,64}$/.test(col ?? "") && /^[0-9a-f-]{36}$/i.test(p.get("origem") ?? "") ? { origem: p.get("origem") } : {}), ...(p.get("lotacao") === "todas" ? { lotacao: "todas" } : {}), ...(/^[0-9a-f-]{36}$/i.test(p.get("escala") ?? "") ? { escala: p.get("escala") } : {}) };
   }
   if (estado.rota === "conferencias" && consulta) {
     const p = new URLSearchParams(consulta);
