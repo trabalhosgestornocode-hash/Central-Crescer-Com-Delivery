@@ -1,17 +1,30 @@
 // 07/12 — tela Colaboradores (funções puras). Dados SINTÉTICOS.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ENDPOINT_COLABORADORES, SECOES_COLABORADORES, colaboradores } from "../financeiro-v2/telasColaboradores.js";
+import { AREAS_COLABORADORES, ENDPOINT_COLABORADORES, VISOES_COLABORADORES, colaboradores, colaboradoresComErro, consultaPrincipalDeColaboradores, consultasComplementaresDeColaboradores, normalizarSecao, blocoApuracaoDoFornecedor } from "../financeiro-v2/telasColaboradores.js";
 
 const VER = ["financeiro_v2.ver", "financeiro_v2.colaboradores_ver"];
 const TUDO = [...VER, "financeiro_v2.colaboradores_sensivel", "financeiro_v2.colaboradores_gerir", "financeiro_v2.colaboradores_conferir", "financeiro_v2.colaboradores_aprovar_folha"];
 const lista = { competencia: "2026-11", colaboradores: [{ id: "c1", nome: "Pessoa <Sintética>", nomeNormalizado: "PESSOA", situacao: "ATIVO", documentoMascarado: "***.456.789-**", cargo: "Atendente", lotacao: { unidadeLotacaoId: "u2", unidadeLotacaoNome: "Loja 2", centroCusto: "CC2" }, outrasLotacoes: [{ unidadeLotacaoId: "u1", unidadeLotacaoNome: "Loja 1" }], identificadores: [{ tipo: "PONTO_EXTERNO", fonte: "SINTETICO", valor: "ext-1" }] }],
   resumo: { ativos: 1, afastados: 0, desligados: 0, semLotacao: 0, semVinculoPonto: 0, comInconsistencias: 0, folha: { id: "f", estado: "DIVERGENTE", versao: 2, divergencias: 3, pendentes: 1 } } };
 
-test("COL-F1: acompanhamento salarial primeiro (fase 3), dez seções no menu e um endpoint por seção (perfil abre pela tabela)", () => {
-  assert.deepEqual(SECOES_COLABORADORES.map(([, t]) => t), ["Acompanhamento salarial", "Painel gerencial", "Fechamento mensal", "Visão Geral", "Cadastro de Colaboradores", "Ponto Eletrônico", "Adicionais e Horas Extras", "Folha de Pagamento", "Benefícios", "Integrações"]);
+test("COL-F1 (2.0): cinco áreas, visões por área, um endpoint por visão; seções antigas continuam abrindo (links salvos)", () => {
+  assert.deepEqual(AREAS_COLABORADORES.map(([, t]) => t), ["Visão geral", "Equipe", "Ponto e jornada", "Folha e benefícios", "Integrações"]);
+  for (const [k] of AREAS_COLABORADORES) for (const [v] of VISOES_COLABORADORES[k]) assert.ok(ENDPOINT_COLABORADORES[v], v);
   assert.equal(ENDPOINT_COLABORADORES.perfil, "colaboradores/perfil");
-  for (const [k] of SECOES_COLABORADORES) assert.ok(ENDPOINT_COLABORADORES[k], k);
+  assert.equal(normalizarSecao("gestao"), "acompanhamento");
+  assert.equal(normalizarSecao("cadastro"), "equipe");
+  assert.equal(normalizarSecao("painel"), "visao");
+  assert.equal(normalizarSecao("qualquer"), "visao");
+  // perfil/calendário sem pessoa: a consulta principal vira a lista (nunca "Colaborador não encontrado" prendendo a tela)
+  assert.equal(consultaPrincipalDeColaboradores({ secao: "calendario" })[0], "colaboradores");
+  assert.equal(consultaPrincipalDeColaboradores({ secao: "perfil", colaborador: "c1" })[0], "colaboradores/perfil");
+  assert.deepEqual(Object.keys(consultasComplementaresDeColaboradores({ secao: "visao" }, "2026-11")).sort(), ["gestao", "integracoes", "resumo"]);
+});
+
+test("COL-F1b: falha da consulta principal mantém áreas e visões na tela (navegação nunca some)", () => {
+  const html = colaboradoresComErro({ secao: "calendario" }, { permissoes: VER }, "<p>Falhou</p>");
+  assert.match(html, /cx-areas/); assert.match(html, /cx-visoes/); assert.match(html, /Falhou/);
 });
 
 test("COL-F2: sem colaboradores_ver não mostra dados; desligado explica", () => {
@@ -21,24 +34,25 @@ test("COL-F2: sem colaboradores_ver não mostra dados; desligado explica", () =>
 });
 
 test("COL-F3: escapa nomes, mascara salário sem a permissão sensível e não mostra formulários sem permissão", () => {
-  const html = colaboradores(lista, { secao: "cadastro" }, { permissoes: VER, unidadeNome: "Empresa A", competencia: "2026-11" });
+  const html = colaboradores(lista, { secao: "equipe" }, { permissoes: VER, unidadeNome: "Empresa A", competencia: "2026-11" });
   assert.match(html, /Pessoa &lt;Sintética&gt;/);
   assert.doesNotMatch(html, /<Sintética>/);
   assert.match(html, /•••/);
   assert.match(html, /mascarados para o seu perfil/);
   assert.doesNotMatch(html, /data-acao=/);
   assert.match(html, /Loja 2/);
-  const comPermissao = colaboradores(lista, { secao: "cadastro" }, { permissoes: TUDO, competencia: "2026-11" });
+  const comPermissao = colaboradores(lista, { secao: "equipe" }, { permissoes: TUDO, competencia: "2026-11" });
   assert.match(comPermissao, /\/colaboradores\/cadastrar/);
   assert.doesNotMatch(comPermissao, /mascarados para o seu perfil/);
 });
 
-test("COL-F4: filtros por unidade de lotação (inclui outras unidades) e colaborador; visão geral mostra estado da folha", () => {
-  const html = colaboradores(lista, { secao: "visao-geral" }, { permissoes: VER, competencia: "2026-11" });
-  assert.match(html, /data-filtro-local="colaboradores"/);
-  assert.match(html, /<option value="u2">Loja 2<\/option>/);
-  assert.match(html, /<option value="u1">Loja 1<\/option>/);
-  assert.match(html, /Divergente/);
+test("COL-F4 (2.0): equipe com busca e filtros instantâneos por unidade, função, situação e jornada; desligados ficam com histórico", () => {
+  const html = colaboradores({ ...lista, colaboradores: [...lista.colaboradores, { id: "c2", nome: "Pessoa Saiu", situacao: "DESLIGADO", identificadores: [] }] }, { secao: "equipe" }, { permissoes: VER, competencia: "2026-11" });
+  for (const f of ["busca", "unidade", "cargo", "situacao", "carga"]) assert.match(html, new RegExp(`data-colab-filtro="${f}"`));
+  assert.match(html, /<option value="Loja 2">Loja 2<\/option>/);
+  assert.match(html, /Pessoa Saiu/); assert.match(html, /Desligado/);
+  assert.match(html, /data-colab-vista="cards"/);
+  assert.match(html, /data-secao-colab="perfil" data-colaborador="c1"/);
 });
 
 test("COL-F5: folha mostra divergência com origem e diferença; aprovar só em CONFERIDA; prévia avisa que nada é criado", () => {
@@ -63,7 +77,7 @@ test("COL-F6: integrações mostram conexão desligada e nunca credencial", () =
   const html = colaboradores({ versaoContrato: "ponto-v1", conector: { habilitado: false, fornecedor: null }, sincronizacoes: [], identificadoresDoPonto: 0 }, { secao: "integracoes" }, { permissoes: TUDO, competencia: "2026-11" });
   assert.match(html, /Integração desligada/);
   assert.match(html, /Nenhuma conexão nesta unidade/);
-  assert.match(html, /nenhuma credencial fica no navegador/);
+  assert.match(html, /credencial fica no servidor e nunca aparece aqui/);
   assert.doesNotMatch(html, /token|senha|Bearer/i);
 });
 
@@ -84,14 +98,15 @@ test("COL-F7 (fase 4): conexão por unidade com indicadores, CNPJ como informaç
   };
   const dados = { versaoContrato: "ponto-v1", conector: { habilitado: true, fornecedor: "AVANTEONE", ambientes: [{ ambiente: "loja-ficticia", baseUrl: cx.baseUrl, comCredencial: true }, { ambiente: "outra-ficticia", baseUrl: "https://outra-ficticia.avanteone.com", comCredencial: false }] }, conexoes: [cx], sincronizacoes: [], identificadoresDoPonto: 1 };
   const html = colaboradores(dados, { secao: "integracoes" }, { permissoes: TUDO, competencia: "2026-11" });
-  for (const t of [/AvanteOne · loja-ficticia/, /Conectada/, /Empresa &lt;Fictícia&gt;/, /00\.000\.000\/0001-91/, /informação da fonte/, /1 vínculo\(s\) com CNPJ diferente/, /colaboradores localizados/, /marcações alteradas na origem/,
-    /Testar conexão/, /Sincronizar colaboradores/, /Sincronizar ponto/, /Sincronizar escalas/, /Importar período histórico/, /Conferir correspondências/, /Visualizar logs/, /Concluída com pendências/, /Pessoa Ausente/, /não significa desligamento/,
+  for (const t of [/Ambiente loja-ficticia · somente leitura/, /Conectada/, /Empresa &lt;Fictícia&gt;/, /00\.000\.000\/0001-91/, /informado pela fonte/, /1 vínculo\(s\) com CNPJ diferente/, /funcionários encontrados/, /alteradas na origem/,
+    /Testar conexão/, /Sincronizar colaboradores/, /Sincronizar ponto/, /Sincronizar escalas/, /Importar período histórico/, /Correspondências/, /Histórico de sincronizações/, /Cobertura histórica/, /data-colab-gaveta="con-cx1"/, /Concluída com pendências/, /Pessoa Ausente/, /não significa desligamento/,
     /possível conta técnica/, /não basta para vincular/, /Pessoa &lt;Um&gt;/, /data-acao="\/api\/fv2\/acoes\/colaboradores\/integracoes\/confirmar"/, /outra-ficticia.*sem credencial/]) assert.match(html, t);
   assert.equal((html.match(/integracoes\/confirmar/g) ?? []).length, 1, "vincular só para item com candidato, não vinculado e não conflitante");
   assert.doesNotMatch(html, /token|senha|Bearer/i);
   const leitor = colaboradores(dados, { secao: "integracoes" }, { permissoes: VER, competencia: "2026-11" });
   assert.doesNotMatch(leitor, /data-acao/, "sem gerir/conferir: nenhuma ação");
-  assert.match(leitor, /colaboradores localizados/);
+  assert.match(leitor, /funcionários encontrados/);
+  assert.doesNotMatch(leitor, /avanteone\.com/, "endereço técnico do ambiente não aparece");
 });
 
 // ── Fase 2: prévias de importação, auditoria e distribuição (dados sintéticos) ──
@@ -147,21 +162,25 @@ const gestaoDados = { competencia: "2026-11", sensivelDisponivel: true, colabora
   provisao: { gravadas: 1, ultimaAtualizacao: "2026-11-15T12:00:00Z" }, vencimentoDaCompetencia: { vencimentoLegal: "2026-12-05", memoria: "5º dia útil de 2026-12, sábado conta", regra: { padraoDeLei: true } } };
 
 test("COL-F3a: acompanhamento salarial abre por padrão; tabela com as 18 colunas; nome abre o perfil; pendente nunca vira zero; empresa divergente visível", () => {
-  const html = colaboradores(gestaoDados, {}, { permissoes: TUDO, competencia: "2026-11" });
+  const html = colaboradores(gestaoDados, { secao: "acompanhamento" }, { permissoes: TUDO, competencia: "2026-11" });
   assert.match(html, /Acompanhamento salarial — novembro/i);
-  for (const c of ["Unidade", "Empresa empregadora", "Salário contratual", "Carga mensal", "Horas trabalhadas", "Horas extras", "Adicional noturno", "Benefícios", "Descontos e adiantamentos", "Bruto previsto", "Líquido previsto", "Folha oficial", "Próximo vencimento", "Status financeiro"]) assert.ok(html.includes(`<th>${c}</th>`), c);
-  assert.match(html, /data-secao-colab="perfil" data-colaborador="c1">Pessoa &lt;Sintética&gt;/);
-  assert.match(html, /Divergente — confirmar/);
-  assert.match(html, /EMPRESA A.*relatório de eventos/s);
-  assert.match(html, /pagar em 04\/12\/2026/);
-  assert.ok(!/<td data-rotulo="Horas trabalhadas">0h00/.test(html), "sem ponto: pendente, não 0h00");
+  for (const c of ["Pessoa", "Salário", "Trabalhadas", "Horas extras", "Noturno", "Adicionais", "Benefícios", "Descontos", "Bruto previsto", "Líquido previsto", "Folha oficial", "Vencimento", "Situação"]) assert.ok(new RegExp(`<th( class="num")?>${c}</th>`).test(html), c);
+  assert.match(html, /data-secao-colab="perfil" data-colaborador="c1">/);
+  assert.match(html, /Pessoa &lt;Sintética&gt;/);
+  assert.match(html, /empresa divergente/);
+  assert.match(html, /pagar 04\/12\/2026/);
+  assert.ok(!/<td class="num" data-rotulo="Trabalhadas">0h00/.test(html), "sem ponto: pendente, não 0h00");
+  assert.match(html, /data-rotulo="Trabalhadas"><span class="cx-nd">pendente/);
+  // sem salário cadastrado: bruto/líquido previstos ficam PENDENTES (o cálculo devolve 0 por falta de base)
+  const sem = colaboradores({ ...gestaoDados, colaboradores: [linhaG({ salarioContratualCentavos: null, brutoPrevistoCentavos: 0, liquidoPrevistoCentavos: 0 })] }, { secao: "acompanhamento" }, { permissoes: TUDO, competencia: "2026-11" });
+  assert.ok(!/data-rotulo="Bruto previsto">[^<]*R\$\s?0,00/.test(sem), "sem salário: nunca R$ 0,00");
   assert.match(html, /colaboradores\/provisao\/gerar/);
   assert.match(html, /colaboradores\/vinculo\/confirmar/);
 });
 
 test("COL-F3b: sem a ação sensível a tabela mostra ••• (não 'pendente') nos valores e não oferece formulários de gestão", () => {
   const dados = { ...gestaoDados, sensivelDisponivel: false, colaboradores: [linhaG({ salarioContratualCentavos: null, brutoPrevistoCentavos: null, liquidoPrevistoCentavos: null, adicionaisEstimadosCentavos: null, beneficiosCentavos: null, descontosEAdiantamentosCentavos: null, valoresRestritos: true })], totais: { ...gestaoDados.totais, brutoPrevistoCentavos: null, liquidoPrevistoCentavos: null, acumuladoAteHojeCentavos: null } };
-  const html = colaboradores(dados, { secao: "gestao" }, { permissoes: VER, competencia: "2026-11" });
+  const html = colaboradores(dados, { secao: "gestao" }, { permissoes: VER, competencia: "2026-11" }); // seção antiga ainda abre (acompanhamento)
   assert.ok(!html.includes("1.800,00"));
   assert.match(html, /valor--desconhecido/);
   assert.ok(!/provisao\/gerar|vinculo\/confirmar/.test(html));
@@ -177,14 +196,18 @@ test("COL-F3c: perfil com composição (memória e situação), calendário indi
     contratos: [{ cargo: "Atendente", salarioBaseCentavos: 167500, cargaMensalHoras: 180, vigenciaInicio: "2026-01-10", vigenciaFim: null, fonte: "Contrato" }], lotacoes: [], jornadas: [], ponto: { marcacoes: 2, ajustes: 0, consolidados: [] },
     historicoMensal: [{ competencia: "2026-11", estado: "PREVISTA", brutoPrevistoCentavos: 210771, liquidoPrevistoCentavos: 210771, oficialLiquidoCentavos: null }], folhas: [], beneficios: [], eventos: [], pagamentos: [], obrigacoes: [],
     divergencias: [{ competencia: "2026-11", rubrica: "HORA_EXTRA_50", origem: "AUDITORIA_DO_DOCUMENTO", diferencaCentavos: 42839, diferencaMinutos: null, emRevisao: true }], regularizacoes: [] };
-  const html = colaboradores(perfil, { secao: "perfil" }, { permissoes: TUDO, competencia: "2026-11" });
+  const html = colaboradores(perfil, { secao: "perfil", colaborador: "c1" }, { permissoes: TUDO, competencia: "2026-11" });
   assert.match(html, /Hora extra 50%/);
   assert.match(html, /salário ÷ 180h/);
   assert.match(html, /INSS e IRRF do empregado[\s\S]*Pendente/);
   assert.match(html, /Em revisão \(sem correção automática\)/);
-  assert.match(html, /\+1h00/);
-  assert.match(html, /Evolução da remuneração no mês/);
-  assert.match(html, /EMPRESA A · 11\.111\.111\/0001-91 · relatório de eventos/);
+  assert.match(html, /Evolução no mês/);
+  assert.match(html, /EMPRESA A<small>11\.111\.111\/0001-91 · relatório de eventos/);
+  for (const aba of ["Resumo", "Contrato", "Acompanhamento salarial", "Ponto e escala", "Benefícios", "Folhas e pagamentos", "Histórico"]) assert.match(html, new RegExp(`data-colab-aba="[a-z]+"[^>]*>${aba}<`), aba);
+  assert.match(html, /eq-termo--menos[\s\S]*pendente/, "desconto sem valor = pendente na equação, nunca zero");
+  assert.match(html, /Pago<\/p><p class="pf-valor-num"><span class="cx-nd">—/, "sem pagamento identificado: traço, não zero");
+  // sem pessoa escolhida: lista para escolher (nunca erro prendendo a navegação)
+  assert.match(colaboradores({ colaboradores: [{ id: "c1", nome: "P", situacao: "ATIVO" }] }, { secao: "perfil" }, { permissoes: TUDO, competencia: "2026-11" }), /Escolha um colaborador/);
   assert.ok(!/data-filtro-local/.test(html), "o perfil não repete a barra de filtros");
 });
 
@@ -210,8 +233,9 @@ test("COL-F3e: painel distingue estimado × realizado e mostra divergências pen
   const html = colaboradores(p, { secao: "painel" }, { permissoes: TUDO, competencia: "2026-11" });
   assert.match(html, /Estimado/); assert.match(html, /Realizado|Pendente/);
   assert.match(html, /18,50%/);
-  assert.match(html, /1\. Pessoa · 10h00/);
-  assert.match(html, /Auditoria do documento \(referência × valor\): 1 em revisão/);
+  assert.match(html, /Pessoa[\s\S]*10h00/);
+  assert.match(html, /alerta\(s\) da auditoria do documento em revisão/);
+  assert.match(html, /empresa empregadora a confirmar/);
 });
 
 test("COL-F3f: calendário — marcador e bloco FOLHA DE PAGAMENTO por empresa/unidade; previsão sem 'Dar baixa'; valores ocultos sem permissão", () => {
@@ -284,4 +308,65 @@ test("COL-F3k: fechamento — escopos por unidade, empresa, consolidado e indivi
   assert.match(html, /Prévia do relatório de novembro de 2026 — individual/);
   assert.match(html, /fechamento\/versao[\s\S]*Baixar esta versão/);
   assert.match(html, /name="colaborador" value="c1"/);
+});
+
+// ── Colaboradores 2.0 (09/12): calendário inteligente, month-register, fechamento guiado, gavetas ───────────────────────────
+const marc = (dia, h, tipo) => ({ id: `${dia}${h}`, momento: `${dia}T${h}:00.000Z`, tipo, fonte: "SINTETICO", revisao: 1, situacao: "VALIDA" });
+const pontoDados = { colaborador: { id: "c1", nome: "Pessoa" }, marcacoesBrutas: [
+  marc("2026-11-02", "11:00", "ENTRADA"), marc("2026-11-02", "15:00", "SAIDA"), marc("2026-11-02", "16:00", "ENTRADA"), marc("2026-11-02", "19:20", "SAIDA"), // completa (08:00–16:20 local)
+  marc("2026-11-03", "11:00", "ENTRADA"), // ímpar → incompleta
+  marc("2026-11-05", "21:00", "ENTRADA"), marc("2026-11-06", "05:00", "SAIDA"), // 18:00 → 02:00 local: atravessa a meia-noite
+], consolidado: { detalhe: [] } };
+const jornadaDados = { fuso: "America/Fortaleza", deslocamentoMin: -180, dias: [
+  { dia: "2026-11-02", previstoSeg: 26400, realizadoSeg: 26400, excedentePorFaixa: [], inconsistencias: [], sinais: [] },
+  { dia: "2026-11-04", previstoSeg: 26400, realizadoSeg: 0, inconsistencias: [], sinais: [] },
+  { dia: "2026-11-05", previstoSeg: 26400, realizadoSeg: 28800, excedentePorFaixa: [{ percentualBp: 5000, segundos: 1800 }, { percentualBp: 10000, segundos: 600 }], atrasoSeg: 900, inconsistencias: [], sinais: [] },
+] };
+const ctxCal = { permissoes: TUDO, competencia: "2026-11", hoje: "2026-11-25", listaBase: [{ id: "c1", nome: "Pessoa" }], extras: { jornada: { dados: jornadaDados }, perfil: { dados: { calendario: [], jornadas: [] } } } };
+
+test("COL-2.0a: calendário — dia sem marcação com jornada prevista é 'Sem registro' (nunca falta); ímpar = incompleta; turno noturno no dia da entrada", () => {
+  const html = colaboradores(pontoDados, { secao: "calendario", colaborador: "c1" }, ctxCal);
+  assert.match(html, /cm-dia--completa"><button[^>]*data-colab-gaveta="dia-2026-11-02"/);
+  assert.match(html, /cm-dia--incompleta"><button[^>]*data-colab-gaveta="dia-2026-11-03"/);
+  assert.match(html, /cm-dia--sem-registro"><button[^>]*data-colab-gaveta="dia-2026-11-04"/);
+  assert.ok(!/cm-dia--falta/.test(html), "sem evento do DP não existe falta");
+  assert.match(html, /Isso <strong>não<\/strong> é falta/);
+  assert.match(html, /cm-dia--divergencia"><button[^>]*data-colab-gaveta="dia-2026-11-05"/, "atraso = divergência");
+  assert.match(html, /cm-dia--futuro"><button[^>]*data-colab-gaveta="dia-2026-11-25"/, "hoje ainda não acabou: não vira 'sem registro'");
+  // painel do dia: as quatro marcações; a saída de 02:00 é do dia seguinte (+1) e fica no dia 5
+  const dia5 = html.slice(html.indexOf('id="cg-dia-2026-11-05"'), html.indexOf('id="cg-dia-2026-11-06"'));
+  assert.match(dia5, /18:00/); assert.match(dia5, /02:00/);
+  assert.match(dia5, /50%: 0h30 · 100%: 0h10/, "50% e 100% separados");
+  assert.match(dia5, /Atraso<\/dt><dd>0h15/, "atraso separado, não abatido das extras");
+  assert.match(html, /colaboradores\/ajuste-ponto/);
+  assert.ok(!colaboradores(pontoDados, { secao: "calendario", colaborador: "c1" }, { ...ctxCal, permissoes: VER }).includes("ajuste-ponto"), "ajuste só com gerir");
+});
+
+test("COL-2.0b: relatório mensal do fornecedor — brutos separados; líquido e saldo só como indicadores; não informado nunca vira zero", () => {
+  const h = blocoApuracaoDoFornecedor({ nomeNaOrigem: "Pessoa <X>", periodo: { inicio: "2026-11-01", fim: "2026-11-30" }, eventosBrutos: { trabalhadas: "180:00", extras50: "10:00", atrasos: "01:00", faltas: null, noturnas: "05:00" }, indicadoresAuxiliares: { extras50Liquido: "09:00", saldo: "09:00" }, pendenciasDoFornecedor: [] });
+  assert.match(h, /Pessoa &lt;X&gt;/);
+  assert.match(h, /Extras 50% \(bruto\)<\/dt><dd>10:00/); assert.match(h, /Atrasos<\/dt><dd>01:00/);
+  assert.match(h, /Faltas<\/dt><dd><span class="cx-nd">não informado/);
+  assert.match(h, /Saldo <small>indicador<\/small>/);
+  assert.match(h, /descontariam o atraso duas vezes/);
+});
+
+test("COL-2.0c: fechamento guiado — 8 etapas; com divergência da folha a competência NÃO fica pronta; exportação na gaveta", () => {
+  const fech = { competencia: "2026-11", escopo: "UNIDADE", campos: [{ campo: "nome", rotulo: "Nome" }], linhas: [], pendencias: [], exportacoes: [], modelos: [] };
+  const extras = { gestao: { dados: gestaoDados }, painel: { dados: { sensivelDisponivel: true, indicadores: {}, divergenciasPendentes: { folha: 2, auditoriaDoDocumento: 0 } } }, folha: { dados: { folhas: [] } }, adicionais: { dados: { linhas: [], regrasVigentes: [] } } };
+  const html = colaboradores(fech, { secao: "fechamento" }, { permissoes: TUDO, competencia: "2026-11", extras });
+  assert.equal((html.match(/class="fg-etapa /g) ?? []).length, 8);
+  assert.match(html, /há bloqueios/);
+  assert.ok(!/Pronta para fechar/.test(html));
+  assert.match(html, /aria-valuemax="8"/);
+  assert.match(html, /id="cg-exportar"/);
+  assert.match(html, /Nada aqui gera contas, pagamentos ou lançamentos/);
+});
+
+test("COL-2.0d: formulários saem da página para a gaveta; sem permissão não há botão nem gaveta", () => {
+  const com = colaboradores(lista, { secao: "equipe" }, { permissoes: TUDO, competencia: "2026-11", listaBase: lista.colaboradores });
+  assert.match(com, /data-colab-gaveta="equipe"/); assert.match(com, /id="cg-equipe"[^>]*hidden/);
+  assert.match(com, /<select name="colaborador" required>[\s\S]*Pessoa &lt;Sintética&gt;/, "escolhe a pessoa numa lista em vez de digitar o id");
+  const sem = colaboradores(lista, { secao: "equipe" }, { permissoes: VER, competencia: "2026-11" });
+  assert.ok(!/data-colab-gaveta="equipe"|cg-equipe/.test(sem));
 });
