@@ -33,16 +33,31 @@ export function operacoesDeIntegracaoDoPonto(b, { gravarMarcacoes, mapaDeIdentif
   });
   const conexaoOuFalhar = (tx, c, id) => b.obterOuFalhar(tx, c, TIPO.CONEXAO_PONTO, exigirUuid(id, "conexaoId"), "Conexão do ponto");
   const fonteDe = (cx) => fonteDoAmbiente(cx.ambiente);
+  // 09/12/2026 — LISTA FECHADA (escopo da conexão). Com `escopo.restrito`, SÓ os ids do ponto autorizados para esta organização
+  // são lidos, gravados ou devolvidos: a prévia de descoberta, as escalas, as marcações e o relatório mensal descartam os demais
+  // ANTES de persistir (nada de terceiros fica no banco, em logs ou em respostas). Sem escopo restrito vale o comportamento aberto,
+  // mas escalas passam a ser lidas só de quem está VINCULADO (antes eram as de todos os da prévia).
+  const escopoDe = (cx) => ({ restrito: cx.escopo?.restrito === true, autorizados: new Set((cx.escopo?.autorizados ?? []).map(String)) });
+  const permitido = (cx, idExterno) => { const e = escopoDe(cx); return !e.restrito || e.autorizados.has(String(idExterno)); };
+  const ID_EXTERNO = /^[0-9A-Za-z-]{1,40}$/;
+  const normalizarAutorizados = (lista) => {
+    const brutos = Array.isArray(lista) ? lista : String(lista ?? "").split(/[\s,;]+/);
+    const ids = [...new Set(brutos.map((x) => String(x).trim()).filter(Boolean))];
+    if (ids.length > 500) falhar(CODIGO.ENTRADA_INVALIDA, "No máximo 500 ids autorizados por conexão.", { campo: "autorizados" });
+    for (const x of ids) if (!ID_EXTERNO.test(x)) falhar(CODIGO.ENTRADA_INVALIDA, `Id do ponto inválido na lista: ${x.slice(0, 40)}`, { campo: "autorizados" });
+    return ids.sort((a, b2) => a.localeCompare(b2, "pt-BR", { numeric: true }));
+  };
   /** Visão pública da conexão (nunca há credencial gravada; nada de segredo sai daqui). */
   const publica = (cx) => ({
     id: cx.id, versao: cx.versao, fornecedor: cx.fornecedor, ambiente: cx.ambiente, baseUrl: cx.baseUrl, situacao: cx.situacao, fonte: fonteDe(cx),
     empresa: cx.empresa ?? null, ultimoTeste: cx.ultimoTeste ?? null, ultimaSincronizacaoCompleta: cx.ultimaSincronizacaoCompleta ?? null,
-    ultimaConsulta: cx.ultimaConsulta ?? null, mapaDeUnidades: cx.mapaDeUnidades ?? {}, emExecucao: cx.execucao ? { recurso: cx.execucao.recurso, desde: cx.execucao.desde } : null,
+    ultimaConsulta: cx.ultimaConsulta ?? null, mapaDeUnidades: cx.mapaDeUnidades ?? {},
+    escopo: { restrito: cx.escopo?.restrito === true, autorizados: cx.escopo?.autorizados ?? [], em: cx.escopo?.em ?? null }, emExecucao: cx.execucao ? { recurso: cx.execucao.recurso, desde: cx.execucao.desde } : null,
   });
 
   // ── Configuração ───────────────────────────────────────────────────────────────────────────────────────────────────────
 
-  async function configurarConexaoDoPonto(ctx, { fornecedor = FORNECEDOR_AVANTEONE, ambiente, baseUrl, mapaDeUnidades = {} }) {
+  async function configurarConexaoDoPonto(ctx, { fornecedor = FORNECEDOR_AVANTEONE, ambiente, baseUrl, mapaDeUnidades = {}, autorizados = undefined }) {
     return b.executar(ctx, ACAO.COLABORADORES_GERIR, async (c, tx) => {
       if (fornecedor !== FORNECEDOR_AVANTEONE) falhar(CODIGO.ENTRADA_INVALIDA, "Fornecedor de ponto não suportado.", { campo: "fornecedor" });
       let amb; let url;
@@ -55,7 +70,27 @@ export function operacoesDeIntegracaoDoPonto(b, { gravarMarcacoes, mapaDeIdentif
         return publica(ja.situacao === "ATIVA" && JSON.stringify(ja.mapaDeUnidades ?? {}) === JSON.stringify(mapaDeUnidades) ? ja
           : await b.alterar(tx, c, TIPO.CONEXAO_PONTO, ja, { situacao: "ATIVA", mapaDeUnidades }, EVENTO_HISTORICO.CORRECAO, "Conexão do ponto reconfigurada"));
       }
-      return publica(await b.criar(tx, c, TIPO.CONEXAO_PONTO, { chaveIdempotencia: chave, fornecedor, ambiente: amb, baseUrl: url, situacao: "ATIVA", mapaDeUnidades }, `Conexão ${fornecedor} ${amb}`));
+      // Com `autorizados` a conexão já NASCE restrita: a primeira descoberta nunca grava quem está fora da lista.
+      const escopo = autorizados === undefined ? undefined : { restrito: true, autorizados: normalizarAutorizados(autorizados), em: b.agora() };
+      return publica(await b.criar(tx, c, TIPO.CONEXAO_PONTO, { chaveIdempotencia: chave, fornecedor, ambiente: amb, baseUrl: url, situacao: "ATIVA", mapaDeUnidades, ...(escopo ? { escopo } : {}) }, `Conexão ${fornecedor} ${amb}${escopo ? " (lista fechada)" : ""}`));
+    });
+  }
+
+  /**
+   * Define (ou revoga) a lista fechada da conexão. Restrito = só os ids listados são lidos/gravados/devolvidos daqui em diante.
+   * Revogar um id: tirá-lo da lista (as próximas leituras o ignoram; o vínculo confirmado fica no histórico, sem novos dados).
+   * Não pode ser trocada durante uma sincronização em andamento (evita uma execução com metade do escopo antigo).
+   */
+  async function definirEscopoDoPonto(ctx, { conexaoId, restrito, autorizados = [], justificativa }) {
+    return b.executar(ctx, ACAO.COLABORADORES_GERIR, async (c, tx) => {
+      const cx = await conexaoOuFalhar(tx, c, conexaoId);
+      const just = exigirTexto(justificativa, "justificativa", { max: 300 });
+      if (cx.execucao && Date.parse(b.agora()) - Date.parse(cx.execucao.desde) < TRAVA_DA_SINCRONIZACAO_MS) falhar(CODIGO.OPERACAO_INVALIDA, "Há uma sincronização em andamento — aguarde terminar para mudar a lista.", { motivo: "SINCRONIZACAO_EM_ANDAMENTO" });
+      const novo = { restrito: restrito === true || restrito === "true", autorizados: normalizarAutorizados(autorizados), em: b.agora() };
+      if (!novo.restrito && novo.autorizados.length) falhar(CODIGO.ENTRADA_INVALIDA, "Lista de autorizados só vale com a conexão restrita.", { campo: "restrito" });
+      const atual = cx.escopo ?? { restrito: false, autorizados: [] };
+      if (atual.restrito === novo.restrito && JSON.stringify(atual.autorizados ?? []) === JSON.stringify(novo.autorizados)) return publica(cx);
+      return publica(await b.alterar(tx, c, TIPO.CONEXAO_PONTO, cx, { escopo: novo }, EVENTO_HISTORICO.CORRECAO, `Lista fechada: ${novo.restrito ? `${novo.autorizados.length} autorizado(s)` : "aberta"} — ${just}`));
     });
   }
 
@@ -168,14 +203,15 @@ export function operacoesDeIntegracaoDoPonto(b, { gravarMarcacoes, mapaDeIdentif
     b.autorizarContexto(ctx, ACAO.COLABORADORES_CONFERIR);
     return comTrava(ctx, conexaoId, RECURSO_SINC.COLABORADORES, chave, async (k) => {
       const cx = await conexaoAtual(ctx, conexaoId);
-      let falha = null; const externos = []; const erros = []; let completo = true; let paginas = 0;
+      let falha = null; const externos = []; const erros = []; let completo = true; let paginas = 0; let descartados = 0;
       try {
         const cli = await resolverCliente(ctx, conexaoId, cliente);
         const empresa = await cli.empresa();
         for (const u of empresa.unidades) {
           const l = await cli.buscar(RECURSO.COLABORADORES, { unidadeExterna: u.idExterno });
-          paginas += l.paginas; erros.push(...l.erros); completo &&= l.completo !== false;
-          externos.push(...l.registros.map((r) => ({ fonte: fonteDe(cx), idExterno: r.idExterno, nome: r.nome, matricula: r.matricula, unidadeExterna: r.unidadeExterna, unidadeNome: r.unidadeNome, setor: r.setor, ativo: r.ativo, contratos: r.contratos })));
+          paginas += l.paginas; erros.push(...l.erros.filter((e) => e?.idExterno == null || permitido(cx, e.idExterno))); completo &&= l.completo !== false;
+          descartados += l.registros.filter((r) => !permitido(cx, r.idExterno)).length;
+          externos.push(...l.registros.filter((r) => permitido(cx, r.idExterno)).map((r) => ({ fonte: fonteDe(cx), idExterno: r.idExterno, nome: r.nome, matricula: r.matricula, unidadeExterna: r.unidadeExterna, unidadeNome: r.unidadeNome, setor: r.setor, ativo: r.ativo, contratos: r.contratos })));
         }
       } catch (e) { falha = falhaDe(e); }
       return concluir(ctx, conexaoId, {
@@ -184,7 +220,7 @@ export function operacoesDeIntegracaoDoPonto(b, { gravarMarcacoes, mapaDeIdentif
           const corr = classificarCorrespondencias({ externos, internos: await internosParaCorrespondencia(tx, c, conexao) });
           const previa = corr.itens.map((i) => ({ externo: i.externo, classe: i.classe, motivo: i.motivo, ambiguo: i.ambiguo, candidatos: i.candidatos, alertas: i.alertas }));
           return {
-            resumo: { paginas, localizados: externos.length, contagem: corr.contagem },
+            resumo: { paginas, localizados: externos.length, contagem: corr.contagem, ...(escopoDe(conexao).restrito ? { foraDaListaFechada: descartados } : {}) },
             extras: { previa, naoLocalizados: corr.naoLocalizados.map((x) => ({ colaboradorId: x.colaboradorId, nome: x.nome })) },
             retorno: { contagem: corr.contagem, previa, naoLocalizados: corr.naoLocalizados.map((x) => ({ colaboradorId: x.colaboradorId, nome: x.nome })) },
           };
@@ -208,6 +244,7 @@ export function operacoesDeIntegracaoDoPonto(b, { gravarMarcacoes, mapaDeIdentif
     return b.executar(ctx, ACAO.COLABORADORES_GERIR, async (c, tx) => {
       const cx = await conexaoOuFalhar(tx, c, conexaoId);
       const just = exigirTexto(justificativa, "justificativa", { max: 300 });
+      if (!permitido(cx, idExterno)) falhar(CODIGO.OPERACAO_INVALIDA, "Este id do ponto não está na lista fechada desta conexão.", { motivo: "FORA_DA_LISTA_FECHADA" });
       const col = await b.obterOuFalhar(tx, c, TIPO.COLABORADOR, exigirUuid(colaboradorId, "colaboradorId"), "Colaborador");
       const id = exigirTexto(String(idExterno ?? ""), "idExterno", { max: 120 });
       const previa = await ultimaPrevia(tx, c, cx);
@@ -243,12 +280,15 @@ export function operacoesDeIntegracaoDoPonto(b, { gravarMarcacoes, mapaDeIdentif
     if (fim > b.hoje()) falhar(CODIGO.ENTRADA_INVALIDA, "O período não pode passar de hoje.", { campo: "fim" });
   }
 
-  /** Funcionários a consultar: os VINCULADOS (marcações) ou todos os da última prévia (escalas — para associar depois). */
-  async function funcionarios(ctx, cx, todos) {
+  /**
+   * Funcionários a consultar: só os VINCULADOS (e, com lista fechada, só os autorizados) — marcações E escalas.
+   * 09/12/2026: antes as escalas eram lidas de todos os da prévia "para associar depois", o que gravava escalas de pessoas sem
+   * vínculo (inclusive de outra organização). Ao confirmar um vínculo novo, a próxima sincronização traz as escalas dele.
+   */
+  async function funcionarios(ctx, cx) {
     return ler(ctx, async (c, tx) => {
       const fonte = fonteDe(cx);
-      if (!todos) return (await lista(tx, c, TIPO.IDENTIFICADOR_EXTERNO, { tipo: "PONTO_EXTERNO" })).filter((i) => i.fonte === fonte && i.situacao === "ATIVO").map((i) => i.valor);
-      return ((await ultimaPrevia(tx, c, cx))?.previa ?? []).map((p) => p.externo.idExterno);
+      return (await lista(tx, c, TIPO.IDENTIFICADOR_EXTERNO, { tipo: "PONTO_EXTERNO" })).filter((i) => i.fonte === fonte && i.situacao === "ATIVO" && permitido(cx, i.valor)).map((i) => i.valor);
     });
   }
 
@@ -301,8 +341,11 @@ export function operacoesDeIntegracaoDoPonto(b, { gravarMarcacoes, mapaDeIdentif
       const fonte = fonteDe(cx);
       let cli;
       try { cli = await resolverCliente(ctx, conexaoId, cliente); } catch (e) { return concluir(ctx, conexaoId, { chave: k, recurso, modo, inicio, fim, falha: falhaDe(e) }); }
-      const lidoE = escalas ? await lerPorFuncionario(cli, RECURSO.ESCALAS, await funcionarios(ctx, cx, true), inicio, fim) : null;
-      const lidoM = marcacoes ? await lerPorFuncionario(cli, RECURSO.MARCACOES, await funcionarios(ctx, cx, false), inicio, fim) : null;
+      const quem = await funcionarios(ctx, cx);
+      // Defesa em profundidade: mesmo que o fornecedor devolva registros de outra pessoa, só os de quem foi pedido são gravados.
+      const soDeQuem = (lido) => (lido ? { ...lido, registros: lido.registros.filter((r) => quem.includes(String(r.colaboradorExterno))) } : null);
+      const lidoE = soDeQuem(escalas ? await lerPorFuncionario(cli, RECURSO.ESCALAS, quem, inicio, fim) : null);
+      const lidoM = soDeQuem(marcacoes ? await lerPorFuncionario(cli, RECURSO.MARCACOES, quem, inicio, fim) : null);
       const falhas = [...(lidoE?.falhas ?? []), ...(lidoM?.falhas ?? [])];
       const completo = (lidoE?.completo ?? true) && (lidoM?.completo ?? true);
       return concluir(ctx, conexaoId, {
@@ -356,7 +399,8 @@ export function operacoesDeIntegracaoDoPonto(b, { gravarMarcacoes, mapaDeIdentif
         const minhas = sincs.filter((s) => s.fornecedor === fonte).sort((x, y) => y.criadoEm.localeCompare(x.criadoEm));
         const vinculados = ids.filter((i) => i.fonte === fonte && i.situacao === "ATIVO");
         const marc = (await lista(tx, c, TIPO.MARCACAO_PONTO, { fonte }));
-        const previa = minhas.find((s) => s.recurso === RECURSO_SINC.COLABORADORES && Array.isArray(s.previa));
+        const previaBruta = minhas.find((s) => s.recurso === RECURSO_SINC.COLABORADORES && Array.isArray(s.previa));
+        const previa = previaBruta ? { ...previaBruta, previa: previaBruta.previa.filter((i) => permitido(cx, i.externo.idExterno)) } : null;
         const cnpjFonte = String(cx.empresa?.cnpj ?? "").replace(/\D/g, "");
         const vinculadosIds = new Set(vinculados.map((v) => v.colaboradorId));
         // CNPJ da fonte × empresa empregadora conhecida dos vinculados (informada ou confirmada) — só sinaliza; nada muda.
@@ -367,7 +411,7 @@ export function operacoesDeIntegracaoDoPonto(b, { gravarMarcacoes, mapaDeIdentif
             colaboradoresLocalizados: previa?.resumo?.localizados ?? null, colaboradoresVinculados: vinculados.length,
             marcacoesImportadas: marc.length, marcacoesAlteradas: marc.filter((m) => m.alteradaNaOrigem).length,
             marcacoesIgnoradasNaOrigem: marc.filter((m) => m.origem && (m.origem.valida === false || m.origem.desabilitada === true || (m.origem.situacao && m.origem.situacao !== "confirmed"))).length,
-            escalasImportadas: escalas.filter((e) => e.fonte === fonte).length, escalasSemColaborador: escalas.filter((e) => e.fonte === fonte && !e.colaboradorId).length,
+            escalasImportadas: escalas.filter((e) => e.fonte === fonte && permitido(cx, e.colaboradorExterno)).length, escalasSemColaborador: escalas.filter((e) => e.fonte === fonte && !e.colaboradorId && permitido(cx, e.colaboradorExterno)).length,
             pendencias: (previa?.previa ?? []).filter((p) => p.classe !== "CONFIRMADA" || p.alertas.length).length + (previa?.naoLocalizados?.length ?? 0),
             errosUltimaExecucao: minhas[0]?.erros?.length ?? 0, divergenciasDeCnpj: divergenciasDeCnpj.length,
           },
@@ -396,7 +440,7 @@ export function operacoesDeIntegracaoDoPonto(b, { gravarMarcacoes, mapaDeIdentif
       const fonte = fonteDe(cx);
       const ids = (await lista(tx, c, TIPO.IDENTIFICADOR_EXTERNO, { tipo: "PONTO_EXTERNO" })).filter((i) => i.fonte === fonte && i.situacao === "ATIVO");
       return { conexao: publica(cx), previaId: p?.id ?? null, em: p?.criadoEm ?? null, contagem: p?.resumo?.contagem ?? null,
-        itens: (p?.previa ?? []).map((i) => ({ ...i, vinculadoA: ids.find((x) => x.valor === i.externo.idExterno)?.colaboradorId ?? null })), naoLocalizados: p?.naoLocalizados ?? [] };
+        itens: (p?.previa ?? []).filter((i) => permitido(cx, i.externo.idExterno)).map((i) => ({ ...i, vinculadoA: ids.find((x) => x.valor === i.externo.idExterno)?.colaboradorId ?? null })), naoLocalizados: p?.naoLocalizados ?? [] };
     });
   }
 
@@ -438,6 +482,7 @@ export function operacoesDeIntegracaoDoPonto(b, { gravarMarcacoes, mapaDeIdentif
       const id = exigirUuid(colaboradorId, "colaboradorId");
       const ident = (await lista(tx, c, TIPO.IDENTIFICADOR_EXTERNO, { tipo: "PONTO_EXTERNO" })).find((i) => i.fonte === fonteDe(conexao) && i.situacao === "ATIVO" && i.colaboradorId === id);
       if (!ident) falhar(CODIGO.OPERACAO_INVALIDA, "Colaborador sem vínculo confirmado neste ambiente do ponto.", { motivo: "SEM_VINCULO_NO_PONTO" });
+      if (!permitido(conexao, ident.valor)) falhar(CODIGO.OPERACAO_INVALIDA, "Este id do ponto não está na lista fechada desta conexão.", { motivo: "FORA_DA_LISTA_FECHADA" });
       return { cx: conexao, idExterno: ident.valor };
     });
     const cli = await resolverCliente(ctx, cx.id, cliente);
@@ -453,7 +498,7 @@ export function operacoesDeIntegracaoDoPonto(b, { gravarMarcacoes, mapaDeIdentif
 
   return {
     consultarApuracaoDoFornecedor,
-    configurarConexaoDoPonto, desativarConexaoDoPonto, testarConexaoDoPonto, sincronizarColaboradoresDoPonto, confirmarCorrespondenciaDoPonto,
+    configurarConexaoDoPonto, definirEscopoDoPonto, desativarConexaoDoPonto, testarConexaoDoPonto, sincronizarColaboradoresDoPonto, confirmarCorrespondenciaDoPonto,
     sincronizarMarcacoesDoPonto, sincronizarEscalasDoPonto, importarPeriodoHistoricoDoPonto, janelasAbertas,
     consultarIntegracoesDoPonto, consultarCorrespondenciasDoPonto, consultarLogsDoPonto, consultarJornadaApurada,
   };

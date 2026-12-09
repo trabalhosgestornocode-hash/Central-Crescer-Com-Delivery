@@ -6,8 +6,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { ACAO, CODIGO, criarCifraDeDadosPessoais } from "../../src/modules/financeiro-v2/index.js";
+import { TIPO } from "../../src/modules/financeiro-v2/dominio/catalogos.js";
 import { clienteDaConexao, variavelDoToken } from "../../src/modules/fv2-integracao/pontoAvanteOne.js";
-import { ORG_A, TODAS, UNI_A, UNI_A2, ctx, montar, rejeita } from "./helpers/cenario.js";
+import { ORG_A, ORG_B, TODAS, UNI_A, UNI_A2, UNI_B, ctx, montar, rejeita } from "./helpers/cenario.js";
 
 const cifra = criarCifraDeDadosPessoais(randomBytes(32));
 const A = ctx();
@@ -129,11 +130,14 @@ test("escalas e marcações: origem preservada, inválida fora do cálculo, sem 
   await n.gerarProvisoes(A, { competencia: "2026-10" });
   const antes = (await n.consultarGestaoSalarial(A, { competencia: "2026-10" })).colaboradores.find((l) => l.colaboradorId === um.id);
   await n.sincronizarColaboradoresDoPonto(A, { conexaoId: cx.id, cliente: sim.cliente, chave: "c1" });
-  // escalas ANTES do vínculo: ficam guardadas sem colaborador e são associadas na confirmação
-  const e1 = await n.sincronizarEscalasDoPonto(A, { conexaoId: cx.id, cliente: sim.cliente, inicio: "2026-10-01", fim: "2026-10-14", chave: "e1" });
-  assert.deepEqual([e1.registro.situacao, e1.registro.resumo.escalas.novas], ["CONCLUIDA", 2]);
+  // 09/12/2026: escalas ANTES do vínculo NÃO são lidas nem gravadas (nada de quem não foi vinculado fica no banco)
+  const e0 = await n.sincronizarEscalasDoPonto(A, { conexaoId: cx.id, cliente: sim.cliente, inicio: "2026-10-01", fim: "2026-10-14", chave: "e0" });
+  assert.deepEqual([e0.registro.situacao, e0.registro.resumo.escalas.lidas, e0.registro.resumo.escalas.novas], ["CONCLUIDA", 0, 0]);
+  assert.ok(!sim.chamadas.some((ch) => ch.url.includes("/schedules/")), "nenhuma escala pedida sem vínculo");
   const conf = await n.confirmarCorrespondenciaDoPonto(A, { conexaoId: cx.id, idExterno: "7", colaboradorId: um.id, justificativa: "Conferido" });
-  assert.equal(conf.escalasAssociadas, 2);
+  assert.equal(conf.escalasAssociadas, 0);
+  const e1 = await n.sincronizarEscalasDoPonto(A, { conexaoId: cx.id, cliente: sim.cliente, inicio: "2026-10-01", fim: "2026-10-14", chave: "e1" });
+  assert.deepEqual([e1.registro.situacao, e1.registro.resumo.escalas.novas], ["CONCLUIDA", 2], "depois do vínculo, a sincronização traz as escalas dele");
   const m1 = await n.sincronizarMarcacoesDoPonto(A, { conexaoId: cx.id, cliente: sim.cliente, inicio: "2026-10-01", fim: "2026-10-14", chave: "m1" });
   assert.deepEqual([m1.registro.situacao, m1.registro.resumo.marcacoes.novas], ["CONCLUIDA", 3], "só o vinculado é lido; as três dele gravadas (inclusive a inválida, guardada)");
   const out = m1.atualizacao.find((a) => a.competencia === "2026-10");
@@ -228,8 +232,10 @@ test("agendador horário: desligado por padrão (falha fechada); ciclo idempoten
 });
 
 test("0042 no banco: credencial nunca cabe nos extras; conexão e escala imutáveis no essencial; sem DELETE; RLS por ação (PostgreSQL)", { skip: !EM_PG }, async () => {
-  const { n, cx, sim, repositorio } = await cenario();
+  const { n, cx, sim, repositorio, um } = await cenario();
   await n.sincronizarColaboradoresDoPonto(A, { conexaoId: cx.id, cliente: sim.cliente, chave: "c1" });
+  // 09/12: escalas só de vinculados — vincula antes para haver escala gravada a testar
+  await n.confirmarCorrespondenciaDoPonto(A, { conexaoId: cx.id, idExterno: "7", colaboradorId: um.id, justificativa: "Conferido" });
   await n.sincronizarEscalasDoPonto(A, { conexaoId: cx.id, cliente: sim.cliente, inicio: "2026-10-01", fim: "2026-10-14", chave: "e1" });
   const interno = await repositorio.interno();
   const { dono } = interno;
@@ -260,4 +266,85 @@ test("0042 no banco: credencial nunca cabe nos extras; conexão e escala imutáv
   const soVer = await comoApp([ACAO.VER], "select id from financeiro_v2.fv2_conexao_ponto", []);
   assert.ok(Array.isArray(soVer) && soVer.length === 1, "só com financeiro_v2.ver, a herança dá a leitura no banco");
   await d.end();
+});
+
+
+// ── 09/12/2026 — LISTA FECHADA por conexão: filtro no servidor ANTES de persistir ───────────────────────────────────────────
+/** Tudo o que ficou gravado no escopo (todas as tabelas do núcleo), para provar que nada de fora da lista foi persistido. */
+const textoGravado = async (m, c = A) => {
+  const partes = [];
+  await m.repositorio.leitura(async (tx) => {
+    for (const tipo of new Set(Object.values(TIPO))) { try { partes.push(JSON.stringify(await tx.listar(c, tipo))); } catch { /* tipo sem tabela neste adaptador */ } }
+  }, { escopo: { organizacaoId: c.organizacaoId, unidadeId: c.unidadeId, usuarioId: c.usuarioId } });
+  return partes.join("\n");
+};
+
+test("lista fechada: a descoberta só grava os autorizados; os demais nem chegam ao banco nem às respostas", async () => {
+  const m = montar({ cifraDeDadosPessoais: cifra });
+  const n = m.nucleo; const sim = simulado();
+  const cx = await n.configurarConexaoDoPonto(A, { ambiente: "loja-ficticia", baseUrl: BASE, autorizados: "7" });
+  assert.deepEqual([cx.escopo.restrito, cx.escopo.autorizados], [true, ["7"]]);
+  const r = await n.sincronizarColaboradoresDoPonto(A, { conexaoId: cx.id, cliente: sim.cliente, chave: "c1" });
+  assert.deepEqual(r.previa.map((p) => p.externo.idExterno), ["7"]);
+  assert.equal(r.registro.resumo.foraDaListaFechada, 2, "só a CONTAGEM dos descartados (sem nomes)");
+  assert.ok(!JSON.stringify(r).includes("Pessoa Fictícia Dois") && !JSON.stringify(r).includes("Quiosque"));
+  const integ = (await n.consultarIntegracoesDoPonto(A)).conexoes[0];
+  assert.ok(!JSON.stringify(integ).includes("Pessoa Fictícia Dois"), "nada de terceiros na consulta da tela");
+  const corr = await n.consultarCorrespondenciasDoPonto(A, { conexaoId: cx.id });
+  assert.deepEqual(corr.itens.map((i) => i.externo.idExterno), ["7"]);
+  const logs = await n.consultarLogsDoPonto(A, { conexaoId: cx.id });
+  assert.ok(!JSON.stringify(logs).includes("Pessoa Fictícia Dois"));
+  const despejo = await textoGravado(m);
+  assert.ok(despejo.includes("Pessoa Fictícia Um"), "o autorizado foi gravado (a varredura enxerga a prévia)");
+  assert.ok(!despejo.includes("Pessoa Fictícia Dois") && !despejo.includes("Quiosque"), "nenhum registro persistido com dados de fora da lista");
+});
+
+test("lista fechada: vínculo, marcações, escalas e relatório mensal recusam ou ignoram quem está fora", async () => {
+  const { n, sim, um, dois } = await cenario();
+  const cx = (await n.consultarIntegracoesDoPonto(A)).conexoes[0];
+  await n.definirEscopoDoPonto(A, { conexaoId: cx.id, restrito: true, autorizados: ["7"], justificativa: "Só a pessoa autorizada desta organização" });
+  await n.sincronizarColaboradoresDoPonto(A, { conexaoId: cx.id, cliente: sim.cliente, chave: "c1" });
+  await rejeita(n.confirmarCorrespondenciaDoPonto(A, { conexaoId: cx.id, idExterno: "8", colaboradorId: dois.id, justificativa: "Tentativa" }), CODIGO.OPERACAO_INVALIDA);
+  await n.confirmarCorrespondenciaDoPonto(A, { conexaoId: cx.id, idExterno: "7", colaboradorId: um.id, justificativa: "Conferido" });
+  sim.chamadas.length = 0;
+  const h = await n.importarPeriodoHistoricoDoPonto(A, { conexaoId: cx.id, cliente: sim.cliente, inicio: "2026-10-01", fim: "2026-10-14", chave: "h1" });
+  assert.equal(h.registro.situacao, "CONCLUIDA");
+  const pedidos = sim.chamadas.map((c) => new URL(c.url).searchParams.get("employee_id")).filter(Boolean);
+  assert.ok(pedidos.length && pedidos.every((e) => e === "7"), "só o autorizado e vinculado é consultado");
+  // revogação: tira o 7 da lista → as próximas leituras não pedem nem gravam nada dele; o vínculo fica no histórico
+  await n.definirEscopoDoPonto(A, { conexaoId: cx.id, restrito: true, autorizados: [], justificativa: "Revogado" });
+  sim.chamadas.length = 0;
+  const h2 = await n.importarPeriodoHistoricoDoPonto(A, { conexaoId: cx.id, cliente: sim.cliente, inicio: "2026-10-01", fim: "2026-10-14", chave: "h2" });
+  assert.equal(h2.registro.situacao, "CONCLUIDA");
+  assert.ok(!sim.chamadas.some((c) => new URL(c.url).searchParams.get("employee_id")), "revogado: nenhuma consulta por funcionário");
+  await rejeita(n.consultarApuracaoDoFornecedor(A, { conexaoId: cx.id, colaboradorId: um.id, competencia: "2026-10", cliente: sim.cliente }), CODIGO.OPERACAO_INVALIDA);
+});
+
+test("lista fechada: só quem GERE define; idempotente; inválidos recusados; não muda durante sincronização", async () => {
+  const { n, cx, sim } = await cenario();
+  await rejeita(n.definirEscopoDoPonto(SO_CONFERIR, { conexaoId: cx.id, restrito: true, autorizados: ["7"], justificativa: "x" }), CODIGO.PERMISSAO_INSUFICIENTE);
+  await rejeita(n.definirEscopoDoPonto(A, { conexaoId: cx.id, restrito: true, autorizados: ["7; drop"], justificativa: "x" }), CODIGO.ENTRADA_INVALIDA);
+  await rejeita(n.definirEscopoDoPonto(A, { conexaoId: cx.id, restrito: false, autorizados: ["7"], justificativa: "x" }), CODIGO.ENTRADA_INVALIDA);
+  const v1 = await n.definirEscopoDoPonto(A, { conexaoId: cx.id, restrito: true, autorizados: "8, 7, 7", justificativa: "Lista" });
+  assert.deepEqual(v1.escopo.autorizados, ["7", "8"]);
+  const v2 = await n.definirEscopoDoPonto(A, { conexaoId: cx.id, restrito: true, autorizados: ["7", "8"], justificativa: "Igual" });
+  assert.equal(v2.versao, v1.versao, "mesma lista: nada muda");
+  let soltar; sim.dados.segurar = new Promise((r) => { soltar = r; });
+  const emCurso = n.sincronizarColaboradoresDoPonto(A, { conexaoId: cx.id, cliente: sim.cliente, chave: "lento" });
+  await new Promise((r) => setTimeout(r, 30));
+  await rejeita(n.definirEscopoDoPonto(A, { conexaoId: cx.id, restrito: true, autorizados: ["7"], justificativa: "Durante" }), CODIGO.OPERACAO_INVALIDA);
+  soltar(); await emCurso;
+});
+
+test("lista fechada × outra organização: mesmo ambiente em duas organizações, cada uma vê só a sua lista", async () => {
+  const m = montar({ cifraDeDadosPessoais: cifra });
+  const n = m.nucleo; const sim = simulado();
+  const B = ctx(ORG_B, UNI_B);
+  const cxA = await n.configurarConexaoDoPonto(A, { ambiente: "loja-ficticia", baseUrl: BASE, autorizados: ["7"] });
+  const cxB = await n.configurarConexaoDoPonto(B, { ambiente: "loja-ficticia", baseUrl: BASE, autorizados: ["8"] });
+  const ra = await n.sincronizarColaboradoresDoPonto(A, { conexaoId: cxA.id, cliente: sim.cliente, chave: "a" });
+  const rb = await n.sincronizarColaboradoresDoPonto(B, { conexaoId: cxB.id, cliente: sim.cliente, chave: "b" });
+  assert.deepEqual([ra.previa.map((p) => p.externo.idExterno), rb.previa.map((p) => p.externo.idExterno)], [["7"], ["8"]]);
+  await rejeita(n.consultarCorrespondenciasDoPonto(A, { conexaoId: cxB.id }), CODIGO.NAO_ENCONTRADO);
+  assert.ok(!(await textoGravado(m, A)).includes("Pessoa Fictícia Dois"), "a organização A não guarda nada da lista da B");
 });
