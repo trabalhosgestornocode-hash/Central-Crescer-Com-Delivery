@@ -231,9 +231,35 @@ export function criarAdaptadorDaPlataforma({ liberacoes, vinculos, concessoes, m
     });
   }
 
+  /**
+   * 09/12/2026 (0044) — contexto de LEITURA POR LOTAÇÃO na unidade de ORIGEM dos colaboradores lotados na unidade da sessão.
+   * A autorização é a da UNIDADE QUE CONSULTA: a pessoa já passou por `contexto(sessao)` aqui (acesso, liberação, concessão vigente), e o
+   * banco confere o Financeiro (ver) dela NESTA unidade ao abrir a sessão curta. NÃO se exige acesso, concessão nem segundo fator na
+   * origem — nada é concedido lá: a sessão só lê colaboradores com lotação na unidade que consulta (política do banco) e o servidor
+   * devolve só o pertinente. As ações do contexto são as da própria pessoa na unidade que consulta (herança incluída: salário só
+   * aparece para quem já o vê aqui). A origem precisa estar liberada para o v2 (propriedade do sistema, não permissão da pessoa).
+   */
+  async function contextoDeLeituraPorLotacao(sessao, { organizacaoId, unidadeId } = {}) {
+    const base = await contexto(sessao);
+    if (!ehUuid(organizacaoId) || !ehUuid(unidadeId)) recusar(CODIGO.ESCOPO_NAO_AUTORIZADO, MOTIVO.SEM_UNIDADE, "Unidade de origem inválida.");
+    const org = minusc(organizacaoId); const uni = minusc(unidadeId);
+    if (org === base.contexto.organizacaoId && uni === base.contexto.unidadeId) recusar(CODIGO.ESCOPO_NAO_AUTORIZADO, MOTIVO.CONTEXTO_DIVERGENTE, "A origem é a própria unidade da sessão.");
+    const l = await liberada(org, uni);
+    if (!l.unidade) recusar(CODIGO.ESCOPO_NAO_AUTORIZADO, MOTIVO.UNIDADE_NAO_LIBERADA, "O Financeiro v2 não está liberado para a unidade de origem.");
+    const leitura = base.contexto.permissoes.includes("financeiro_v2.ver") ? ["financeiro_v2.ver"] : [];
+    if (!leitura.length) recusar(CODIGO.PERMISSAO_INSUFICIENTE, MOTIVO.SEM_CONCESSAO, "Sem acesso de leitura ao Financeiro nesta unidade.");
+    return Object.freeze({
+      contexto: exigirContexto({ organizacaoId: org, unidadeId: uni, usuarioId: base.contexto.usuarioId, permissoes: leitura, leituraPorLotacaoDe: base.contexto.unidadeId }),
+      ator: base.ator,
+      escritaDaUnidade: false,
+      origem: Object.freeze({ tipo: "LEITURA_POR_LOTACAO", sessaoId: base.origem.sessaoId, expiraEm: base.origem.expiraEm, principal: Object.freeze({ organizacaoId: base.contexto.organizacaoId, unidadeId: base.contexto.unidadeId }) }),
+    });
+  }
+
   return Object.freeze({
     contexto,
     contextoDaContraparte,
+    contextoDeLeituraPorLotacao,
 
     /**
      * Unidades em que a pessoa pode operar o v2: acesso na plataforma ∩ liberadas ∩ com concessão. Para o seletor.

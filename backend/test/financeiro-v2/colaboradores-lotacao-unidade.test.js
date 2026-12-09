@@ -72,9 +72,12 @@ test("benefícios e acompanhamento: totais só de quem tem custo aqui (sem dupli
   assert.equal(r.fecha, true);
   assert.equal(r.empregadoraCentavos, r.operacionalDaUnidadeCentavos + r.distribuicaoPendenteCentavos + r.emOutrasUnidadesCentavos);
   assert.deepEqual(r.colaboradoresDistribuicaoPendente.map((x) => x.colaboradorId), [ceo.id]);
-  // filtro explícito por lotação (regra de antes) continua funcionando: a lotação da outra loja mostra quem é principal lá
+  // unidade de REFERÊNCIA explícita (leitura entre organizações): mesma regra por lotação — aparece quem tem lotação ali (inclusive o
+  // compartilhado, nas DUAS unidades); a fração e a distribuição pendente são medidas para a unidade de referência
   const outra = await n.consultarGestaoSalarial(A, { competencia: "2026-11", lotacao: OUTRA });
-  assert.deepEqual(outra.colaboradores.map((l) => l.colaboradorId), [fora.id]);
+  assert.deepEqual(new Set(outra.colaboradores.map((l) => l.colaboradorId)), new Set([fora.id, ceo.id]));
+  const naOutra = outra.colaboradores.find((l) => l.colaboradorId === ceo.id).presenca;
+  assert.deepEqual([naOutra.distribuicaoPendente, naOutra.fracaoBp], [true, 0], "Jailton/Vanessa: aparecem nas duas; custo não vai a nenhuma sem rateio");
   // nada foi gravado/alterado pela leitura: o cadastro continua com as 4 pessoas
   assert.equal((await n.consultarColaboradores(A, { competencia: "2026-11", todasAsLotacoes: true })).colaboradores.length, 4);
 });

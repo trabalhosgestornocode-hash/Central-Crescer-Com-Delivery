@@ -19,7 +19,7 @@ test("COL-F1 (2.0): cinco áreas, visões por área, um endpoint por visão; se�
   // perfil/calendário sem pessoa: a consulta principal vira a lista (nunca "Colaborador não encontrado" prendendo a tela)
   assert.equal(consultaPrincipalDeColaboradores({ secao: "calendario" })[0], "colaboradores");
   assert.equal(consultaPrincipalDeColaboradores({ secao: "perfil", colaborador: "c1" })[0], "colaboradores/perfil");
-  assert.deepEqual(Object.keys(consultasComplementaresDeColaboradores({ secao: "visao" }, "2026-11")).sort(), ["gestao", "integracoes", "resumo"]);
+  assert.deepEqual(Object.keys(consultasComplementaresDeColaboradores({ secao: "visao" }, "2026-11")).sort(), ["externas", "gestao", "integracoes", "resumo"]);
 });
 
 test("COL-F1b: falha da consulta principal mantém áreas e visões na tela (navegação nunca some)", () => {
@@ -381,4 +381,24 @@ test("COL-2.0f: equipe por lotação — aviso de quem trabalha em outra unidade
   assert.match(emp, /Visão da empregadora/);
   assert.deepEqual(consultaPrincipalDeColaboradores({ secao: "equipe", lotacao: "todas" })[1], { lotacao: "todas" });
   assert.deepEqual(consultaPrincipalDeColaboradores({ secao: "equipe" })[1], {});
+});
+
+// 09/12/2026 (0044) — quem trabalha na unidade e é empregado por OUTRA empresa aparece na Equipe e no Acompanhamento, com a empregadora.
+test("COL-2.0g: leitura por lotação — Equipe e Acompanhamento mostram quem vem de outra empresa; perfil abre pela origem", () => {
+  const externo = { id: "x1", nome: "Pessoa de Outra Empresa", situacao: "ATIVO", cargo: "Operador", identificadores: [], lotacao: { unidadeLotacaoNome: "Loja B" } };
+  const linhaGestao = { colaboradorId: "x1", nome: "Pessoa de Outra Empresa", cargo: "Operador", salarioContratualCentavos: 167500, cargaMensalHoras: 220, empresa: { nome: "AF PRODUTOS", situacao: "CONFIRMADO" }, presenca: { distribuicaoPendente: true, fracaoBp: 0 }, brutoPrevistoCentavos: 0, situacaoProvisao: "COMPLETA" };
+  const externas = { dados: { origens: [{ origemUnidadeId: "uni-origem", equipe: { colaboradores: [externo] }, acompanhamento: { colaboradores: [linhaGestao] } }] } };
+  const base = { competencia: "2026-11", colaboradores: [{ id: "c1", nome: "Pessoa Local", situacao: "ATIVO", identificadores: [] }], resumo: { lotadosEmOutrasUnidades: 0, visao: "UNIDADE" } };
+  const eq = colaboradores(base, { secao: "equipe" }, { permissoes: VER, competencia: "2026-11", extras: { externas } });
+  assert.match(eq, /Pessoa de Outra Empresa/);
+  assert.match(eq, /Empregada por AF PRODUTOS/);
+  assert.match(eq, /data-origem="uni-origem"/);
+  assert.match(eq, /Distribuição operacional pendente/);
+  const ac = colaboradores({ competencia: "2026-11", sensivelDisponivel: true, colaboradores: [], totais: {} }, { secao: "acompanhamento" }, { permissoes: TUDO, competencia: "2026-11", extras: { externas } });
+  assert.match(ac, /Pessoa de Outra Empresa/);
+  assert.match(ac, /data-origem="uni-origem"/);
+  // a consulta da pessoa de outra empresa leva a origem (o servidor aplica a trava de lotação)
+  assert.deepEqual(consultasComplementaresDeColaboradores({ secao: "calendario", colaborador: "x1", origem: "uni-origem" }, "2026-11").perfil[1], { colaborador: "x1", origem: "uni-origem" });
+  assert.deepEqual(consultaPrincipalDeColaboradores({ secao: "perfil", colaborador: "x1", origem: "uni-origem" })[1], { colaborador: "x1", origem: "uni-origem" });
+  assert.deepEqual(consultaPrincipalDeColaboradores({ secao: "perfil", colaborador: "c1" })[1], { colaborador: "c1" });
 });

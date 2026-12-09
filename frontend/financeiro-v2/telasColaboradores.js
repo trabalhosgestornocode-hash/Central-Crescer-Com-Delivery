@@ -35,7 +35,7 @@ const PRECISA_DE_PESSOA = new Set(["perfil", "calendario"]);
 export function consultaPrincipalDeColaboradores(f = {}) {
   const secao = normalizarSecao(f.secao);
   if (PRECISA_DE_PESSOA.has(secao) && !f.colaborador) return ["colaboradores", {}];
-  const comPessoa = PRECISA_DE_PESSOA.has(secao) ? { colaborador: f.colaborador } : {};
+  const comPessoa = PRECISA_DE_PESSOA.has(secao) ? { colaborador: f.colaborador, ...(f.origem ? { origem: f.origem } : {}) } : {};
   const escopo = secao === "fechamento" ? { escopo: f.escopo, cnpj: f.cnpj, lotacao: f.unidade } : secao === "equipe" && f.lotacao === "todas" ? { lotacao: "todas" } : {};
   return [ENDPOINT_COLABORADORES[secao], { ...comPessoa, ...escopo }];
 }
@@ -44,18 +44,19 @@ export function consultaPrincipalDeColaboradores(f = {}) {
 export function consultasComplementaresDeColaboradores(f = {}, competencia = "") {
   const secao = normalizarSecao(f.secao);
   const col = f.colaborador || null;
+  const org = f.origem ? { origem: f.origem } : {}; // pessoa de OUTRA empresa: a leitura vai à unidade de origem (trava de lotação no servidor)
   const [a, m] = String(competencia ?? "").split("-").map(Number);
   const fim = a && m ? `${competencia}-${String(new Date(Date.UTC(a, m, 0)).getUTCDate()).padStart(2, "0")}` : null;
-  const jornada = col && fim ? { jornada: ["colaboradores/jornada", { colaborador: col, inicio: `${competencia}-01`, fim }] } : {};
+  const jornada = col && fim ? { jornada: ["colaboradores/jornada", { colaborador: col, inicio: `${competencia}-01`, fim, ...org }] } : {};
   switch (secao) {
-    case "visao": return { resumo: ["colaboradores", {}], gestao: ["colaboradores/gestao", {}], integracoes: ["colaboradores/integracoes", {}] };
-    case "equipe": return { gestao: ["colaboradores/gestao", {}] };
-    case "perfil": return col ? { ponto: ["colaboradores/ponto", { colaborador: col }], ...jornada } : {};
-    case "calendario": return col ? { perfil: ["colaboradores/perfil", { colaborador: col }], ...jornada } : {};
+    case "visao": return { resumo: ["colaboradores", {}], gestao: ["colaboradores/gestao", {}], integracoes: ["colaboradores/integracoes", {}], externas: ["colaboradores/de-outras-empresas", {}] };
+    case "equipe": return { gestao: ["colaboradores/gestao", {}], externas: ["colaboradores/de-outras-empresas", {}] };
+    case "perfil": return col ? { ponto: ["colaboradores/ponto", { colaborador: col, ...org }], ...jornada } : {};
+    case "calendario": return col ? { perfil: ["colaboradores/perfil", { colaborador: col, ...org }], ...jornada } : {};
     case "horas": return { adicionais: ["colaboradores/adicionais", {}], fechamento: ["colaboradores/fechamento", {}] };
     case "comparativo": return { integracoes: ["colaboradores/integracoes", {}], gestao: ["colaboradores/gestao", {}] };
     case "fechamento": return { gestao: ["colaboradores/gestao", {}], painel: ["colaboradores/painel", {}], folha: ["colaboradores/folha", {}], adicionais: ["colaboradores/adicionais", {}] };
-    case "acompanhamento": return { resumo: ["colaboradores", {}] };
+    case "acompanhamento": return { resumo: ["colaboradores", {}], externas: ["colaboradores/de-outras-empresas", {}] };
     default: return {};
   }
 }
@@ -442,7 +443,11 @@ function equipe(r, ctx, x) {
   const restrito = ctx.sensivelDisponivel === false;
   const gest = new Map((complementar(x, "gestao")?.colaboradores ?? []).map((l) => [l.colaboradorId, l]));
   const ordem = { ATIVO: 0, AFASTADO: 1, FERIAS: 1, DESLIGADO: 2 };
-  const pessoas = [...(r.colaboradores ?? [])].sort((a, b2) => (ordem[a.situacao] ?? 3) - (ordem[b2.situacao] ?? 3) || String(a.nome).localeCompare(String(b2.nome)));
+  // 09/12: quem TRABALHA nesta unidade mas é empregado por outra empresa do grupo (leitura por lotação, sem copiar nada).
+  const origens = complementar(x, "externas")?.origens ?? [];
+  const deOutras = origens.flatMap((o) => (o.equipe?.colaboradores ?? []).map((c) => ({ ...c, deOutraEmpresa: true, origemUnidadeId: o.origemUnidadeId })));
+  for (const o of origens) for (const l of (o.acompanhamento?.colaboradores ?? [])) gest.set(l.colaboradorId, l);
+  const pessoas = [...(r.colaboradores ?? []), ...deOutras].sort((a, b2) => (ordem[a.situacao] ?? 3) - (ordem[b2.situacao] ?? 3) || String(a.nome).localeCompare(String(b2.nome)));
   const opc = (vals) => [...new Set(vals.filter(Boolean))].sort().map((v) => `<option value="${esc(v)}">${esc(v)}</option>`).join("");
   const linhas = pessoas.map((c) => {
     const g = gest.get(c.id);
@@ -455,10 +460,12 @@ function equipe(r, ctx, x) {
     ].filter(Boolean);
     const dados = `data-busca="${esc(`${c.nome} ${c.cargo ?? ""} ${unidade ?? ""}`.toLowerCase())}" data-unidade="${esc(unidade ?? "")}" data-cargo="${esc(c.cargo ?? "")}" data-situacao="${esc(c.situacao ?? "")}" data-carga="${esc(carga ?? "")}"`;
     const salario = restrito ? dinheiro(null, true) : g ? dinheiro(g.salarioContratualCentavos, false) : '<span class="cx-nd">—</span>';
-    const abrir = `data-secao-colab="perfil" data-colaborador="${esc(c.id)}"`;
+    const abrir = `data-secao-colab="perfil" data-colaborador="${esc(c.id)}"${c.origemUnidadeId ? ` data-origem="${esc(c.origemUnidadeId)}"` : ""}`;
+    const empregadora = c.deOutraEmpresa ? selo([`Empregada por ${g?.empresa?.nome ?? "outra empresa"}`, "info"]) : "";
+    const compartilhada = g?.presenca?.distribuicaoPendente ? selo(["Distribuição operacional pendente", "alerta"]) : "";
     return {
       linha: `<tr class="ce-linha${c.situacao === "DESLIGADO" ? " ce-linha--desligado" : ""}" ${dados}>
-<td class="ce-pessoa"><button type="button" class="ce-abrir" ${abrir}>${avatar(c.nome, c.situacao === "DESLIGADO" ? "neutro" : "")}<span><strong>${esc(c.nome)}</strong><small>${esc(c.documentoMascarado ?? "sem CPF")}</small></span></button></td>
+<td class="ce-pessoa"><button type="button" class="ce-abrir" ${abrir}>${avatar(c.nome, c.situacao === "DESLIGADO" ? "neutro" : "")}<span><strong>${esc(c.nome)}</strong><small>${esc(c.documentoMascarado ?? "sem CPF")}</small>${empregadora}${compartilhada}</span></button></td>
 <td data-rotulo="Função">${esc(c.cargo ?? "—")}</td><td data-rotulo="Unidade">${unidade ? esc(unidade) : '<span class="selo selo--alerta">Sem lotação</span>'}</td>
 <td data-rotulo="Situação">${seloPessoa(c.situacao)}</td><td data-rotulo="Salário" class="num">${salario}</td><td data-rotulo="Jornada">${carga ? esc(carga) : '<span class="cx-nd">pendente</span>'}</td>
 <td data-rotulo="Pendências">${pend.length ? `<span class="ce-pend" title="${esc(pend.join(" · "))}">${esc(String(pend.length))}</span>` : '<span class="ce-pend ce-pend--zero" title="Sem pendências">✓</span>'}</td></tr>`,
@@ -709,7 +716,11 @@ ${(d.pendenciasDoFornecedor ?? []).length ? `<ul class="mr-pend">${d.pendenciasD
 export const BLOCOS_COLABORADORES = Object.freeze({ apuracao: blocoApuracaoDoFornecedor });
 
 // ── Folha e benefícios: acompanhamento salarial ──────────────────────────────────────────────────────────────────────────
-function acompanhamento(r, ctx) {
+function acompanhamento(r0, ctx, x) {
+  // 09/12: linhas de quem trabalha aqui e é empregado por outra empresa (já na fração DESTA unidade; sem rateio presumido).
+  const origens = complementar(x, "externas")?.origens ?? [];
+  const deOutras = origens.flatMap((o) => (o.acompanhamento?.colaboradores ?? []).map((l) => ({ ...l, origemUnidadeId: o.origemUnidadeId, deOutraEmpresa: true })));
+  const r = deOutras.length ? { ...r0, colaboradores: [...(r0.colaboradores ?? []), ...deOutras] } : r0;
   const t = r.totais ?? {};
   const restrito = r.sensivelDisponivel === false;
   const v = r.vencimentoDaCompetencia;
@@ -719,7 +730,7 @@ function acompanhamento(r, ctx) {
     const semBase = l0.salarioContratualCentavos === null && !restrito;
     const l = semBase ? { ...l0, adicionaisEstimadosCentavos: null, brutoPrevistoCentavos: null, liquidoPrevistoCentavos: null } : l0;
     return `<tr>
-<td class="ce-pessoa"><button type="button" class="ce-abrir" data-secao-colab="perfil" data-colaborador="${esc(l.colaboradorId)}">${avatar(l.nome)}<span><strong>${esc(l.nome)}</strong><small>${esc(l.cargo ?? "sem função")} · ${esc(l.unidade?.nome ?? "sem lotação")}</small></span></button>${l.empresa && l.empresa.situacao !== "CONFIRMADO" ? `<span class="ca-empresa" title="Empresa empregadora ${l.empresa.divergente ? "divergente entre as fontes" : "a confirmar"}">${l.empresa.divergente ? "empresa divergente" : "empresa a confirmar"}</span>` : ""}</td>
+<td class="ce-pessoa"><button type="button" class="ce-abrir" data-secao-colab="perfil" data-colaborador="${esc(l.colaboradorId)}"${l.origemUnidadeId ? ` data-origem="${esc(l.origemUnidadeId)}"` : ""}>${avatar(l.nome)}<span><strong>${esc(l.nome)}</strong>${l.deOutraEmpresa ? selo([`Empregada por ${l.empresa?.nome ?? "outra empresa"}`, "info"]) : ""}${l.presenca?.distribuicaoPendente ? selo(["Distribuição operacional pendente", "alerta"]) : ""}<small>${esc(l.cargo ?? "sem função")} · ${esc(l.unidade?.nome ?? "sem lotação")}</small></span></button>${l.empresa && l.empresa.situacao !== "CONFIRMADO" ? `<span class="ca-empresa" title="Empresa empregadora ${l.empresa.divergente ? "divergente entre as fontes" : "a confirmar"}">${l.empresa.divergente ? "empresa divergente" : "empresa a confirmar"}</span>` : ""}</td>
 <td class="num" data-rotulo="Salário">${dinheiro(l.salarioContratualCentavos, restrito)}<small class="cx-sub-num">${l.cargaMensalHoras ? `${esc(String(l.cargaMensalHoras))} h/mês` : "carga pendente"}</small></td>
 <td class="num" data-rotulo="Trabalhadas">${l.horasTrabalhadasSeg == null ? '<span class="cx-nd">pendente</span>' : esc(hhmm(l.horasTrabalhadasSeg))}</td><td class="num" data-rotulo="Horas extras">${he(l)}</td>
 <td class="num" data-rotulo="Noturno">${l.noturnoReduzidoSeg == null ? '<span class="cx-nd">pendente</span>' : esc(hhmm(l.noturnoReduzidoSeg))}</td>
@@ -883,7 +894,7 @@ export function colaboradores(dados, f = {}, ctx = {}) {
   const mapa = {
     visao: () => ({ corpo: visao(r, c, x) }), equipe: () => equipe(r, c, x), perfil: () => perfilPessoa(semPessoa ? {} : r, c, x),
     calendario: () => (semPessoa ? { corpo: escolherPessoa(r, "calendario", "Escolha um colaborador para ver o calendário de ponto do mês.") } : calendario(r, c, x)),
-    horas: () => horasDaEquipe(r, c, x), comparativo: () => comparativo(r, c, x), acompanhamento: () => acompanhamento(r, c), fechamento: () => fechamentoGuiado(r, c, x),
+    horas: () => horasDaEquipe(r, c, x), comparativo: () => comparativo(r, c, x), acompanhamento: () => acompanhamento(r, c, x), fechamento: () => fechamentoGuiado(r, c, x),
     folha: () => folhaOficial(r, c), beneficios: () => beneficiosArea(r, c), integracoes: () => integracoesArea(r, c),
   };
   const v = (semPessoa && secao === "perfil") ? { corpo: escolherPessoa(r, "perfil", "Escolha um colaborador para abrir o perfil.") } : mapa[secao]();

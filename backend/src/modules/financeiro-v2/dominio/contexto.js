@@ -120,6 +120,8 @@ export function exigirContexto(ctx) {
     unidadeId: ctx.unidadeId.toLowerCase(),
     usuarioId: ctx.usuarioId.toLowerCase(),
     permissoes: Object.freeze([...new Set(permissoes)]),
+    // 09/12 (0044): contexto de LEITURA POR LOTAÇÃO na unidade de origem (a autorização é a da unidade `leituraPorLotacaoDe`, que consulta).
+    ...(ehUuid(ctx.leituraPorLotacaoDe) ? { leituraPorLotacaoDe: ctx.leituraPorLotacaoDe.toLowerCase() } : {}),
   });
 }
 

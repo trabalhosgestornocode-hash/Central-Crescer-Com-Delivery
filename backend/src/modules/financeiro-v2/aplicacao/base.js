@@ -53,6 +53,12 @@ export function criarBase({ repositorio, politica, relogio, gerarId, fuso, exigi
    */
   async function exigirConcessaoVigente(tx, ctx, acao) {
     if (!exigirConcessaoPersistida) return;
+    // 09/12 (0044): leitura por lotação — a autorização é a da UNIDADE QUE CONSULTA (conferida ao abrir a sessão); na origem não há
+    // concessão da pessoa. Só LEITURA de Colaboradores; qualquer outra ação continua exigindo concessão (e falha). O banco ainda restringe.
+    if (ctx.leituraPorLotacaoDe) {
+      if (acao === ACAO.VER || acao === ACAO.COLABORADORES_VER) return;
+      falhar(CODIGO.PERMISSAO_INSUFICIENTE, "A leitura por lotação só consulta colaboradores.", { acao });
+    }
     const c = await tx.buscarPorChave(ctx, TIPO.CONCESSAO, `concessao:${ctx.usuarioId}`);
     // 08/12 (0043): as ações de Colaboradores são HERDADAS das financeiras gravadas (mesma regra de exigirContexto e fv2_tem_acao)
     if (!c || c.situacao !== "ATIVA" || !comHeranca(c.acoes).includes(acao)) {

@@ -375,12 +375,14 @@ function consultasDeColaboradores() {
 }
 
 /** 2.0: troca a visão (e a pessoa) de Colaboradores; o endereço guarda a visão para recarregar ou compartilhar o link. */
-function irParaColaboradores(secao, colaborador) {
+function irParaColaboradores(secao, colaborador, origem = null) {
   document.body.classList.remove("cg-aberta");
   const s = colab.normalizarSecao(secao);
-  estado.filtros.colaboradores = { ...(estado.filtros.colaboradores ?? {}), secao: s, ...(colaborador ? { colaborador } : {}) };
+  // `origem` = unidade onde a pessoa está cadastrada (empregada por outra empresa); sem ela, a pessoa é desta unidade.
+  const { origem: _o, ...resto } = estado.filtros.colaboradores ?? {};
+  estado.filtros.colaboradores = { ...resto, secao: s, ...(colaborador ? { colaborador } : {}), ...(colaborador && origem ? { origem } : {}) };
   const f = estado.filtros.colaboradores;
-  history.replaceState(null, "", `#/colaboradores?${new URLSearchParams({ secao: s, ...(f.colaborador && ["perfil", "calendario"].includes(s) ? { colaborador: f.colaborador } : {}) })}`);
+  history.replaceState(null, "", `#/colaboradores?${new URLSearchParams({ secao: s, ...(f.colaborador && ["perfil", "calendario"].includes(s) ? { colaborador: f.colaborador, ...(f.origem ? { origem: f.origem } : {}) } : {}) })}`);
   carregar().then(() => (document.querySelector(`.cx-visoes [data-secao-colab="${s}"]`) ?? document.querySelector(`.cx-areas [aria-current="page"]`))?.focus());
 }
 /** Consulta SOB DEMANDA de um bloco (ex.: relatório mensal do fornecedor): só leitura; desenha no alvo indicado. */
@@ -1127,7 +1129,7 @@ function aplicarFiltrosDaUrl({ comRevisao = false } = {}) {
     // 2.0: #/colaboradores?secao=<visão>&colaborador=<id> — só a visão e a pessoa; o resto é ignorado.
     const p = new URLSearchParams(consulta);
     const col = p.get("colaborador");
-    estado.filtros.colaboradores = { secao: colab.normalizarSecao(p.get("secao") ?? ""), ...(/^[\w-]{1,64}$/.test(col ?? "") ? { colaborador: col } : {}), ...(p.get("lotacao") === "todas" ? { lotacao: "todas" } : {}) };
+    estado.filtros.colaboradores = { secao: colab.normalizarSecao(p.get("secao") ?? ""), ...(/^[\w-]{1,64}$/.test(col ?? "") ? { colaborador: col } : {}), ...(/^[\w-]{1,64}$/.test(col ?? "") && /^[0-9a-f-]{36}$/i.test(p.get("origem") ?? "") ? { origem: p.get("origem") } : {}), ...(p.get("lotacao") === "todas" ? { lotacao: "todas" } : {}) };
   }
   if (estado.rota === "conferencias" && consulta) {
     const p = new URLSearchParams(consulta);
@@ -1262,7 +1264,7 @@ document.addEventListener("click", (e) => {
   const secaoColab = e.target.closest("[data-secao-colab]");
   if (secaoColab) {
     // Fase 3: a linha da tabela abre o PERFIL daquele colaborador (o filtro de colaborador vai junto).
-    irParaColaboradores(secaoColab.dataset.secaoColab, secaoColab.dataset.colaborador);
+    irParaColaboradores(secaoColab.dataset.secaoColab, secaoColab.dataset.colaborador, secaoColab.dataset.origem || (estado.filtros.colaboradores?.origem && secaoColab.dataset.colaborador === estado.filtros.colaboradores.colaborador ? estado.filtros.colaboradores.origem : null));
     return;
   }
   const consultaColab = e.target.closest("[data-colab-consulta]");
