@@ -1,0 +1,173 @@
+// Motor de cálculo trabalhista: quantidades, valores em centavos, memória, cenários e pendências. Dados fictícios (público).
+import test from "node:test";
+import assert from "node:assert/strict";
+import { marcacoesEfetivas, reconstruirJornadas } from "../../src/modules/financeiro-v2/dominio/colaboradores.js";
+import { calcularCompetencia, compararComFolha, inferirRegime, RUBRICA, SITUACAO } from "../../src/modules/financeiro-v2/dominio/calculoTrabalhista.js";
+import { CENARIOS, PACOTE_FORTALEZA, PACOTE_TERESINA } from "../../src/modules/financeiro-v2/dominio/pacoteRegrasTrabalhistas.js";
+
+let n = 0;
+const m = (t) => ({ id: `m${++n}`, colaboradorId: "c", momento: t, tipo: "INDEFINIDA", situacao: "VALIDA" });
+const jornadasDe = (ts) => reconstruirJornadas(marcacoesEfetivas(ts.map(m), [])).jornadas;
+const FER = [["2026-11-02", "Finados"], ["2026-11-15", "Proclamação"], ["2026-11-20", "Consciência Negra"]].map(([data, nome]) => ({ data, nome }));
+const CT = { salarioBaseCentavos: 167500, divisor: 220, regime: "44H" };
+const calc = (o) => calcularCompetencia({ competencia: "2026-11", pacote: PACOTE_TERESINA, feriados: FER, contrato: CT, ...o });
+const rub = (r, k) => r.rubricas.find((x) => x.rubrica === k);
+const dia8 = (d, ini = "10", fim = "18") => [`${d}T${ini}:00:00-03:00`, `${d}T${fim}:00:00-03:00`];
+
+test("caso real (Maria): 15:03→00:11 com intervalo: 7h56 trabalhadas, 2h11 noturnas de relógio → 2h30 reduzidas, valor do adicional noturno a partir do salário e divisor", () => {
+  const j = jornadasDe(["2026-11-10T15:03:00-03:00", "2026-11-10T18:00:00-03:00", "2026-11-10T19:12:00-03:00", "2026-11-11T00:11:35-03:00"]);
+  const r = calc({ jornadas: j });
+  assert.equal(r.memoria.jornadas.length, 1);
+  assert.equal(r.horas.noturnasRelogioSeg, 2 * 3600 + 11 * 60 + 35);
+  assert.equal(r.horas.noturnasReduzidasSeg, Math.round(7895 * 3600 / 3150));
+  // 167500 × 9023 s × 20% ÷ (220 × 3600) = 381,6 → R$ 3,82
+  assert.equal(rub(r, RUBRICA.AN).valorCentavos, 382);
+  assert.equal(r.horaNormalCentavosArredondado, 761); // R$ 7,61 (informativo; o cálculo usa a fração exata)
+});
+
+test("feriado trabalhado: horas em dobro (critério da folha) × valor-hora; cenário ADICIONAL_100 paga só o adicional; COMPENSADO não paga", () => {
+  const j = jornadasDe(dia8("2026-11-20"));
+  assert.equal(rub(calc({ jornadas: j }), RUBRICA.HE100).valorCentavos, 12182); // 8h × 7,6136 × 2
+  assert.equal(rub(calc({ jornadas: j, cenario: CENARIOS.FERIADO_ADICIONAL_100 }), RUBRICA.HE100).valorCentavos, 6091);
+  const comp = calc({ jornadas: j, cenario: { ...CENARIOS.BASE, feriado: "COMPENSADO" } });
+  assert.equal(rub(comp, RUBRICA.HE100).quantidadeSeg, 0); assert.ok(comp.pendencias.some((p) => p.codigo === "FERIADO_COMPENSADO"));
+  assert.equal(rub(calc({ jornadas: j }), RUBRICA.HE100).situacao, SITUACAO.ESTIMATIVA, "critério de feriado nunca vira conferível sozinho");
+});
+
+test("HE 50% semanal 44h: 6 dias de 8 h = 48 h → 4 h; semana com feriado reduz o limite proporcionalmente (7h20 × dias úteis)", () => {
+  const sem = (ini) => [0, 1, 2, 3, 4, 5].flatMap((i) => dia8(new Date(Date.parse(`${ini}T12:00:00Z`) + i * 86400000).toISOString().slice(0, 10)));
+  const r = calc({ jornadas: jornadasDe([...sem("2026-11-09"), ...sem("2026-11-16")]), janelaCarregada: { inicio: "2026-11-02", fim: "2026-11-29" } });
+  const he = rub(r, RUBRICA.HE50);
+  const s1 = r.memoria.semanas.find((s) => s.semanaInicio === "2026-11-09"); const s2 = r.memoria.semanas.find((s) => s.semanaInicio === "2026-11-16");
+  assert.equal(s1.excedenteSeg, 4 * 3600); // 48 − 44
+  assert.equal(s2.diasUteis, 5); // sáb–seg sem o feriado de 20/11
+  assert.equal(s2.trabalhadoSeg, 5 * 8 * 3600); // o feriado fica fora (é HE 100%)
+  assert.equal(s2.excedenteSeg, 40 * 3600 - 5 * 26400);
+  assert.equal(he.valorCentavos, he.parcelas.reduce((t, p) => t + p.valorCentavos, 0), "total = soma das parcelas");
+  assert.equal(he.parcelas[0].valorCentavos, 4568);
+});
+
+test("semanas que cruzam a competência ou não carregadas ficam PENDENTES, nunca zeradas em silêncio; PELO_FECHAMENTO paga no mês em que a semana fecha", () => {
+  const seis = (ini) => [0, 1, 2, 3, 4, 5].flatMap((i) => dia8(new Date(Date.parse(`${ini}T12:00:00Z`) + i * 86400000).toISOString().slice(0, 10)));
+  const fim = jornadasDe(seis("2026-11-30")); const ini = jornadasDe(seis("2026-10-26")); const janela = { inicio: "2026-10-26", fim: "2026-12-06" };
+  const base = calc({ jornadas: fim, janelaCarregada: janela });
+  assert.equal(base.memoria.semanas.find((s) => s.semanaInicio === "2026-11-30").status, "PENDENTE_SEMANA_DE_BORDA");
+  assert.ok(base.pendencias.some((p) => p.codigo === "SEMANA_DE_BORDA")); assert.equal(rub(base, RUBRICA.HE50).quantidadeSeg, 0);
+  assert.ok(calc({ jornadas: fim, janelaCarregada: { inicio: "2026-11-01", fim: "2026-11-30" } }).pendencias.some((p) => p.codigo === "SEMANA_INCOMPLETA_NA_JANELA"));
+  const cenFech = CENARIOS.SEMANA_DE_BORDA_NO_FECHAMENTO;
+  assert.equal(rub(calc({ jornadas: ini, janelaCarregada: janela }), RUBRICA.HE50).quantidadeSeg, 0, "26/10–01/11: pendente no cenário base");
+  assert.equal(rub(calc({ jornadas: ini, janelaCarregada: janela, cenario: cenFech }), RUBRICA.HE50).quantidadeSeg, 4 * 3600, "fecha em 01/11: paga em novembro");
+  assert.equal(calc({ jornadas: fim, janelaCarregada: janela, cenario: cenFech }).memoria.semanas.find((s) => s.semanaInicio === "2026-11-30").status, "PAGA_NO_MES_SEGUINTE");
+});
+
+test("DSR = (HE50 + HE100 + AN) ÷ dias úteis do mês × (domingos + feriados no vínculo); proporcional ao vínculo", () => {
+  const r = calc({ jornadas: jornadasDe(dia8("2026-11-20")) });
+  assert.equal(r.dsr.diasUteisMes, 23); assert.equal(r.dsr.diasDeDsrNoMes.length, 7); // 5 domingos (1,8,15,22,29) + 2 e 20
+  const base = rub(r, RUBRICA.HE100).valorCentavos + rub(r, RUBRICA.AN).valorCentavos + rub(r, RUBRICA.HE50).valorCentavos;
+  assert.equal(r.dsr.baseCentavos, base);
+  assert.equal(rub(r, RUBRICA.DSR).valorCentavos, Math.round(base * 7 / 23));
+  const parcial = calc({ jornadas: jornadasDe(dia8("2026-11-20")), vinculo: { inicio: "2026-11-16" } });
+  assert.equal(parcial.dsr.diasDeDsrNoVinculo.length, 3); // 22, 29 e 20
+  assert.equal(rub(parcial, RUBRICA.DSR).valorCentavos, Math.round(base * 3 / 23));
+});
+
+test("sem salário/divisor: horas apuradas, valores PENDENTES (null, nunca zero), total nulo e pendência explícita", () => {
+  const j = jornadasDe(dia8("2026-11-20"));
+  const r = calc({ jornadas: j, contrato: { regime: "44H" } });
+  assert.equal(r.horas.trabalhadasSeg, 8 * 3600); assert.equal(r.horas.feriadoSeg, 8 * 3600);
+  assert.equal(rub(r, RUBRICA.HE100).valorCentavos, null); assert.equal(r.totalAdicionaisCentavos, null);
+  assert.ok(r.pendencias.some((p) => p.codigo === "SEM_SALARIO")); assert.equal(rub(r, RUBRICA.HE100).situacao, SITUACAO.BLOQUEADO);
+  const semDiv = calc({ jornadas: j, contrato: { salarioBaseCentavos: 167500, regime: "44H" } });
+  assert.ok(semDiv.pendencias.some((p) => p.codigo === "SEM_DIVISOR")); assert.equal(semDiv.totalAdicionaisCentavos, null);
+});
+
+test("jornada incompleta fica fora do cálculo e é listada; a semana dela fica pendente", () => {
+  const j = jornadasDe([...dia8("2026-11-10"), "2026-11-11T10:00:00-03:00"]);
+  const r = calc({ jornadas: j, janelaCarregada: { inicio: "2026-11-02", fim: "2026-11-29" } });
+  assert.equal(r.horas.jornadasCompletas, 1); assert.equal(r.horas.jornadasIncompletas, 1);
+  assert.ok(r.pendencias.some((p) => p.codigo === "JORNADA_INCOMPLETA")); assert.ok(r.pendencias.some((p) => p.codigo === "SEMANA_COM_JORNADA_INCOMPLETA"));
+});
+
+test("12x36: plantão de 11 h não gera HE; acima da tolerância gera só o excesso; feriado no 12x36 compensado não gera HE100", () => {
+  const ct = { ...CT, regime: "12X36" };
+  const ok = calc({ contrato: ct, jornadas: jornadasDe(["2026-11-04T18:00:00-03:00", "2026-11-05T00:00:00-03:00", "2026-11-05T01:00:00-03:00", "2026-11-05T06:00:00-03:00"]) });
+  assert.equal(rub(ok, RUBRICA.HE50).quantidadeSeg, 0);
+  const exc = calc({ contrato: ct, jornadas: jornadasDe(["2026-11-04T18:00:00-03:00", "2026-11-05T00:00:00-03:00", "2026-11-05T01:00:00-03:00", "2026-11-05T06:20:00-03:00"]) });
+  assert.equal(rub(exc, RUBRICA.HE50).quantidadeSeg, 20 * 60);
+  const fer = jornadasDe(["2026-11-20T18:00:00-03:00", "2026-11-21T00:00:00-03:00", "2026-11-21T01:00:00-03:00", "2026-11-21T06:00:00-03:00"]);
+  assert.ok(rub(calc({ contrato: ct, jornadas: fer }), RUBRICA.HE100).valorCentavos > 0);
+  const comp = calc({ contrato: ct, jornadas: fer, cenario: CENARIOS.FERIADO_12X36_COMPENSADO });
+  assert.equal(rub(comp, RUBRICA.HE100).valorCentavos, 0); assert.ok(comp.pendencias.some((p) => p.codigo === "FERIADO_COMPENSADO"));
+  assert.ok(rub(comp, RUBRICA.AN).valorCentavos > 0, "adicional noturno continua devido");
+});
+
+test("critério do feriado por dia civil divide o plantão que atravessa a meia-noite", () => {
+  const ct = { ...CT, regime: "12X36" };
+  const fer = jornadasDe(["2026-11-19T18:00:00-03:00", "2026-11-20T00:00:00-03:00", "2026-11-20T01:00:00-03:00", "2026-11-20T06:00:00-03:00"]);
+  const inicio = calc({ contrato: ct, jornadas: fer }); const civil = calc({ contrato: ct, jornadas: fer, cenario: { ...CENARIOS.BASE, feriadoCriterio: "DIA_CIVIL" } });
+  assert.equal(inicio.horas.feriadoSeg, 0); assert.equal(civil.horas.feriadoSeg, 5 * 3600); // 00:00–06:00 menos 1 h de intervalo = 5 h no dia 20
+});
+
+test("HE semanal sem duplicar: excedente diário é contado uma única vez dentro do semanal", () => {
+  const sem = [0, 1, 2, 3, 4].flatMap((i) => dia8(new Date(Date.parse("2026-11-09T12:00:00Z") + i * 86400000).toISOString().slice(0, 10), "08", "18")); // 5 × 10 h
+  const j = jornadasDe(sem); const janela = { inicio: "2026-11-02", fim: "2026-11-29" };
+  const pro = calc({ jornadas: j, janelaCarregada: janela }); const sd = calc({ jornadas: j, janelaCarregada: janela, cenario: CENARIOS.SEMANAL_SEM_DUPLICAR });
+  assert.equal(rub(pro, RUBRICA.HE50).quantidadeSeg, 6 * 3600); // 50 − 44
+  const s = sd.memoria.semanas.find((x) => x.semanaInicio === "2026-11-09");
+  assert.equal(s.excedenteSeg, 5 * (2 * 3600 - 600)); // 5 × (10 h − 8 h − tolerância 10 min)
+  assert.ok(s.excedenteSeg < 5 * (2 * 3600 - 600) + 6 * 3600, "nunca soma o excedente diário e o semanal sobre as mesmas horas");
+});
+
+test("intervalo suprimido (indenizatório): 6h50 com 10 min de intervalo, mínimo 30 min da CCT → 20 min + 50%; cenário CLT usa 60 min; jornada sem 4 batidas não gera valor", () => {
+  const j = jornadasDe(["2026-11-10T08:00:00-03:00", "2026-11-10T12:00:00-03:00", "2026-11-10T12:10:00-03:00", "2026-11-10T15:00:00-03:00"]);
+  const base = rub(calc({ jornadas: j }), RUBRICA.INTERVALO);
+  assert.equal(base.quantidadeSeg, 1200); assert.equal(base.valorCentavos, 381); assert.equal(base.natureza, "INDENIZATORIA");
+  assert.equal(rub(calc({ jornadas: j, cenario: { ...CENARIOS.BASE, intervaloSuprimidoMinimo: "CLT" } }), RUBRICA.INTERVALO).quantidadeSeg, 3000);
+  assert.equal(rub(calc({ jornadas: j, cenario: { ...CENARIOS.BASE, intervaloSuprimidoMinimo: "DESLIGADO" } }), RUBRICA.INTERVALO).quantidadeSeg, 0);
+  assert.equal(rub(calc({ jornadas: jornadasDe(dia8("2026-11-10", "08", "16")) }), RUBRICA.INTERVALO).quantidadeSeg, 0, "2 batidas: não se sabe se houve intervalo");
+  const r = calc({ jornadas: j }); assert.ok(!r.rubricas.find((x) => x.rubrica === RUBRICA.INTERVALO).parcelas.some((p) => p.valorCentavos == null));
+});
+
+test("atraso acima da tolerância conta inteiro; dentro dela não conta; só quantidade quando o cenário não desconta", () => {
+  const j = jornadasDe([...dia8("2026-11-10", "10", "18"), ...dia8("2026-11-11", "10", "18")]);
+  const ini = (d, h, mi = 0) => Date.parse(`${d}T${h}:${String(mi).padStart(2, "0")}:00-03:00`) / 1000 - 3 * 3600;
+  const esc = [{ data: "2026-11-10", tipo: "work", previstoSeg: 28800, inicioPrevistoSeg: ini("2026-11-10", "09", 40) }, { data: "2026-11-11", tipo: "work", previstoSeg: 28800, inicioPrevistoSeg: ini("2026-11-11", "09", 55) }];
+  const r = calc({ jornadas: j, escalas: esc });
+  const a = rub(r, RUBRICA.ATRASO);
+  assert.equal(a.quantidadeSeg, 20 * 60); assert.equal(a.valorCentavos, null);
+  const d = calc({ jornadas: j, escalas: esc, cenario: { ...CENARIOS.BASE, atrasos: "DESCONTAR" } });
+  assert.equal(rub(d, RUBRICA.ATRASO).valorCentavos, Math.round(167500 * 1200 / (220 * 3600)));
+});
+
+test("North/Fortaleza: pacote sem CCT — não herda regras de Teresina; horas apuradas, valores bloqueados", () => {
+  const r = calcularCompetencia({ competencia: "2026-11", pacote: PACOTE_FORTALEZA, feriados: FER, contrato: CT, jornadas: jornadasDe(dia8("2026-11-20")) });
+  assert.equal(r.horas.trabalhadasSeg, 8 * 3600);
+  assert.ok(r.pendencias.some((p) => p.codigo === "SEM_REGRA_AN") && r.pendencias.some((p) => p.codigo === "SEM_REGRA_HE50"));
+  assert.equal(r.horas.noturnasRelogioSeg, null);
+  assert.ok(r.rubricas.filter((x) => [RUBRICA.AN, RUBRICA.HE50].includes(x.rubrica)).every((x) => x.motivos.includes("SEM_REGRA_VIGENTE")));
+});
+
+test("situação: regra não homologada nunca vira definitiva; jornada ambígua rebaixa a rubrica a ESTIMATIVA", () => {
+  const r = calc({ jornadas: jornadasDe(["2026-11-10T22:00:00-03:00", "2026-11-11T01:00:00-03:00", "2026-11-11T05:00:00-03:00", "2026-11-11T07:00:00-03:00"]) });
+  const an = rub(r, RUBRICA.AN);
+  assert.ok(an.motivos.includes("REGRAS_NAO_HOMOLOGADAS")); assert.ok(["CONFERIVEL", "ESTIMATIVA"].includes(an.situacao));
+  assert.equal(r.pacote.homologacao, "PENDENTE");
+});
+
+test("totais reconciliam: soma das parcelas = rubrica; soma dos proventos = total; comparação com a folha por rubrica", () => {
+  const r = calc({ jornadas: jornadasDe([...dia8("2026-11-20"), "2026-11-10T22:00:00-03:00", "2026-11-11T06:00:00-03:00"]) });
+  for (const x of r.rubricas) if (x.valorCentavos != null && x.parcelas.length) assert.equal(x.valorCentavos, x.parcelas.reduce((t, p) => t + p.valorCentavos, 0));
+  assert.equal(r.totalAdicionaisCentavos, r.rubricas.filter((x) => x.natureza === "PROVENTO").reduce((t, x) => t + x.valorCentavos, 0));
+  const c = compararComFolha({ calculo: r, original: { HE50: 0, HE100: 10000, AN: 500, DSR: 400, INTERVALO: 0 } });
+  assert.equal(c.diferencaTotalCentavos, c.linhas.reduce((t, l) => t + l.diferencaCentavos, 0));
+  assert.equal(c.linhas.find((l) => l.rubrica === RUBRICA.HE100).diferencaCentavos, rub(r, RUBRICA.HE100).valorCentavos - 10000);
+  const sem = compararComFolha({ calculo: r, original: null });
+  assert.equal(sem.totalOriginalCentavos, null); assert.ok(sem.linhas.every((l) => l.diferencaCentavos === null));
+});
+
+test("regime inferido pelas escalas e determinismo do motor", () => {
+  const w = (h) => ["2026-11-03", "2026-11-04", "2026-11-05", "2026-11-06"].map((data) => ({ data, tipo: "work", previstoSeg: h * 3600 }));
+  assert.equal(inferirRegime(w(11)), "12X36"); assert.equal(inferirRegime(w(7.33)), "44H"); assert.equal(inferirRegime([]), null);
+  const j = jornadasDe(dia8("2026-11-20"));
+  assert.deepEqual(calc({ jornadas: j }), calc({ jornadas: j }));
+});

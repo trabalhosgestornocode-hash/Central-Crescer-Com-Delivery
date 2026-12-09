@@ -1,0 +1,76 @@
+// PACOTES DE REGRAS TRABALHISTAS versionados (Colaboradores — motor de cálculo). Dados PÚBLICOS (CCT registrada, CLT, EC 141/2026): nenhuma
+// informação de pessoa, salário ou folha. Cada regra traz FONTE, VIGÊNCIA, ABRANGÊNCIA, VERSÃO e SITUAÇÃO DE VALIDAÇÃO — nada é aplicado
+// sem o pacote da unidade e NENHUM pacote é aplicado a outra cidade: Teresina NÃO vale para Fortaleza (North) até a CCT do Ceará ser lida.
+//
+// situacaoFonte:  CONFERIDA_NA_FONTE | INFORMADA_NAO_CONFERIDA | CONFIRMADA_PELA_GESTAO | PENDENTE
+// homologacao:    PENDENTE → HOMOLOGADA (só pela contabilidade/jurídico, fora do código). Valores calculados com regra não homologada são ESTIMATIVA.
+
+export const SITUACAO_FONTE = Object.freeze({ CONFERIDA: "CONFERIDA_NA_FONTE", INFORMADA: "INFORMADA_NAO_CONFERIDA", GESTAO: "CONFIRMADA_PELA_GESTAO", PENDENTE: "PENDENTE" });
+
+const FONTE_CCT = "CCT-PI000023/2025 (SINTSHOGASTROPI × SINDHAPI), registro MR005274/2025, vigência 01/01/2025–31/12/2026";
+
+export const PACOTE_TERESINA = Object.freeze({
+  id: "teresina", versao: "teresina-2026-12-09.1",
+  abrangencia: Object.freeze({ cidade: "Teresina/PI", categoria: "Hotelaria e gastronomia (fast-food, lanchonete, sorveteria, restaurante, café)", instrumento: FONTE_CCT, unidades: ["acai-saci", "subway-saci"] }),
+  homologacao: "PENDENTE",
+  regras: Object.freeze([
+    { id: "AN-01", tema: "Adicional noturno", referencia: `${FONTE_CCT} — cl. 10ª (20%, 22h–05h); CLT art. 73 §§1º–2º (hora de 52′30″)`, vigenciaInicio: "2025-01-01", vigenciaFim: "2026-12-31", situacaoFonte: SITUACAO_FONTE.CONFERIDA,
+      parametros: { inicio: "22:00", fim: "05:00", percentualBp: 2000, segundosHoraNoturna: 3150, prorrogacao: true }, obs: "Prorrogação (Súmula 60 II TST) ainda não lida: cenário configurável." },
+    { id: "HE-01", tema: "Hora extra — dias úteis", referencia: `${FONTE_CCT} — cl. 9ª; CLT art. 59 §1º`, vigenciaInicio: "2025-01-01", vigenciaFim: "2026-12-31", situacaoFonte: SITUACAO_FONTE.CONFERIDA, parametros: { percentualBp: 5000 } },
+    { id: "HE-02", tema: "Hora extra — domingos e feriados", referencia: `${FONTE_CCT} — cl. 9ª e cl. 24ª §§5º–6º`, vigenciaInicio: "2025-01-01", vigenciaFim: "2026-12-31", situacaoFonte: SITUACAO_FONTE.CONFERIDA, parametros: { percentualBp: 10000 },
+      obs: "Feriado em plantão 12x36: não se presume HE 100% (CLT 59-A p.ú. diz que a remuneração mensal já compensa feriados) — cenário configurável." },
+    { id: "DSR-01", tema: "DSR sobre horas extras e adicional noturno", referencia: `${FONTE_CCT} — cl. 9ª §1º`, vigenciaInicio: "2025-01-01", vigenciaFim: "2026-12-31", situacaoFonte: SITUACAO_FONTE.CONFERIDA,
+      parametros: { formula: "adicionais ÷ dias úteis do mês × (domingos + feriados no vínculo)" }, obs: "Fórmula é a da folha original (confirmar com a contabilidade)." },
+    { id: "JOR-44", tema: "Jornada semanal", referencia: `${FONTE_CCT} — cl. 24ª; CF art. 7º XIII`, vigenciaInicio: "2025-01-01", vigenciaFim: "2026-12-15", situacaoFonte: SITUACAO_FONTE.CONFERIDA, parametros: { semanalSeg: 44 * 3600, diasDeTrabalhoNaSemana: 6, diariaSeg: 8 * 3600 },
+      obs: "A EC 141/2026 reduz para 42 h a partir de 16/12/2026: competências posteriores exigem novo pacote." },
+    { id: "TOL-01", tema: "Tolerância de marcação", referencia: "CLT art. 58 §1º; CCT cl. 25ª", vigenciaInicio: "2001-06-19", vigenciaFim: null, situacaoFonte: SITUACAO_FONTE.CONFERIDA, parametros: { minutosPorMarcacao: 5, maximoDiarioMinutos: 10 } },
+    { id: "INT-01", tema: "Intervalo intrajornada", referencia: `${FONTE_CCT} — cl. 24ª (mín. 30 min); CLT art. 71 §4º`, vigenciaInicio: "2025-01-01", vigenciaFim: "2026-12-31", situacaoFonte: SITUACAO_FONTE.CONFERIDA, parametros: { acimaDe6hMinimoMin: 30, clt71MinimoMin: 60, acrescimoBp: 5000 } },
+    { id: "12X36-01", tema: "Plantão 12x36", referencia: `${FONTE_CCT} — cl. 24ª §1º (12x36: 1 h de intervalo)`, vigenciaInicio: "2025-01-01", vigenciaFim: "2026-12-31", situacaoFonte: SITUACAO_FONTE.CONFERIDA, parametros: { plantaoTrabalhadoSeg: 11 * 3600, folgaMinimaSeg: 34 * 3600 } },
+    { id: "FER-NAC-2026", tema: "Feriados nacionais 2026", referencia: "Lei 662/1949, Lei 6.802/1980, Lei 14.759/2023 (não lidas)", vigenciaInicio: "2026-01-01", vigenciaFim: "2026-12-31", situacaoFonte: SITUACAO_FONTE.INFORMADA,
+      parametros: { datas: [["2026-01-01", "Confraternização"], ["2026-04-03", "Paixão de Cristo"], ["2026-04-21", "Tiradentes"], ["2026-05-01", "Dia do Trabalho"], ["2026-09-07", "Independência"], ["2026-10-12", "N. Sra. Aparecida"], ["2026-11-02", "Finados"], ["2026-11-15", "Proclamação da República"], ["2026-11-20", "Consciência Negra"], ["2026-12-25", "Natal"]].map(([data, nome]) => ({ data, nome })) },
+      obs: "Feriados estaduais e municipais NÃO incluídos: dependem de lei/decreto verificável." },
+  ]),
+});
+
+/** Fortaleza/CE (North Shopping): sem instrumento coletivo lido. NÃO herda nada de Teresina. */
+export const PACOTE_FORTALEZA = Object.freeze({
+  id: "fortaleza", versao: "fortaleza-2026-12-09.0",
+  abrangencia: Object.freeze({ cidade: "Fortaleza/CE", instrumento: "CCT do Ceará — NÃO LIDA", unidades: ["subway-north"] }),
+  homologacao: "PENDENTE",
+  regras: Object.freeze([
+    { id: "CCT-CE", tema: "Instrumento coletivo aplicável", referencia: "A pesquisar em fonte oficial (Mediador/MTE)", vigenciaInicio: null, vigenciaFim: null, situacaoFonte: SITUACAO_FONTE.PENDENTE, parametros: {} },
+    { id: "TOL-01", tema: "Tolerância de marcação", referencia: "CLT art. 58 §1º (vale em todo o país)", vigenciaInicio: "2001-06-19", vigenciaFim: null, situacaoFonte: SITUACAO_FONTE.CONFERIDA, parametros: { minutosPorMarcacao: 5, maximoDiarioMinutos: 10 } },
+  ]),
+});
+
+export const PACOTES = Object.freeze({ [PACOTE_TERESINA.id]: PACOTE_TERESINA, [PACOTE_FORTALEZA.id]: PACOTE_FORTALEZA });
+
+/** Regra do pacote vigente na data (null se não existir ou não vigorar). */
+export function regraDoPacote(pacote, id, data) {
+  const r = (pacote?.regras ?? []).find((x) => x.id === id);
+  if (!r) return null;
+  if (data && ((r.vigenciaInicio && data < r.vigenciaInicio) || (r.vigenciaFim && data > r.vigenciaFim))) return null;
+  return r;
+}
+
+/** CENÁRIOS configuráveis. Cada decisão trabalhista ainda não tomada é um parâmetro com a hipótese explícita; nada vira valor definitivo sozinho. */
+export const CENARIO_BASE = Object.freeze({
+  id: "BASE", nome: "Critério da folha original (reproduzido)",
+  metodoHoraExtra44h: "SEMANAL_PRORATA",       // SEMANAL_PRORATA | SEMANAL_SEM_DUPLICAR | DIARIO_ESCALA
+  metodoHoraExtra12x36: "EXCESSO_DO_PLANTAO",  // EXCESSO_DO_PLANTAO | DIARIO_ESCALA
+  feriado: "HORAS_EM_DOBRO",                    // HORAS_EM_DOBRO (×2 sobre a hora, como a folha) | ADICIONAL_100 (×1 sobre o salário mensal) | COMPENSADO (sem adicional)
+  feriado12x36: "IGUAL_AOS_DEMAIS",             // IGUAL_AOS_DEMAIS | COMPENSADO
+  feriadoCriterio: "DIA_DE_INICIO",             // DIA_DE_INICIO | DIA_CIVIL
+  semanaDeBorda: "PENDENTE",                    // PENDENTE | PELO_FECHAMENTO
+  horaNoturnaReduzida: true, prorrogacaoNoturna: true,
+  dsr: true, intervaloSuprimidoMinimo: "CCT",   // CCT (30 min) | CLT (60 min) | DESLIGADO
+  atrasos: "SO_QUANTIDADE",                     // SO_QUANTIDADE | DESCONTAR
+});
+
+export const CENARIOS = Object.freeze({
+  BASE: CENARIO_BASE,
+  FERIADO_ADICIONAL_100: Object.freeze({ ...CENARIO_BASE, id: "FERIADO_ADICIONAL_100", nome: "Feriado: só o adicional de 100% (mensalista já recebe o dia)", feriado: "ADICIONAL_100" }),
+  FERIADO_12X36_COMPENSADO: Object.freeze({ ...CENARIO_BASE, id: "FERIADO_12X36_COMPENSADO", nome: "Feriado no 12x36 compensado pela remuneração mensal", feriado12x36: "COMPENSADO" }),
+  SEMANAL_SEM_DUPLICAR: Object.freeze({ ...CENARIO_BASE, id: "SEMANAL_SEM_DUPLICAR", nome: "Hora extra semanal sem duplicar o excedente diário", metodoHoraExtra44h: "SEMANAL_SEM_DUPLICAR" }),
+  SEMANA_DE_BORDA_NO_FECHAMENTO: Object.freeze({ ...CENARIO_BASE, id: "SEMANA_DE_BORDA_NO_FECHAMENTO", nome: "Semana que cruza o mês paga no mês em que fecha", semanaDeBorda: "PELO_FECHAMENTO" }),
+});
