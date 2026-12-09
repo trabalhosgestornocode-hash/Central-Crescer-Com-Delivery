@@ -52,7 +52,7 @@ export function gerarXlsx(f, colunas) {
 // ── PDF mínimo (texto em tabela). WinAnsi: acentos do português mapeados; o resto vira "?" (nunca quebra o arquivo). ──────
 const WIN = { "á": 0xe1, "à": 0xe0, "â": 0xe2, "ã": 0xe3, "é": 0xe9, "ê": 0xea, "í": 0xed, "ó": 0xf3, "ô": 0xf4, "õ": 0xf5, "ú": 0xfa, "ü": 0xfc, "ç": 0xe7,
   "Á": 0xc1, "À": 0xc0, "Â": 0xc2, "Ã": 0xc3, "É": 0xc9, "Ê": 0xca, "Í": 0xcd, "Ó": 0xd3, "Ô": 0xd4, "Õ": 0xd5, "Ú": 0xda, "Ü": 0xdc, "Ç": 0xc7, "—": 0x97, "–": 0x96, "º": 0xba, "ª": 0xaa, "•": 0x95 };
-function pdfTexto(t) {
+export function pdfTexto(t) {
   let s = "";
   for (const ch of String(t)) {
     const c = ch.codePointAt(0);
@@ -64,7 +64,7 @@ function pdfTexto(t) {
   return s;
 }
 /** Largura aproximada (Helvetica ~0,5 em por caractere) para cortar o texto na coluna. */
-const caber = (t, larguraPt, tam) => { const max = Math.max(1, Math.floor(larguraPt / (tam * 0.5))); return t.length > max ? `${t.slice(0, max - 1)}…` : t; };
+export const caber = (t, larguraPt, tam) => { const max = Math.max(1, Math.floor(larguraPt / (tam * 0.5))); return t.length > max ? `${t.slice(0, max - 1)}…` : t; };
 
 export function gerarPdf(f, colunas) {
   const W = 842; const H = 595; const M = 28; const tam = 7; const lh = 11;

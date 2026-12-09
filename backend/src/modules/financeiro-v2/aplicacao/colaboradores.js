@@ -17,6 +17,8 @@ import {
   exigirVigencia, impressaoDosItens, lotacaoEm, lotadoNaUnidadeNoPeriodo, marcacoesEfetivas, presencaNaUnidade, mascararColaborador, mascararContrato, mascararCpf, normalizarNome,
   parearMarcacoes, previaDeObrigacoes, reconstruirJornadas, somenteDigitos, totaisDaFolha, validarItensDaFolha, validarRegra, vigenteEm,
 } from "../dominio/colaboradores.js";
+import { conferirColaborador, pacoteDaUnidade, totaisDaConferencia } from "../dominio/conferenciaSalarial.js";
+import { CENARIOS, PACOTES } from "../dominio/pacoteRegrasTrabalhistas.js";
 import { RECURSO, VERSAO_CONTRATO_PONTO } from "../integracao/ponto/contrato.js";
 import { operacoesDeImportacaoDaFolha } from "./importacaoFolha.js";
 import { operacoesDeGestaoSalarial } from "./gestaoSalarial.js";
@@ -669,13 +671,56 @@ export function operacoesDeColaboradores(b, { cifra = null, cofre = null } = {})
   // fase 4 (0042): conexão com o ponto AvanteOne por unidade, correspondência, marcações, escalas e apuração
   const integracaoDoPonto = operacoesDeIntegracaoDoPonto(b, { gravarMarcacoes, mapaDeIdentificadores, folhaAtual, consolidarCompetencia, atualizarProvisoesExistentes: gestao.publicas.atualizarProvisoesExistentes });
 
+  /**
+   * CONFERÊNCIA SALARIAL — recalculo independente do sistema (motor de cálculo trabalhista) ao lado da folha original. Só leitura: não grava nada,
+   * não altera a folha, não paga nem baixa. Quem aparece: pela LOTAÇÃO operacional na competência (inclusive desligados no mês), sem duplicar.
+   * Marcações e escalas vêm da janela da competência ± 7 dias (semanas de borda). Valores em reais só com a leitura sensível.
+   */
+  async function consultarConferenciaSalarial(ctx, { competencia, unidadeLotacaoId = null, colaboradorId = null, cenarios = null, pacote = null, todasAsLotacoes = false }) {
+    return ler(ctx, async (c, tx) => {
+      const comp = exigirCompetencia(competencia);
+      if (c.leituraPorLotacaoDe) { unidadeLotacaoId = c.leituraPorLotacaoDe; todasAsLotacoes = false; }
+      const dias = diasDaCompetencia(comp); const ref = dias.at(-1);
+      const [a, m] = comp.split("-").map(Number);
+      const ini = new Date(Date.UTC(a, m - 1, 1 - 7)).toISOString().slice(0, 10); const fim = new Date(Date.UTC(a, m, 7)).toISOString().slice(0, 10);
+      const ids = (Array.isArray(cenarios) ? cenarios : ["BASE", "FERIADO_ADICIONAL_100", "FERIADO_12X36_COMPENSADO", "SEMANAL_SEM_DUPLICAR", "SEMANA_DE_BORDA_NO_FECHAMENTO", "PRORROGACAO_SEMPRE"]).filter((x) => CENARIOS[x]);
+      if (!ids.length) ids.push("BASE");
+      const [cols, lots, conts, evs] = await Promise.all([lista(tx, c, TIPO.COLABORADOR), lista(tx, c, TIPO.LOTACAO_COLABORADOR), lista(tx, c, TIPO.CONTRATO_COLABORADOR), lista(tx, c, TIPO.EVENTO_COLABORADOR)]);
+      const folha = await folhaAtual(tx, c, comp);
+      const alvo = unidadeLotacaoId ?? c.unidadeId;
+      const doMes = cols.filter((x) => (x.situacao !== "DESLIGADO" || (x.desligamento ?? "") >= `${comp}-01`) && (!colaboradorId || x.id === colaboradorId));
+      const linhas = []; const vistos = new Set();
+      for (const col of doMes) {
+        const ls = lots.filter((l) => l.colaboradorId === col.id);
+        if (!todasAsLotacoes && !presencaNaUnidade(ls, alvo, comp).aparece) continue;
+        if (vistos.has(col.id)) continue; vistos.add(col.id);
+        const lot = lotacaoEm(ls, ref);
+        const [marcacoes, ajustes, escalas] = await Promise.all([lista(tx, c, TIPO.MARCACAO_PONTO, { colaboradorId: col.id }), lista(tx, c, TIPO.AJUSTE_PONTO, { colaboradorId: col.id }), lista(tx, c, TIPO.ESCALA_PONTO, { colaboradorId: col.id })]);
+        const { pacote: pk, atribuicao } = pacoteDaUnidade(lot.principal?.unidadeLotacaoNome, pacote);
+        const l = conferirColaborador({
+          competencia: comp, colaborador: { id: col.id, nome: col.nome, situacao: col.situacao, admissao: col.admissao ?? null, desligamento: col.desligamento ?? null },
+          contrato: vigenteEm(conts.filter((x) => x.colaboradorId === col.id), ref), folhaLeitura: (folha?.leitura?.colaboradores ?? folha?.leitura?.linhas ?? []).find((x) => x.colaboradorId === col.id) ?? null,
+          marcacoes: marcacoes.filter((x) => x.momento.slice(0, 10) >= ini && x.momento.slice(0, 10) <= fim), ajustes, escalas: escalas.filter((e) => e.data >= ini && e.data <= fim),
+          eventos: evs.filter((x) => x.colaboradorId === col.id), folhaItens: folha ? folha.itens.filter((i) => i.colaboradorId === col.id) : null, pacote: pk, cenarios: ids, podeVerValores: podeSensivel(c),
+        });
+        linhas.push({ ...l, empregador: { nome: folha?.documento?.empresaNome ?? null, cnpj: folha?.documento?.empresaCnpj ?? null }, lotacao: lot.principal ? { unidadeLotacaoId: lot.principal.unidadeLotacaoId, unidadeLotacaoNome: lot.principal.unidadeLotacaoNome } : null, pacote: { id: pk.id, versao: pk.versao, atribuicao, homologacao: pk.homologacao } });
+      }
+      linhas.sort((x, y) => x.nome.localeCompare(y.nome, "pt-BR"));
+      return {
+        competencia: comp, geradoPeloMotor: linhas[0]?.calculo.versaoMotor ?? null, cenarios: ids.map((id) => ({ id, nome: CENARIOS[id].nome })), pacotes: Object.values(PACOTES).map((x) => ({ id: x.id, versao: x.versao, abrangencia: x.abrangencia, homologacao: x.homologacao, regras: x.regras })),
+        folhaOriginal: folha ? { id: folha.id, estado: folha.estado, versao: folha.versaoFolha, origem: folha.origem, empresaNome: folha.documento?.empresaNome ?? null, empresaCnpj: folha.documento?.empresaCnpj ?? null } : null, valoresVisiveis: podeSensivel(c), linhas, totais: podeSensivel(c) ? totaisDaConferencia(linhas) : { colaboradores: linhas.length, porSituacao: totaisDaConferencia(linhas).porSituacao },
+        avisos: ["O sistema recalcula a partir das marcações, escalas, contratos e regras do pacote; a folha original da contabilidade permanece intacta.", "Regras ainda não homologadas: valores com critério pendente aparecem como ESTIMATIVA, com cenários lado a lado.", "Pagamentos comprovados e complemento líquido dependem de comprovantes e da validação da contabilidade."],
+      };
+    }, true);
+  }
+
   return {
     ...importacaoDeDocumentos,
     ...gestao.publicas, registrarExportacao: gestao.operacoesDeExportacao(cofre), baixarExportacao: gestao.operacoesDeExportacao(cofre).baixar,
     cadastrarColaborador, alterarSituacaoDoColaborador, vincularIdentificador, registrarContrato, registrarLotacao, registrarJornada, registrarRegraTrabalhista,
     importarMarcacoes, sincronizarPonto, ajustarPonto, consolidarCompetencia, registrarTotaisDoPonto,
     importarFolha, conferirFolha, justificarDivergencia, aprovarFolha, registrarBeneficio,
-    consultarColaboradores, consultarOrigensDeLotacao, consultarPonto, consultarAdicionais, consultarFolhas, consultarBeneficios,
+    consultarColaboradores, consultarOrigensDeLotacao, consultarPonto, consultarAdicionais, consultarFolhas, consultarBeneficios, consultarConferenciaSalarial,
     ...integracaoDoPonto,
     revelarDadosSensiveis, previaDeObrigacoesDaFolha,
   };

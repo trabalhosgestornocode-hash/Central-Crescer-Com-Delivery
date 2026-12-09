@@ -7,6 +7,8 @@ import { CODIGO, ErroFinanceiro } from "../financeiro-v2/index.js";
 import { ambienteDoPonto, colaboradoresLigados, conectorDoAmbiente, contabilizacaoLigada, provisaoLigada } from "./chaveColaboradores.js";
 import { clienteDaConexao, lerAmbientesAvanteOne, umaPorConexao } from "./pontoAvanteOne.js";
 import { gerarArquivoDoFechamento } from "./exportadorEventos.js";
+import { arquivoDaConferencia } from "./exportadorConferenciaSalarial.js";
+import { totaisDaConferencia } from "../financeiro-v2/dominio/conferenciaSalarial.js";
 import { arquivoDoBase64 } from "./arquivoBase64.js";
 import { abasDaPlanilha, paginasDoPdf } from "./leitorDocumentosFolha.js";
 
@@ -65,6 +67,23 @@ async function pessoaNaOrigem(n, c, extra, origemUnidadeId, fazer) {
 }
 const ORIGEM = (p) => (opc(p.origem) ? String(p.origem).toLowerCase() : null);
 
+
+/**
+ * CONFERÊNCIA SALARIAL (só leitura): a própria unidade + quem trabalha aqui e é empregado de outra empresa do grupo (leitura por lotação),
+ * sem duplicar a pessoa. Nada é gravado, pago, baixado ou contabilizado.
+ */
+async function conferenciaCompleta(n, c, p, extra) {
+  const opcoes = { competencia: comp(p), ...(opc(p.cenarios) ? { cenarios: String(p.cenarios).split(",").map((x) => x.trim()).slice(0, 8) } : {}), ...(opc(p.pacote) ? { pacote: String(p.pacote).slice(0, 40) } : {}) };
+  const propria = await n.consultarConferenciaSalarial(c, opcoes);
+  const outras = extra?.lerDeOutraUnidade ? await naOrigem(n, c, extra, (nO, cO) => nO.consultarConferenciaSalarial(cO, { ...opcoes, unidadeLotacaoId: c.unidadeId })) : { origens: [], semAcesso: 0 };
+  const vistos = new Set(propria.linhas.map((l) => l.colaboradorId)); const linhas = [...propria.linhas];
+  for (const o of outras.origens) for (const l of o.linhas ?? []) { if (vistos.has(l.colaboradorId)) continue; vistos.add(l.colaboradorId); linhas.push({ ...l, origemUnidadeId: o.origem.unidadeId }); }
+  linhas.sort((x, y) => x.nome.localeCompare(y.nome, "pt-BR"));
+  const visiveis = propria.valoresVisiveis && outras.origens.every((o) => o.valoresVisiveis);
+  const base = totaisDaConferencia(linhas);
+  return { ...propria, linhas, valoresVisiveis: visiveis, semAcessoOutrasEmpresas: outras.semAcesso, totais: visiveis ? base : { colaboradores: base.colaboradores, porSituacao: base.porSituacao } };
+}
+
 export const CONSULTAS_COLABORADORES = Object.freeze({
   "/colaboradores/de-outras-empresas": se(async (n, c, p, extra) => {
     const competencia = comp(p);
@@ -79,6 +98,14 @@ export const CONSULTAS_COLABORADORES = Object.freeze({
   "/colaboradores/ponto": se((n, c, p, extra) => (ORIGEM(p) ? pessoaNaOrigem(n, c, extra, ORIGEM(p), (nO, cO) => nO.consultarPonto(cO, { competencia: comp(p), colaboradorId: id(p.colaborador), exigirLotacaoEm: c.unidadeId })) : n.consultarPonto(c, { competencia: comp(p), colaboradorId: id(p.colaborador) }))),
   "/colaboradores/adicionais": se((n, c, p) => n.consultarAdicionais(c, { competencia: comp(p) })),
   "/colaboradores/folha": se((n, c, p) => n.consultarFolhas(c, { competencia: comp(p) })),
+  "/colaboradores/conferencia-salarial": comProvisao((n, c, p, extra) => conferenciaCompleta(n, c, p, extra)),
+  "/colaboradores/conferencia-salarial/exportar": comProvisao(async (n, c, p, extra) => {
+    const conf = await conferenciaCompleta(n, c, p, extra);
+    const formato = ["XLSX", "CSV", "PDF"].includes(p.formato) ? p.formato : "XLSX";
+    const escopo = ["COLABORADOR", "EMPREGADOR"].includes(p.escopo) ? p.escopo : "UNIDADE";
+    const arq = arquivoDaConferencia(conf, { formato, escopo, colaboradorId: id(p.colaborador), empregador: opc(p.empregador) ? String(p.empregador).slice(0, 200) : null });
+    return { nomeArquivo: arq.nome, tipoMime: arq.tipoMime, sha256: createHash("sha256").update(arq.bytes).digest("hex"), arquivoBase64: Buffer.from(arq.bytes).toString("base64"), colaboradores: conf.linhas.length, valoresVisiveis: conf.valoresVisiveis };
+  }),
   "/colaboradores/beneficios": se((n, c, p) => n.consultarBeneficios(c, { competencia: comp(p) })),
   "/colaboradores/integracoes": se((n, c) => n.consultarIntegracoesDoPonto(c, { conector: conectorDoPontoParaTela() })),
   // Fase 4 (0042) — AvanteOne
