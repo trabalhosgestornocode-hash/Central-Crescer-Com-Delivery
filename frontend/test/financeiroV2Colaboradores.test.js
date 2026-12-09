@@ -8,18 +8,20 @@ const TUDO = [...VER, "financeiro_v2.colaboradores_sensivel", "financeiro_v2.col
 const lista = { competencia: "2026-11", colaboradores: [{ id: "c1", nome: "Pessoa <Sintética>", nomeNormalizado: "PESSOA", situacao: "ATIVO", documentoMascarado: "***.456.789-**", cargo: "Atendente", lotacao: { unidadeLotacaoId: "u2", unidadeLotacaoNome: "Loja 2", centroCusto: "CC2" }, outrasLotacoes: [{ unidadeLotacaoId: "u1", unidadeLotacaoNome: "Loja 1" }], identificadores: [{ tipo: "PONTO_EXTERNO", fonte: "SINTETICO", valor: "ext-1" }] }],
   resumo: { ativos: 1, afastados: 0, desligados: 0, semLotacao: 0, semVinculoPonto: 0, comInconsistencias: 0, folha: { id: "f", estado: "DIVERGENTE", versao: 2, divergencias: 3, pendentes: 1 } } };
 
-test("COL-F1 (2.0): cinco áreas, visões por área, um endpoint por visão; seções antigas continuam abrindo (links salvos)", () => {
-  assert.deepEqual(AREAS_COLABORADORES.map(([, t]) => t), ["Visão geral", "Equipe", "Ponto e jornada", "Folha e benefícios", "Integrações"]);
+test("COL-F1 (2.0): seis áreas (3.0: Escalas), visões por área, um endpoint por visão; seções antigas continuam abrindo (links salvos)", () => {
+  assert.deepEqual(AREAS_COLABORADORES.map(([, t]) => t), ["Visão geral", "Equipe", "Escalas", "Ponto e jornada", "Folha e benefícios", "Integrações"]);
   for (const [k] of AREAS_COLABORADORES) for (const [v] of VISOES_COLABORADORES[k]) assert.ok(ENDPOINT_COLABORADORES[v], v);
   assert.equal(ENDPOINT_COLABORADORES.perfil, "colaboradores/perfil");
   assert.equal(normalizarSecao("gestao"), "acompanhamento");
   assert.equal(normalizarSecao("cadastro"), "equipe");
   assert.equal(normalizarSecao("painel"), "visao");
   assert.equal(normalizarSecao("qualquer"), "visao");
+  assert.equal(consultaPrincipalDeColaboradores({ secao: "escalas", escala: "e1" })[0], "colaboradores/escalas");
+  assert.deepEqual(consultaPrincipalDeColaboradores({ secao: "escalas", escala: "e1" })[1], { escala: "e1" });
   // perfil/calendário sem pessoa: a consulta principal vira a lista (nunca "Colaborador não encontrado" prendendo a tela)
   assert.equal(consultaPrincipalDeColaboradores({ secao: "calendario" })[0], "colaboradores");
   assert.equal(consultaPrincipalDeColaboradores({ secao: "perfil", colaborador: "c1" })[0], "colaboradores/perfil");
-  assert.deepEqual(Object.keys(consultasComplementaresDeColaboradores({ secao: "visao" }, "2026-11")).sort(), ["conferencia", "externas", "gestao", "integracoes", "resumo"]);
+  assert.deepEqual(Object.keys(consultasComplementaresDeColaboradores({ secao: "visao" }, "2026-11")).sort(), ["conferencia", "externas", "gestao", "hoje", "integracoes", "resumo"]);
 });
 
 test("COL-F1b: falha da consulta principal mantém áreas e visões na tela (navegação nunca some)", () => {
@@ -512,4 +514,21 @@ test("COL-CS-5: Central de resolução — pergunta expansível com evidências 
   assert.ok(!semPerm.includes("ajuste-ponto"), "sem gerir: não registra");
   const restr = colaboradores({ ...conf, valoresVisiveis: false }, { secao: "conferencia" }, { permissoes: ["financeiro_v2.colaboradores_ver"], extras: {} });
   assert.ok(!/R\$\s?\d/.test(restr.split("<caption>")[0]), "Central, eventos e perguntas: nenhum R$ com número sem a permissão sensível");
+});
+
+test("COL-3.0: editor de escalas desenha a grade, bloqueia edição fora do rascunho; hoje na operação mostra totais e não inventa", async () => {
+  const { escalasDaGestao, hojeNaOperacao } = await import("../financeiro-v2/telasEscalas.js");
+  const dias = ["2026-12-01", "2026-12-02"];
+  const base = { competencia: "2026-12", dias, versoes: [{ id: "e1", numero: 1, estado: "APROVADA" }], aprovadaId: "e1", cobertura: dias.map((data) => ({ data, trabalhando: 1, folga: 0, ferias: 0, afastamento: 0, semEscala: 1, turnos: { MANHA: 1, TARDE: 0, NOITE: 0 } })), resumoPessoas: [], comparacaoComPonto: null, temEscalaDoPonto: false };
+  const lista = { lista: { dados: { colaboradores: [{ id: "p1", nome: "Pessoa <b>Fictícia</b>", cargo: "Atendente", situacao: "ATIVO" }] } } };
+  const ctx = { permissoes: ["financeiro_v2.colaboradores_ver", "financeiro_v2.colaboradores_gerir"], extras: lista };
+  const aprovada = escalasDaGestao({ ...base, atual: { id: "e1", numero: 1, nome: "Dez", estado: "APROVADA", origem: "EDITOR", linhas: [{ colaboradorId: "p1", dias: { "2026-12-01": { tipo: "TRABALHO", entrada: "11:00", saida: "20:00" } } }] } }, {}, ctx).corpo;
+  assert.match(aprovada, /data-editavel="0"/); assert.match(aprovada, /11–20/); assert.ok(!aprovada.includes("<b>Fictícia"), "nome escapado"); assert.match(aprovada, /Sem escala/);
+  const rasc = escalasDaGestao({ ...base, atual: { id: "e2", numero: 2, nome: "Rasc", estado: "RASCUNHO", origem: "EDITOR", linhas: [] } }, {}, ctx).corpo;
+  assert.match(rasc, /data-editavel="1"/); assert.match(rasc, /data-escala-aprovar/);
+  const semPermissao = escalasDaGestao({ ...base, atual: { id: "e2", numero: 2, nome: "Rasc", estado: "RASCUNHO", origem: "EDITOR", linhas: [] } }, {}, { ...ctx, permissoes: ["financeiro_v2.colaboradores_ver"] }).corpo;
+  assert.match(semPermissao, /data-editavel="0"/); assert.ok(!semPermissao.includes("data-escala-aprovar"));
+  const hoje = hojeNaOperacao({ dia: "2026-12-09", totais: { ativos: 3, escalados: 2, presentes: 1, emServico: 1, noIntervalo: 0, folgas: 0, ferias: 0, afastamentos: 0, atrasos: 0, semMarcacao: 1, semEscala: 1, marcouSemEscala: 0, trabalhadoMin: 330 }, linhas: [{ colaboradorId: "a", nome: "A", situacao: "SEM_MARCACAO", marcacoes: 0, trabalhadoMin: 0, entrada: "11:00", saida: "20:00", escalaFonte: "GESTAO" }], aviso: null });
+  assert.match(hoje, /5h30/); assert.match(hoje, /Sem marcação/); assert.match(hoje, /pessoa\(s\) sem escala hoje/);
+  assert.match(hojeNaOperacao(null, { erro: "falhou" }), /falhou/);
 });

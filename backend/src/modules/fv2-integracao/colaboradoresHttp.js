@@ -161,6 +161,7 @@ export const CONSULTAS_COLABORADORES = Object.freeze({
   }),
   // Colaboradores 3.0 (0045) — escala da gestão
   "/colaboradores/escalas": se((n, c, p) => n.consultarEscalasGestao(c, { competencia: comp(p), ...(opc(p.escala) ? { escalaId: id(p.escala) } : {}) })),
+  "/colaboradores/operacao-dia": se((n, c, p) => { const agora = new Date().toISOString(); const hojeLocal = new Date(Date.now() - 3 * 3600000).toISOString().slice(0, 10); return n.consultarOperacaoDoDia(c, { dia: /^\d{4}-\d{2}-\d{2}$/.test(String(p.dia ?? "")) ? p.dia : hojeLocal, agora }); }),
   "/colaboradores/escalas/comparar": se((n, c, p) => n.compararEscalaGestao(c, { escalaId: id(p.escala) })),
   "/colaboradores/integracoes": se((n, c) => n.consultarIntegracoesDoPonto(c, { conector: conectorDoPontoParaTela() })),
   // Fase 4 (0042) — AvanteOne

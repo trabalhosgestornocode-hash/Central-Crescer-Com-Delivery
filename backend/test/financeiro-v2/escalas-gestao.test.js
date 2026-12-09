@@ -44,6 +44,8 @@ test("edição em massa, troca de plantão, duplicação e cobertura por dia e t
   const t = trocarPlantao(g, { a: C1, b: C2, dataA: "2026-12-01", dataB: null, motivo: "Consulta médica" });
   assert.equal(t[C1]["2026-12-01"], undefined); assert.equal(t[C2]["2026-12-01"].troca.motivo, "Consulta médica");
   assert.throws(() => trocarPlantao(g, { a: C1, b: C2, dataA: "2026-12-05" }), /escalada/);
+  const mesmaData = trocarPlantao({ [C1]: { "2026-12-01": { tipo: "TRABALHO", ...turno } }, [C2]: { "2026-12-01": { tipo: "TRABALHO", ...turno12 } } }, { a: C1, b: C2, dataA: "2026-12-01", dataB: "2026-12-01" });
+  assert.equal(mesmaData[C1]["2026-12-01"].entrada, "18:00"); assert.equal(mesmaData[C2]["2026-12-01"].entrada, "11:00"); // trocaram os plantões; ninguém ficou sem escala
   const dup = duplicarGrade(gerarModelo({ modelo: "6X1", competencia: "2026-12", turno, folgaSemana: 0 }) && { [C1]: gerarModelo({ modelo: "6X1", competencia: "2026-12", turno, folgaSemana: 0 }) }, { de: "2026-12", para: "2027-01" });
   assert.equal(dup[C1]["2027-01-03"].tipo, "FOLGA"); // domingo
   assert.deepEqual(resumoPorPessoa({ [C1]: { "2026-12-01": { tipo: "TRABALHO", ...turno }, "2026-12-02": { tipo: "FOLGA" } } }, "2026-12")[0].semEscala, 29);
@@ -62,9 +64,9 @@ test("aplicação: rascunho → edição → aprovação; aprovar substitui a an
   const r = await n.criarEscalaGestao(A, { competencia: "2026-12", nome: "Dezembro Subway" });
   assert.equal(r.estado, "RASCUNHO"); assert.equal(r.numero, 1);
   const e1 = await n.editarEscalaGestao(A, { escalaId: r.id, acao: { tipo: "MODELO", colaboradores: [C1], modelo: { modelo: "12X36", turno: turno12, primeiroTrabalho: "2026-12-01" } } });
-  assert.equal(e1.grade[C1]["2026-12-01"].tipo, "TRABALHO");
+  assert.equal(e1.linhas.find((l) => l.colaboradorId === C1).dias["2026-12-01"].tipo, "TRABALHO");
   const e2 = await n.editarEscalaGestao(A, { escalaId: r.id, acao: { tipo: "MASSA", colaboradores: [C1], datas: ["2026-12-03"], dia: { tipo: "FERIAS" } } });
-  assert.equal(e2.grade[C1]["2026-12-03"].tipo, "FERIAS");
+  assert.equal(e2.linhas.find((l) => l.colaboradorId === C1).dias["2026-12-03"].tipo, "FERIAS");
   await assert.rejects(() => n.editarEscalaGestao(A, { escalaId: r.id, acao: { tipo: "MASSA", colaboradores: [C1], datas: ["2027-01-01"], dia: { tipo: "FOLGA" } } }), /fora da competência/);
   const ap = await n.aprovarEscalaGestao(A, { escalaId: r.id });
   assert.equal(ap.estado, "APROVADA");
@@ -77,4 +79,39 @@ test("aplicação: rascunho → edição → aprovação; aprovar substitui a an
   assert.equal(q.cobertura.length, 31); assert.equal(q.temEscalaDoPonto, false);
   const vazia = await n.criarEscalaGestao(A, { competencia: "2027-01" });
   await assert.rejects(() => n.aprovarEscalaGestao(A, { escalaId: vazia.id }), /vazia/);
+});
+
+test("operação do dia: aguardando, em serviço, intervalo, finalizado, atraso, sem marcação, folga, marcou sem escala (horário local UTC−3)", async () => {
+  const { situacaoDoDia } = await import("../../src/modules/financeiro-v2/dominio/escalasGestao.js");
+  const dia = "2026-12-09"; const t = (hm) => `${dia}T${hm}:00-03:00`;
+  const trab = { tipo: "TRABALHO", entrada: "11:00", saidaIntervalo: "15:00", retornoIntervalo: "16:00", saida: "20:00" };
+  const r = situacaoDoDia({ dia, agora: t("16:30"), pessoas: [
+    { id: "a", nome: "A", escala: trab, marcacoes: [t("10:58"), t("15:02"), t("16:00")] },
+    { id: "b", nome: "B", escala: trab, marcacoes: [t("11:25"), t("15:00")] },
+    { id: "c", nome: "C", escala: trab, marcacoes: [] },
+    { id: "d", nome: "D", escala: { tipo: "FOLGA" }, marcacoes: [] },
+    { id: "e", nome: "E", escala: null, marcacoes: [t("12:00")] },
+    { id: "f", nome: "F", escala: { ...trab, entrada: "17:00" }, marcacoes: [] },
+    { id: "g", nome: "G", escala: trab, marcacoes: [t("11:00"), t("15:00"), t("16:00"), t("20:05")] },
+  ] });
+  const s = Object.fromEntries(r.linhas.map((l) => [l.nome, l]));
+  assert.equal(s.A.situacao, "EM_SERVICO"); assert.equal(s.A.trabalhadoMin, 244 + 30); // 10:58–15:02 + 16:00–16:30
+  assert.equal(s.B.situacao, "NO_INTERVALO"); assert.equal(s.B.atrasoMin, 25);
+  assert.equal(s.C.situacao, "SEM_MARCACAO"); assert.equal(s.D.situacao, "FOLGA"); assert.equal(s.E.situacao, "MARCOU_SEM_ESCALA");
+  assert.equal(s.F.situacao, "AGUARDANDO"); assert.equal(s.G.situacao, "FINALIZADO");
+  assert.deepEqual([r.totais.escalados, r.totais.atrasos, r.totais.semMarcacao, r.totais.folgas, r.totais.emServico], [5, 1, 1, 1, 1]);
+});
+
+test("operação do dia (aplicação): usa a escala aprovada e marcações do dia; sem escala aprovada nem do ponto, ninguém vira falta", async () => {
+  const n = montar({ cifraDeDadosPessoais: cifra }).nucleo;
+  const p = await n.cadastrarColaborador(A, { nome: "Pessoa Fictícia", chave: "op-1" });
+  await n.vincularIdentificador(A, { colaboradorId: p.id, tipo: "PONTO_EXTERNO", fonte: "SINTETICO", valor: "op-1" });
+  await n.registrarLotacao(A, { colaboradorId: p.id, unidadeLotacaoId: UNI_A, unidadeLotacaoNome: "Loja Fictícia A", vigenciaInicio: "2026-01-01", justificativa: "Lotação fictícia" });
+  await n.importarMarcacoes(A, { fonte: "SINTETICO", registros: [{ idExterno: "m1", colaboradorExterno: "op-1", momento: "2026-12-09T11:02:00-03:00", tipo: "INDEFINIDA", revisao: "1" }] });
+  const sem = await n.consultarOperacaoDoDia(A, { dia: "2026-12-09", agora: "2026-12-09T12:00:00-03:00" });
+  assert.equal(sem.linhas[0].situacao, "MARCOU_SEM_ESCALA"); assert.ok(sem.aviso);
+  const e = await n.criarEscalaGestao(A, { competencia: "2026-12", grade: { [p.id]: { "2026-12-09": { tipo: "TRABALHO", entrada: "11:00", saida: "20:00" } } } });
+  await n.aprovarEscalaGestao(A, { escalaId: e.id });
+  const com = await n.consultarOperacaoDoDia(A, { dia: "2026-12-09", agora: "2026-12-09T12:00:00-03:00" });
+  assert.equal(com.linhas[0].situacao, "EM_SERVICO"); assert.equal(com.linhas[0].escalaFonte, "GESTAO"); assert.equal(com.totais.presentes, 1);
 });

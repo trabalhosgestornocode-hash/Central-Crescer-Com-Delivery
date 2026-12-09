@@ -114,12 +114,15 @@ export function aplicarEmMassa(grade, { colaboradores, datas, dia }) {
 /** Troca de plantão: a pessoa A passa a ter o dia de B e vice-versa, nas datas informadas; registra a troca nos dois lados. */
 export function trocarPlantao(grade, { a, b, dataA, dataB, motivo }) {
   const nova = structuredClone(grade ?? {});
-  const diaA = nova[a]?.[dataA]; const diaB = nova[b]?.[dataB];
+  const diaA = nova[a]?.[dataA]; const diaB = dataB ? nova[b]?.[dataB] : null;
   if (diaA?.tipo !== TIPO_DIA.TRABALHO) throw new Error("Troca: a pessoa de origem precisa estar escalada para trabalhar na data informada.");
   nova[a] ??= {}; nova[b] ??= {};
-  delete nova[a][dataA];
-  nova[b][dataA] = { ...diaA, troca: { com: a, motivo: motivo ?? null } };
-  if (diaB?.tipo === TIPO_DIA.TRABALHO && dataB) { delete nova[b][dataB]; nova[a][dataB] = { ...diaB, troca: { com: b, motivo: motivo ?? null } }; }
+  const troca = (com) => ({ com, motivo: motivo ?? null });
+  const recebeB = diaB?.tipo === TIPO_DIA.TRABALHO;
+  // remove os dois plantões antes de entregar (a mesma data nos dois lados é uma troca simples, sem um apagar o outro)
+  delete nova[a][dataA]; if (recebeB) delete nova[b][dataB];
+  nova[b][dataA] = { ...diaA, troca: troca(a) };
+  if (recebeB) nova[a][dataB] = { ...diaB, troca: troca(b) };
   return nova;
 }
 
@@ -195,4 +198,43 @@ export function compararComPonto(grade, ponto, competencia) {
     if (status !== "SEM_ESCALA_NOS_DOIS") linhas.push({ colaboradorId, data, status, gestao: g, ponto: p ? { tipo: p.tipo, entrada: p.entrada ?? null, saidaIntervalo: p.saidaIntervalo ?? null, retornoIntervalo: p.retornoIntervalo ?? null, saida: p.saida ?? null } : null });
   }
   return { total, linhas };
+}
+
+// ── Operação do dia (Visão geral) ───────────────────────────────────────────────────────────────────────────
+// Escalado × marcado, em horário local da unidade (America/Fortaleza = UTC−3, sem horário de verão). Não inventa nada:
+// sem escala do dia e sem marcação = "SEM ESCALA"; marcação sem escala = "MARCOU SEM ESCALA". Marcações após a meia-noite
+// pertencem ao dia civil em que ocorreram (plantão noturno: a saída aparece no dia seguinte e é avisada, não adivinhada).
+const OFFSET_MIN = -180;
+export const localDe = (iso) => { const t = new Date(new Date(iso).getTime() + OFFSET_MIN * 60000); return { data: t.toISOString().slice(0, 10), min: t.getUTCHours() * 60 + t.getUTCMinutes() }; };
+
+/**
+ * @param dia   AAAA-MM-DD (dia civil local)
+ * @param agora instante ISO "de agora" (para saber se já passou da entrada)
+ * @param pessoas [{ id, nome, escala: dia|null, escalaFonte: 'GESTAO'|'AVANTEONE'|null, marcacoes: [iso…] }]
+ */
+export function situacaoDoDia({ dia, agora, pessoas, toleranciaMin = 10 }) {
+  const ag = localDe(agora); const ehHoje = ag.data === dia; const agoraMin = ehHoje ? ag.min : (ag.data > dia ? MIN_DIA : -1);
+  const linhas = pessoas.map((p) => {
+    const marcas = (p.marcacoes ?? []).map(localDe).filter((m) => m.data === dia).map((m) => m.min).sort((x, y) => x - y);
+    const e = p.escala; const n = marcas.length;
+    let trabalhadoMin = 0;
+    for (let i = 0; i < n; i += 2) trabalhadoMin += (i + 1 < n ? marcas[i + 1] : Math.max(agoraMin, marcas[i])) - marcas[i];
+    const base = { colaboradorId: p.id, nome: p.nome, escalaFonte: p.escalaFonte ?? null, marcacoes: n, trabalhadoMin: Math.max(0, trabalhadoMin), primeiraMarcacao: n ? hhmm(marcas[0]) : null };
+    if (!e) return { ...base, situacao: n ? "MARCOU_SEM_ESCALA" : "SEM_ESCALA" };
+    if (e.tipo !== TIPO_DIA.TRABALHO) return { ...base, situacao: e.tipo, ...(n ? { aviso: "Há marcação em dia de folga/ausência na escala." } : {}) };
+    const entrada = minutos(e.entrada); const saida = minutos(e.saida);
+    const viraNoite = saida <= entrada; const atrasoMin = n ? Math.max(0, marcas[0] - entrada) : 0;
+    const comum = { ...base, entrada: e.entrada, saida: e.saida, viraNoite, atrasoMin: atrasoMin > toleranciaMin ? atrasoMin : 0, previstoMin: cargaDoDia(e).liquidoMin };
+    if (!n) return { ...comum, situacao: agoraMin < 0 || agoraMin <= entrada + toleranciaMin ? "AGUARDANDO" : "SEM_MARCACAO" };
+    if (n >= 4 || (n === 2 && !e.saidaIntervalo)) return { ...comum, situacao: "FINALIZADO" };
+    return { ...comum, situacao: n === 2 ? "NO_INTERVALO" : "EM_SERVICO" };
+  });
+  const c = (...k) => linhas.filter((l) => k.includes(l.situacao)).length;
+  return {
+    dia, totais: {
+      ativos: linhas.length, escalados: linhas.filter((l) => l.entrada).length, folgas: c("FOLGA"), ferias: c("FERIAS"), afastamentos: c("AFASTAMENTO"), semEscala: c("SEM_ESCALA"),
+      presentes: linhas.filter((l) => l.marcacoes > 0 && l.entrada).length, emServico: c("EM_SERVICO"), noIntervalo: c("NO_INTERVALO"), finalizados: c("FINALIZADO"), aguardando: c("AGUARDANDO"),
+      atrasos: linhas.filter((l) => l.atrasoMin > 0).length, semMarcacao: c("SEM_MARCACAO"), marcouSemEscala: c("MARCOU_SEM_ESCALA"), trabalhadoMin: linhas.reduce((s, l) => s + l.trabalhadoMin, 0),
+    }, linhas,
+  };
 }

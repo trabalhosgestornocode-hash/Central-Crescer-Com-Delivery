@@ -2,18 +2,20 @@
 // Nada é calculado aqui: horas, divergências, estados e prévias chegam prontos do backend. Salários, CPF e valores por colaborador
 // só aparecem pela leitura SENSÍVEL (ação própria + motivo + registro da consulta); sem ela, a tela mostra "•••".
 import { competencia as nomeCompetencia, dataBR, esc, moeda } from "./formatar.js";
+import { escalasDaGestao, hojeNaOperacao } from "./telasEscalas.js";
 import { barraSegmentada, barrasHorizontais, colunasMensais, hhmm, iniciais, jornadasDoServidor, linhaAcumulada, quatroMarcacoes, reguaDaJornada } from "./colaboradoresVisual.js";
 
 // 09/12 — COLABORADORES 2.0: CINCO áreas (Visão geral, Equipe, Ponto e jornada, Folha e benefícios, Integrações). Cada visão
 // usa UMA consulta principal e, em paralelo, consultas COMPLEMENTARES já existentes (nenhuma rota nova no servidor). Uma
 // complementar que falha não derruba a tela: o bloco dela explica.
 export const AREAS_COLABORADORES = Object.freeze([
-  ["visao", "Visão geral"], ["equipe", "Equipe"], ["ponto", "Ponto e jornada"], ["folha", "Folha e benefícios"], ["integracoes", "Integrações"],
+  ["visao", "Visão geral"], ["equipe", "Equipe"], ["escalas", "Escalas"], ["ponto", "Ponto e jornada"], ["folha", "Folha e benefícios"], ["integracoes", "Integrações"],
 ]);
 /** Visões de cada área (a primeira é a padrão da área). */
 export const VISOES_COLABORADORES = Object.freeze({
   visao: [["visao", "Painel"]],
   equipe: [["equipe", "Equipe"]],
+  escalas: [["escalas", "Editor de escalas"]],
   ponto: [["calendario", "Calendário individual"], ["horas", "Horas da equipe"], ["comparativo", "AvanteOne × apuração"]],
   folha: [["acompanhamento", "Acompanhamento salarial"], ["conferencia", "Conferência salarial"], ["fechamento", "Fechamento do mês"], ["folha", "Folha oficial"], ["beneficios", "Benefícios"]],
   integracoes: [["integracoes", "AvanteOne"]],
@@ -23,7 +25,7 @@ export const SECAO_PADRAO_COLABORADORES = "visao";
 export const ENDPOINT_COLABORADORES = Object.freeze({
   visao: "colaboradores/painel", equipe: "colaboradores", perfil: "colaboradores/perfil", calendario: "colaboradores/ponto", horas: "colaboradores/gestao",
   comparativo: "colaboradores/adicionais", acompanhamento: "colaboradores/gestao", conferencia: "colaboradores/conferencia-salarial", fechamento: "colaboradores/fechamento", folha: "colaboradores/folha",
-  beneficios: "colaboradores/beneficios", integracoes: "colaboradores/integracoes",
+  beneficios: "colaboradores/beneficios", integracoes: "colaboradores/integracoes", escalas: "colaboradores/escalas",
 });
 /** Endereços de antes do 2.0 → visão nova (ligações e filtros guardados continuam funcionando). */
 const SECAO_ANTIGA = Object.freeze({ gestao: "acompanhamento", painel: "visao", "visao-geral": "visao", cadastro: "equipe", ponto: "calendario", adicionais: "horas" });
@@ -37,7 +39,8 @@ export function consultaPrincipalDeColaboradores(f = {}) {
   if (PRECISA_DE_PESSOA.has(secao) && !f.colaborador) return ["colaboradores", {}];
   const comPessoa = PRECISA_DE_PESSOA.has(secao) ? { colaborador: f.colaborador, ...(f.origem ? { origem: f.origem } : {}) } : {};
   const escopo = secao === "fechamento" ? { escopo: f.escopo, cnpj: f.cnpj, lotacao: f.unidade } : secao === "equipe" && f.lotacao === "todas" ? { lotacao: "todas" } : {};
-  return [ENDPOINT_COLABORADORES[secao], { ...comPessoa, ...escopo }];
+  const escala = secao === "escalas" && f.escala ? { escala: f.escala } : {};
+  return [ENDPOINT_COLABORADORES[secao], { ...comPessoa, ...escopo, ...escala }];
 }
 
 /** Consultas complementares da visão: { nome: [endpoint, parâmetros] } (todas já existentes e só de leitura). */
@@ -49,7 +52,8 @@ export function consultasComplementaresDeColaboradores(f = {}, competencia = "")
   const fim = a && m ? `${competencia}-${String(new Date(Date.UTC(a, m, 0)).getUTCDate()).padStart(2, "0")}` : null;
   const jornada = col && fim ? { jornada: ["colaboradores/jornada", { colaborador: col, inicio: `${competencia}-01`, fim, ...org }] } : {};
   switch (secao) {
-    case "visao": return { resumo: ["colaboradores", {}], gestao: ["colaboradores/gestao", {}], integracoes: ["colaboradores/integracoes", {}], externas: ["colaboradores/de-outras-empresas", {}], conferencia: ["colaboradores/conferencia-salarial", {}] };
+    case "visao": return { hoje: ["colaboradores/operacao-dia", {}], resumo: ["colaboradores", {}], gestao: ["colaboradores/gestao", {}], integracoes: ["colaboradores/integracoes", {}], externas: ["colaboradores/de-outras-empresas", {}], conferencia: ["colaboradores/conferencia-salarial", {}] };
+    case "escalas": return { lista: ["colaboradores", {}] };
     case "equipe": return { gestao: ["colaboradores/gestao", {}], externas: ["colaboradores/de-outras-empresas", {}] };
     case "perfil": return col ? { ponto: ["colaboradores/ponto", { colaborador: col, ...org }], ...jornada } : {};
     case "calendario": return col ? { perfil: ["colaboradores/perfil", { colaborador: col, ...org }], ...jornada } : {};
@@ -449,6 +453,7 @@ ${kpi("Estimativa", dinheiro(tt.comValor ? tt.porClasse?.ESTIMATIVA : null, rest
 ${kpi("Sem valor calculável", `${esc(String(tt.semValor))}`, { nota: "sem marcações, salário ou divisor: pendente, não é zero" })}
 </div><p class="cs-resumo-a">${irPara("conferencia", "Abrir a Conferência salarial")}</p></section>` : "";
   return `<div class="cx-painel">
+${hojeNaOperacao(complementar(x, "hoje"), { erro: x?.hoje?.erro ?? null })}
 ${kpis}
 ${blocoMotor}
 <div class="cx-grade cx-grade--2-1">${bloco("Composição do custo com pessoal", composicao, { sub: "Componentes da competência; o que ainda não tem regra ou dado aparece como pendente." })}${bloco("Central de pendências", pendencias, { classe: "cb--pend" })}</div>
@@ -1087,7 +1092,7 @@ export function colaboradores(dados, f = {}, ctx = {}) {
   const mapa = {
     visao: () => ({ corpo: visao(r, c, x) }), equipe: () => equipe(r, c, x), perfil: () => perfilPessoa(semPessoa ? {} : r, c, x),
     calendario: () => (semPessoa ? { corpo: escolherPessoa(r, "calendario", "Escolha um colaborador para ver o calendário de ponto do mês.") } : calendario(r, c, x)),
-    horas: () => horasDaEquipe(r, c, x), comparativo: () => comparativo(r, c, x), acompanhamento: () => acompanhamento(r, c, x), conferencia: () => conferenciaSalarial(r, c), fechamento: () => fechamentoGuiado(r, c, x),
+    escalas: () => escalasDaGestao(r, f, c), horas: () => horasDaEquipe(r, c, x), comparativo: () => comparativo(r, c, x), acompanhamento: () => acompanhamento(r, c, x), conferencia: () => conferenciaSalarial(r, c), fechamento: () => fechamentoGuiado(r, c, x),
     folha: () => folhaOficial(r, c), beneficios: () => beneficiosArea(r, c), integracoes: () => integracoesArea(r, c),
   };
   const v = (semPessoa && secao === "perfil") ? { corpo: escolherPessoa(r, "perfil", "Escolha um colaborador para abrir o perfil.") } : mapa[secao]();

@@ -7,13 +7,16 @@
 import { CODIGO, falhar } from "../dominio/erros.js";
 import { EVENTO_HISTORICO, TIPO } from "../dominio/catalogos.js";
 import { ACAO, autorizar } from "../dominio/contexto.js";
+import { presencaNaUnidade } from "../dominio/colaboradores.js";
 import { exigirTexto, exigirUuid } from "../dominio/validacao.js";
 import {
-  ESTADO_ESCALA, ORIGEM_ESCALA, aplicarEmMassa, compararComPonto, coberturaPorDia, diasDaCompetencia, duplicarGrade, gerarModelo, resumoPorPessoa, trocarPlantao, validarGrade,
+  ESTADO_ESCALA, ORIGEM_ESCALA, aplicarEmMassa, localDe, situacaoDoDia, compararComPonto, coberturaPorDia, diasDaCompetencia, duplicarGrade, gerarModelo, resumoPorPessoa, trocarPlantao, validarGrade,
 } from "../dominio/escalasGestao.js";
 
 const COMP = /^[0-9]{4}-(0[1-9]|1[0-2])$/;
 const comp = (v) => { if (!COMP.test(String(v ?? ""))) falhar(CODIGO.ENTRADA_INVALIDA, "Competência no formato AAAA-MM.", { campo: "competencia" }); return v; };
+/** A grade sai como LISTA (o id da pessoa é valor, não chave de objeto): a camada HTTP troca ids por referências opacas só em valores. */
+const linhasDe = (grade) => Object.entries(grade ?? {}).map(([colaboradorId, dias]) => ({ colaboradorId, dias }));
 const hh = (iso) => String(iso ?? "").slice(11, 16);
 
 /** Converte a escala do ponto (AvanteOne) de um dia para o formato de comparação (horários locais já vêm com fuso do próprio ponto). */
@@ -54,7 +57,7 @@ export function operacoesDeEscalasGestao(b) {
       for (const e of doPonto) if (e.colaboradorId) (ponto[e.colaboradorId] ??= {})[e.data] = diaDoPonto(e);
       const grade = alvo?.grade ?? {};
       return {
-        competencia: cp, dias: diasDaCompetencia(cp), versoes: todas.map(resumo), aprovadaId: aprovada?.id ?? null, atual: alvo ? { ...resumo(alvo), grade } : null,
+        competencia: cp, dias: diasDaCompetencia(cp), versoes: todas.map(resumo), aprovadaId: aprovada?.id ?? null, atual: alvo ? { ...resumo(alvo), linhas: linhasDe(grade) } : null,
         cobertura: coberturaPorDia(grade, cp), resumoPessoas: resumoPorPessoa(grade, cp),
         comparacaoComPonto: alvo ? compararComPonto(grade, ponto, cp).total : null, temEscalaDoPonto: doPonto.length > 0,
         aviso: "A escala aprovada pela gestão é a referência operacional. A escala do AvanteOne é só comparação; dia sem registro é SEM ESCALA (nada é inferido).",
@@ -118,7 +121,7 @@ export function operacoesDeEscalasGestao(b) {
         else falhar(CODIGO.ENTRADA_INVALIDA, "Ação de edição inválida.", { campo: "acao" });
         if (acao.tipo !== "NOME") patch.grade = validarGrade(grade, e.competencia);
       } catch (erro) { if (erro?.codigo) throw erro; falhar(CODIGO.ENTRADA_INVALIDA, String(erro.message ?? erro), { campo: "acao" }); }
-      return { ...resumo(await b.alterar(tx, c, TIPO.ESCALA_GESTAO, e, patch, EVENTO_HISTORICO.CORRECAO, texto)), grade: patch.grade ?? e.grade };
+      return { ...resumo(await b.alterar(tx, c, TIPO.ESCALA_GESTAO, e, patch, EVENTO_HISTORICO.CORRECAO, texto)), linhas: linhasDe(patch.grade ?? e.grade) };
     });
   }
 
@@ -132,5 +135,26 @@ export function operacoesDeEscalasGestao(b) {
     });
   }
 
-  return { consultarEscalasGestao, compararEscalaGestao, criarEscalaGestao, importarEscalaDoPonto, duplicarEscalaGestao, editarEscalaGestao, aprovarEscalaGestao };
+  /** Quem está escalado, presente, em serviço, atrasado ou sem marcação no dia (escala APROVADA; sem ela, a do AvanteOne, sinalizada). */
+  async function consultarOperacaoDoDia(ctx, { dia, agora }) {
+    return ler(ctx, async (c, tx) => {
+      if (!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(String(dia ?? ""))) falhar(CODIGO.ENTRADA_INVALIDA, "Dia no formato AAAA-MM-DD.", { campo: "dia" });
+      const cp = dia.slice(0, 7);
+      const [cols, lots, escalasG, escalasP] = await Promise.all([lista(tx, c, TIPO.COLABORADOR), lista(tx, c, TIPO.LOTACAO_COLABORADOR), daCompetencia(tx, c, cp), lista(tx, c, TIPO.ESCALA_PONTO)]);
+      const aprovada = escalasG.find((x) => x.estado === ESTADO_ESCALA.APROVADA) ?? null;
+      const ativos = cols.filter((x) => x.situacao === "ATIVO" && presencaNaUnidade(lots.filter((l) => l.colaboradorId === x.id), c.unidadeId, cp).aparece);
+      const pessoas = [];
+      for (const col of ativos) {
+        const doG = aprovada?.grade?.[col.id]?.[dia] ?? null;
+        const doP = doG ? null : escalasP.find((e) => e.colaboradorId === col.id && e.data === dia);
+        const pontoDia = doP ? diaDoPonto(doP) : null;
+        const escala = doG ?? (pontoDia?.tipo === "work" && pontoDia.entrada ? { tipo: "TRABALHO", entrada: pontoDia.entrada, saida: pontoDia.saida, saidaIntervalo: pontoDia.saidaIntervalo ?? undefined, retornoIntervalo: pontoDia.retornoIntervalo ?? undefined } : pontoDia?.tipo === "day_off" ? { tipo: "FOLGA" } : null);
+        const marcas = (await lista(tx, c, TIPO.MARCACAO_PONTO, { colaboradorId: col.id })).filter((m) => m.situacao !== "DESCARTADA" && [localDe(m.momento).data].includes(dia)).map((m) => m.momento);
+        pessoas.push({ id: col.id, nome: col.nome, escala, escalaFonte: doG ? "GESTAO" : escala ? "AVANTEONE" : null, marcacoes: marcas });
+      }
+      return { ...situacaoDoDia({ dia, agora: agora ?? new Date().toISOString(), pessoas }), escalaAprovadaId: aprovada?.id ?? null, aviso: aprovada ? null : "Sem escala aprovada pela gestão neste mês: quando existe, usa-se a escala recebida do AvanteOne (sinalizada em cada pessoa)." };
+    });
+  }
+
+  return { consultarEscalasGestao, consultarOperacaoDoDia, compararEscalaGestao, criarEscalaGestao, importarEscalaDoPonto, duplicarEscalaGestao, editarEscalaGestao, aprovarEscalaGestao };
 }
