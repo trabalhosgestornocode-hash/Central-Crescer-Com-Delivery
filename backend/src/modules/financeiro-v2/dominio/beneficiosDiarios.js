@@ -55,7 +55,7 @@ export function periodoDe({ tipo, competencia, referencia = null, quinzena = 1, 
  * @param ajustes   [{ colaboradorId, data, tipo: 'VR'|'VT'|'AMBOS', elegivel: boolean, motivo }]
  * @param registrados [{ colaboradorId, tipo, valorCentavos, descricao }] benefícios já registrados na competência
  */
-export function calcularBeneficios({ grade, periodo, valores, configs = null, cobertos = {}, bloqueados = {}, pessoas, ausencias = [], ajustes = [], registrados = [], diasComMarcacaoAteAgora = null }) {
+export function calcularBeneficios({ grade, periodo, valores, configs = null, cobertos = {}, bloqueados = {}, concedidosEmOutra = {}, pessoas, ausencias = [], ajustes = [], registrados = [], diasComMarcacaoAteAgora = null }) {
   const porConfig = Array.isArray(configs);
   const dias = []; for (let d = periodo.inicio; d <= periodo.fim; d = somar(d, 1)) dias.push(d);
   const linhas = pessoas.map((p) => {
@@ -78,14 +78,17 @@ export function calcularBeneficios({ grade, periodo, valores, configs = null, co
       if (aus && dia.tipo === TIPO_DIA.TRABALHO) { vrOk = false; vtOk = false; motivo = `${aus.tipo === "FERIAS" ? "Férias" : "Afastamento"} cadastrado(a)`; revisoes.push({ data: d, motivo: "Escala de trabalho em dia de férias/afastamento: confira a escala." }); }
       for (const a of ajustes.filter((x) => x.colaboradorId === p.id && x.data === d)) { if (a.tipo !== "VT") vrOk = a.elegivel; if (a.tipo !== "VR") vtOk = a.elegivel; motivo = `Ajuste da gestão: ${a.motivo ?? "sem motivo"}`; }
       if (dia.troca) revisoes.push({ data: d, motivo: "Plantão trocado: confira quem trabalhou." });
-      if (dia.tipo === TIPO_DIA.TRABALHO && diasComMarcacaoAteAgora && d < diasComMarcacaoAteAgora.hoje && !(diasComMarcacaoAteAgora.porPessoa?.[p.id] ?? []).includes(d)) revisoes.push({ data: d, motivo: "Escalado sem marcação no dia: possível falta (revisar antes de aprovar)." });
+      if (dia.tipo === TIPO_DIA.TRABALHO && diasComMarcacaoAteAgora && d < diasComMarcacaoAteAgora.hoje && diasComMarcacaoAteAgora.porPessoa?.[p.id] !== undefined && !diasComMarcacaoAteAgora.porPessoa[p.id].includes(d)) revisoes.push({ data: d, motivo: "Escalado sem marcação no dia: possível falta (revisar antes de aprovar)." });
       const vVr = valorDo("VR", d); const vVt = valorDo("VT", d);
       if (vrOk && !vVr.ok) faltas.add(`VR: ${vVr.falta}`); if (vtOk && !vVt.ok) faltas.add(`VT: ${vVt.falta}`);
       const jaVr = cobertos[p.id]?.VR?.has(d); const jaVt = cobertos[p.id]?.VT?.has(d);
+      // Mesmo benefício, mesmo dia, em OUTRA unidade da pessoa (várias lotações): não se concede duas vezes.
+      const outraVr = vrOk && concedidosEmOutra[p.id]?.VR?.has(d); const outraVt = vtOk && concedidosEmOutra[p.id]?.VT?.has(d);
+      if (outraVr || outraVt) revisoes.push({ data: d, motivo: `${[outraVr ? "VR" : null, outraVt ? "VT" : null].filter(Boolean).join(" e ")} deste dia já concedido em outra unidade da pessoa: não será gerado de novo.` });
       // Lançamento manual PROVÁVEL (nome ambíguo/só primeiro nome/sem dias): o dia não é gerado até a gestão confirmar o vínculo.
       const talvezVr = vrOk && !jaVr && bloqueados[p.id]?.VR?.has(d); const talvezVt = vtOk && !jaVt && bloqueados[p.id]?.VT?.has(d);
       if (talvezVr || talvezVt) revisoes.push({ data: d, motivo: `Possível lançamento manual de ${[talvezVr ? "VR" : null, talvezVt ? "VT" : null].filter(Boolean).join(" e ")} neste dia (vínculo não confirmado): confirme antes de gerar.` });
-      const vrDia = vrOk && !jaVr && !talvezVr ? vVr.v : 0; const vtDia = vtOk && !jaVt && !talvezVt ? vVt.v : 0;
+      const vrDia = vrOk && !jaVr && !talvezVr && !outraVr ? vVr.v : 0; const vtDia = vtOk && !jaVt && !talvezVt && !outraVt ? vVt.v : 0;
       vr += vrDia; vt += vtDia;
       detalhe.push({ data: d, tipo: dia.tipo, vr: vrDia, vt: vtDia, motivo: (jaVr && vrOk) || (jaVt && vtOk) ? `Já lançado manualmente (${[jaVr && vrOk ? "VR" : null, jaVt && vtOk ? "VT" : null].filter(Boolean).join(" e ")}): não será gerado de novo` : vtOk && vVt.naoElegivel ? "Sem direito ao VT (configuração individual)" : motivo });
     }

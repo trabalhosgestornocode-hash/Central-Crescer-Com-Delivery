@@ -358,7 +358,7 @@ const erroComplementar = (x, nome, oque) => (x?.[nome]?.erro ? `<p class="cx-vaz
 function seletorColaborador(ctx, { nome = "colaborador", atual = "" } = {}) {
   const lista = ctx.listaBase ?? [];
   if (!lista.length) return campo("Id do colaborador", nome, { obrigatorio: true });
-  return `<label>Colaborador <select name="${esc(nome)}" required><option value="">Escolha…</option>${lista.map((c) => `<option value="${esc(c.id)}"${c.id === atual ? " selected" : ""}>${esc(c.nome)}</option>`).join("")}</select></label>`;
+  return `<label>Colaborador <select name="${esc(nome)}" required><option value="">Escolha…</option>${lista.map((c) => `<option value="${esc(c.id)}"${c.origemUnidadeId ? ` data-origem="${esc(c.origemUnidadeId)}"` : ""}${c.id === atual ? " selected" : ""}>${esc(c.nome)}</option>`).join("")}</select></label>`;
 }
 
 /** Gaveta lateral: formulários e detalhes saem da página principal. Abre por [data-colab-gaveta="id"]. */
@@ -638,16 +638,16 @@ ${brutas.length ? `<section class="pd-sec"><h4>Marcações originais e ajustadas
 function escolherPessoa(r, destino, titulo) {
   // Desligado DENTRO da competência continua na lista (teve ponto e valores no mês): a pessoa não some de uma tela e aparece em outra.
   const pessoas = (r.colaboradores ?? []).filter((c) => c.situacao !== "DESLIGADO" || (c.desligamento && r.competencia && String(c.desligamento) >= `${r.competencia}-01`));
-  return `<div class="cx-escolher"><p class="cx-escolher-t">${esc(titulo)}</p><ul class="cx-escolher-lista">${pessoas.map((c) => `<li><button type="button" data-secao-colab="${esc(destino)}" data-colaborador="${esc(c.id)}">${avatar(c.nome)}<span><strong>${esc(c.nome)}</strong><small>${esc(c.cargo ?? "—")} · ${esc(c.lotacao?.unidadeLotacaoNome ?? "sem lotação")}${c.situacao === "DESLIGADO" ? " · desligado" : ""}</small></span></button></li>`).join("") || '<li class="cx-vazio">Nenhum colaborador ativo.</li>'}</ul></div>`;
+  return `<div class="cx-escolher"><p class="cx-escolher-t">${esc(titulo)}</p><ul class="cx-escolher-lista">${pessoas.map((c) => `<li><button type="button" data-secao-colab="${esc(destino)}" data-colaborador="${esc(c.id)}"${c.origemUnidadeId ? ` data-origem="${esc(c.origemUnidadeId)}"` : ""}>${avatar(c.nome)}<span><strong>${esc(c.nome)}</strong><small>${esc(c.cargo ?? "—")} · ${esc(c.lotacao?.unidadeLotacaoNome ?? "sem lotação")}${c.situacao === "DESLIGADO" ? " · desligado" : ""}</small></span></button></li>`).join("") || '<li class="cx-vazio">Nenhum colaborador ativo.</li>'}</ul></div>`;
 }
 
 function trocarPessoa(ctx, atual, destino) {
   const lista = ctx.listaBase ?? [];
   const k = lista.findIndex((c) => c.id === atual);
   const ant = k > 0 ? lista[k - 1] : null; const prox = k >= 0 && k < lista.length - 1 ? lista[k + 1] : null;
-  return `<div class="cx-trocar">${ant ? `<button type="button" class="cx-seta" data-secao-colab="${destino}" data-colaborador="${esc(ant.id)}" aria-label="Anterior: ${esc(ant.nome)}">‹</button>` : '<span class="cx-seta cx-seta--off">‹</span>'}
-<label><span class="sr">Colaborador</span><select data-colab-trocar="${esc(destino)}">${lista.map((c) => `<option value="${esc(c.id)}"${c.id === atual ? " selected" : ""}>${esc(c.nome)}</option>`).join("")}</select></label>
-${prox ? `<button type="button" class="cx-seta" data-secao-colab="${destino}" data-colaborador="${esc(prox.id)}" aria-label="Próximo: ${esc(prox.nome)}">›</button>` : '<span class="cx-seta cx-seta--off">›</span>'}</div>`;
+  return `<div class="cx-trocar">${ant ? `<button type="button" class="cx-seta" data-secao-colab="${destino}" data-colaborador="${esc(ant.id)}"${ant.origemUnidadeId ? ` data-origem="${esc(ant.origemUnidadeId)}"` : ""} aria-label="Anterior: ${esc(ant.nome)}">‹</button>` : '<span class="cx-seta cx-seta--off">‹</span>'}
+<label><span class="sr">Colaborador</span><select data-colab-trocar="${esc(destino)}">${lista.map((c) => `<option value="${esc(c.id)}"${c.origemUnidadeId ? ` data-origem="${esc(c.origemUnidadeId)}"` : ""}${c.id === atual ? " selected" : ""}>${esc(c.nome)}</option>`).join("")}</select></label>
+${prox ? `<button type="button" class="cx-seta" data-secao-colab="${destino}" data-colaborador="${esc(prox.id)}"${prox.origemUnidadeId ? ` data-origem="${esc(prox.origemUnidadeId)}"` : ""} aria-label="Próximo: ${esc(prox.nome)}">›</button>` : '<span class="cx-seta cx-seta--off">›</span>'}</div>`;
 }
 
 function totaisDoMes(dias, extras = {}) {

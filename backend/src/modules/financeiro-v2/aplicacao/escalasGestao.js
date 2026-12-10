@@ -151,7 +151,7 @@ export function operacoesDeEscalasGestao(b) {
   }
 
   /** Quem está escalado, presente, em serviço, atrasado ou com marcação faltante no dia (escala APROVADA; sem ela, a do AvanteOne, sinalizada). Mostra a última sincronização do ponto. */
-  async function consultarOperacaoDoDia(ctx, { dia, agora, regras = {} }) {
+  async function consultarOperacaoDoDia(ctx, { dia, agora, regras = {}, externas = [] }) {
     return ler(ctx, async (c, tx) => {
       if (!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(String(dia ?? ""))) falhar(CODIGO.ENTRADA_INVALIDA, "Dia no formato AAAA-MM-DD.", { campo: "dia" });
       const soma = (d, n) => new Date(Date.parse(`${d}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
@@ -173,6 +173,13 @@ export function operacoesDeEscalasGestao(b) {
         const hoje = escalaDe(col.id, dia); const ant = escalaDe(col.id, ontem);
         const marcas = (await lista(tx, c, TIPO.MARCACAO_PONTO, { colaboradorId: col.id })).filter((m) => m.situacao !== "DESCARTADA" && [ontem, dia, amanha].includes(localDe(m.momento).data)).map((m) => m.momento);
         pessoas.push({ id: col.id, nome: col.nome, escala: hoje.escala, escalaFonte: hoje.fonte, escalaAnterior: ant.escala, marcacoes: marcas });
+      }
+      // Lotação operacional: quem trabalha AQUI com cadastro em outra unidade/empresa entra com a escala aprovada DESTA unidade e as marcações lidas da origem (somente leitura).
+      for (const x of externasValidas(externas, cp, new Set(cols.map((k) => k.id)))) {
+        const vig = (x.vigenciasDeLotacao ?? []); if (vig.length && !vig.some((l) => l.vigenciaInicio <= dia && (!l.vigenciaFim || l.vigenciaFim >= dia))) continue;
+        const marcas = (Array.isArray((externas.find((e) => String(e?.id ?? "").toLowerCase() === x.id) ?? {}).marcacoes) ? externas.find((e) => String(e?.id ?? "").toLowerCase() === x.id).marcacoes : []).filter((m) => typeof m === "string" && [ontem, dia, amanha].includes(localDe(m).data));
+        const g = (d) => aprovadas.get(d.slice(0, 7))?.grade?.[x.id]?.[d] ?? null;
+        pessoas.push({ id: x.id, nome: x.nome, escala: g(dia), escalaFonte: g(dia) ? "GESTAO" : null, escalaAnterior: g(ontem), marcacoes: marcas, deOutraEmpresa: true });
       }
       const ems = conexoes.flatMap((x) => [x.ultimaConsulta?.em, ...Object.values(x.ultimaSincronizacaoCompleta ?? {}).map((v) => v?.em)]).filter(Boolean).sort();
       return {
@@ -240,5 +247,13 @@ export function operacoesDeEscalasGestao(b) {
     });
   }
 
-  return { competenciaDaEscalaGestao, validarEscalaGestao, previaPlanilhaDeEscala, importarPlanilhaDeEscala, consultarEscalasGestao, consultarOperacaoDoDia, compararEscalaGestao, criarEscalaGestao, importarEscalaDoPonto, duplicarEscalaGestao, editarEscalaGestao, aprovarEscalaGestao };
+  /** Grade da escala APROVADA desta unidade (para o motor trabalhista de quem trabalha aqui mas tem cadastro em outra unidade). Somente leitura; nada de outra unidade. */
+  async function gradeAprovadaDaCompetencia(ctx, { competencia }) {
+    return ler(ctx, async (c, tx) => {
+      if (c.leituraPorLotacaoDe) falhar(CODIGO.PERMISSAO_INSUFICIENTE, "A escala da gestão não é lida por lotação.", { motivo: "LEITURA_POR_LOTACAO_RESTRITA" });
+      const e = (await daCompetencia(tx, c, String(competencia ?? ''))).find((x) => x.estado === ESTADO_ESCALA.APROVADA);
+      return { escalaId: e?.id ?? null, grade: e?.grade ?? {} };
+    });
+  }
+  return { gradeAprovadaDaCompetencia, competenciaDaEscalaGestao, validarEscalaGestao, previaPlanilhaDeEscala, importarPlanilhaDeEscala, consultarEscalasGestao, consultarOperacaoDoDia, compararEscalaGestao, criarEscalaGestao, importarEscalaDoPonto, duplicarEscalaGestao, editarEscalaGestao, aprovarEscalaGestao };
 }

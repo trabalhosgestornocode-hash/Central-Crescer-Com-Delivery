@@ -75,7 +75,7 @@ export function vincularPessoa({ nome, pessoas, janela = null }) {
   const vigentes = cands.filter(vigente);
   const lista = (vigentes.length ? vigentes : cands).map((p) => ({ id: p.id, nome: p.nome }));
   if (!lista.length) {
-    const sug = pessoas.filter((p) => tk.length === 1 && tokens(p.nome).some((x) => tk[0].length >= 4 && editDist1(tk[0], x))).map((p) => ({ id: p.id, nome: p.nome }));
+    const sug = pessoas.filter((p) => tk.length === 1 && tokens(p.nome).some((x) => tk[0].length >= 4 && x !== tk[0] && (editDist1(tk[0], x) || (x.length >= 5 && x.startsWith(tk[0])) || (tk[0].length >= 5 && tk[0].startsWith(x) && x.length >= 4)))).map((p) => ({ id: p.id, nome: p.nome }));
     return { situacao: VINCULO.SEM, candidatos: [], sugestoes: sug, motivo: sug.length ? "Grafia diferente do cadastro: confirme com a gestão." : "Não há colaborador com este nome no cadastro da competência." };
   }
   if (lista.length > 1) return { situacao: VINCULO.AMBIGUO, candidatos: lista, sugestoes: [], motivo: `${lista.length} pessoas combinam com o nome.` };
@@ -122,7 +122,8 @@ export function reconhecerManuais({ obrigacoes, pessoas, competencia, vinculos =
   const ativos = itens.filter((i) => i.estado !== ESTADO_MANUAL.CANCELADO);
   for (const i of ativos) {
     if (i.cobre) { marcar(cobertos, i.vinculo.colaboradorId, i.tipo, i.dias); continue; }
-    const afetadas = i.vinculo.situacao === VINCULO.SEM ? [] : i.vinculo.candidatos.map((x) => x.id);
+    // Sem correspondência segura: NÃO vincula e NÃO bloqueia ninguém sem motivo — só quem tem nome parecido (sugestão) fica com os dias do lançamento sob conferência.
+    const afetadas = i.vinculo.situacao === VINCULO.SEM ? (i.vinculo.sugestoes ?? []).map((x) => x.id) : i.vinculo.candidatos.map((x) => x.id);
     const dias = i.dias.length ? i.dias : (i.periodoDias ?? (i.periodo ? intervalo(i.periodo.inicio, i.periodo.fim) : []));
     for (const id of afetadas) marcar(bloqueados, id, i.tipo, dias);
   }
@@ -132,9 +133,15 @@ export function reconhecerManuais({ obrigacoes, pessoas, competencia, vinculos =
     const comuns = x.dias.filter((d) => y.dias.includes(d)); if (comuns.length) sobreposicoes.push({ colaboradorId: x.vinculo.colaboradorId, tipo: x.tipo, obrigacaoIds: [x.obrigacaoId, y.obrigacaoId], dias: comuns, parcial: comuns.length < Math.min(x.dias.length, y.dias.length) });
   }
   const pendentes = ativos.filter((i) => !i.cobre).map((i) => ({ obrigacaoId: i.obrigacaoId, motivo: i.vinculo.situacao === VINCULO.SEM ? "Sem correspondência segura no cadastro." : i.vinculo.situacao === VINCULO.AMBIGUO ? "Nome ambíguo." : i.vinculo.situacao === VINCULO.PROVAVEL ? "Só o primeiro nome: confirme o colaborador." : (i.motivoDias ?? "Dias sem confirmação.") }));
+  // Lista de conciliação: tudo que ainda não tem dono seguro, com quem fica sob conferência (se alguém) — nada é ignorado em silêncio.
+  const conciliacao = ativos.filter((i) => !i.cobre).map((i) => {
+    const cand = i.vinculo.situacao === VINCULO.SEM ? i.vinculo.sugestoes ?? [] : i.vinculo.candidatos ?? [];
+    return { obrigacaoId: i.obrigacaoId, tipo: i.tipo, estado: i.estado, nomeNaDescricao: i.nomeNaDescricao, situacao: i.vinculo.situacao, periodo: i.periodo, dias: i.dias, diasStatus: i.diasStatus, valorCentavos: i.valorCentavos,
+      candidatos: cand.map((x) => ({ id: x.id, nome: x.nome })), bloqueiaGeracaoDe: cand.map((x) => x.id), motivo: cand.length ? "Há pessoa(s) plausível(is): a geração dos dias deste lançamento fica em conferência para elas." : "Sem pessoa plausível no cadastro (inclui desligados): não bloqueia ninguém; confirme o dono ou arquive depois da conferência." };
+  });
   const resumo = { total: itens.length, cancelados: itens.length - ativos.length, ativos: ativos.length, cobrem: cobrem.length, pendentes: pendentes.length, sobreposicoes: sobreposicoes.length,
     porEstado: Object.fromEntries(Object.values(ESTADO_MANUAL).map((e) => [e, { quantidade: itens.filter((i) => i.estado === e).length, valorCentavos: itens.filter((i) => i.estado === e).reduce((s, i) => s + (i.valorCentavos ?? 0), 0) }])) };
-  return { itens, cobertos, bloqueados, sobreposicoes, pendentes, resumo };
+  return { itens, cobertos, bloqueados, sobreposicoes, pendentes, conciliacao, resumo };
 }
 
 /** Compatível com o formato antigo: `achadas` (com início/fim e dias exatos), `semPeriodo` (sem como interpretar) e `cobertos` (dia a dia). */

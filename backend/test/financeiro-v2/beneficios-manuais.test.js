@@ -77,7 +77,7 @@ test("provável/ambíguo/sem dias BLOQUEIA os dias das candidatas; sem correspon
   assert.equal(r.itens.filter((i) => i.cobre).length, 0, "nada é confirmado por primeiro nome / ambíguo / sem dias");
   assert.deepEqual([...r.bloqueados.a1.VR].sort(), ["2026-12-09", "2026-12-10", "2026-12-11", "2026-12-12", "2026-12-13"]);
   for (const id of ["a2", "a3", "a4"]) assert.ok(r.bloqueados[id].VR.has("2026-12-01"), `Maria ambígua bloqueia ${id}`);
-  assert.equal(r.bloqueados[ANTONIA_LOCAL.id], undefined, "Antonia sem correspondência não bloqueia ninguém");
+  assert.equal(r.bloqueados.a5, undefined, "quem não tem relação com nenhum lançamento nunca é bloqueado"); assert.ok(r.bloqueados[ANTONIA_LOCAL.id], "Antonia ≈ Antonio: só o(s) de nome plausível ficam em conferência");
   assert.ok(r.bloqueados.a2.VR.has("2026-12-17"), "quantidade sem dias bloqueia o período inteiro da pessoa até a conferência");
   const periodo = periodoDe({ tipo: "MENSAL", competencia: "2026-12" });
   const trab = { tipo: "TRABALHO", entrada: "11:00", saida: "20:00" };
@@ -175,4 +175,19 @@ test("isolamento: outra unidade/empresa não enxerga nem vincula lançamentos ma
   const pv = await n.consultarBeneficiosManuais(A, { competencia: "2026-12", externas: [externa] }); assert.equal(pv.itens.find((i) => i.obrigacaoId === o2).vinculo.situacao, VINCULO.POR_NOME);
   await assert.rejects(n.confirmarVinculosBeneficiosManuais(A, { competencia: "2026-12", justificativa: "x", itens: [{ obrigacaoId: o2, colaboradorId: externa.id }] }), (e) => e.codigo === "FV2_NAO_ENCONTRADO", "sem a externa, o id é desconhecido");
   const ok = await n.confirmarVinculosBeneficiosManuais(A, { competencia: "2026-12", justificativa: "Externa conferida", externas: [externa], itens: [{ obrigacaoId: o2, colaboradorId: externa.id }] }); assert.equal(ok.criados, 1);
+});
+
+test("lista de conciliação: sem correspondência não é ignorado; só quem tem nome plausível fica bloqueado; os demais seguem livres", () => {
+  const r = reconhecerManuais({ competencia: "2026-12", pessoas: POOL, obrigacoes: [
+    ob("s1", desc("VR", "Sara", "02/12", "03/12", "02/12 e 03/12", 2, "15,00")),       // grafia parecida com SARAH
+    ob("s2", desc("VR", "Daniel", "02/12", "03/12", "02/12 e 03/12", 2, "15,00")),     // ninguém plausível
+    ob("s3", desc("VT", "Antonia", "02/12", "03/12", "02/12 e 03/12", 2, "8,00")),     // ANTONIO FICTICIO ANTIGO (desligado em novembro) e ANTONIO OUTRO: plausíveis
+  ] });
+  assert.equal(r.conciliacao.length, 3);
+  const por = Object.fromEntries(r.conciliacao.map((c) => [c.obrigacaoId, c]));
+  assert.deepEqual(por.s1.bloqueiaGeracaoDe, ["a5"]); assert.deepEqual(por.s2.bloqueiaGeracaoDe, []); assert.ok(por.s3.bloqueiaGeracaoDe.length >= 1);
+  assert.ok(r.bloqueados.a5.VR.has("2026-12-02") && r.bloqueados.a5.VR.has("2026-12-03"));
+  assert.equal(Object.keys(r.bloqueados).filter((k) => !["a5", "a7", "a8"].includes(k)).length, 0, "ninguém sem relação é bloqueado");
+  assert.equal(r.itens.filter((i) => i.cobre).length, 0, "nada é vinculado por aproximação");
+  assert.match(por.s2.motivo, /não bloqueia ninguém/);
 });

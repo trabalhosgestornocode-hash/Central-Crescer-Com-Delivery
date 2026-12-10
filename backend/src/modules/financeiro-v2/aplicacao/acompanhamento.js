@@ -51,10 +51,13 @@ export function operacoesDeAcompanhamento(b, { consultarConferenciaSalarial, reg
   const ausenciasDe = async (tx, c) => (await lista(tx, c, TIPO.EVENTO_COLABORADOR)).filter((e) => ["FERIAS", "AFASTAMENTO", "ATESTADO"].includes(e.tipo) && e.inicio).map((e) => ({ colaboradorId: e.colaboradorId, inicio: e.inicio, fim: e.fim ?? e.inicio, tipo: e.tipo === "FERIAS" ? "FERIAS" : "AFASTAMENTO" }));
 
   /** Consolidado por colaborador da competência: salário-base, horas, HE/AN/DSR (R$ e horas), atrasos, faltas, VR/VT, bruto estimado, custo acumulado e projeção. */
-  async function consultarAcompanhamentoFinanceiro(ctx, { competencia, agora = null }) {
+  async function consultarAcompanhamentoFinanceiro(ctx, { competencia, agora = null, linhasLotados = [] }) {
     const cp = comp(competencia);
     if (!(ctx?.permissoes ?? []).includes(ACAO.COLABORADORES_SENSIVEL)) falhar(CODIGO.PERMISSAO_INSUFICIENTE, "O acompanhamento financeiro traz salários e valores por pessoa: exige acesso a dados sensíveis.", { acao: ACAO.COLABORADORES_SENSIVEL });
-    const conf = await consultarConferenciaSalarial(ctx, { competencia: cp, cenarios: ["BASE"] });
+    const conf0 = await consultarConferenciaSalarial(ctx, { competencia: cp, cenarios: ["BASE"] });
+    // Lotação operacional: as linhas de quem trabalha aqui com cadastro em outra unidade foram calculadas pelo MESMO motor, com a escala aprovada DESTA unidade (camada de integração).
+    const vistosL = new Set(conf0.linhas.map((l) => l.colaboradorId));
+    const conf = { ...conf0, linhas: [...conf0.linhas, ...(Array.isArray(linhasLotados) ? linhasLotados : []).filter((l) => l?.calculo && !vistosL.has(l.colaboradorId))] };
     const extra = await b.consultar(ctx, async (c, tx) => {
       autorizar(c, ACAO.COLABORADORES_VER);
       const { ativos, nomeUnidade } = await pessoasDaUnidade(tx, c, cp);
@@ -122,14 +125,25 @@ export function operacoesDeAcompanhamento(b, { consultarConferenciaSalarial, reg
       const sens = (c.permissoes ?? []).includes(ACAO.COLABORADORES_SENSIVEL);
       if (!sens) falhar(CODIGO.PERMISSAO_INSUFICIENTE, "VR/VT por pessoa exige acesso a dados sensíveis.", { acao: ACAO.COLABORADORES_SENSIVEL });
       let p; try { p = periodoDe({ competencia: cp, ...periodo }); } catch (e) { falhar(CODIGO.ENTRADA_INVALIDA, String(e.message), { campo: "periodo" }); }
-      const { ativos, nomeUnidade } = await pessoasDaUnidade(tx, c, cp);
+      const { ativos: proprios, nomeUnidade } = await pessoasDaUnidade(tx, c, cp);
+      // Lotação operacional: quem trabalha aqui com cadastro em outra unidade/empresa também recebe VR/VT desta unidade (valores e escala DESTA unidade).
+      // Só entra quem a camada de integração leu como lotado aqui; o dia só conta se a escala aprovada desta unidade o escalar (e a lotação vigir no dia).
+      const idsProprios = new Set(proprios.map((x) => x.id));
+      const lotadosAqui = poolDePessoas([], externas, cp).filter((x) => !idsProprios.has(x.id));
+      const ativos = [...proprios, ...lotadosAqui];
       const aprovada = await aprovadaDe(tx, c, cp);
       const regs = (await lista(tx, c, TIPO.BENEFICIO_COLABORADOR)).filter((r) => r.competencia === cp && ["VR", "VT"].includes(r.tipo) && !ehVinculoManual(r));
       const hoje = hojeLocal(agora); const porPessoa = {};
-      const marcas = await Promise.all(ativos.map(async (x) => [x.id, (await lista(tx, c, TIPO.MARCACAO_PONTO, { colaboradorId: x.id })).filter((m) => String(m.momento).length >= 10).map((m) => new Date(new Date(m.momento).getTime() - 3 * 3600000).toISOString().slice(0, 10))]));
+      const marcas = await Promise.all(proprios.map(async (x) => [x.id, (await lista(tx, c, TIPO.MARCACAO_PONTO, { colaboradorId: x.id })).filter((m) => String(m.momento).length >= 10).map((m) => new Date(new Date(m.momento).getTime() - 3 * 3600000).toISOString().slice(0, 10))]));
       for (const [id, ds] of marcas) porPessoa[id] = [...new Set(ds)];
       const configs = await configsDe(tx, c); const manuais = await manuaisDe(tx, c, cp, poolDePessoas(await lista(tx, c, TIPO.COLABORADOR), externas, cp));
-      const calc = calcularBeneficios({ grade: aprovada?.grade ?? {}, periodo: p, configs, cobertos: manuais.cobertos, bloqueados: manuais.bloqueados, pessoas: ativos.map((x) => ({ id: x.id, nome: x.nome })), ausencias: await ausenciasDe(tx, c), ajustes, registrados: regs, diasComMarcacaoAteAgora: { hoje, porPessoa } });
+      // benefícios (VR/VT) já registrados na unidade de ORIGEM das pessoas lotadas aqui (lidos pela integração em leitura por lotação) contam como dia já concedido
+      const concedidosEmOutra = {};
+      for (const x of Array.isArray(externas) ? externas : []) for (const r of x?.beneficiosOrigem ?? []) {
+        if (!["VR", "VT"].includes(r.tipo) || r.situacao === "CANCELADO" || r.origem === "MANUAL_CONFIRMADO" || r.competencia !== cp || !Array.isArray(r.dias)) continue;
+        const m = ((concedidosEmOutra[String(x.id).toLowerCase()] ??= { VR: new Set(), VT: new Set() })[r.tipo]); for (const d of r.dias) m.add(String(d).slice(0, 10));
+      }
+      const calc = calcularBeneficios({ grade: aprovada?.grade ?? {}, periodo: p, configs, concedidosEmOutra, cobertos: manuais.cobertos, bloqueados: manuais.bloqueados, pessoas: ativos.map((x) => ({ id: x.id, nome: x.nome })), ausencias: await ausenciasDe(tx, c), ajustes, registrados: regs, diasComMarcacaoAteAgora: { hoje, porPessoa } });
       const vr0 = valorUnidade(configs, "VR", p.inicio); const vt0 = valorUnidade(configs, "VT", p.inicio);
       const valoresUnidade = { vrCentavos: vr0?.valorCentavos ?? null, vtCentavos: vt0?.valorCentavos ?? null, vtParaTodos: vt0?.aplicaATodos === true, atribuicao: vr0 || vt0 ? "CONFIGURADO_POR_UNIDADE" : "NAO_CONFIGURADO", sugestao: sugestaoDeValores(nomeUnidade) };
       const configurado = Boolean(vr0 && vt0);
@@ -147,9 +161,10 @@ export function operacoesDeAcompanhamento(b, { consultarConferenciaSalarial, reg
     if (prop.manuais?.semPeriodo?.length) falhar(CODIGO.POSSIVEL_DUPLICIDADE, `${prop.manuais.semPeriodo.length} lançamento(s) manual(is) de VR/VT na competência não informam o período na descrição: confira antes de aprovar para não duplicar.`, { motivo: "MANUAL_SEM_PERIODO", itens: prop.manuais.semPeriodo.slice(0, 20) });
     if (!String(justificativa ?? "").trim()) falhar(CODIGO.ENTRADA_INVALIDA, "Informe a justificativa da aprovação.", { campo: "justificativa" });
     const parcela = parcelaDoPeriodo(prop.periodo); const criados = []; const ignorados = [];
+    const lotadosAqui = new Set((Array.isArray(externas) ? externas : []).map((x) => String(x?.id ?? "").toLowerCase()).filter(Boolean)); // só ids lidos pela integração (nunca do corpo)
     for (const l of prop.linhas) for (const [tipo, valor] of [["VR", l.aGerarVrCentavos], ["VT", l.aGerarVtCentavos]]) {
       if (valor <= 0) { ignorados.push({ colaboradorId: l.colaboradorId, tipo, motivo: "Nada a gerar (zero, já registrado ou fora da escala)." }); continue; }
-      const r = await registrarBeneficio(ctx, { colaboradorId: l.colaboradorId, tipo, competencia: prop.competencia, valorCentavos: valor, parcela, descricao: `${prop.periodo.marca} ${tipo} ${l.diasContemplados} dia(s) — ${String(justificativa).slice(0, 120)}`, dias: l.detalhe.filter((x) => (tipo === "VR" ? x.vr : x.vt) > 0).map((x) => x.data), valorDiarioCentavos: l.detalhe.find((x) => (tipo === "VR" ? x.vr : x.vt) > 0)?.[tipo === "VR" ? "vr" : "vt"] ?? null, periodoInicio: prop.periodo.inicio, periodoFim: prop.periodo.fim });
+      const r = await registrarBeneficio(ctx, { colaboradorId: l.colaboradorId, tipo, competencia: prop.competencia, valorCentavos: valor, parcela, descricao: `${prop.periodo.marca} ${tipo} ${l.diasContemplados} dia(s) — ${String(justificativa).slice(0, 120)}`, dias: l.detalhe.filter((x) => (tipo === "VR" ? x.vr : x.vt) > 0).map((x) => x.data), valorDiarioCentavos: l.detalhe.find((x) => (tipo === "VR" ? x.vr : x.vt) > 0)?.[tipo === "VR" ? "vr" : "vt"] ?? null, periodoInicio: prop.periodo.inicio, periodoFim: prop.periodo.fim }, { lotadosAqui });
       criados.push({ colaboradorId: l.colaboradorId, tipo, valorCentavos: valor, beneficioId: r.id });
     }
     return { periodo: prop.periodo, criados, ignorados, totalCentavos: criados.reduce((s, x) => s + x.valorCentavos, 0), contaAPagar: { gerada: false, motivo: "Gerar as contas é a próxima etapa, por ação expressa e com permissão financeira." } };
@@ -169,7 +184,7 @@ export function operacoesDeAcompanhamento(b, { consultarConferenciaSalarial, reg
     });
   }
   /** Cria uma vigência (a anterior em aberto do mesmo escopo/tipo é encerrada no dia anterior, com histórico). */
-  async function configurarBeneficio(ctx, e) {
+  async function configurarBeneficio(ctx, e, { externas = [] } = {}) {
     exigirDoContexto(ctx, [ACAO.COLABORADORES_GERIR, ACAO.COLABORADORES_SENSIVEL]);
     return b.executar(ctx, ACAO.COLABORADORES_GERIR, async (c, tx) => {
       const escopo = e.escopo === "COLABORADOR" ? "COLABORADOR" : "UNIDADE"; const tipo = e.tipo;
@@ -178,7 +193,7 @@ export function operacoesDeAcompanhamento(b, { consultarConferenciaSalarial, reg
       const elegivel = e.elegivel !== false;
       if (elegivel && !(Number.isInteger(e.valorCentavos) && e.valorCentavos > 0 && e.valorCentavos <= 100000)) falhar(CODIGO.ENTRADA_INVALIDA, "Valor diário em centavos inteiros (até R$ 1.000,00).", { campo: "valorCentavos" });
       const colaboradorId = escopo === "COLABORADOR" ? exigirUuid(e.colaboradorId, "colaboradorId") : null;
-      if (colaboradorId) await b.obterOuFalhar(tx, c, TIPO.COLABORADOR, colaboradorId, "Colaborador");
+      if (colaboradorId && !(Array.isArray(externas) && externas.some((x) => String(x?.id ?? "").toLowerCase() === colaboradorId))) await b.obterOuFalhar(tx, c, TIPO.COLABORADOR, colaboradorId, "Colaborador"); // lotado aqui com cadastro em outra unidade também pode ter regra individual desta unidade
       const just = exigirTexto(e.justificativa, "justificativa", { max: 300 });
       const todas = (await configsDe(tx, c)).filter((x) => x.tipo === tipo && x.escopo === escopo && (x.colaboradorId ?? null) === colaboradorId);
       const igual = todas.find((x) => x.vigenciaInicio === e.vigenciaInicio);
@@ -200,7 +215,7 @@ export function operacoesDeAcompanhamento(b, { consultarConferenciaSalarial, reg
     const cp = comp(competencia); const p = periodoDe({ competencia: cp, ...periodo }); const marca = p.marca;
     const [regs, cols, obrs] = await Promise.all([lista(tx, c, TIPO.BENEFICIO_COLABORADOR), lista(tx, c, TIPO.COLABORADOR), lista(tx, c, TIPO.OBRIGACAO)]);
     const obrPor = new Map(obrs.map((o) => [o.id, o]));
-    const nomes = new Map(cols.map((x) => [x.id, x.nome]));
+    const nomes = new Map([...cols.map((x) => [x.id, x.nome]), ...poolDePessoas([], externas, cp).map((x) => [x.id, x.nome])]); // quem trabalha aqui com cadastro em outra unidade também tem nome
     const doPeriodo = regs.filter((r) => r.competencia === cp && ["VR", "VT"].includes(r.tipo) && String(r.descricao ?? "").includes(marca) && r.situacao !== "CANCELADO");
     const manuais = await manuaisDe(tx, c, cp, poolDePessoas(cols, externas, cp), []);
     const itens = []; const pendencias = [];
@@ -255,9 +270,11 @@ export function operacoesDeAcompanhamento(b, { consultarConferenciaSalarial, reg
    * Fluxo do fechamento mensal INDEPENDENTE da folha: apuração diária → resolução de pendências → conferência da gestão → exportação dos eventos →
    * contabilidade → recebimento e conferência da folha oficial → pagamento e conciliação. A falta da folha oficial nunca trava as etapas anteriores.
    */
-  async function consultarFluxoDoFechamento(ctx, { competencia, agora = null }) {
+  async function consultarFluxoDoFechamento(ctx, { competencia, agora = null, linhasLotados = [] }) {
     const cp = comp(competencia);
-    const conf = await consultarConferenciaSalarial(ctx, { competencia: cp, cenarios: ["BASE"] });
+    const conf0 = await consultarConferenciaSalarial(ctx, { competencia: cp, cenarios: ["BASE"] });
+    const vistosL = new Set(conf0.linhas.map((l) => l.colaboradorId));
+    const conf = { ...conf0, linhas: [...conf0.linhas, ...(Array.isArray(linhasLotados) ? linhasLotados : []).filter((l) => l?.calculo && !vistosL.has(l.colaboradorId))] }; // quem trabalha aqui (cadastro em outra unidade) entra pelo mesmo motor
     const extra = await b.consultar(ctx, async (c, tx) => {
       autorizar(c, ACAO.COLABORADORES_VER);
       const exps = (await lista(tx, c, TIPO.EXPORTACAO_EVENTOS)).filter((x) => x.competencia === cp && x.situacao !== "CANCELADA");
@@ -301,7 +318,7 @@ export function operacoesDeAcompanhamento(b, { consultarConferenciaSalarial, reg
       let itens = r.itens.map((i) => ({ ...i, vinculo: { ...i.vinculo, rotulo: rotuloDe[i.vinculo.situacao], nome: i.vinculo.colaboradorId ? nomes.get(i.vinculo.colaboradorId)?.nome ?? null : null },
         valorCentavos: v(i.valorCentavos), liquidadoCentavos: v(i.liquidadoCentavos), saldoCentavos: v(i.saldoCentavos), valorDiaCentavos: v(i.valorDiaCentavos) }));
       if (colaboradorId) itens = itens.filter((i) => i.vinculo.colaboradorId === colaboradorId || i.vinculo.candidatos.some((x) => x.id === colaboradorId));
-      return { competencia: cp, unidadeId: c.unidadeId, itens, sobreposicoes: r.sobreposicoes, pendentes: r.pendentes, resumo: sens ? r.resumo : { ...r.resumo, porEstado: null }, sensivel: sens,
+      return { competencia: cp, unidadeId: c.unidadeId, itens, sobreposicoes: r.sobreposicoes, pendentes: r.pendentes, conciliacao: r.conciliacao, resumo: sens ? r.resumo : { ...r.resumo, porEstado: null }, sensivel: sens,
         pessoas: pool.map((x) => ({ id: x.id, nome: x.nome, externa: x.externa === true })),
         aviso: "Prévia: as obrigações existentes são a origem e não são alteradas. Aberta cobre os dias (evita duplicar) mas não é paga. Cancelada é ignorada. Só o vínculo confirmado pela gestão fica registrado." };
     });

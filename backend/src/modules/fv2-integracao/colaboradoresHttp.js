@@ -85,9 +85,24 @@ async function pessoaNaOrigem(n, c, extra, origemUnidadeId, fazer) {
 async function pessoasLotadasAqui(n, c, extra, competencia) {
   if (!extra?.lerDeOutraUnidade) return [];
   const r = await naOrigem(n, c, extra, (nO, cO) => nO.consultarColaboradores(cO, { competencia, unidadeLotacaoId: c.unidadeId }));
-  return r.origens.flatMap((o) => (o.colaboradores ?? []))  // a origem, em leitura por lotação, já devolve SÓ quem tem lotação nesta unidade
+  const gente = r.origens.flatMap((o) => (o.colaboradores ?? []))  // a origem, em leitura por lotação, já devolve SÓ quem tem lotação nesta unidade
     .map((x) => ({ id: x.id, nome: x.nome, situacao: x.situacao, admissao: x.admissao ?? null, desligamento: x.desligamento ?? null, vigenciasDeLotacao: x.vigenciasDeLotacao ?? [] }));
+  if (!gente.length) return gente;
+  // VR/VT que a pessoa já recebeu na unidade de origem (mesmo dia não se concede duas vezes). Só leitura; o valor em si não é usado aqui.
+  const bens = await naOrigem(n, c, extra, (nO, cO) => nO.consultarBeneficios(cO, { competencia, unidadeLotacaoId: c.unidadeId })).catch(() => ({ origens: [] }));
+  const por = new Map(); for (const o of bens.origens) for (const bn of o.beneficios ?? []) { const l = por.get(bn.colaboradorId) ?? []; l.push({ tipo: bn.tipo, situacao: bn.situacao, origem: bn.origem, competencia: bn.competencia, dias: bn.dias }); por.set(bn.colaboradorId, l); }
+  return gente.map((x) => ({ ...x, beneficiosOrigem: por.get(x.id) ?? [] }));
 }
+/** Lotados aqui (cadastro em outra unidade) + as marcações de ontem/hoje/amanhã lidas na origem (só leitura), para "Hoje na operação". */
+async function lotadosComMarcacoes(n, c, extra, dia) {
+  const pessoas = await pessoasLotadasAqui(n, c, extra, dia.slice(0, 7)); if (!pessoas.length) return [];
+  const comps = [...new Set([-1, 0, 1].map((k) => new Date(Date.parse(`${dia}T00:00:00Z`) + k * 86400000).toISOString().slice(0, 7)))];
+  const r = await naOrigem(n, c, extra, async (nO, cO) => { const saida = {}; for (const x of pessoas) for (const cp of comps) { try { const q = await nO.consultarPonto(cO, { competencia: cp, colaboradorId: x.id }); (saida[x.id] ??= []).push(...q.marcacoesBrutas.filter((m) => m.situacao !== "DESCARTADA").map((m) => m.momento)); } catch (e) { if (!(e instanceof ErroFinanceiro)) throw e; } } return { marcas: saida }; });
+  const marcas = Object.assign({}, ...r.origens.map((o) => o.marcas));
+  return pessoas.map((x) => ({ ...x, marcacoes: marcas[x.id] ?? [] }));
+}
+/** Grade da escala APROVADA desta unidade, para o motor de quem trabalha aqui com cadastro em outra unidade (a escala da origem nunca vale). */
+const gradesAqui = async (n, c, competencia) => (await n.gradeAprovadaDaCompetencia(c, { competencia })).grade;
 const competenciaDaEscala = async (n, c, escalaId) => (await n.competenciaDaEscalaGestao(c, { escalaId })).competencia;
 const ORIGEM = (p) => (opc(p.origem) ? String(p.origem).toLowerCase() : null);
 
@@ -99,7 +114,8 @@ const ORIGEM = (p) => (opc(p.origem) ? String(p.origem).toLowerCase() : null);
 async function conferenciaCompleta(n, c, p, extra) {
   const opcoes = { competencia: comp(p), ...(opc(p.cenarios) ? { cenarios: String(p.cenarios).split(",").map((x) => x.trim()).slice(0, 8) } : {}), ...(opc(p.pacote) ? { pacote: String(p.pacote).slice(0, 40) } : {}) };
   const propria = await n.consultarConferenciaSalarial(c, opcoes);
-  const outras = extra?.lerDeOutraUnidade ? await naOrigem(n, c, extra, (nO, cO) => nO.consultarConferenciaSalarial(cO, { ...opcoes, unidadeLotacaoId: c.unidadeId })) : { origens: [], semAcesso: 0 };
+  const grades = extra?.lerDeOutraUnidade ? await gradesAqui(n, c, opcoes.competencia) : null;
+  const outras = extra?.lerDeOutraUnidade ? await naOrigem(n, c, extra, (nO, cO) => nO.consultarConferenciaSalarial(cO, { ...opcoes, unidadeLotacaoId: c.unidadeId, grades })) : { origens: [], semAcesso: 0 };
   const vistos = new Set(propria.linhas.map((l) => l.colaboradorId)); const linhas = [...propria.linhas];
   for (const o of outras.origens) for (const l of o.linhas ?? []) { if (vistos.has(l.colaboradorId)) continue; vistos.add(l.colaboradorId); linhas.push({ ...l, origemUnidadeId: o.origem.unidadeId }); }
   linhas.sort((x, y) => x.nome.localeCompare(y.nome, "pt-BR"));
@@ -149,10 +165,11 @@ export const CONSULTAS_COLABORADORES = Object.freeze({
     if (p.lotacao === "todas" || opc(p.lotacao)) return propria; // visão da empregadora / filtro explícito: só esta empresa
     return semInterno(await comOutrasEmpresas(n, c, extra, propria, { chave: "colaboradores", id: "id", fazer: (nO, cO) => nO.consultarColaboradores(cO, { ...opcs, unidadeLotacaoId: c.unidadeId }) }));
   }),
-  "/colaboradores/ponto": se((n, c, p, extra) => (ORIGEM(p) ? pessoaNaOrigem(n, c, extra, ORIGEM(p), (nO, cO) => nO.consultarPonto(cO, { competencia: comp(p), colaboradorId: id(p.colaborador), exigirLotacaoEm: c.unidadeId })) : n.consultarPonto(c, { competencia: comp(p), colaboradorId: id(p.colaborador) }))),
+  "/colaboradores/ponto": se((n, c, p, extra) => (ORIGEM(p) ? pessoaNaOrigem(n, c, extra, ORIGEM(p), async (nO, cO) => nO.consultarPonto(cO, { competencia: comp(p), colaboradorId: id(p.colaborador), exigirLotacaoEm: c.unidadeId, grades: await gradesAqui(n, c, comp(p)) })) : n.consultarPonto(c, { competencia: comp(p), colaboradorId: id(p.colaborador) }))),
   "/colaboradores/adicionais": se(async (n, c, p, extra) => {
     const propria = await n.consultarAdicionais(c, { competencia: comp(p) });
-    return semInterno(await comOutrasEmpresas(n, c, extra, propria, { chave: "linhas", id: "colaboradorId", fazer: (nO, cO) => nO.consultarAdicionais(cO, { competencia: comp(p), unidadeLotacaoId: c.unidadeId }) }));
+    const grades = extra?.lerDeOutraUnidade ? await gradesAqui(n, c, comp(p)) : null;
+    return semInterno(await comOutrasEmpresas(n, c, extra, propria, { chave: "linhas", id: "colaboradorId", fazer: (nO, cO) => nO.consultarAdicionais(cO, { competencia: comp(p), unidadeLotacaoId: c.unidadeId, grades }) }));
   }),
   "/colaboradores/folha": se(async (n, c, p, extra) => {
     const propria = await n.consultarFolhas(c, { competencia: comp(p) });
@@ -175,7 +192,7 @@ export const CONSULTAS_COLABORADORES = Object.freeze({
     const porTipo = { ...(propria.porTipo ?? {}) };
     for (const o of r._origens ?? []) for (const [t, v] of Object.entries(o.porTipo ?? {})) porTipo[t] = { quantidade: (porTipo[t]?.quantidade ?? 0) + v.quantidade, vinculadosAConta: (porTipo[t]?.vinculadosAConta ?? 0) + v.vinculadosAConta };
     const m = await n.consultarBeneficiosManuais(c, { competencia: comp(p), externas: await pessoasLotadasAqui(n, c, extra, comp(p)) }).catch(() => null);
-    return { ...semInterno(r), porTipo, ...(m ? { beneficiosManuais: { itens: m.itens, sobreposicoes: m.sobreposicoes, pendentes: m.pendentes, resumo: m.resumo, pessoas: m.pessoas, aviso: m.aviso } } : {}) };
+    return { ...semInterno(r), porTipo, ...(m ? { beneficiosManuais: { itens: m.itens, sobreposicoes: m.sobreposicoes, pendentes: m.pendentes, conciliacao: m.conciliacao, resumo: m.resumo, pessoas: m.pessoas, aviso: m.aviso } } : {}) };
   }),
   // Colaboradores 3.0 (0045) — escala da gestão
   "/colaboradores/escalas": se(async (n, c, p, extra) => n.consultarEscalasGestao(c, { competencia: comp(p), ...(opc(p.escala) ? { escalaId: id(p.escala) } : {}), externas: await pessoasLotadasAqui(n, c, extra, comp(p)) })),
@@ -183,10 +200,18 @@ export const CONSULTAS_COLABORADORES = Object.freeze({
   "/colaboradores/beneficios-diarios/obrigacoes": se(async (n, c, p, extra) => n.previaObrigacoesBeneficios(c, { competencia: comp(p), periodo: periodoDaConsulta(p), externas: await pessoasLotadasAqui(n, c, extra, comp(p)) })),
   // 10/12: VR/VT já lançados à mão no Contas a Pagar — prévia de vinculação (somente leitura; a obrigação original nunca é alterada).
   "/colaboradores/beneficios-manuais": se(async (n, c, p, extra) => n.consultarBeneficiosManuais(c, { competencia: comp(p), ...(opc(p.colaborador) ? { colaboradorId: id(p.colaborador) } : {}), externas: await pessoasLotadasAqui(n, c, extra, comp(p)) })),
-  "/colaboradores/fluxo-fechamento": se((n, c, p) => n.consultarFluxoDoFechamento(c, { competencia: comp(p) })),
-  "/colaboradores/acompanhamento-financeiro": se((n, c, p) => n.consultarAcompanhamentoFinanceiro(c, { competencia: comp(p) })),
+  "/colaboradores/fluxo-fechamento": se(async (n, c, p, extra) => {
+    const sens = (c.permissoes ?? []).includes("financeiro_v2.colaboradores_sensivel");
+    const completa = sens && extra?.lerDeOutraUnidade ? await conferenciaCompleta(n, c, { competencia: comp(p), cenarios: "BASE" }, extra) : null;
+    return n.consultarFluxoDoFechamento(c, { competencia: comp(p), linhasLotados: (completa?.linhas ?? []).filter((l) => l.origemUnidadeId) });
+  }),
+  "/colaboradores/acompanhamento-financeiro": se(async (n, c, p, extra) => {
+    const sens = (c.permissoes ?? []).includes("financeiro_v2.colaboradores_sensivel");
+    const completa = sens && extra?.lerDeOutraUnidade ? await conferenciaCompleta(n, c, { competencia: comp(p), cenarios: "BASE" }, extra) : null;
+    return n.consultarAcompanhamentoFinanceiro(c, { competencia: comp(p), linhasLotados: (completa?.linhas ?? []).filter((l) => l.origemUnidadeId) });
+  }),
   "/colaboradores/beneficios-diarios": se(async (n, c, p, extra) => n.calcularBeneficiosDiarios(c, { competencia: comp(p), periodo: periodoDaConsulta(p), ajustes: ajustesDe(p.ajustes), externas: await pessoasLotadasAqui(n, c, extra, comp(p)) })),
-  "/colaboradores/operacao-dia": se((n, c, p) => { const agora = new Date().toISOString(); const hojeLocal = new Date(Date.now() - 3 * 3600000).toISOString().slice(0, 10); return n.consultarOperacaoDoDia(c, { dia: /^\d{4}-\d{2}-\d{2}$/.test(String(p.dia ?? "")) ? p.dia : hojeLocal, agora, regras: { ...(opc(p.tolerancia) ? { toleranciaOperacionalMin: Math.max(0, Math.min(180, Number(p.tolerancia) || 0)) } : {}), ...(opc(p.margem) ? { margemEncerramentoMin: Math.max(0, Math.min(360, Number(p.margem) || 60)) } : {}) } }); }),
+  "/colaboradores/operacao-dia": se(async (n, c, p, extra) => { const agora = new Date().toISOString(); const hojeLocal = new Date(Date.now() - 3 * 3600000).toISOString().slice(0, 10); const dia = /^\d{4}-\d{2}-\d{2}$/.test(String(p.dia ?? "")) ? p.dia : hojeLocal; const externas = await lotadosComMarcacoes(n, c, extra, dia); return n.consultarOperacaoDoDia(c, { dia, agora, externas, regras: { ...(opc(p.tolerancia) ? { toleranciaOperacionalMin: Math.max(0, Math.min(180, Number(p.tolerancia) || 0)) } : {}), ...(opc(p.margem) ? { margemEncerramentoMin: Math.max(0, Math.min(360, Number(p.margem) || 60)) } : {}) } }); }),
   "/colaboradores/escalas/validar": se(async (n, c, p, extra) => n.validarEscalaGestao(c, { escalaId: id(p.escala), coberturaMinima: Number(p.coberturaMinima) || 1, externas: await pessoasLotadasAqui(n, c, extra, await competenciaDaEscala(n, c, id(p.escala))) })),
   "/colaboradores/escalas/comparar": se((n, c, p) => n.compararEscalaGestao(c, { escalaId: id(p.escala) })),
   "/colaboradores/integracoes": se((n, c) => n.consultarIntegracoesDoPonto(c, { conector: conectorDoPontoParaTela() })),
@@ -262,7 +287,7 @@ export const ESCRITAS_COLABORADORES = Object.freeze({
   "/colaboradores/integracoes/ponto": { campos: ["conexao", "inicio", "fim", "chave"], fazer: comPonto((n, c, b, conexaoId) => n.sincronizarMarcacoesDoPonto(c, { conexaoId, cliente: clienteDoServidor, ...periodo(b), chave: b.chave })) },
   "/colaboradores/integracoes/escalas": { campos: ["conexao", "inicio", "fim", "chave"], fazer: comPonto((n, c, b, conexaoId) => n.sincronizarEscalasDoPonto(c, { conexaoId, cliente: clienteDoServidor, ...periodo(b), chave: b.chave })) },
   "/colaboradores/integracoes/historico": { campos: ["conexao", "inicio", "fim", "chave"], fazer: comPonto((n, c, b, conexaoId) => n.importarPeriodoHistoricoDoPonto(c, { conexaoId, cliente: clienteDoServidor, ...periodo(b), chave: b.chave })) },
-  "/colaboradores/config-beneficios/salvar": { campos: ["escopo", "colaboradorId", "tipo", "valorCentavos", "elegivel", "aplicaATodos", "deslocamentosPorDia", "vigenciaInicio", "justificativa"], fazer: ligada((n, c, b) => n.configurarBeneficio(c, { escopo: b.escopo === "COLABORADOR" ? "COLABORADOR" : "UNIDADE", ...(opc(b.colaboradorId) ? { colaboradorId: id(b.colaboradorId) } : {}), tipo: String(b.tipo ?? ""), valorCentavos: opc(b.valorCentavos) ? Number(b.valorCentavos) : null, elegivel: b.elegivel !== false && b.elegivel !== "false", aplicaATodos: b.aplicaATodos === true || b.aplicaATodos === "true", ...(opc(b.deslocamentosPorDia) ? { deslocamentosPorDia: Number(b.deslocamentosPorDia) } : {}), vigenciaInicio: String(b.vigenciaInicio ?? ""), justificativa: b.justificativa })) },
+  "/colaboradores/config-beneficios/salvar": { campos: ["escopo", "colaboradorId", "tipo", "valorCentavos", "elegivel", "aplicaATodos", "deslocamentosPorDia", "vigenciaInicio", "justificativa"], entreEmpresas: true, fazer: ligada(async (n, c, b, x) => n.configurarBeneficio(c, { escopo: b.escopo === "COLABORADOR" ? "COLABORADOR" : "UNIDADE", ...(opc(b.colaboradorId) ? { colaboradorId: id(b.colaboradorId) } : {}), tipo: String(b.tipo ?? ""), valorCentavos: opc(b.valorCentavos) ? Number(b.valorCentavos) : null, elegivel: b.elegivel !== false && b.elegivel !== "false", aplicaATodos: b.aplicaATodos === true || b.aplicaATodos === "true", ...(opc(b.deslocamentosPorDia) ? { deslocamentosPorDia: Number(b.deslocamentosPorDia) } : {}), vigenciaInicio: String(b.vigenciaInicio ?? ""), justificativa: b.justificativa }, { externas: opc(b.colaboradorId) ? await pessoasLotadasAqui(n, c, { lerDeOutraUnidade: x?.vinculada }, String(b.vigenciaInicio ?? "").slice(0, 7)) : [] })) },
   "/colaboradores/beneficios-diarios/obrigacoes/gerar": { campos: ["competencia", "tipo", "referencia", "quinzena", "inicio", "fim", "vencimento", "justificativa"], entreEmpresas: true, fazer: ligada(async (n, c, b, x) => n.gerarObrigacoesBeneficios(c, { competencia: b.competencia, periodo: periodoDaConsulta(b), externas: await pessoasLotadasAqui(n, c, { lerDeOutraUnidade: x?.vinculada }, b.competencia), ...(opc(b.vencimento) ? { vencimento: String(b.vencimento) } : {}), justificativa: b.justificativa })) },
   "/colaboradores/beneficios-diarios/aprovar": { campos: ["competencia", "tipo", "referencia", "quinzena", "inicio", "fim", "ajustes", "justificativa"], entreEmpresas: true, fazer: ligada(async (n, c, b, x) => n.aprovarBeneficiosDiarios(c, { competencia: b.competencia, periodo: periodoDaConsulta(b), ajustes: ajustesDe(b.ajustes), externas: await pessoasLotadasAqui(n, c, { lerDeOutraUnidade: x?.vinculada }, b.competencia), justificativa: b.justificativa })) },
   "/colaboradores/beneficios-manuais/confirmar": { campos: ["competencia", "itens", "justificativa"], entreEmpresas: true, fazer: ligada(async (n, c, b, x) => n.confirmarVinculosBeneficiosManuais(c, { competencia: b.competencia, justificativa: b.justificativa,
