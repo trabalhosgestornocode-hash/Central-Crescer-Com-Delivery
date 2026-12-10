@@ -95,13 +95,17 @@ export function assinaturaDaSugestao(x) {
 /** Por que um candidato rejeitado voltou: só mudanças relevantes (versão, saldo, evidência nova). Vazio = mesmas condições. */
 export function porqueVoltou(antes, agora) {
   const motivos = [];
-  if (antes.versao !== agora.versao && agora.versao !== null) motivos.push(`o registro foi alterado (versão ${antes.versao ?? "?"} → ${agora.versao})`);
+  // Versão técnica NÃO reapresenta: só saldo/valor (estado financeiro) e evidências relevantes.
   if (antes.saldoCentavos !== agora.saldoCentavos) motivos.push("o saldo/valor mudou");
   const novas = agora.evidencias.filter((e) => !antes.evidencias.includes(e));
   if (novas.length) motivos.push(`nova evidência: ${novas.map((e) => (TEXTO_EVIDENCIA_VOLTOU[e] ?? e)).join(", ")}`);
   return motivos;
 }
 const TEXTO_EVIDENCIA_VOLTOU = Object.freeze({ IDENTIFICADOR: "identificador igual", DOCUMENTO_FISCAL: "CPF/CNPJ igual", FAVORECIDO: "favorecido confere", MEMORIA: "decisão anterior confirmada", VALOR_IGUAL: "valor igual", MESMA_DATA: "mesma data", DATA_NA_JANELA: "data na janela", MESMA_COMPETENCIA: "mesma competência" });
+/** Dois operadores na mesma linha: o segundo recebe conflito de versão; refaz a leitura e grava em cima do estado novo (nenhum histórico se perde). */
+async function comNovaTentativa(fn, tentativas = 4) {
+  for (let i = 1; ; i += 1) { try { return await fn(); } catch (e) { if (e?.codigo !== CODIGO.CONFLITO_VERSAO || i >= tentativas) throw e; } }
+}
 export const rejeicoesAtivasDe = (p) => (p?.sugestoesRejeitadas ?? []).filter((r) => !r.desfeita && !r.substituidaPor);
 /**
  * Sugestões respeitando as rejeições ativas da linha: o candidato rejeitado nas MESMAS condições sai (e o nível é recalculado sem ele);
@@ -224,7 +228,7 @@ export function operacoesDaConciliacaoBancaria(b, formacao) {
         // é mais candidato (antes, 13% das pendências de vínculo de novembro mostravam um pagamento já conciliado como sugestão).
         const rejeitadas = rejeicoesAtivasDe(p);
         candidatos = (corr.movimentacaoIds ?? []).map((id) => movPorId.get(id)).filter(Boolean).filter((m) => (m.situacaoConciliacao ?? "NAO_CONCILIADA") === "NAO_CONCILIADA")
-          .filter((m) => !rejeitadas.some((r) => r.candidatoId === m.id && r.assinatura?.versao === (m.versao ?? null) && r.assinatura?.valorCentavos === m.valorCentavos)) // rejeitado nas mesmas condições: não volta
+          .filter((m) => !rejeitadas.some((r) => r.candidatoId === m.id && r.assinatura?.saldoCentavos === (m.saldoCentavos ?? m.valorCentavos))) // rejeitado nas mesmas condições: não volta
           .map((m) => candidato(m, base, pagamentosDe));
         situacao = candidatos.length ? "PENDENTE_VINCULO" : "PENDENTE_REGISTRO";
       } else {
@@ -701,7 +705,7 @@ export function operacoesDaConciliacaoBancaria(b, formacao) {
       const det = await ops.detalharLinhaDoExtrato(ctx, { propostaId });
       const visivel = [det.inteligencia?.pagamentos, det.inteligencia?.titulos, det.inteligencia?.entreEmpresas].filter(Boolean).flatMap((x) => x.sugestoes)
         .find((x) => x.id === candidatoId && x.tipo === candidatoTipo);
-      return b.executar(ctx, ACAO.CONCILIAR, async (cx, tx) => {
+      return comNovaTentativa(() => b.executar(ctx, ACAO.CONCILIAR, async (cx, tx) => {
         const p = await b.obterOuFalhar(tx, cx, TIPO.PROPOSTA, propostaId, "Linha do extrato");
         if (p.operacao !== OP.MOVIMENTACAO_BANCARIA || p.estado === E.SUBSTITUIDA) falhar(CODIGO.OPERACAO_INVALIDA, "Não é linha de extrato vigente.");
         if (!["PENDENTE_VINCULO", "PENDENTE_REGISTRO", "REGISTRADA"].includes(det.linha.situacao)) falhar(CODIGO.OPERACAO_INVALIDA, "Só uma linha ainda sem conciliação tem sugestões a rejeitar.");
@@ -718,7 +722,7 @@ export function operacoesDaConciliacaoBancaria(b, formacao) {
         const lista = atuais.map((r) => (r === ja ? { ...r, substituidaPor: nova.id } : r)); // reapresentada e rejeitada de novo: a anterior fica no histórico
         await b.alterar(tx, cx, TIPO.PROPOSTA, p, { sugestoesRejeitadas: [...lista, nova] }, EVENTO_HISTORICO.CORRECAO, `Sugestão rejeitada${motivo ? `: ${motivo}` : ""}`);
         return { propostaId, rejeicao: nova, repetida: false };
-      });
+      }));
     },
 
     /** Desfaz a rejeição (a decisão fica no histórico; nada é apagado). A sugestão volta a aparecer se ainda for compatível. */
@@ -727,7 +731,7 @@ export function operacoesDaConciliacaoBancaria(b, formacao) {
       const propostaId = exigirUuid(entrada.propostaId, "propostaId");
       const rejeicaoId = exigirUuid(entrada.rejeicaoId, "rejeicaoId");
       const justificativa = exigirTexto(entrada.justificativa, "justificativa", { max: 300, opcional: true });
-      return b.executar(ctx, ACAO.CONCILIAR, async (cx, tx) => {
+      return comNovaTentativa(() => b.executar(ctx, ACAO.CONCILIAR, async (cx, tx) => {
         const p = await b.obterOuFalhar(tx, cx, TIPO.PROPOSTA, propostaId, "Linha do extrato");
         const r = (p.sugestoesRejeitadas ?? []).find((x) => x.id === rejeicaoId);
         if (!r) falhar(CODIGO.NAO_ENCONTRADO, "Rejeição não encontrada nesta linha.");
@@ -736,7 +740,7 @@ export function operacoesDaConciliacaoBancaria(b, formacao) {
         const feita = { ...r, desfeita: { por: cx.usuarioId, em: b.agora(), justificativa: justificativa ?? null } };
         await b.alterar(tx, cx, TIPO.PROPOSTA, p, { sugestoesRejeitadas: p.sugestoesRejeitadas.map((x) => (x.id === rejeicaoId ? feita : x)) }, EVENTO_HISTORICO.CORRECAO, `Rejeição de sugestão desfeita${justificativa ? `: ${justificativa}` : ""}`);
         return { propostaId, rejeicao: feita, repetida: false };
-      });
+      }));
     },
 
     /** Consulta as rejeições da linha (ativas e histórico). */

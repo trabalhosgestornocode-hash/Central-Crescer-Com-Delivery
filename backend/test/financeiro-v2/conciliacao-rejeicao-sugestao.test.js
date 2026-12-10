@@ -88,9 +88,11 @@ test("CBI-REJ-4 reapresentação transparente: mudou versão, saldo ou evidênci
   const igual = sugerirRespeitandoRejeicoes(alvo, [cand()], {}, [rej]);
   assert.equal(igual.sugestoes.length, 0); assert.equal(igual.rejeitadasOcultas.length, 1);
   assert.notEqual(igual.nivel, "COMPROVADA", "sem o rejeitado o nível é recalculado");
-  const alterado = sugerirRespeitandoRejeicoes(alvo, [cand({ versao: 2 })], {}, [rej]);
+  const tecnica = sugerirRespeitandoRejeicoes(alvo, [cand({ versao: 7 })], {}, [rej]);
+  assert.equal(tecnica.sugestoes.length, 0, "mera mudança técnica de versão não reapresenta");
+  const alterado = sugerirRespeitandoRejeicoes(alvo, [cand({ saldoCentavos: 4000 })], {}, [rej]);
   assert.equal(alterado.sugestoes.length, 1);
-  assert.match(alterado.sugestoes[0].reapresentada.porque.join(" "), /versão 1 → 2/);
+  assert.match(alterado.sugestoes[0].reapresentada.porque.join(" "), /saldo/);
   const semNome = sugerirRespeitandoRejeicoes(alvo, [cand({ nomes: [], descricao: "" })], {}, [{ ...rej, assinatura: { ...rej.assinatura, evidencias: ["VALOR_IGUAL", "MESMA_DATA", "MESMA_COMPETENCIA"] } }]);
   assert.match(semNome.sugestoes[0]?.reapresentada?.porque.join(" ") ?? "", /^$|nova evidência/);
   assert.deepEqual(porqueVoltou(rej.assinatura, rej.assinatura), []);
@@ -98,4 +100,49 @@ test("CBI-REJ-4 reapresentação transparente: mudou versão, saldo ou evidênci
   assert.equal(desfeita.sugestoes.length, 1, "rejeição desfeita não oculta");
   const outroCandidato = sugerirRespeitandoRejeicoes(alvo, [cand({ id: "T2" })], {}, [rej]);
   assert.equal(outroCandidato.sugestoes.length, 1, "a rejeição vale só para aquele candidato (não bloqueia o fornecedor)");
+});
+
+async function cenarioDois() {
+  const m = await montarComCadastros();
+  const { nucleo: n, c, banco } = m;
+  const a = (await n.registrarMovimentacao(c, saida(banco.id, 5000, { dataEfetiva: "2026-09-18", descricao: "Pagamento A" }))).movimentacao;
+  const b2 = (await n.registrarMovimentacao(c, saida(banco.id, 5000, { dataEfetiva: "2026-09-17", descricao: "Pagamento B" }))).movimentacao;
+  const conteudo = unicredExtrato({ saldoInicial: 100000, lancamentos: [{ data: "18/09/2026", historico: "DEBITO PAGAMENTO PIX ( Doc.: PGTO PIX / ATACADO SINTETICO )", valor: -5000 }] });
+  const importar = async () => {
+    const r = await n.receberArquivoParaImportacao(c, { fonte: "UNICRED", tipoRelatorio: "UNICRED_EXTRATO", tipoMime: "text/csv", ...PERIODO_SETEMBRO, conteudo });
+    const imp = (await n.confirmarImportacao(c, { importacaoId: r.importacao.id, impressaoPrevia: r.importacao.impressaoPrevia, ...(r.previa.totalDivergencias ? ACEITE : {}) })).importacao;
+    await n.gerarPropostas(c, { importacaoId: imp.id, contaBancariaId: banco.id });
+  };
+  await importar();
+  const linhas = async () => (await n.consultarConciliacaoBancaria(c, { contaId: banco.id, ...PER })).linhas;
+  return { ...m, a, b2, importar, linhas, propostaId: (await linhas())[0].propostaId };
+}
+
+test("CBI-REJ-5 dois operadores rejeitam ao mesmo tempo sem perder histórico; rejeição sobrevive a releitura, reimportação e reconstrução das sugestões; não é baixa nem conciliação", async () => {
+  const { nucleo: n, c, a, b2, importar, linhas, propostaId } = await cenarioDois();
+  const det = await n.detalharLinhaDoExtrato(c, { propostaId });
+  const ids = det.inteligencia.pagamentos.sugestoes.map((x) => x.id);
+  assert.ok(ids.includes(a.id) && ids.includes(b2.id), "dois candidatos");
+  const antesMov = (await n.consultarRegistros(c, { tipo: "MOVIMENTACAO" })).map((m) => [m.id, m.situacao, m.situacaoConciliacao, m.versao]);
+  const [r1, r2] = await Promise.all([a.id, b2.id].map((id) => n.rejeitarSugestaoDaLinha({ ...c, usuarioId: id === a.id ? c.usuarioId : "00000000-0000-4000-8000-0000000000aa" }, { propostaId, candidatoId: id, candidatoTipo: "PAGAMENTO" })));
+  assert.ok(r1.rejeicao && r2.rejeicao);
+  const q = await n.consultarSugestoesRejeitadas(c, { propostaId });
+  assert.equal(q.ativas.length, 2, "as duas rejeições ficaram");
+  assert.equal(new Set(q.ativas.map((x) => x.por)).size, 2, "cada uma com o seu autor");
+  // não é cancelamento, conciliação nem baixa: nada mudou nos pagamentos
+  assert.deepEqual((await n.consultarRegistros(c, { tipo: "MOVIMENTACAO" })).map((m) => [m.id, m.situacao, m.situacaoConciliacao, m.versao]), antesMov);
+  assert.equal((await linhas())[0].situacao, "PENDENTE_REGISTRO");
+  assert.equal((await n.consultarRegistros(c, { tipo: "LIQUIDACAO" })).length, 0);
+  // reimportar o mesmo extrato (idempotente) e reconstruir as propostas: a rejeição continua valendo
+  const antes = (await linhas()).length;
+  await importar().catch(() => {});
+  const depois = await linhas();
+  assert.equal(depois.length, antes, "reimportar o mesmo extrato não duplica linhas");
+  const q2 = await n.consultarSugestoesRejeitadas(c, { propostaId: depois[0].propostaId });
+  assert.equal(q2.ativas.length, 2, "rejeições presentes após reimportar/reconstruir");
+  assert.equal(depois[0].candidatos.length, 0);
+  // desfazer uma delas: a outra e o histórico permanecem
+  await n.desfazerRejeicaoDeSugestao(c, { propostaId: depois[0].propostaId, rejeicaoId: q2.ativas[0].id });
+  const q3 = await n.consultarSugestoesRejeitadas(c, { propostaId: depois[0].propostaId });
+  assert.equal(q3.ativas.length, 1); assert.equal(q3.historico.length, 1);
 });
