@@ -4,6 +4,7 @@
 import { blocoNaConta } from "./telasEntregadores.js";
 import { CATEGORIAS_BANCARIAS, EVENTOS, MOTIVOS_PARCIAL, NATUREZAS_FLUXO, OPERACOES_CAIXA, SITUACOES_TITULO, TIPOS_DOCUMENTO, TIPOS_RECEBIVEL, competencia, dataBR, descricaoLegivel, esc, moeda, nomeCanal, nomeDevedor, situacaoTitulo, usaAnotaAi } from "./formatar.js";
 import { formRecebivelDoPeriodo, formulariosDeCaixa } from "./telasAbertura.js";
+import { possiveisDuplicatas, valorDoCampo } from "./contaDaMensagem.js";
 const REFERENCIA_SALDO = { INICIO_DO_DIA: "início do dia", FIM_DO_DIA: "fim do dia" };
 
 const valorClasse = (c) => (c === null || c === undefined ? "valor valor--desconhecido" : c < 0 ? "valor valor--negativo" : "valor");
@@ -17,7 +18,7 @@ const opcao = (v, rotulo, atual) => `<option value="${esc(v)}"${v === (atual ?? 
 const nenhum = (texto) => `<p class="nota vazio-lista">${esc(texto)}</p>`;
 /** 08D — formulário de AÇÃO (grava de verdade; exige confirmação; resultado anunciado). */
 let seqForm = 0;
-const formAcao = ({ url, titulo, campos, aviso, rotulo, recarregar = "lista", embutido = false, recolhivel = false }) => {
+const formAcao = ({ url, titulo, campos, aviso, rotulo, recarregar = "lista", embutido = false, recolhivel = false, aberto = false }) => {
   const k = (seqForm += 1);
   if (embutido) {
     return `<form class="acao acao--embutida" data-acao="${esc(url)}" data-recarregar="${esc(recarregar)}">${campos}
@@ -27,7 +28,7 @@ const formAcao = ({ url, titulo, campos, aviso, rotulo, recarregar = "lista", em
   const corpo = `<form class="acao" data-acao="${esc(url)}" data-recarregar="${esc(recarregar)}">${campos}
 <label class="caixa-marcar"><input type="checkbox" name="confirmar" required> ${esc(aviso)}</label>
 <button type="submit" class="botao botao--primario">${esc(rotulo)}</button><p class="resultado-acao" role="status" aria-live="polite"></p></form>`;
-  if (recolhivel) return `<details class="card card--recolhivel"><summary><h3 id="t-acao-${k}">${esc(titulo)}</h3></summary>${corpo}</details>`;
+  if (recolhivel) return `<details class="card card--recolhivel"${aberto ? " open" : ""}><summary><h3 id="t-acao-${k}">${esc(titulo)}</h3></summary>${corpo}</details>`;
   return `<section class="card" aria-labelledby="t-acao-${k}"><h3 id="t-acao-${k}">${esc(titulo)}</h3>${corpo}</section>`;
 };
 const podeRegistrar = (ctx) => (ctx?.permissoes ?? []).includes("financeiro_v2.registrar");
@@ -173,19 +174,27 @@ export function marcaSalarial(x) {
 export function contasAPagar(r, f = {}, ctx = {}) {
   const t = r.totais;
   const o = r.opcoesDeRegistro;
-  const registrar = podeRegistrar(ctx) && o ? formAcao({ url: "/api/fv2/acoes/obrigacoes/registrar", titulo: "Registrar conta a pagar", recolhivel: true, rotulo: "Registrar conta", aviso: "Confirmo o registro da conta (a categoria decide a natureza; \"a classificar\" fica fora da DRE até haver evidência).",
+  // 10/12: conta vinda de uma mensagem do MOVA ("Registrar no calendário"): formulário aberto e preenchido; a lista já está nos
+  // vencimentos a até 5 dias, e as contas de MESMO valor aparecem em destaque antes de registrar (nada duplicado sem querer).
+  const m = ctx.contaDaMensagem ?? null;
+  const v = (campo) => (m && m[campo] != null ? ` value="${esc(String(m[campo]))}"` : "");
+  const dup = m ? possiveisDuplicatas(r.itens, m) : [];
+  const daMensagem = m ? `<div class="aviso ${dup.length ? "aviso--alerta" : "aviso--info"}" data-conta-da-mensagem role="status"><p><strong>Conta vinda do MOVA:</strong> ${esc(moeda(m.valorCentavos))} com vencimento ${esc(dataBR(m.vencimento))}. Confira os dados, escolha a categoria e confirme.</p>
+${dup.length ? `<p>Já existe conta de mesmo valor com vencimento próximo: ${dup.map((x) => `<strong>${esc(x.fornecedor?.nome ?? "Fornecedor não identificado")}</strong> · ${esc(dataBR(x.vencimento))} · ${esc(situacaoTitulo(x.situacao).rotulo)} <button type="button" class="botao-link" data-detalhe="pagar:${esc(x.id)}">Abrir conta</button>`).join("; ")}. Se for a mesma, não registre de novo.</p>` : "<p>Nenhuma conta de mesmo valor com vencimento a até 5 dias nesta unidade.</p>"}</div>` : "";
+  const registrar = podeRegistrar(ctx) && o ? formAcao({ url: "/api/fv2/acoes/obrigacoes/registrar", titulo: "Registrar conta a pagar", recolhivel: true, aberto: Boolean(m), rotulo: "Registrar conta", aviso: "Confirmo o registro da conta (a categoria decide a natureza; \"a classificar\" fica fora da DRE até haver evidência).",
     campos: `<input type="hidden" name="chave" value="${esc(globalThis.crypto?.randomUUID?.() ?? "")}">
 <label>Fornecedor existente <select name="fornecedor">${opcao("", "— novo fornecedor —", "")}${o.fornecedores.map((x) => opcao(x.id, x.nome, "")).join("")}</select></label>
-<label>Ou novo fornecedor <input name="fornecedorNovo" maxlength="120"></label>
-<label>Descrição <input name="descricao" maxlength="200" required></label>
-<label>Nº do documento (NF, boleto) <input name="identificador" maxlength="60" placeholder="opcional: ajuda a baixar pelo extrato"></label>
-<label>Valor (R$) <input name="valor" inputmode="decimal" pattern="[0-9.]{1,13}(,[0-9]{1,2})?" required></label>
-<label>Categoria <select name="categoria" required>${o.categorias.map((x) => opcao(x.codigo, x.nome, "")).join("")}</select></label>
-<label>Competência <input type="month" name="competencia" value="${esc(f.competencia ?? "")}" required></label>
-<label>Emissão <input type="date" name="dataEmissao" required></label>
-<label>Vencimento <input type="date" name="vencimento" required></label>` }) : "";
+<label>Ou novo fornecedor <input name="fornecedorNovo" maxlength="120"${v("favorecido")}></label>
+<label>Descrição <input name="descricao" maxlength="200" required${v("descricao")}></label>
+<label>Nº do documento (NF, boleto) <input name="identificador" maxlength="60" placeholder="opcional: ajuda a baixar pelo extrato"${m?.identificador ? ` value="${esc(String(m.identificador).slice(0, 60))}"` : ""}></label>
+<label>Valor (R$) <input name="valor" inputmode="decimal" pattern="[0-9.]{1,13}(,[0-9]{1,2})?" required${m ? ` value="${esc(valorDoCampo(m.valorCentavos))}"` : ""}></label>
+<label>Categoria <select name="categoria" required>${m ? opcao("", "— escolha a categoria —", "") : ""}${o.categorias.map((x) => opcao(x.codigo, x.nome, "")).join("")}</select></label>
+<label>Competência <input type="month" name="competencia" value="${esc(m?.competencia ?? f.competencia ?? "")}" required></label>
+<label>Emissão <input type="date" name="dataEmissao" required${v("dataEmissao")}></label>
+<label>Vencimento <input type="date" name="vencimento" required${v("vencimento")}></label>` }) : "";
   return `${cabecalho("Contas a Pagar", `Posição em ${esc(dataBR(r.dataBase))} · ${t.registros} conta(s) no filtro`)}
 ${abas("contas-a-pagar")}
+${daMensagem}
 ${registrar}
 <section class="resumo" aria-label="Resumo das contas a pagar">
   ${card("Em aberto", valor(t.saldoCentavos), "Saldo que ainda falta pagar (inclui vencidas). Pagamento parcial reduz o saldo; não cria despesa nova.")}

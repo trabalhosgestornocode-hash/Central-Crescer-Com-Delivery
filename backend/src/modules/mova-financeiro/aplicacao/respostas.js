@@ -127,6 +127,7 @@ export const RESPOSTA = Object.freeze({
   documentoPesadoParaLeitura: () => "Este arquivo é grande ou complexo demais para a leitura automática. Envie uma foto menor ou o PDF original. Nada foi registrado.",
   documentoNaoIdentificado: () => "Li o arquivo, mas não consegui identificar os dados com segurança. Ele não foi lançado: envie ao Financeiro para conferência. Nada foi registrado.",
   duplicado: (propostaId) => `Este documento já foi recebido antes${propostaId ? ` (proposta ${curto(propostaId)})` : ""}. Não criei nada novo.`,
+  pagamentoJaRegistrado: (t) => `Este pagamento já está registrado: a conta de ${reais(t.valorOriginalCentavos)}${t.vencimento ? ` (vencimento ${dataBr(t.vencimento)})` : ""} já está quitada${t.pagoCentavos > t.valorOriginalCentavos ? `, com ${reais(t.pagoCentavos - t.valorOriginalCentavos)} de juros/multa` : ""}. Não criei nada novo.`,
   obrigacaoJaExiste: (t) => `Já existe conta a pagar igual (${reais(t.valorOriginalCentavos)}, vencimento ${dataBr(t.vencimento)}). Não criei nada novo.`,
   competenciaFechada: (comp) => `A competência ${comp} está em fechamento ou fechada. Não proponho lançamentos nela; fale com o responsável pelo fechamento.`,
   faltaInformacao: (campos) => `Preciso de mais informação para seguir: ${campos.join(", ")}. Responda a esta mensagem. Nada foi registrado.`,
