@@ -145,3 +145,32 @@ test("CI-13 desempenho: 600 linhas × 600 candidatos e 2.000 linhas de pares em 
   paresDeTransferenciaEEstorno(ls);
   assert.ok(performance.now() - t1 < 3000);
 });
+
+// ── 2ª rodada de homologação (sintéticos) ──
+test("CI-ORD saldo exato do outro favorecido vem antes de 'pode ser parcial' do mesmo favorecido; o nível não muda", () => {
+  const al = alvoDaLinha(linha({ valorCentavos: 15400, historico: "DEBITO PAGAMENTO PIX ( Doc.: PGTO PIX / JOAO ENTREGADOR SINTETICO )" }));
+  const parcial = tit({ id: "PARC", valorCentavos: 54100, saldoCentavos: 54100, nomes: ["Joao Entregador Sintetico"], descricao: "Entregador Joao" });
+  const exato = tit({ id: "EXATO", valorCentavos: 15400, saldoCentavos: 15400, nomes: ["Maria Outra Pessoa"], descricao: "Entregador Maria" });
+  const s = sugerir(al, [parcial, exato]);
+  assert.equal(s.sugestoes[0].id, "EXATO");
+  assert.equal(s.nivel, NIVEL.PROVAVEL, "valor e data sozinhos continuam PROVÁVEL");
+  assert.equal(s.principalId, "EXATO");
+});
+
+test("CI-TERC pagamento por terceiro em vale/entregador é só aviso: peso 0, nível PROVÁVEL, nenhuma relação criada", () => {
+  const al = alvoDaLinha(linha({ valorCentavos: 12000, historico: "DEBITO PAGAMENTO PIX ( Doc.: PGTO PIX / PESSOA PAGADORA SINTETICA )" }));
+  const c = tit({ valorCentavos: 12000, saldoCentavos: 12000, nomes: ["Funcionario Beneficiario"], descricao: "Vale transporte referente a 16/11" });
+  const s = sugerir(al, [c]);
+  assert.equal(s.nivel, NIVEL.PROVAVEL);
+  const ev = s.sugestoes[0].favoraveis.find((e) => e.codigo === "PAGAMENTO_POR_TERCEIRO_POSSIVEL");
+  assert.ok(ev && ev.peso === 0);
+  const naoVale = sugerir(al, [tit({ valorCentavos: 12000, saldoCentavos: 12000, nomes: ["Funcionario Beneficiario"], descricao: "Compra de material" })]);
+  assert.ok(!naoVale.sugestoes[0].favoraveis.some((e) => e.codigo === "PAGAMENTO_POR_TERCEIRO_POSSIVEL"));
+});
+
+test("CI-MEM favorecido ligado a muitas contrapartes (pagador genérico) não vira memória; associação isolada continua valendo", () => {
+  const generico = memoriaDeFavorecidos([1, 2, 3, 4].map((i) => ({ favorecido: "Intermediario Pagador", contraparteId: `C${i}` })));
+  assert.equal(generico.size, 0);
+  const normal = memoriaDeFavorecidos([{ favorecido: "Joao da Silva", contraparteId: "C1" }]);
+  assert.equal(normal.size, 1);
+});

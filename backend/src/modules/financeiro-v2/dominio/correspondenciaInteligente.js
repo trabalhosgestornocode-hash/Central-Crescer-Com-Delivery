@@ -39,6 +39,7 @@ const TEXTO_EVIDENCIA = Object.freeze({
   VALOR_DIFERENTE: "Valor diferente",
   FAVORECIDO_DIFERENTE: "Nome do favorecido não confere",
   PAGAMENTO_PARCIAL_POSSIVEL: "Pode ser pagamento parcial (o banco pagou menos que o saldo da conta)",
+  PAGAMENTO_POR_TERCEIRO_POSSIVEL: "Valor e data conferem, mas quem recebeu não é o favorecido da conta: em vale (VR/VT) e pagamento operacional o valor pode ter sido pago a outra pessoa — conferir o comprovante (nada é associado automaticamente)",
 });
 const TEXTO_RESTRICAO = Object.freeze({
   SENTIDO_OPOSTO: "Sentido oposto (entrada × saída)",
@@ -139,6 +140,8 @@ export function avaliarCandidato(alvo, c, opcoes = {}) {
   else if (diferencaDias !== null) a(contrarias, "DATA_FORA_DA_JANELA");
   if (titulo && c.competencia && alvo.data && c.competencia === alvo.data.slice(0, 7)) a(favoraveis, "MESMA_COMPETENCIA");
   if (opcoes.alvoEhTitulo && alvo.competencia && c.data && alvo.competencia === c.data.slice(0, 7)) a(favoraveis, "MESMA_COMPETENCIA");
+  // Pagamento por terceiro: só informativo (peso 0), nunca altera nível nem cria relação entre favorecidos.
+  if (titulo && diferencaCentavos === 0 && contrarias.some((e) => e.codigo === "FAVORECIDO_DIFERENTE") && /\b(vale|vr|vt|transporte|refeic|alimentac|entregador|diaria|freela)/.test(normalizar(`${c.descricao ?? ""} ${(c.nomes ?? []).join(" ")}`))) a(favoraveis, "PAGAMENTO_POR_TERCEIRO_POSSIVEL", { peso: 0 });
   const pontuacao = Math.max(0, Math.min(100, [...favoraveis, ...contrarias].reduce((s, e) => s + e.peso, 0)));
   const identidade = favoraveis.some((e) => ["IDENTIFICADOR", "DOCUMENTO_FISCAL", "FAVORECIDO"].includes(e.codigo));
   const naJanela = favoraveis.some((e) => e.codigo === "MESMA_DATA" || e.codigo === "DATA_NA_JANELA");
@@ -148,7 +151,12 @@ export function avaliarCandidato(alvo, c, opcoes = {}) {
   };
 }
 
-const porRelevancia = (x, y) => y.pontuacao - x.pontuacao || Math.abs(x.diferencaCentavos) - Math.abs(y.diferencaCentavos) || Math.abs(x.diferencaDias ?? 999) - Math.abs(y.diferencaDias ?? 999);
+/**
+ * Camada de ordenação (NÃO muda o nível): identidade + valor exato + data compatível > valor exato + data compatível > o resto.
+ * Saldo em aberto exato pesa mais que "pode ser pagamento parcial" (parcial é hipótese; o saldo exato é fato conferível).
+ */
+const camada = (x) => (x.identidade && x.valorIgual && x.naJanela ? 0 : x.valorIgual && x.naJanela ? 1 : 2);
+const porRelevancia = (x, y) => camada(x) - camada(y) || y.pontuacao - x.pontuacao || Math.abs(x.diferencaCentavos) - Math.abs(y.diferencaCentavos) || Math.abs(x.diferencaDias ?? 999) - Math.abs(y.diferencaDias ?? 999);
 
 /**
  * Sugestões para UM alvo: nível (com motivo), candidatos ordenados com as evidências e os bloqueados com o motivo.
@@ -269,8 +277,11 @@ export function memoriaDeFavorecidos(vinculos) {
     if (!lista.some((x) => x.contraparteId === v.contraparteId)) lista.push({ contraparteId: v.contraparteId, origem: v.origem ?? null });
     m.set(chave, lista);
   }
+  // Favorecido ligado a muitas contrapartes (intermediário/pagador genérico, ex.: conta que paga por vários) NÃO é memória: não ensina nada.
+  for (const [k, lista] of m) if (lista.length > LIMITE_CONTRAPARTES_NA_MEMORIA) m.delete(k);
   return m;
 }
+export const LIMITE_CONTRAPARTES_NA_MEMORIA = 3;
 
 /** Candidato a partir de uma linha do extrato (busca financeiro → extrato). */
 export function candidatoDaLinha(l) {
