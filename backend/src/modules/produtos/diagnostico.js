@@ -230,7 +230,7 @@ export function diagnosticarOrganizacao(grafo, { precoVendaPorProduto = new Map(
 
   // Propagação: quem usa (direta ou indiretamente) uma preparação com pendência crítica herda a pendência.
   // (pendência de carga também propaga: a homologação existente já bloqueia quem usa preparação com carga não conferida)
-  const criticosDiretos = new Set([...porProduto].filter(([, l]) => l.some((x) => CATALOGO_PENDENCIAS[x.codigo].criticidade === "critica" || x.codigo === "pendencia_carga" || x.codigo === "quantidade_unidade_suspeita")).map(([id]) => id));
+  const criticosDiretos = new Set([...porProduto].filter(([, l]) => l.some((x) => CATALOGO_PENDENCIAS[x.codigo].criticidade === "critica" || x.codigo === "pendencia_carga" || x.codigo === "quantidade_unidade_suspeita" || x.codigo === "custo_aquisicao_desconhecido")).map(([id]) => id));
   const usadoPor = new Map();
   for (const [pid, linhas] of grafo.fichaByProd) for (const f of linhas) if (ativa(f) && f.subproduto_id) {
     if (!usadoPor.has(f.subproduto_id)) usadoPor.set(f.subproduto_id, new Set());

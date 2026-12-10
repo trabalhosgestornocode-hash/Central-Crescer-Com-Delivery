@@ -101,6 +101,18 @@ const linhaAtiva = (f) => f.ativo !== false;
  * quantidade(base) × preço_unitário. Espelha exatamente fn_custo_produto.
  * @param {string} produtoId @param {object} grafo @returns {number}
  */
+/**
+ * Há revenda sem custo informado nesta ficha (em qualquer nível)? Então o custo é DESCONHECIDO: o total calculado não
+ * pode ser mostrado nem gravado, porque contaria essa parte como zero.
+ */
+export function custoDesconhecido(produtoId, grafo, vistos = new Set()) {
+  if (!grafo.revendaById?.size) return false;
+  if (grafo.revendaById.has(produtoId)) return !(Number(grafo.revendaById.get(produtoId)) > 0);
+  if (vistos.has(produtoId)) return false;
+  vistos.add(produtoId);
+  return (grafo.fichaByProd.get(produtoId) ?? []).some((f) => linhaAtiva(f) && f.subproduto_id && custoDesconhecido(f.subproduto_id, grafo, vistos));
+}
+
 export function custoTotalProduto(produtoId, grafo, prof = 0) {
   if (prof > PROF_MAX) return 0;
   if (grafo.revendaById?.has(produtoId)) return Number(grafo.revendaById.get(produtoId) ?? 0);
@@ -244,7 +256,7 @@ export function componentesDiretos(produtoId, grafo) {
       };
     }
     // Submontagem / combo (produto dentro de produto)
-    const custoSub = custoTotalProduto(f.subproduto_id, grafo);
+    const custoSub = custoDesconhecido(f.subproduto_id, grafo) ? null : custoTotalProduto(f.subproduto_id, grafo);
     return {
       ficha_id: f.id,
       tipo: "submontagem",
@@ -258,7 +270,7 @@ export function componentesDiretos(produtoId, grafo) {
       quantidade_base: Number(f.quantidade),
       unidade_base: grafo.unidadeRendimentoById?.get(f.subproduto_id) ?? "un",
       custo_unitario_base: custoSub,
-      custo_aplicado: Number(f.quantidade) * custoSub,
+      custo_aplicado: custoSub == null ? null : Number(f.quantidade) * custoSub,
       observacao: f.observacao ?? null,
       ativo: linhaAtiva(f),
     };
@@ -306,16 +318,17 @@ export function ingredientesExplodidos(produtoId, grafo) {
  */
 export function resumoProduto({ produtoId, grafo, precoVenda = null, custoManual = null }) {
   const componentes = componentesDiretos(produtoId, grafo);
-  const custoCalculado = custoTotalProduto(produtoId, grafo);
+  const custoCalculado = custoDesconhecido(produtoId, grafo) ? null : custoTotalProduto(produtoId, grafo);
   const custo = custoManual != null ? Number(custoManual) : custoCalculado;
   const temPreco = precoVenda != null && Number(precoVenda) > 0;
   const status = statusFicha({
     componentes: componentes.map((c) => ({ custoUnitarioBase: c.custo_unitario_base, insumoAtivo: c.insumo_ativo, custoZeroDeclarado: c.custo_zero_declarado })),
     temPreco,
   });
-  const m = margem(custo, precoVenda);
+  // custo desconhecido não vira zero: sem margem e sem CMV
+  const m = custo == null ? { reais: null, pct: null } : margem(custo, precoVenda);
   // Só apresenta CMV quando a ficha está íntegra — nunca um CMV "falso".
-  const cmv = status.chave === "insumo_sem_custo" ? null : cmvPct(custo, precoVenda);
+  const cmv = custo == null || status.chave === "insumo_sem_custo" ? null : cmvPct(custo, precoVenda);
 
   // CMV HOMOLOGADO: só existe com ficha íntegra E sem homologação pendente. Nunca um número "provisório" disfarçado.
   const { estado: homologacao, motivo: homologacaoMotivo } = homologacaoEfetiva(produtoId, grafo);
@@ -446,7 +459,8 @@ export async function recalcularCache({ organizacaoId, produtoIds, grafo }) {
   let ok = 0;
   for (const pid of produtoIds) {
     const manual = manualById.get(pid);
-    const custo = manual != null ? Number(manual) : custoTotalProduto(pid, g);
+    // custo desconhecido grava NULO (nunca zero)
+    const custo = manual != null ? Number(manual) : custoDesconhecido(pid, g) ? null : custoTotalProduto(pid, g);
     const { error } = await supabase
       .from("produtos").update({ custo_cache: custo }).eq("id", pid).eq("organizacao_id", organizacaoId);
     if (!error) ok += 1;

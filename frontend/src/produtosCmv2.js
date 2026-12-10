@@ -816,7 +816,7 @@ function corpoEtapa(a) {
       ${a.natureza === "preparacao" ? `<label class="c2-campo"><span>Unidade</span><select data-campo="porcionamento.unidade_rendimento">${["g", "kg", "ml", "l", "un"].map((u) => `<option ${(a.dados.porcionamento?.unidade_rendimento ?? d?.porcionamento.unidade_rendimento) === u ? "selected" : ""}>${u}</option>`).join("")}</select></label>` : ""}</div>
       <p class="c2-dado-sec" id="c2-rend-eco"></p>
       ${pend.find((p) => p.detalhe?.sugestao) ? ((p) => `<div class="c2-sugestao"><p>Pela soma dos ingredientes, o valor provável é <strong>${numero(p.detalhe.sugestao, 0)} ${E(p.detalhe.unidade ?? "")}</strong>. Só use se a pesagem do lote confirmar.</p><button type="button" class="c2-btn c2-btn-sec" data-acao="usar-sugestao" data-valor="${E(String(p.detalhe.sugestao))}">Usar ${numero(p.detalhe.sugestao, 0)} ${E(p.detalhe.unidade ?? "")}</button></div>`)(pend.find((p) => p.detalhe?.sugestao)) : ""}`;
-    case "complementares": return `${avisos}<p class="c2-dado-sec">Embalagens entram como insumo do tipo embalagem na etapa de ingredientes. Mão de obra é registrada à parte e não entra no CMV.</p>`;
+    case "complementares": if (a.natureza === "revenda" && a.produtoId) return `${avisos}<p class="c2-dado-sec">Produto de revenda: não tem receita. Informe quanto a unidade custa para comprar. Sem esse valor o custo fica desconhecido.</p>${podeEditar() ? `<form class="c2-preco-form" data-form="custo-revenda" data-id="${E(a.produtoId)}"><label class="c2-campo"><span>Custo de compra da unidade (R$)</span><input name="custo" inputmode="decimal" required value="${a.rec?.custo_aquisicao != null ? E(String(a.rec.custo_aquisicao).replace(".", ",")) : ""}" /></label><button class="c2-btn c2-btn-sec">Salvar custo</button></form>` : ""}`; return `${avisos}<p class="c2-dado-sec">Embalagens entram como insumo do tipo embalagem na etapa de ingredientes. Mão de obra é registrada à parte e não entra no CMV.</p>`;
     case "precos": return `${avisos}${d?.precos?.length ? `<ul class="c2-precos">${d.precos.map((p) => `<li><span>${E(p.canal)}</span><strong>${moeda(p.preco)}</strong></li>`).join("")}</ul>` : `<p class="c2-dado-sec">Nenhum preço informado. Você pode concluir sem preço e voltar depois.</p>`}
       ${a.produtoId && podeEditar() ? `<form class="c2-preco-form" data-form="preco" data-id="${E(a.produtoId)}"><label class="c2-campo"><span>Canal</span><select name="canal">${["balcao", "ifood", "app", "uber", "outro"].map((k) => `<option>${k}</option>`).join("")}</select></label><label class="c2-campo"><span>Preço praticado (R$)</span><input name="preco" inputmode="decimal" required /></label><input type="hidden" name="origem" value="assistente" /><button class="c2-btn c2-btn-sec">Salvar preço</button></form>` : ""}`;
     case "revisao": {
@@ -1117,7 +1117,12 @@ document.addEventListener("submit", async (ev) => {
   const tipo = f.dataset.form; if (!tipo) return; ev.preventDefault();
   const fd = new FormData(f);
   try {
-    if (tipo === "preco") {
+    if (tipo === "custo-revenda") {
+      const custo = numBR(fd.get("custo")); if (!(custo > 0)) { toast("Informe o custo no formato 2,50."); return; }
+      await atualizarProduto(f.dataset.id, { custo });
+      toast("Custo de compra salvo."); await carregarBase(true);
+      if (st.assist) { st.assist.rec = await cmv2Recuperacao(st.assist.produtoId); pintarAssistente(); } else abrirFicha(f.dataset.id);
+    } else if (tipo === "preco") {
       const preco = numBR(fd.get("preco")); if (!(preco > 0)) { toast("Informe o preço no formato 24,90."); return; }
       await cmv2DefinirPreco(f.dataset.id, { canal: fd.get("canal"), preco, origem: fd.get("origem") || "manual" });
       toast("Preço salvo com origem e data."); await carregarBase(true);

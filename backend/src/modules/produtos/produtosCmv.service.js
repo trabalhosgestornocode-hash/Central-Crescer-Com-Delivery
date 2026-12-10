@@ -8,7 +8,7 @@
 import { supabase } from "../../config/supabase.js";
 import { ApiError } from "../../shared/ApiError.js";
 import * as v from "../../shared/validar.js";
-import { carregarGrafo, lerTudo, recalcularCache, produtosAfetadosPorProduto, produtosAfetadosPorInsumo, custoTotalProduto, componentesDiretos, rendimentoDe, carregarMaoDeObra } from "./custo.js";
+import { carregarGrafo, lerTudo, recalcularCache, produtosAfetadosPorProduto, produtosAfetadosPorInsumo, custoTotalProduto, componentesDiretos, rendimentoDe, carregarMaoDeObra, custoDesconhecido } from "./custo.js";
 import { diagnosticarOrganizacao, resumir, elegibilidadeHomologacao, dimensoesDaFicha, CATALOGO_PENDENCIAS } from "./diagnostico.js";
 import { previaRevisaoRendimentos, validarLoteRendimentos } from "./revisaoRendimento.js";
 import { calcularAproveitamento } from "./aproveitamento.js";
@@ -211,11 +211,11 @@ export const ETAPAS_POR_NATUREZA = {
  */
 export function montarRecuperacao(produtoId, grafo, diagItem, precos = []) {
   const p = grafo.produtos.find((x) => x.id === produtoId);
-  const natureza = p.tipo === "submontagem" || p.vendavel === false ? "preparacao" : "produto_final";
+  const natureza = p.revenda ? "revenda" : p.tipo === "submontagem" || p.vendavel === false ? "preparacao" : "produto_final";
   const cods = new Set((diagItem?.pendencias ?? []).map((x) => x.codigo));
   const etapaDe = { sem_componentes: "ingredientes", quantidade_invalida: "ingredientes", insumo_sem_custo: "ingredientes", insumo_inativo: "ingredientes",
     preparacao_comprometida: "ingredientes", ciclo: "ingredientes", rendimento_unidade_suspeita: "porcionamento", rendimento_expansao_alta: "porcionamento",
-    rendimento_sem_unidade: "porcionamento", sem_preco_venda: "precos", pendencia_carga: "ingredientes", quantidade_unidade_suspeita: "ingredientes" };
+    rendimento_sem_unidade: "porcionamento", sem_preco_venda: "precos", pendencia_carga: "ingredientes", quantidade_unidade_suspeita: "ingredientes", custo_aquisicao_desconhecido: "complementares" };
   const pendentes = new Set([...cods].map((c) => etapaDe[c]).filter(Boolean));
   const etapas = ETAPAS_POR_NATUREZA[natureza].map((e) => ({
     etapa: e,
@@ -232,7 +232,8 @@ export function montarRecuperacao(produtoId, grafo, diagItem, precos = []) {
       porcionamento: { rendimento: rendimentoDe(produtoId, grafo), unidade_rendimento: grafo.unidadeRendimentoById.get(produtoId) ?? null },
       precos: precos.map((l) => ({ canal: l.canal, tabela: l.tabela, preco: Number(l.preco), origem: l.origem ?? null })),
     },
-    custo_unitario: custoTotalProduto(produtoId, grafo),
+    custo_unitario: custoDesconhecido(produtoId, grafo) ? null : custoTotalProduto(produtoId, grafo),
+    custo_aquisicao: p.revenda ? p.custo_manual ?? null : undefined,
   };
 }
 
