@@ -17,6 +17,8 @@ import { saldoNoFimDe, saldoNoInicioDe } from "../dominio/tesouraria.js";
 import { saldoDe } from "../dominio/titulos.js";
 import { NIVEL, TIPO_CANDIDATO, alvoDaLinha, alvoDoTitulo, avaliarCandidato, candidatoDaLinha, candidatoDeMovimentacao, combinacoesComSoma,
   documentosFiscaisDoTexto, memoriaDeFavorecidos, paresDeTransferenciaEEstorno, sugerir } from "../dominio/correspondenciaInteligente.js";
+import { origemDoCredito } from "../dominio/origemCredito.js";
+import { comporSaidaIntegral, ehTransferenciaDireta, reconhecerMovimentoEntreEmpresas } from "../dominio/transferenciaEntreEmpresas.js";
 
 /** Classificação GERENCIAL de uma linha do extrato (não lança nada; só diz o que a linha é). */
 export const CLASSIFICACAO_BANCARIA = Object.freeze({
@@ -340,6 +342,39 @@ export function operacoesDaConciliacaoBancaria(b, formacao) {
     return memoriaDeFavorecidos(vinculos);
   }
 
+  /** Saída integral × o que outras empresas devolveram/anteciparam × conta da parte própria (existente, em qualquer situação). Só leitura. */
+  async function composicaoDaSaida(cx, tx, contaId, linha, alvo) {
+    if (linha.sentido !== "SAIDA" || Math.abs(linha.valorCentavos) < 80000 || ehTransferenciaDireta(linha.historico)) return null; // a saída que é transferência ao grupo se explica pelo espelho, não por composição
+    const desloca = (n) => new Date(Date.parse(`${linha.data}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
+    const dv = await carregar(cx, tx, { inicio: desloca(-30), fim: desloca(10), contaId });
+    const entradas = dv.conta ? montarLinhas(dv).filter((l) => l.sentido === "ENTRADA" && l.situacao !== "DESCARTADA" && ehTransferenciaDireta(l.historico)) : [];
+    if (!entradas.length) return null;
+    const todas = (await tx.listar(cx, TIPO.OBRIGACAO)).filter((o) => o.situacao !== "CANCELADA" && o.valorBaseCentavos > 0 && o.valorBaseCentavos < Math.abs(linha.valorCentavos));
+    const idsCp = [...new Set(todas.map((t) => t.contraparteId).filter(Boolean))];
+    const cps = new Map((idsCp.length ? await tx.obterVarios(cx, TIPO.CONTRAPARTE, idsCp) : []).map((c) => [c.id, c]));
+    const liqs = (await tx.listar(cx, TIPO.LIQUIDACAO)).filter((l) => l.situacao !== "ESTORNADA");
+    const contas = todas.map((o) => {
+      const cp = cps.get(o.contraparteId) ?? null;
+      const c = { id: o.id, tipo: TIPO_CANDIDATO.OBRIGACAO, sentido: "SAIDA", valorCentavos: o.valorBaseCentavos, saldoCentavos: o.valorBaseCentavos, data: o.vencimento ?? null, competencia: o.competencia ?? null, descricao: o.descricao ?? "", nomes: [cp?.nome].filter(Boolean), documentos: [], documentosFiscais: documentosFiscaisDoTexto(`${cp?.nome ?? ""} ${o.descricao ?? ""}`) };
+      const ev = avaliarCandidato(alvo, c);
+      const pagas = liqs.filter((l) => l.alvoId === o.id);
+      return { id: o.id, valorCentavos: o.valorBaseCentavos, situacao: o.situacao, contraparteNome: cp?.nome ?? null, descricao: o.descricao ?? null, vencimento: o.vencimento ?? null, competencia: o.competencia ?? null,
+        identidade: ev.identidade, pagamentosRegistrados: pagas.length, liquidadoCentavos: pagas.reduce((x, l) => x + (l.valorCentavos ?? 0), 0) };
+    });
+    const r = comporSaidaIntegral(linha, entradas, contas);
+    return r.composicoes.length ? r : null;
+  }
+
+  async function movimentoEntreEmpresasDaLinha(cx, tx, contaId, linha, alvo) {
+    const desloca = (n) => new Date(Date.parse(`${linha.data}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
+    const dv = await carregar(cx, tx, { inicio: desloca(-3), fim: desloca(3), contaId });
+    const vizinhas = dv.conta ? montarLinhas(dv) : [];
+    const ics = (await tx.listar(cx, TIPO.INTERCOMPANY)).filter((r) => r.situacao !== "LIQUIDADO");
+    const titulos = linha.sentido === "ENTRADA" ? [] : [];
+    const contasAPagar = vizinhas.some((v) => v.sentido === "SAIDA") ? await titulosAbertos(cx, tx, TIPO.OBRIGACAO) : [];
+    return reconhecerMovimentoEntreEmpresas(linha, vizinhas, { nomesDoGrupo: ics.map((r) => r.contraparteNome).filter(Boolean), intercompanyAbertas: ics, titulosAbertos: contasAPagar.length ? contasAPagar : titulos, alvo });
+  }
+
   /** Ações possíveis, cada uma mapeada a uma rota JÁ existente (nenhuma operação financeira nova). */
   /** Operações entre empresas em aberto que esta linha pode reembolsar (mesmo motor de evidências; valor e data sozinhos não comprovam). */
   async function sugestaoEntreEmpresas(cx, tx, linha, alvo, memoria) {
@@ -415,6 +450,9 @@ export function operacoesDaConciliacaoBancaria(b, formacao) {
         const sugestaoTitulos = ["REGISTRADA", "PENDENTE_REGISTRO"].includes(linha.situacao) && titulos.length ? sugerir(alvo, titulos, { memoria }) : null;
         // 10/12: a linha pode ser o reembolso de uma operação entre empresas em aberto (esta empresa credora recebe / devedora paga). Só sugestão.
         const entreEmpresas = ["REGISTRADA", "PENDENTE_REGISTRO", "PENDENTE_VINCULO"].includes(linha.situacao) ? await sugestaoEntreEmpresas(cx, tx, linha, alvo, memoria) : null;
+        // 10/12: movimento entre empresas reconhecido SÓ pelo que esta empresa enxerga (entrada do grupo + saída de mesmo valor, reembolso aberto). Sem leitura da outra empresa.
+        const movimentoEntreEmpresas = await movimentoEntreEmpresasDaLinha(cx, tx, d.conta.id, linha, alvo);
+        const composicaoDaSaidaIntegral = await composicaoDaSaida(cx, tx, d.conta.id, linha, alvo);
         const combinacoes = linha.situacao === "REGISTRADA" && linha.sentido === "SAIDA"
           ? combinacoesComSoma(linha.valorCentavos, titulos.filter((t) => sugestaoTitulos?.sugestoes.some((x) => x.id === t.id) || avaliarCandidato(alvo, t, { memoria }).identidade)
             .map((t) => ({ id: t.id, valorCentavos: t.saldoCentavos, descricao: t.descricao, contraparteNome: t.contraparteNome, vencimento: t.data })))
@@ -426,7 +464,7 @@ export function operacoesDaConciliacaoBancaria(b, formacao) {
         const docs = (await tx.listar(cx, TIPO.DOCUMENTO)).filter((x) => x.situacao === "VIGENTE").slice(-60).map((x) => ({ id: x.id, tipo: x.tipo, descricao: x.descricao ?? null }));
         return {
           conta, linha, sugeridos, documentos: docs, classificacoes: CLASSIFICACAO_BANCARIA,
-          inteligencia: { pagamentos: sugestaoPagamentos, titulos: sugestaoTitulos, combinacoes, entreEmpresas, acoes: acoesPossiveis(linha, sugestaoPagamentos, sugestaoTitulos, entreEmpresas) },
+          inteligencia: { pagamentos: sugestaoPagamentos, titulos: sugestaoTitulos, combinacoes, entreEmpresas, movimentoEntreEmpresas, composicaoDaSaidaIntegral, origemCredito: linha.sentido === "ENTRADA" ? origemDoCredito(linha.historico) : null, acoes: acoesPossiveis(linha, sugestaoPagamentos, sugestaoTitulos, entreEmpresas) },
           // 0039: despesa compartilhada entre empresas — explicação da saída integral/antecipação ou sugestão (somente leitura).
           despesaCompartilhada: await blocoDespesaCompartilhadaDaLinha(b, tx, cx, linha),
         };

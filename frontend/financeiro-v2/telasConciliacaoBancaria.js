@@ -261,7 +261,16 @@ function inteligencia(d, ctx) {
   const baixa = l.situacao === "REGISTRADA" && l.sentido === "SAIDA" && l.movimentacao && pode(ctx, "vincular_pagamento");
   const EFEITO = { VINCULAR_PAGAMENTO_EXISTENTE: "Vincular ao pagamento já registrado", BAIXAR_CONTA_ABERTA: "Baixar conta em aberto", BAIXAR_AGRUPADO: "Baixa agrupada", REGISTRAR_LINHA: "Registrar a linha", PREPARAR_CONTA: "Preparar conta a pagar", CONFERIR_RECEBIVEL: "Conferir o recebível", CONFERIR_REEMBOLSO_ENTRE_EMPRESAS: "Conferir em Contas entre Empresas", DESFAZER: "Desfazer vínculo" };
   const comb = ia.combinacoes?.combinacoes ?? [];
+  const oc = ia.origemCredito;
+  const origem = oc ? `<section class="cb-inteligencia"><h3>Origem provável do crédito: ${esc(oc.rotulo)}</h3><p class="nota">${esc(oc.aviso)}${oc.naoEFaturamento ? " Provavelmente não é faturamento novo." : ""}</p><p><strong>Documento que falta para conciliar:</strong> ${esc(oc.documentoNecessario)}</p></section>` : "";
+  const me = ia.movimentoEntreEmpresas;
+  const entreEmp = me ? `<section class="cb-inteligencia"><h3>Movimento entre empresas</h3><ol class="lista-simples">${me.sequencia.map((x) => `<li><strong>${esc(x.papel)}</strong> · ${esc(x.data)} · ${esc(moeda(x.valorCentavos))} <span class="nota">${esc(x.historico)}</span></li>`).join("")}</ol>${me.finalidades.map((f) => `<p><strong>${esc(f.texto)}</strong> <span class="nota">(${f.confianca === "PROVAVEL" ? "provável" : "não comprovada"})</span>${(f.detalhe ?? []).map((x) => x.conta ? ` — conta em aberto compatível: ${esc(x.conta)}` : "").join("")}</p>`).join("")}${me.evidencias.map((x) => `<p class="nota">${esc(x)}</p>`).join("")}<p class="nota">${esc(me.aviso)}</p></section>` : "";
+  const ci = ia.composicaoDaSaidaIntegral;
+  const comp = ci ? `<section class="cb-inteligencia"><h3>Esta saída pode ser uma despesa dividida entre empresas (hipótese aritmética)</h3><p class="nota">${esc(ci.aviso)}</p>${ci.composicoes.map((x) => `<ul class="lista-simples"><li>Saída integral: <strong>${esc(moeda(x.integralCentavos))}</strong></li><li>Parte desta empresa: ${esc(moeda(x.partePropria.valorCentavos))} — ${esc(x.partePropria.contraparteNome ?? x.partePropria.descricao ?? "conta")} (${esc(String(x.partePropria.situacao).toLowerCase())}, ${x.partePropria.pagamentosRegistrados} pagamento(s) registrado(s))</li><li>Recebido de outras empresas: ${esc(moeda(x.recebidoCentavos))} (${x.recebidoDeOutrasEmpresas.map((e) => `${esc(dataBR(e.data))} ${esc(moeda(e.valorCentavos))}`).join("; ")})</li><li>${x.residualCentavos === 0 ? "<strong>Fecha exatamente.</strong>" : `Residual sem explicação: <strong>${esc(moeda(x.residualCentavos))}</strong> (não classificado; precisa de documento)`}</li></ul>`).join("")}</section>` : "";
   return `<div class="cb-ia">
+${comp}
+${entreEmp}
+${origem}
 ${sugestoesExplicadas("Pagamentos já registrados que podem ser esta linha", ia.pagamentos)}
 ${sugestoesExplicadas(l.sentido === "SAIDA" ? "Operação entre empresas em aberto que esta saída pode reembolsar" : "Operação entre empresas em aberto que este crédito pode reembolsar", ia.entreEmpresas)}
 ${sugestoesExplicadas(l.sentido === "SAIDA" ? "Contas a pagar em aberto que esta saída pode quitar" : "Recebíveis em aberto que este crédito pode liquidar", ia.titulos, {
