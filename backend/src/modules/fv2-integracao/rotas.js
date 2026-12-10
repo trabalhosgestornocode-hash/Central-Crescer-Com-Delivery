@@ -149,6 +149,12 @@ export function criarRotasFinanceiroV2({ habilitado, escritaHabilitada = false, 
   /** Autorização vinculada à operação entre empresas (ver criarAutorizacaoVinculada). */
   const autorizacaoVinculada = criarAutorizacaoVinculada({ obter: () => obter(), cofre: () => cofre(), registrar });
 
+  /** Empresa de uma unidade ONDE A PRÓPRIA PESSOA tem acesso na plataforma (nunca de uma unidade que ela não alcança). */
+  const empresaDaUnidadeDe = (c) => async (unidadeId) => {
+    const { vinculos } = obter();
+    return typeof vinculos?.empresaDaUnidadeDoPerfil === "function" ? (await vinculos.empresaDaUnidadeDoPerfil({ perfilId: c.contexto.usuarioId, unidadeId })) ?? null : null;
+  };
+
   r.get("/status", async (req, res) => {
     try {
       return res.json(await comIdentidade(req, (sessao) => obter().adaptador.disponibilidade(sessao)));
@@ -196,7 +202,7 @@ export function criarRotasFinanceiroV2({ habilitado, escritaHabilitada = false, 
           const { c, nucleo } = await preparar(sessao);
           // A fila vem DEPOIS da autorização: pedido sem acesso nunca ocupa a vez.
           // 09/12 (0044): `extra.lerDeOutraUnidade` abre a leitura por lotação (só leitura, sem 2º fator) quando a consulta a pede.
-          const extra = { lerDeOutraUnidade: autorizacaoVinculada(sessao, tokenDe(req), c) };
+          const extra = { lerDeOutraUnidade: autorizacaoVinculada(sessao, tokenDe(req), c), empresaDaUnidade: empresaDaUnidadeDe(c) };
           return comLimite(CONSULTAS_PESADAS.includes(caminho) ? "consulta" : null, res, () => consulta(nucleo, c.contexto, req.query, extra));
         });
         res.set("cache-control", "no-store");
@@ -227,7 +233,7 @@ export function criarRotasFinanceiroV2({ habilitado, escritaHabilitada = false, 
           const { c, nucleo } = await preparar(sessao, acaoSensivel ? { acao: acaoSensivel, tokenDeAcesso: token } : {});
           // Liberação operacional INDIVIDUAL: a chave geral não basta; a unidade precisa estar com a escrita ligada.
           if (c.escritaDaUnidade !== true) throw recusa(403, "ESCRITA_DA_UNIDADE_DESLIGADA", "Esta unidade ainda não foi liberada para lançamentos. Peça ao administrador financeiro da empresa.");
-          const resultado = await comLimite(ACOES_PESADAS[caminho] ?? null, res, () => escrita.fazer(nucleo, c.contexto, b, escrita.entreEmpresas ? { vinculada: autorizacaoVinculada(sessao, token, c) } : undefined));
+          const resultado = await comLimite(ACOES_PESADAS[caminho] ?? null, res, () => escrita.fazer(nucleo, c.contexto, b, escrita.entreEmpresas ? { vinculada: autorizacaoVinculada(sessao, token, c), empresaDaUnidade: empresaDaUnidadeDe(c) } : undefined));
           registrar({ tipo: "ACAO_FINANCEIRA", acao: caminho, unidadeId: c.contexto.unidadeId, pessoa: c.contexto.usuarioId, segundoFator: Boolean(acaoSensivel) });
           return resultado ?? { ok: true };
         }, finalidade);

@@ -32,9 +32,9 @@ test("escala da Matriz para quem tem cadastro no Açaí: o motor usa a escala ap
   assert.equal(sem.consolidado.detalhe.find((d) => d.dia === "2026-12-01").previstaMin, null, "sem a escala de B, a de A NÃO vale (nem 'folga' nem previsto)");
   const com = await n.consultarPonto(leitura, { competencia: "2026-12", colaboradorId: p.id, grades });
   assert.equal(com.consolidado.detalhe.find((d) => d.dia === "2026-12-01").previstaMin, 540); assert.equal(com.consolidado.totais.trabalhadosMin, 540);
-  // na própria origem (sem leitura por lotação) segue valendo a escala da origem
+  // na própria origem a escala da empregadora também NÃO vale para dia de lotação em outra unidade (só a escala de B, quando autorizada)
   const propria = await n.consultarPonto(OA, { competencia: "2026-12", colaboradorId: p.id });
-  assert.equal(propria.consolidado.detalhe.find((d) => d.dia === "2026-12-01").previstaMin, 0);
+  assert.equal(propria.consolidado.detalhe.find((d) => d.dia === "2026-12-01").previstaMin, null, "a empregadora também não usa a escala dela para dia de lotação em B");
 });
 
 test("segurança: `grades` só vale em leitura por lotação; fora dela é ignorado, e a leitura não lê a escala de B", async () => {

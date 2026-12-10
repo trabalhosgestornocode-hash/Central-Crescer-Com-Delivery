@@ -33,6 +33,7 @@ const vinculos = {
   contaDoPerfil: async ({ perfilId }) => VINCULOS[perfilId]?.conta ?? null,
   perfisAtivosDaConta: async ({ contaId }) => Object.values(VINCULOS).filter((v) => v.conta === contaId).length,
   unidadesDoPerfil: async ({ perfilId, organizacaoId }) => VINCULOS[perfilId]?.unidades?.[organizacaoId] ?? [],
+  empresaDaUnidadeDoPerfil: async ({ perfilId, unidadeId }) => Object.entries(VINCULOS[perfilId]?.unidades ?? {}).find(([, us]) => us.includes(unidadeId))?.[0] ?? null,
 };
 const provedor = verificadorHs256(SEGREDO_SINTETICO);
 const obterUsuario = async (t) => { const p = provedor(t); return p && p.exp * 1000 > Date.now() ? { id: p.sub } : null; };
@@ -99,6 +100,12 @@ async function semear(b, poolApp) {
   // Escala APROVADA do Açaí contendo os colaboradores lotados na Matriz como FOLGA nos dias 01–05: a escala da origem NÃO pode valer para eles.
   const gradeA = Object.fromEntries(geral.map(([id]) => [id, Object.fromEntries(["01", "02", "03", "04", "05"].map((d) => [`2026-12-${d}`, { tipo: "FOLGA" }]))]));
   const ea = await n.criarEscalaGestao(c("a"), { competencia: "2026-12", grade: gradeA }); await n.aprovarEscalaGestao(c("a"), { escalaId: ea.id, cienciaTrabalhista: "Ciência sintética" });
+  // HOMOLOGAR_ESCALA_B=1: a Matriz também já tem escala APROVADA (11–20 em 01–05; plantão noturno da primeira pessoa em 06) para as pessoas lotadas nela.
+  if (process.env.HOMOLOGAR_ESCALA_B === "1") {
+    const gB = Object.fromEntries(geral.map(([id], i) => [id, { ...Object.fromEntries(["01", "02", "03", "04", "05"].map((d) => [`2026-12-${d}`, { tipo: "TRABALHO", entrada: "11:00", saida: "20:00" }])), ...(i === 0 ? { "2026-12-06": { tipo: "TRABALHO", entrada: "22:00", saida: "06:00" } } : {}) }]));
+    const eb = await n.criarEscalaGestao(c("b"), { competencia: "2026-12", grade: gB });
+    await n.aprovarEscalaGestao(c("b"), { escalaId: eb.id, cienciaTrabalhista: "Ciência sintética", externas: geral.map(([id], i) => ({ id, nome: NOMES_B[i], situacao: "ATIVO" })), estrito: true });
+  }
   // Configuração de VR/VT da Matriz (valores sintéticos) e lançamentos manuais no Contas a Pagar da Matriz.
   await n.configurarBeneficio(c("b"), { escopo: "UNIDADE", tipo: "VR", valorCentavos: 1500, vigenciaInicio: "2026-12-01", justificativa: "Valor sintético" });
   await n.configurarBeneficio(c("b"), { escopo: "UNIDADE", tipo: "VT", valorCentavos: 800, vigenciaInicio: "2026-12-01", aplicaATodos: true, justificativa: "Valor sintético" });
