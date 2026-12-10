@@ -164,3 +164,25 @@ test("BC-11 documento do pagador EXCLUSIVO da loja identifica a loja mesmo com o
   const x = r(montar(true));
   assert.deepEqual([x.resultado, x.unidade?.unidadeId, x.evidencia], ["IDENTIFICADA", L, "DOCUMENTO_EXCLUSIVO_DO_PAGADOR"]);
 });
+
+test("BC-12 a IA sugerir a outra empresa não vence o CNPJ exclusivo do pagador nem a resposta da pessoa; sem elas, o conflito continua", async () => {
+  const { validarConfiguracao } = await import("../../src/modules/mova-financeiro/index.js");
+  const { resolverUnidade } = await import("../../src/modules/mova-financeiro/dominio/unidade.js");
+  const O1 = "00000000-0000-4000-8000-00000000010f", L1 = "00000000-0000-4000-8000-0000000001f1";
+  const O2 = "00000000-0000-4000-8000-00000000020f", L2 = "00000000-0000-4000-8000-0000000002f1";
+  const G = "120000000000000078@g.us";
+  const fontes = { situacao: "CONFIRMADA", sistemaDeLoja: "SAIPOS", plataformas: ["IFOOD"], anotaAiPelaSaipos: false };
+  const cfg = validarConfiguracao({ modo: "SIMULACAO", identidadeServico: { usuarioId: "eeeeeeee-0000-4000-8000-0000000001f2" },
+    unidades: [
+      { organizacaoId: O1, unidadeId: L1, nome: "Sanduba Centro", apelidos: ["sanduba", "sanduba centro"], fontes, pagadores: [{ nome: "SANDUBA LTDA" }, { documento: "11222333000181", exclusivoDaLoja: true }] },
+      { organizacaoId: O2, unidadeId: L2, nome: "Gelato Centro", apelidos: ["gelato", "gelato centro"], fontes, pagadores: [{ nome: "GELATO LTDA" }] }],
+    gruposAutorizados: [{ grupoId: G, unidades: [L1, L2], acesso: "ABERTO", multiempresa: true }],
+    unidadesNaoHabilitadas: [{ organizacaoId: O1, unidadeId: "00000000-0000-4000-8000-0000000001f3", nome: "Sanduba Shopping" }], cadastroDeUnidades: "CONSULTADO" });
+  const r = (x) => resolverUnidade({ cfg, grupo: { unidades: [L1, L2] }, sugestaoIa: "Gelato Centro", ...x });
+  const a = r({ textos: ["senha: 1234"], pagador: "SANDUBA LTDA", documentoPagador: "11.222.333/0001-81" });
+  assert.deepEqual([a.resultado, a.unidade?.unidadeId, a.evidencia], ["IDENTIFICADA", L1, "DOCUMENTO_EXCLUSIVO_DO_PAGADOR"]);
+  const b = r({ textos: ["Sanduba Centro"], marcaBasta: true });
+  assert.deepEqual([b.resultado, b.unidade?.unidadeId, b.evidencia], ["IDENTIFICADA", L1, "RESPOSTA_DA_PESSOA"]);
+  assert.equal(r({ textos: ["Sanduba Centro"] }).resultado, "UNIDADE_CONFLITANTE", "sem ser resposta à pergunta, a divergência com a IA continua parando");
+  assert.equal(r({ textos: ["senha: 1234"], pagador: "SANDUBA LTDA" }).resultado, "UNIDADE_CONFLITANTE", "só o nome do pagador não vence a IA");
+});

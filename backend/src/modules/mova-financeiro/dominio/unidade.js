@@ -222,14 +222,18 @@ export function resolverUnidade({ cfg, grupo, textos, documentoDestinatario = nu
   const sugerida = sugForte.length ? sugForte : sug ? doGrupo.filter((u) => marcasDe(u).some((m) => sug.marcas.has(m))) : [];
   const confirmaIa = (u) => sugerida.length === 0 || (sugerida.length === 1 && sugerida[0] === u) || (!sugForte.length && sugerida.includes(u));
   const naoDefinitiva = { resultado: RESULTADO_UNIDADE.NAO_IDENTIFICADA, unidade: null, evidencia: "EMPRESA_COM_VARIAS_LOJAS" };
+  // 10/12: a RESPOSTA de uma pessoa à pergunta "de qual unidade?" decide; a sugestão da IA (palpite) não a contradiz. Caso real: fatura
+  // sem marca, a IA sugeriu a outra empresa e a resposta "Subway Saci", repetida duas vezes, ficava em conflito para sempre.
+  if (citada && expressa && marcaBasta) return { resultado: RESULTADO_UNIDADE.IDENTIFICADA, unidade: citada, evidencia: "RESPOSTA_DA_PESSOA" };
   if (citada && expressa) return confirmaIa(citada) ? { resultado: RESULTADO_UNIDADE.IDENTIFICADA, unidade: citada, evidencia: "TEXTO" } : { resultado: RESULTADO_UNIDADE.CONFLITANTE, unidade: null, evidencia: "TEXTO_X_IA" };
   if (pagadorDe) {
-    if (!confirmaIa(pagadorDe)) return { resultado: RESULTADO_UNIDADE.CONFLITANTE, unidade: null, evidencia: "PAGADOR_X_IA" };
     // Documento do pagador marcado no cadastro como EXCLUSIVO da loja (o dono confirmou que nenhuma outra loja da empresa paga com ele):
     // identifica a LOJA mesmo com outras lojas da empresa no cadastro (boleto sem legenda no grupo). O nome continua valendo só a empresa.
+    // 10/12: é evidência IMPRESSA e confirmada pelo dono — a sugestão da IA não a contradiz (antes: PAGADOR_X_IA).
     if (pg.evidencia === "DOCUMENTO_DO_PAGADOR" && (pagadorDe.pagadores?.documentosExclusivos ?? []).includes(documentoUtil(String(documentoPagador ?? "")))) {
       return { resultado: RESULTADO_UNIDADE.IDENTIFICADA, unidade: pagadorDe, evidencia: "DOCUMENTO_EXCLUSIVO_DO_PAGADOR" };
     }
+    if (!confirmaIa(pagadorDe)) return { resultado: RESULTADO_UNIDADE.CONFLITANTE, unidade: null, evidencia: "PAGADOR_X_IA" };
     return lojaUnicaDaEmpresa(pagadorDe) ? { resultado: RESULTADO_UNIDADE.IDENTIFICADA, unidade: pagadorDe, evidencia: pg.evidencia } : naoDefinitiva;
   }
   if (documentoDe) {
