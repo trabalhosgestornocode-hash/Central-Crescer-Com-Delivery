@@ -267,7 +267,7 @@ const absFim = (data, d) => { const e = minutos(d.entrada); const s = minutos(d.
  * Valida a grade. Retorna { erros, avisos }: ERRO impede aprovar/importar; AVISO pede olhar. Nada é corrigido sozinho.
  * @param vigencias { [colaboradorId]: { admissao, desligamento } }  @param ausencias [{ colaboradorId, inicio, fim, tipo }]
  */
-export function validarEscala(grade, competencia, { vigencias = {}, ausencias = [], coberturaMinima = 1, ativos = null } = {}) {
+export function validarEscala(grade, competencia, { vigencias = {}, ausencias = [], coberturaMinima = 1, ativos = null, lotacoes = null, unidadeId = null } = {}) {
   const erros = []; const avisos = []; const dias = diasDaCompetencia(competencia);
   for (const [col, porDia] of Object.entries(grade ?? {})) {
     const trabalhos = dias.filter((d) => porDia[d]?.tipo === TIPO_DIA.TRABALHO);
@@ -279,6 +279,9 @@ export function validarEscala(grade, competencia, { vigencias = {}, ausencias = 
         const v = vigencias[col];
         if (v?.admissao && d < v.admissao) erros.push({ codigo: "ANTES_DA_ADMISSAO", colaboradorId: col, data: d, mensagem: `Trabalho escalado antes da admissão (${v.admissao}).` });
         if (v?.desligamento && d > v.desligamento) erros.push({ codigo: "APOS_O_DESLIGAMENTO", colaboradorId: col, data: d, mensagem: `Trabalho escalado após o desligamento (${v.desligamento}).` });
+        // Lotação operacional vigente NO DIA: quem tem lotações cadastradas e nenhuma cobre esta unidade neste dia não pode ser escalado aqui.
+        const lo = lotacoes?.[col];
+        if (unidadeId && lo?.length && !lo.some((l) => l.unidadeLotacaoId === unidadeId && l.vigenciaInicio <= d && (l.vigenciaFim == null || l.vigenciaFim >= d))) erros.push({ codigo: "FORA_DA_LOTACAO", colaboradorId: col, data: d, mensagem: `Trabalho escalado em ${d}, dia sem lotação operacional vigente nesta unidade.` });
         const aus = ausencias.find((a) => a.colaboradorId === col && a.inicio <= d && (a.fim ?? d) >= d);
         if (aus) avisos.push({ natureza: "OPERACIONAL", codigo: "TRABALHO_EM_AUSENCIA", colaboradorId: col, data: d, mensagem: `Escalado em dia de ${aus.tipo === "FERIAS" ? "férias" : "afastamento"} cadastrado(a).` });
         const dur = absFim(d, x) - absIni(d, x);

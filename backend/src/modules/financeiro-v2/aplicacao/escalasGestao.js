@@ -45,7 +45,7 @@ export function operacoesDeEscalasGestao(b) {
     return b.criar(tx, c, TIPO.ESCALA_GESTAO, { ...(chave ? { chaveIdempotencia: chave } : {}), competencia, numero, nome: exigirTexto(nome ?? `Escala ${competencia} v${numero}`, "nome", { max: 120 }), estado: ESTADO_ESCALA.RASCUNHO, origem, grade: validarGrade(grade ?? {}, competencia) }, `Escala ${competencia} v${numero} criada (${origem})`);
   };
 
-  async function consultarEscalasGestao(ctx, { competencia, escalaId = null }) {
+  async function consultarEscalasGestao(ctx, { competencia, escalaId = null, externas = [] }) {
     return ler(ctx, async (c, tx) => {
       const cp = comp(competencia);
       const todas = await daCompetencia(tx, c, cp);
@@ -56,15 +56,20 @@ export function operacoesDeEscalasGestao(b) {
       const ponto = {};
       for (const e of doPonto) if (e.colaboradorId) (ponto[e.colaboradorId] ??= {})[e.data] = diaDoPonto(e);
       const grade = alvo?.grade ?? {};
-      const vc = alvo ? await contextoDeValidacao(tx, c, cp) : null;
+      const vc = alvo ? await contextoDeValidacao(tx, c, cp, externas) : null;
       return {
         competencia: cp, dias: diasDaCompetencia(cp), versoes: todas.map(resumo), aprovadaId: aprovada?.id ?? null, atual: alvo ? { ...resumo(alvo), linhas: linhasDe(grade) } : null,
         aprovada: aprovada ? { ...resumo(aprovada), linhas: linhasDe(aprovada.grade) } : null, cobertura: coberturaPorDia(grade, cp), resumoPessoas: resumoPorPessoa(grade, cp),
-        validacao: alvo ? validarEscala(grade, cp, { vigencias: vc.vigencias, ausencias: vc.ausencias, ativos: vc.ativos.map((x) => x.id) }) : null,
+        validacao: alvo ? validarEscala(grade, cp, opcoesDeValidacao(vc, { ativos: vc.ativos.map((x) => x.id) })) : null,
         comparacaoComPonto: alvo ? compararComPonto(grade, ponto, cp).total : null, temEscalaDoPonto: doPonto.length > 0,
         aviso: "A escala aprovada pela gestão é a referência operacional. A escala do AvanteOne é só comparação; dia sem registro é SEM ESCALA (nada é inferido).",
       };
     });
+  }
+
+  /** Só a competência da escala (para a camada HTTP buscar quem está lotado aqui naquele mês). */
+  async function competenciaDaEscalaGestao(ctx, { escalaId }) {
+    return ler(ctx, async (c, tx) => ({ competencia: (await b.obterOuFalhar(tx, c, TIPO.ESCALA_GESTAO, exigirUuid(escalaId, "escalaId"), "Escala")).competencia }));
   }
 
   async function compararEscalaGestao(ctx, { escalaId }) {
@@ -127,11 +132,14 @@ export function operacoesDeEscalasGestao(b) {
     });
   }
 
-  async function aprovarEscalaGestao(ctx, { escalaId, justificativa = "Aprovada pela gestão", cienciaTrabalhista = null }) {
+  async function aprovarEscalaGestao(ctx, { escalaId, justificativa = "Aprovada pela gestão", cienciaTrabalhista = null, externas = [], estrito = false }) {
     return b.executar(ctx, ACAO.COLABORADORES_GERIR, async (c, tx) => {
       const e = await rascunhoOuFalhar(tx, c, escalaId);
       if (!Object.keys(e.grade ?? {}).length) falhar(CODIGO.OPERACAO_INVALIDA, "A escala está vazia: não há o que aprovar.", { motivo: "ESCALA_VAZIA" });
-      const vv = await contextoDeValidacao(tx, c, e.competencia); const val = validarEscala(e.grade, e.competencia, { vigencias: vv.vigencias, ausencias: vv.ausencias });
+      const vv = await contextoDeValidacao(tx, c, e.competencia, externas); const val = validarEscala(e.grade, e.competencia, opcoesDeValidacao(vv));
+      // Falha FECHADA: pessoa na grade que esta unidade não consegue confirmar como lotada (ex.: origem sem acesso) não passa em silêncio.
+      const conhecidos = new Set(vv.ativos.map((x) => x.id));
+      if (estrito) for (const col of Object.keys(e.grade ?? {})) if (!conhecidos.has(col)) val.erros.push({ codigo: "PESSOA_SEM_LOTACAO_CONFIRMADA", colaboradorId: col, mensagem: "Há pessoa na escala cuja lotação nesta unidade não pôde ser confirmada (cadastro de outra unidade sem leitura disponível, desligada ou sem lotação no mês)." });
       if (val.erros.length) falhar(CODIGO.OPERACAO_INVALIDA, `A escala tem ${val.erros.length} conflito(s) que impedem a aprovação (ex.: ${val.erros[0].mensagem})`, { motivo: "ESCALA_COM_CONFLITOS", erros: val.erros.slice(0, 20) });
       // Conflito impede; falta de cobertura é só alerta; alerta TRABALHISTA (descanso < 11h, 7 dias seguidos, jornada > 12h) não passa em silêncio: exige ciência registrada.
       const trab = val.avisos.filter((x) => x.natureza === "TRABALHISTA");
@@ -176,44 +184,61 @@ export function operacoesDeEscalasGestao(b) {
   }
 
 
-  const contextoDeValidacao = async (tx, c, cp) => {
+  /**
+   * Quem pode estar nesta escala: (a) cadastro desta unidade com lotação aqui na competência e (b) EXTERNAS — pessoas cujo cadastro está em outra
+   * unidade/empresa, mas que têm LOTAÇÃO OPERACIONAL aqui (lidas pela camada HTTP em sessão de leitura por lotação: nada é copiado nem concedido).
+   * A lotação vale DIA A DIA: trabalho agendado em dia sem lotação vigente nesta unidade é erro de validação.
+   */
+  const externasValidas = (externas, cp, proprios) => (Array.isArray(externas) ? externas : []).filter((x) => x && typeof x === "object" && /^[0-9a-f-]{36}$/i.test(String(x.id ?? "")) && typeof x.nome === "string" && x.nome.trim() && !proprios.has(x.id)
+    && (x.situacao === "ATIVO" || (x.desligamento ?? "") >= `${cp}-01`))
+    .map((x) => ({ id: x.id.toLowerCase(), nome: x.nome.slice(0, 160), situacao: x.situacao ?? "ATIVO", admissao: x.admissao ?? null, desligamento: x.desligamento ?? null, externa: true,
+      vigenciasDeLotacao: (Array.isArray(x.vigenciasDeLotacao) ? x.vigenciasDeLotacao : []).filter((l) => l && typeof l.vigenciaInicio === "string").map((l) => ({ unidadeLotacaoId: String(l.unidadeLotacaoId), vigenciaInicio: l.vigenciaInicio, vigenciaFim: l.vigenciaFim ?? null })) }));
+  const contextoDeValidacao = async (tx, c, cp, externas = []) => {
     const [cols, lots, evs] = await Promise.all([lista(tx, c, TIPO.COLABORADOR), lista(tx, c, TIPO.LOTACAO_COLABORADOR), lista(tx, c, TIPO.EVENTO_COLABORADOR)]);
-    const ativos = cols.filter((x) => (x.situacao === "ATIVO" || (x.desligamento ?? "") >= `${cp}-01`) && presencaNaUnidade(lots.filter((l) => l.colaboradorId === x.id), c.unidadeId, cp).aparece);
-    return { ativos, vigencias: Object.fromEntries(cols.map((x) => [x.id, { admissao: x.admissao ?? null, desligamento: x.desligamento ?? null }])), ausencias: evs.filter((e) => ["FERIAS", "AFASTAMENTO", "ATESTADO"].includes(e.tipo) && e.inicio).map((e) => ({ colaboradorId: e.colaboradorId, inicio: e.inicio, fim: e.fim ?? e.inicio, tipo: e.tipo === "FERIAS" ? "FERIAS" : "AFASTAMENTO" })) };
+    const proprios = cols.filter((x) => (x.situacao === "ATIVO" || (x.desligamento ?? "") >= `${cp}-01`) && presencaNaUnidade(lots.filter((l) => l.colaboradorId === x.id), c.unidadeId, cp).aparece);
+    const ext = externasValidas(externas, cp, new Set(cols.map((x) => x.id)));
+    const ativos = [...proprios, ...ext];
+    const lotacoes = Object.fromEntries([
+      ...proprios.map((x) => [x.id, lots.filter((l) => l.colaboradorId === x.id && l.situacao !== "CANCELADA").map((l) => ({ unidadeLotacaoId: l.unidadeLotacaoId, vigenciaInicio: l.vigenciaInicio, vigenciaFim: l.vigenciaFim ?? null }))]),
+      ...ext.map((x) => [x.id, x.vigenciasDeLotacao]),
+    ]);
+    const vigencias = Object.fromEntries([...cols, ...ext].map((x) => [x.id, { admissao: x.admissao ?? null, desligamento: x.desligamento ?? null }]));
+    return { ativos, lotacoes, unidadeId: c.unidadeId, vigencias, ausencias: evs.filter((e) => ["FERIAS", "AFASTAMENTO", "ATESTADO"].includes(e.tipo) && e.inicio).map((e) => ({ colaboradorId: e.colaboradorId, inicio: e.inicio, fim: e.fim ?? e.inicio, tipo: e.tipo === "FERIAS" ? "FERIAS" : "AFASTAMENTO" })) };
   };
+  const opcoesDeValidacao = (v, extra = {}) => ({ vigencias: v.vigencias, ausencias: v.ausencias, lotacoes: v.lotacoes, unidadeId: v.unidadeId, ...extra });
   /** Validação da escala (conflitos, vigências, noturnas, cobertura). Somente leitura. */
-  async function validarEscalaGestao(ctx, { escalaId, coberturaMinima = 1 }) {
+  async function validarEscalaGestao(ctx, { escalaId, coberturaMinima = 1, externas = [] }) {
     return ler(ctx, async (c, tx) => {
       const e = await b.obterOuFalhar(tx, c, TIPO.ESCALA_GESTAO, exigirUuid(escalaId, "escalaId"), "Escala");
-      const v = await contextoDeValidacao(tx, c, e.competencia);
-      return { escalaId: e.id, competencia: e.competencia, ...validarEscala(e.grade, e.competencia, { vigencias: v.vigencias, ausencias: v.ausencias, coberturaMinima: Math.max(0, Math.min(50, Number(coberturaMinima) || 1)), ativos: v.ativos.map((x) => x.id) }) };
+      const v = await contextoDeValidacao(tx, c, e.competencia, externas);
+      return { escalaId: e.id, competencia: e.competencia, ...validarEscala(e.grade, e.competencia, opcoesDeValidacao(v, { coberturaMinima: Math.max(0, Math.min(50, Number(coberturaMinima) || 1)), ativos: v.ativos.map((x) => x.id) })) };
     });
   }
-  const lerPlanilha = async (c, tx, { competencia, abas, mapeamentos }) => {
-    const cp = comp(competencia); const v = await contextoDeValidacao(tx, c, cp);
+  const lerPlanilha = async (c, tx, { competencia, abas, mapeamentos, externas = [] }) => {
+    const cp = comp(competencia); const v = await contextoDeValidacao(tx, c, cp, externas);
     const lido = lerPlanilhaDeEscala({ abas, competencia: cp, colaboradores: v.ativos.map((x) => ({ id: x.id, nome: x.nome })), mapeamentos: mapeamentos ?? {} });
-    const val = validarEscala(lido.grade, cp, { vigencias: v.vigencias, ausencias: v.ausencias, ativos: v.ativos.map((x) => x.id) });
+    const val = validarEscala(lido.grade, cp, opcoesDeValidacao(v, { ativos: v.ativos.map((x) => x.id) }));
     const nomes = new Map(v.ativos.map((x) => [x.id, x.nome]));
     return { cp, lido, val, nomes, v };
   };
   /** Prévia da planilha da gestão (.xlsx/.csv): nada é gravado. Mostra o que foi entendido, erros e avisos por linha. */
-  async function previaPlanilhaDeEscala(ctx, { competencia, abas, mapeamentos = {} }) {
+  async function previaPlanilhaDeEscala(ctx, { competencia, abas, mapeamentos = {}, externas = [] }) {
     return ler(ctx, async (c, tx) => {
-      const { cp, lido, val, nomes } = await lerPlanilha(c, tx, { competencia, abas, mapeamentos });
+      const { cp, lido, val, nomes } = await lerPlanilha(c, tx, { competencia, abas, mapeamentos, externas });
       const erros = [...lido.erros, ...val.erros];
       return { competencia: cp, linhasLidas: lido.linhasLidas, pessoas: lido.pessoas, dias: lido.dias, erros, avisos: [...lido.avisos, ...val.avisos].slice(0, 200), sugestoes: lido.sugestoes, podeImportar: erros.length === 0 && lido.pessoas > 0,
         resumoPessoas: resumoPorPessoa(lido.grade, cp).map((r) => ({ ...r, nome: nomes.get(r.colaboradorId) ?? null })), cobertura: coberturaPorDia(lido.grade, cp), aviso: "A escala importada entra como RASCUNHO; só vale como referência depois de aprovada." };
     });
   }
   /** Importa a planilha como RASCUNHO (origem IMPORTACAO). Com erros, nada é criado. */
-  async function importarPlanilhaDeEscala(ctx, { competencia, abas, mapeamentos = {}, nome = null }) {
+  async function importarPlanilhaDeEscala(ctx, { competencia, abas, mapeamentos = {}, nome = null, externas = [] }) {
     return b.executar(ctx, ACAO.COLABORADORES_GERIR, async (c, tx) => {
-      const { cp, lido, val } = await lerPlanilha(c, tx, { competencia, abas, mapeamentos });
+      const { cp, lido, val } = await lerPlanilha(c, tx, { competencia, abas, mapeamentos, externas });
       const erros = [...lido.erros, ...val.erros];
       if (erros.length || !lido.pessoas) falhar(CODIGO.OPERACAO_INVALIDA, erros.length ? `A planilha tem ${erros.length} erro(s): corrija e envie de novo (nada foi criado).` : "A planilha não trouxe nenhuma escala.", { motivo: "PLANILHA_COM_ERROS", erros: erros.slice(0, 30) });
       return { ...resumo(await nova(tx, c, { competencia: cp, nome: nome ?? `Planilha da gestão (${cp})`, grade: lido.grade, origem: ORIGEM_ESCALA.IMPORTACAO })), avisos: val.avisos.length };
     });
   }
 
-  return { validarEscalaGestao, previaPlanilhaDeEscala, importarPlanilhaDeEscala, consultarEscalasGestao, consultarOperacaoDoDia, compararEscalaGestao, criarEscalaGestao, importarEscalaDoPonto, duplicarEscalaGestao, editarEscalaGestao, aprovarEscalaGestao };
+  return { competenciaDaEscalaGestao, validarEscalaGestao, previaPlanilhaDeEscala, importarPlanilhaDeEscala, consultarEscalasGestao, consultarOperacaoDoDia, compararEscalaGestao, criarEscalaGestao, importarEscalaDoPonto, duplicarEscalaGestao, editarEscalaGestao, aprovarEscalaGestao };
 }

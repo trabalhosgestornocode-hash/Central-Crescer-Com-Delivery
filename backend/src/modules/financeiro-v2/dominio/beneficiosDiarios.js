@@ -55,7 +55,7 @@ export function periodoDe({ tipo, competencia, referencia = null, quinzena = 1, 
  * @param ajustes   [{ colaboradorId, data, tipo: 'VR'|'VT'|'AMBOS', elegivel: boolean, motivo }]
  * @param registrados [{ colaboradorId, tipo, valorCentavos, descricao }] benefícios já registrados na competência
  */
-export function calcularBeneficios({ grade, periodo, valores, configs = null, cobertos = {}, pessoas, ausencias = [], ajustes = [], registrados = [], diasComMarcacaoAteAgora = null }) {
+export function calcularBeneficios({ grade, periodo, valores, configs = null, cobertos = {}, bloqueados = {}, pessoas, ausencias = [], ajustes = [], registrados = [], diasComMarcacaoAteAgora = null }) {
   const porConfig = Array.isArray(configs);
   const dias = []; for (let d = periodo.inicio; d <= periodo.fim; d = somar(d, 1)) dias.push(d);
   const linhas = pessoas.map((p) => {
@@ -82,7 +82,10 @@ export function calcularBeneficios({ grade, periodo, valores, configs = null, co
       const vVr = valorDo("VR", d); const vVt = valorDo("VT", d);
       if (vrOk && !vVr.ok) faltas.add(`VR: ${vVr.falta}`); if (vtOk && !vVt.ok) faltas.add(`VT: ${vVt.falta}`);
       const jaVr = cobertos[p.id]?.VR?.has(d); const jaVt = cobertos[p.id]?.VT?.has(d);
-      const vrDia = vrOk && !jaVr ? vVr.v : 0; const vtDia = vtOk && !jaVt ? vVt.v : 0;
+      // Lançamento manual PROVÁVEL (nome ambíguo/só primeiro nome/sem dias): o dia não é gerado até a gestão confirmar o vínculo.
+      const talvezVr = vrOk && !jaVr && bloqueados[p.id]?.VR?.has(d); const talvezVt = vtOk && !jaVt && bloqueados[p.id]?.VT?.has(d);
+      if (talvezVr || talvezVt) revisoes.push({ data: d, motivo: `Possível lançamento manual de ${[talvezVr ? "VR" : null, talvezVt ? "VT" : null].filter(Boolean).join(" e ")} neste dia (vínculo não confirmado): confirme antes de gerar.` });
+      const vrDia = vrOk && !jaVr && !talvezVr ? vVr.v : 0; const vtDia = vtOk && !jaVt && !talvezVt ? vVt.v : 0;
       vr += vrDia; vt += vtDia;
       detalhe.push({ data: d, tipo: dia.tipo, vr: vrDia, vt: vtDia, motivo: (jaVr && vrOk) || (jaVt && vtOk) ? `Já lançado manualmente (${[jaVr && vrOk ? "VR" : null, jaVt && vtOk ? "VT" : null].filter(Boolean).join(" e ")}): não será gerado de novo` : vtOk && vVt.naoElegivel ? "Sem direito ao VT (configuração individual)" : motivo });
     }
@@ -102,7 +105,8 @@ export function calcularBeneficios({ grade, periodo, valores, configs = null, co
 }
 
 // ── Lançamentos manuais já existentes (anti-duplicidade) ────────────────────────────────────────────────────────
-const norm = (t) => String(t ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9 ]/g, " ").replace(/\s+/g, " ").trim();
+// 10/12: o reconhecimento mora em dominio/beneficiosManuais.js (dia a dia, estados financeiros, vínculo seguro com a pessoa).
+export { lancamentosManuais } from "./beneficiosManuais.js";
 /** "Período: 01/12 a 07/12/2026" (padrão do formulário de sempre) → { inicio, fim } ou null. */
 export function periodoDaDescricao(descricao, competencia) {
   const m = /per[ií]odo:?\s*(\d{1,2})\/(\d{1,2})(?:\/(\d{4}))?\s*(?:a|à|até|-)\s*(\d{1,2})\/(\d{1,2})\/(\d{4})/i.exec(String(descricao ?? ""));
@@ -110,23 +114,4 @@ export function periodoDaDescricao(descricao, competencia) {
   const ano = m[6]; const iso = (d, mo, y) => `${y}-${String(mo).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
   const ini = iso(m[1], m[2], m[3] ?? ano); const fim = iso(m[4], m[5], ano);
   return ini <= fim ? { inicio: ini, fim } : null;
-}
-/**
- * Contas a pagar de VR/VT que já existem na competência (lançadas à mão ou por esta integração), ligadas à pessoa pelo NOME na descrição.
- * Devolve, por pessoa+tipo, os dias já cobertos e o que não foi possível interpretar (sem período → bloqueia, nunca presume).
- */
-export function lancamentosManuais({ obrigacoes, pessoas, competencia, ignorarIds = [] }) {
-  const nomes = pessoas.map((p) => ({ id: p.id, n: norm(p.nome) })).filter((p) => p.n);
-  const achadas = []; const semPeriodo = [];
-  for (const o of obrigacoes) {
-    if (o.situacao === "CANCELADA" || o.competencia !== competencia || ignorarIds.includes(o.id)) continue;
-    const d = String(o.descricao ?? ""); const tipo = /^\s*(vr|vale.?refei)/i.test(d) ? "VR" : /^\s*(vt|vale.?transp)/i.test(d) ? "VT" : null; if (!tipo) continue;
-    const nd = norm(d); const dono = nomes.filter((p) => nd.includes(p.n)).sort((a, b) => b.n.length - a.n.length)[0]; if (!dono) continue;
-    const per = periodoDaDescricao(d, competencia); const item = { obrigacaoId: o.id, colaboradorId: dono.id, tipo, valorCentavos: o.valorBaseCentavos ?? null, descricao: d.slice(0, 160), situacao: o.situacao };
-    if (!per) { semPeriodo.push(item); continue; }
-    achadas.push({ ...item, inicio: per.inicio, fim: per.fim });
-  }
-  const cobertos = {}; // colaboradorId → { VR:Set, VT:Set }
-  for (const a of achadas) { const s = ((cobertos[a.colaboradorId] ??= { VR: new Set(), VT: new Set() })[a.tipo]); for (let d = a.inicio; d <= a.fim; d = somar(d, 1)) s.add(d); }
-  return { achadas, semPeriodo, cobertos };
 }

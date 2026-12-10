@@ -6,7 +6,8 @@ import { EVENTO_HISTORICO, TIPO } from "../dominio/catalogos.js";
 import { ACAO, autorizar } from "../dominio/contexto.js";
 import { presencaNaUnidade } from "../dominio/colaboradores.js";
 import { diasDaCompetencia, ESTADO_ESCALA, TIPO_DIA } from "../dominio/escalasGestao.js";
-import { calcularBeneficios, lancamentosManuais, periodoDe, resolverConfig, sugestaoDeValores } from "../dominio/beneficiosDiarios.js";
+import { calcularBeneficios, periodoDe, resolverConfig, sugestaoDeValores } from "../dominio/beneficiosDiarios.js";
+import { ESTADO_MANUAL, VINCULO, lancamentosManuais, reconhecerManuais } from "../dominio/beneficiosManuais.js";
 import { exigirTexto, exigirUuid } from "../dominio/validacao.js";
 import { baseNaTransacao } from "./base.js";
 import { operacoesEconomicas } from "./economico.js";
@@ -31,7 +32,21 @@ export function operacoesDeAcompanhamento(b, { consultarConferenciaSalarial, reg
   const configsDe = (tx, c) => lista(tx, c, TIPO.CONFIG_BENEFICIO);
   /** Valor diário da UNIDADE (configuração por ID) vigente no dia; null quando não configurado. */
   const valorUnidade = (configs, tipo, dia) => { const x = resolverConfig(configs.filter((k) => k.escopo === "UNIDADE"), { colaboradorId: null, tipo, dia }); return x ? { valorCentavos: x.valorCentavos, aplicaATodos: x.aplicaATodos === true, vigenciaInicio: x.vigenciaInicio } : null; };
-  const manuaisDe = async (tx, c, cp, pessoas, ignorarIds = []) => lancamentosManuais({ obrigacoes: await lista(tx, c, TIPO.OBRIGACAO), pessoas, competencia: cp, ignorarIds });
+  /** Confirmações da gestão (vínculo obrigação → pessoa): registro auditável em fv2_beneficio_colaborador, origem MANUAL_CONFIRMADO. NÃO é benefício gerado nem custo novo. */
+  const ehVinculoManual = (r) => r.origem === "MANUAL_CONFIRMADO";
+  const vinculosManuais = (regs) => regs.filter((r) => ehVinculoManual(r) && r.situacao !== "CANCELADO" && r.obrigacaoId).map((r) => ({ obrigacaoId: r.obrigacaoId, colaboradorId: r.colaboradorId, dias: Array.isArray(r.dias) ? r.dias : null }));
+  /** Quem pode ser dono de um lançamento manual: o cadastro desta unidade (inclusive desligados da competência) + as lotadas aqui vindas de outra unidade/empresa. */
+  const poolDePessoas = (cols, externas, cp) => {
+    const proprios = cols.filter((x) => x.situacao === "ATIVO" || (x.desligamento ?? "") >= `${cp}-01` || x.desligamento).map((x) => ({ id: x.id, nome: x.nome, admissao: x.admissao ?? null, desligamento: x.desligamento ?? null }));
+    const ids = new Set(proprios.map((x) => x.id));
+    const ext = (Array.isArray(externas) ? externas : []).filter((x) => x && /^[0-9a-f-]{36}$/i.test(String(x.id ?? "")) && typeof x.nome === "string" && !ids.has(String(x.id).toLowerCase())).map((x) => ({ id: String(x.id).toLowerCase(), nome: x.nome.slice(0, 160), admissao: x.admissao ?? null, desligamento: x.desligamento ?? null, externa: true }));
+    return [...proprios, ...ext];
+  };
+  const valorDaConfigDe = (configs) => (tipo, dia) => (dia ? resolverConfig(configs.filter((k) => k.escopo === "UNIDADE"), { colaboradorId: null, tipo, dia })?.valorCentavos ?? null : null);
+  const manuaisDe = async (tx, c, cp, pessoas, ignorarIds = []) => {
+    const [obrigacoes, regs, configs] = await Promise.all([lista(tx, c, TIPO.OBRIGACAO), lista(tx, c, TIPO.BENEFICIO_COLABORADOR), configsDe(tx, c)]);
+    return lancamentosManuais({ obrigacoes, pessoas, competencia: cp, ignorarIds, vinculos: vinculosManuais(regs.filter((r) => r.competencia === cp)), valorDaConfig: valorDaConfigDe(configs) });
+  };
   const aprovadaDe = async (tx, c, cp) => (await lista(tx, c, TIPO.ESCALA_GESTAO, { competencia: cp })).find((e) => e.estado === ESTADO_ESCALA.APROVADA) ?? null;
   const ausenciasDe = async (tx, c) => (await lista(tx, c, TIPO.EVENTO_COLABORADOR)).filter((e) => ["FERIAS", "AFASTAMENTO", "ATESTADO"].includes(e.tipo) && e.inicio).map((e) => ({ colaboradorId: e.colaboradorId, inicio: e.inicio, fim: e.fim ?? e.inicio, tipo: e.tipo === "FERIAS" ? "FERIAS" : "AFASTAMENTO" }));
 
@@ -100,7 +115,7 @@ export function operacoesDeAcompanhamento(b, { consultarConferenciaSalarial, reg
   }
 
   /** Proposta de VR/VT pela escala aprovada (somente leitura). Dias contemplados, valores por pessoa e total da unidade; revisões marcadas. */
-  async function calcularBeneficiosDiarios(ctx, { competencia, periodo, ajustes = [], agora = null }) {
+  async function calcularBeneficiosDiarios(ctx, { competencia, periodo, ajustes = [], agora = null, externas = [] }) {
     const cp = comp(competencia);
     return b.consultar(ctx, async (c, tx) => {
       autorizar(c, ACAO.COLABORADORES_VER);
@@ -109,24 +124,24 @@ export function operacoesDeAcompanhamento(b, { consultarConferenciaSalarial, reg
       let p; try { p = periodoDe({ competencia: cp, ...periodo }); } catch (e) { falhar(CODIGO.ENTRADA_INVALIDA, String(e.message), { campo: "periodo" }); }
       const { ativos, nomeUnidade } = await pessoasDaUnidade(tx, c, cp);
       const aprovada = await aprovadaDe(tx, c, cp);
-      const regs = (await lista(tx, c, TIPO.BENEFICIO_COLABORADOR)).filter((r) => r.competencia === cp && ["VR", "VT"].includes(r.tipo));
+      const regs = (await lista(tx, c, TIPO.BENEFICIO_COLABORADOR)).filter((r) => r.competencia === cp && ["VR", "VT"].includes(r.tipo) && !ehVinculoManual(r));
       const hoje = hojeLocal(agora); const porPessoa = {};
       const marcas = await Promise.all(ativos.map(async (x) => [x.id, (await lista(tx, c, TIPO.MARCACAO_PONTO, { colaboradorId: x.id })).filter((m) => String(m.momento).length >= 10).map((m) => new Date(new Date(m.momento).getTime() - 3 * 3600000).toISOString().slice(0, 10))]));
       for (const [id, ds] of marcas) porPessoa[id] = [...new Set(ds)];
-      const configs = await configsDe(tx, c); const manuais = await manuaisDe(tx, c, cp, ativos.map((x) => ({ id: x.id, nome: x.nome })));
-      const calc = calcularBeneficios({ grade: aprovada?.grade ?? {}, periodo: p, configs, cobertos: manuais.cobertos, pessoas: ativos.map((x) => ({ id: x.id, nome: x.nome })), ausencias: await ausenciasDe(tx, c), ajustes, registrados: regs, diasComMarcacaoAteAgora: { hoje, porPessoa } });
+      const configs = await configsDe(tx, c); const manuais = await manuaisDe(tx, c, cp, poolDePessoas(await lista(tx, c, TIPO.COLABORADOR), externas, cp));
+      const calc = calcularBeneficios({ grade: aprovada?.grade ?? {}, periodo: p, configs, cobertos: manuais.cobertos, bloqueados: manuais.bloqueados, pessoas: ativos.map((x) => ({ id: x.id, nome: x.nome })), ausencias: await ausenciasDe(tx, c), ajustes, registrados: regs, diasComMarcacaoAteAgora: { hoje, porPessoa } });
       const vr0 = valorUnidade(configs, "VR", p.inicio); const vt0 = valorUnidade(configs, "VT", p.inicio);
       const valoresUnidade = { vrCentavos: vr0?.valorCentavos ?? null, vtCentavos: vt0?.valorCentavos ?? null, vtParaTodos: vt0?.aplicaATodos === true, atribuicao: vr0 || vt0 ? "CONFIGURADO_POR_UNIDADE" : "NAO_CONFIGURADO", sugestao: sugestaoDeValores(nomeUnidade) };
       const configurado = Boolean(vr0 && vt0);
       const manuaisPeriodo = manuais.achadas.filter((a) => a.inicio <= p.fim && a.fim >= p.inicio);
-      return { competencia: cp, escalaAprovadaId: aprovada?.id ?? null, ...calc, valores: valoresUnidade, configurado, manuais: { sobrepostos: manuaisPeriodo, semPeriodo: manuais.semPeriodo }, aviso: !configurado ? "Configure os valores de VR e VT desta unidade (por vigência) antes de aprovar: sem configuração o valor fica pendente, nunca presumido." : aprovada ? null : aprovada ? null : "Não há escala aprovada pela gestão neste mês: sem escala não há benefício calculado (nada é inferido).", regraInicial: "1 VR por dia/plantão escalado (inclusive feriado trabalhado); VT só para quem tem elegibilidade configurada (valor diário, vezes os deslocamentos previstos). Folga, férias e afastamento não geram benefício; faltas e trocas pedem revisão, sem desconto automático." };
+      return { competencia: cp, escalaAprovadaId: aprovada?.id ?? null, ...calc, valores: valoresUnidade, configurado, manuais: { sobrepostos: manuaisPeriodo, semPeriodo: manuais.semPeriodo, pendentes: manuais.pendentes, sobreposicoes: manuais.sobreposicoes, resumo: manuais.resumo }, aviso: !configurado ? "Configure os valores de VR e VT desta unidade (por vigência) antes de aprovar: sem configuração o valor fica pendente, nunca presumido." : aprovada ? null : aprovada ? null : "Não há escala aprovada pela gestão neste mês: sem escala não há benefício calculado (nada é inferido).", regraInicial: "1 VR por dia/plantão escalado (inclusive feriado trabalhado); VT só para quem tem elegibilidade configurada (valor diário, vezes os deslocamentos previstos). Folga, férias e afastamento não geram benefício; faltas e trocas pedem revisão, sem desconto automático." };
     });
   }
 
   /** Aprova a proposta: registra VR/VT (registro interno do módulo, idempotente por pessoa/tipo/período). NÃO gera conta a pagar nem pagamento. */
-  async function aprovarBeneficiosDiarios(ctx, { competencia, periodo, ajustes = [], justificativa }) {
+  async function aprovarBeneficiosDiarios(ctx, { competencia, periodo, ajustes = [], justificativa, externas = [] }) {
     autorizar(ctx, ACAO.COLABORADORES_GERIR);
-    const prop = await calcularBeneficiosDiarios(ctx, { competencia, periodo, ajustes });
+    const prop = await calcularBeneficiosDiarios(ctx, { competencia, periodo, ajustes, externas });
     if (!prop.escalaAprovadaId) falhar(CODIGO.OPERACAO_INVALIDA, "Aprove a escala do mês antes de aprovar os benefícios.", { motivo: "SEM_ESCALA_APROVADA" });
     if (!prop.configurado) falhar(CODIGO.OPERACAO_INVALIDA, "Configure o VR e o VT desta unidade antes de aprovar.", { motivo: "BENEFICIO_NAO_CONFIGURADO" });
     if (prop.manuais?.semPeriodo?.length) falhar(CODIGO.POSSIVEL_DUPLICIDADE, `${prop.manuais.semPeriodo.length} lançamento(s) manual(is) de VR/VT na competência não informam o período na descrição: confira antes de aprovar para não duplicar.`, { motivo: "MANUAL_SEM_PERIODO", itens: prop.manuais.semPeriodo.slice(0, 20) });
@@ -181,19 +196,21 @@ export function operacoesDeAcompanhamento(b, { consultarConferenciaSalarial, reg
   const dBR = (d) => `${d.slice(8)}/${d.slice(5, 7)}`;
   const descricaoDaObrigacao = (r, nome) => { const ds = [...(r.dias ?? [])].sort(); const [a, z] = [r.periodoInicio, r.periodoFim]; const diario = r.valorDiarioCentavos; const n = ds.length;
     return `${r.tipo} - ${nome} | Período: ${dBR(a)} a ${dBR(z)}/${z.slice(0, 4)} | Dias contemplados: ${ds.map((d) => d.slice(8)).join(", ")} | ${n} dia(s)${diario ? ` x R$ ${Math.trunc(diario / CENTAVOS_POR_REAL)},${String(diario % CENTAVOS_POR_REAL).padStart(2, "0")}` : ""}`.slice(0, 480); };
-  async function montarPrevia(tx, c, { competencia, periodo }) {
+  async function montarPrevia(tx, c, { competencia, periodo, externas = [] }) {
     const cp = comp(competencia); const p = periodoDe({ competencia: cp, ...periodo }); const marca = p.marca;
     const [regs, cols, obrs] = await Promise.all([lista(tx, c, TIPO.BENEFICIO_COLABORADOR), lista(tx, c, TIPO.COLABORADOR), lista(tx, c, TIPO.OBRIGACAO)]);
     const obrPor = new Map(obrs.map((o) => [o.id, o]));
     const nomes = new Map(cols.map((x) => [x.id, x.nome]));
     const doPeriodo = regs.filter((r) => r.competencia === cp && ["VR", "VT"].includes(r.tipo) && String(r.descricao ?? "").includes(marca) && r.situacao !== "CANCELADO");
-    const manuais = await manuaisDe(tx, c, cp, cols.map((x) => ({ id: x.id, nome: x.nome })), []);
+    const manuais = await manuaisDe(tx, c, cp, poolDePessoas(cols, externas, cp), []);
     const itens = []; const pendencias = [];
     for (const r of doPeriodo) {
       const nome = nomes.get(r.colaboradorId) ?? "?";
       if (r.obrigacaoId) { itens.push({ beneficioId: r.id, colaboradorId: r.colaboradorId, nome, tipo: r.tipo, valorCentavos: r.valorCentavos, acao: "JA_GERADA", obrigacaoId: r.obrigacaoId, situacao: obrPor.get(r.obrigacaoId)?.situacao ?? null, saldoCentavos: obrPor.get(r.obrigacaoId)?.saldoCentavos ?? null, liquidadoCentavos: obrPor.get(r.obrigacaoId)?.liquidadoCentavos ?? null, vencimento: obrPor.get(r.obrigacaoId)?.vencimento ?? null }); continue; }
       if (!Array.isArray(r.dias) || !r.dias.length || !r.periodoInicio) { pendencias.push({ beneficioId: r.id, nome, tipo: r.tipo, motivo: "Benefício registrado sem os dias contemplados (registro antigo): não é possível descrever a obrigação." }); continue; }
-      const conflito = manuais.achadas.find((a) => a.colaboradorId === r.colaboradorId && a.tipo === r.tipo && r.dias.some((d) => d >= a.inicio && d <= a.fim));
+      const conflito = manuais.achadas.find((a) => a.colaboradorId === r.colaboradorId && a.tipo === r.tipo && r.dias.some((d) => a.dias.includes(d)));
+      const talvez = !conflito && r.dias.some((d) => manuais.bloqueados[r.colaboradorId]?.[r.tipo]?.has(d));
+      if (talvez) { pendencias.push({ beneficioId: r.id, nome, tipo: r.tipo, motivo: `Há lançamento manual de ${r.tipo} PROVÁVEL (nome ambíguo ou só o primeiro nome) cobrindo dias deste benefício: confirme o vínculo em VR/VT antes de gerar.` }); continue; }
       if (conflito) { pendencias.push({ beneficioId: r.id, nome, tipo: r.tipo, motivo: `Já há conta a pagar de ${r.tipo} cobrindo dias deste benefício (${dBR(conflito.inicio)} a ${dBR(conflito.fim)}, ${conflito.descricao.slice(0, 80)}). Recalcule o período para excluir os dias já lançados.`, obrigacaoExistenteId: conflito.obrigacaoId }); continue; }
       const sem = manuais.semPeriodo.find((a) => a.colaboradorId === r.colaboradorId && a.tipo === r.tipo);
       if (sem) { pendencias.push({ beneficioId: r.id, nome, tipo: r.tipo, motivo: "Existe lançamento manual do mesmo benefício sem período na descrição: confira para não duplicar.", obrigacaoExistenteId: sem.obrigacaoId }); continue; }
@@ -203,19 +220,19 @@ export function operacoesDeAcompanhamento(b, { consultarConferenciaSalarial, reg
     return { competencia: cp, periodo: p, itens, pendencias, totais: { aGerarCentavos: criar.reduce((s, i) => s + i.valorCentavos, 0), obrigacoesAGerar: criar.length, jaGeradas: itens.filter((i) => i.acao === "JA_GERADA").length, pendencias: pendencias.length } };
   }
   /** Prévia das obrigações (somente leitura): o que seria criado, o que já existe e o que impede. */
-  async function previaObrigacoesBeneficios(ctx, { competencia, periodo }) {
+  async function previaObrigacoesBeneficios(ctx, { competencia, periodo, externas = [] }) {
     return b.consultar(ctx, async (c, tx) => {
       autorizar(c, ACAO.COLABORADORES_VER); autorizar(c, ACAO.COLABORADORES_SENSIVEL);
-      return { ...(await montarPrevia(tx, c, { competencia, periodo })), geraRealmente: false, aviso: "Prévia: nada foi lançado. Gerar exige ação expressa e permissão financeira; pagamento e baixa continuam fora deste fluxo." };
+      return { ...(await montarPrevia(tx, c, { competencia, periodo, externas })), geraRealmente: false, aviso: "Prévia: nada foi lançado. Gerar exige ação expressa e permissão financeira; pagamento e baixa continuam fora deste fluxo." };
     });
   }
   /** Gera as contas a pagar (VR e VT por colaborador). Tudo ou nada; idempotente por benefício; não paga nem baixa. */
-  async function gerarObrigacoesBeneficios(ctx, { competencia, periodo, vencimento = null, justificativa }) {
+  async function gerarObrigacoesBeneficios(ctx, { competencia, periodo, vencimento = null, justificativa, externas = [] }) {
     exigirDoContexto(ctx, [ACAO.COLABORADORES_GERIR, ACAO.REGISTRAR, ACAO.COLABORADORES_SENSIVEL]);
     return b.executar(ctx, ACAO.COLABORADORES_GERIR, async (c, tx) => {
       const just = exigirTexto(justificativa, "justificativa", { max: 300 });
       const cp = comp(competencia); await tx.travar(c, `beneficios-obrigacoes:${cp}`, "EXCLUSIVA");
-      const prev = await montarPrevia(tx, c, { competencia: cp, periodo });
+      const prev = await montarPrevia(tx, c, { competencia: cp, periodo, externas });
       if (prev.pendencias.length) falhar(CODIGO.OPERACAO_INVALIDA, `${prev.pendencias.length} pendência(s) impedem gerar as contas (nada foi gravado).`, { motivo: "PENDENCIAS_DAS_OBRIGACOES", pendencias: prev.pendencias.slice(0, 50) });
       const criar = prev.itens.filter((i) => i.acao === "CRIAR");
       if (!criar.length) return { ...prev, criadas: [], idempotente: true };
@@ -267,5 +284,68 @@ export function operacoesDeAcompanhamento(b, { consultarConferenciaSalarial, reg
     return { competencia: cp, etapaAtual: atual < 0 ? null : etapas[atual].id, etapas, independenteDaFolhaOficial: true, aviso: "Nenhuma etapa é executada automaticamente: exportar, contabilizar e pagar exigem ação e autorização próprias." };
   }
 
-  return { consultarConfigBeneficios, configurarBeneficio, previaObrigacoesBeneficios, gerarObrigacoesBeneficios, consultarFluxoDoFechamento, consultarAcompanhamentoFinanceiro, calcularBeneficiosDiarios, aprovarBeneficiosDiarios };
+
+  // ── Lançamentos manuais de VR/VT já existentes no Contas a Pagar: reconhecimento, prévia e confirmação da gestão ──────────────────
+  const rotuloDe = { [VINCULO.POR_NOME]: "Confirmado pelo nome completo", [VINCULO.GESTAO]: "Confirmado pela gestão", [VINCULO.PROVAVEL]: "Provável (confirmar)", [VINCULO.AMBIGUO]: "Ambíguo (escolher)", [VINCULO.SEM]: "Sem correspondência segura" };
+  /** Prévia (somente leitura): cada obrigação de VR/VT da competência, com estado financeiro, dias comprovados e vínculo. Nada é criado, alterado, pago ou baixado. */
+  async function consultarBeneficiosManuais(ctx, { competencia, colaboradorId = null, externas = [] }) {
+    const cp = comp(competencia);
+    return b.consultar(ctx, async (c, tx) => {
+      if (c.leituraPorLotacaoDe) falhar(CODIGO.PERMISSAO_INSUFICIENTE, "Os lançamentos manuais de VR/VT não são lidos por lotação.", { motivo: "LEITURA_POR_LOTACAO_RESTRITA" });
+      autorizar(c, ACAO.COLABORADORES_VER);
+      const sens = (ctx.permissoes ?? []).includes(ACAO.COLABORADORES_SENSIVEL); // do contexto BRUTO: valores por pessoa nunca por herança
+      const cols = await lista(tx, c, TIPO.COLABORADOR); const pool = poolDePessoas(cols, externas, cp);
+      const r = await manuaisDe(tx, c, cp, pool);
+      const nomes = new Map(pool.map((x) => [x.id, x]));
+      const v = (x) => (sens ? x : null);
+      let itens = r.itens.map((i) => ({ ...i, vinculo: { ...i.vinculo, rotulo: rotuloDe[i.vinculo.situacao], nome: i.vinculo.colaboradorId ? nomes.get(i.vinculo.colaboradorId)?.nome ?? null : null },
+        valorCentavos: v(i.valorCentavos), liquidadoCentavos: v(i.liquidadoCentavos), saldoCentavos: v(i.saldoCentavos), valorDiaCentavos: v(i.valorDiaCentavos) }));
+      if (colaboradorId) itens = itens.filter((i) => i.vinculo.colaboradorId === colaboradorId || i.vinculo.candidatos.some((x) => x.id === colaboradorId));
+      return { competencia: cp, unidadeId: c.unidadeId, itens, sobreposicoes: r.sobreposicoes, pendentes: r.pendentes, resumo: sens ? r.resumo : { ...r.resumo, porEstado: null }, sensivel: sens,
+        pessoas: pool.map((x) => ({ id: x.id, nome: x.nome, externa: x.externa === true })),
+        aviso: "Prévia: as obrigações existentes são a origem e não são alteradas. Aberta cobre os dias (evita duplicar) mas não é paga. Cancelada é ignorada. Só o vínculo confirmado pela gestão fica registrado." };
+    });
+  }
+  /**
+   * Confirma o vínculo obrigação → pessoa (pela gestão). Registra APENAS o vínculo auditável (fv2_beneficio_colaborador, origem MANUAL_CONFIRMADO):
+   * não cria conta a pagar, não altera a obrigação, não paga. Tudo ou nada; idempotente por obrigação; pessoa de outro vínculo = duplicidade.
+   * Itens: { obrigacaoId, colaboradorId, dias? } — `dias` só quando a descrição não permite identificá-los (a gestão informa quais; a quantidade tem de fechar).
+   */
+  async function confirmarVinculosBeneficiosManuais(ctx, { competencia, itens, justificativa, externas = [] }) {
+    exigirDoContexto(ctx, [ACAO.COLABORADORES_GERIR, ACAO.COLABORADORES_SENSIVEL]);
+    const cp = comp(competencia);
+    if (!Array.isArray(itens) || !itens.length || itens.length > 200) falhar(CODIGO.ENTRADA_INVALIDA, "Informe de 1 a 200 vínculos.", { campo: "itens" });
+    const just = exigirTexto(justificativa, "justificativa", { max: 300 });
+    return b.executar(ctx, ACAO.COLABORADORES_GERIR, async (c, tx) => {
+      const [cols, obrigacoes, regs] = await Promise.all([lista(tx, c, TIPO.COLABORADOR), lista(tx, c, TIPO.OBRIGACAO), lista(tx, c, TIPO.BENEFICIO_COLABORADOR)]);
+      const pool = poolDePessoas(cols, externas, cp); const porId = new Map(pool.map((x) => [x.id, x]));
+      const r = await manuaisDe(tx, c, cp, pool); const criados = []; const jaExistiam = [];
+      for (const it of itens) {
+        const obrigacaoId = exigirUuid(it?.obrigacaoId, "obrigacaoId"); const colaboradorId = exigirUuid(it?.colaboradorId, "colaboradorId");
+        const o = obrigacoes.find((x) => x.id === obrigacaoId); const item = r.itens.find((x) => x.obrigacaoId === obrigacaoId);
+        if (!o || !item) falhar(CODIGO.NAO_ENCONTRADO, "Lançamento de VR/VT não encontrado nesta unidade e competência.", { obrigacaoId });
+        if (item.estado === ESTADO_MANUAL.CANCELADO) falhar(CODIGO.OPERACAO_INVALIDA, "Obrigação cancelada não é benefício ativo: não há o que vincular.", { obrigacaoId });
+        const pessoa = porId.get(colaboradorId); if (!pessoa) falhar(CODIGO.NAO_ENCONTRADO, "Colaborador não encontrado entre os desta unidade ou lotados aqui.", { colaboradorId });
+        let dias = item.dias;
+        if (!["EXATOS", "EXATOS_CONFIRMADOS_PELA_GESTAO"].includes(item.diasStatus)) {
+          const lista = Array.isArray(it.dias) ? [...new Set(it.dias.map(String))].sort() : [];
+          const doMes = new Set(diasDaCompetencia(cp));
+          if (!lista.length || lista.some((d) => !doMes.has(d))) falhar(CODIGO.ENTRADA_INVALIDA, "A descrição não permite identificar os dias: informe quais foram (dentro da competência).", { obrigacaoId, motivo: item.motivoDias });
+          if (item.quantidade != null && item.quantidade !== lista.length) falhar(CODIGO.ENTRADA_INVALIDA, `A descrição informa ${item.quantidade} dia(s): os dias informados são ${lista.length}.`, { obrigacaoId });
+          dias = lista;
+        }
+        const existente = regs.find((x) => ehVinculoManual(x) && x.obrigacaoId === obrigacaoId && x.situacao !== "CANCELADO");
+        if (existente) { if (existente.colaboradorId !== colaboradorId) falhar(CODIGO.POSSIVEL_DUPLICIDADE, "Esta obrigação já está vinculada a outra pessoa.", { obrigacaoId, beneficioId: existente.id }); jaExistiam.push(existente.id); continue; }
+        // a mesma pessoa/dia não pode ficar coberta por duas obrigações ativas sem a gestão saber
+        const choque = r.itens.find((x) => x.obrigacaoId !== obrigacaoId && x.cobre && x.vinculo.colaboradorId === colaboradorId && x.tipo === item.tipo && x.dias.some((d) => dias.includes(d)));
+        if (choque) falhar(CODIGO.POSSIVEL_DUPLICIDADE, `Há outro lançamento de ${item.tipo} cobrindo dias em comum para esta pessoa (${choque.dias.filter((d) => dias.includes(d)).join(", ")}): confira antes de vincular.`, { obrigacaoId, outraObrigacaoId: choque.obrigacaoId });
+        const criado = await b.criar(tx, c, TIPO.BENEFICIO_COLABORADOR, { chaveIdempotencia: `beneficio-manual:${obrigacaoId}`, colaboradorId, tipo: item.tipo, competencia: cp, valorCentavos: o.valorBaseCentavos, obrigacaoId, parcela: 1, situacao: "ATIVO",
+          descricao: `Vínculo manual: ${String(o.descricao ?? "").slice(0, 200)}`, origem: "MANUAL_CONFIRMADO", dias, periodoInicio: dias[0], periodoFim: dias.at(-1), valorDiarioCentavos: item.valorDiaCentavos ?? null, justificativaVinculo: just }, `Vínculo do lançamento manual confirmado: ${just}`);
+        criados.push(criado.id);
+      }
+      return { criados: criados.length, jaExistiam: jaExistiam.length, contaAPagar: { criada: false, alterada: false, paga: false }, aviso: "Só o vínculo foi registrado. Nenhuma conta a pagar foi criada, alterada, paga ou baixada." };
+    });
+  }
+
+  return { consultarBeneficiosManuais, confirmarVinculosBeneficiosManuais, consultarConfigBeneficios, configurarBeneficio, previaObrigacoesBeneficios, gerarObrigacoesBeneficios, consultarFluxoDoFechamento, consultarAcompanhamentoFinanceiro, calcularBeneficiosDiarios, aprovarBeneficiosDiarios };
 }

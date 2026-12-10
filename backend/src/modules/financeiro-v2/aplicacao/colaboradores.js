@@ -529,6 +529,7 @@ export function operacoesDeColaboradores(b, { cifra = null, cofre = null } = {})
         const consMarc = cons.find((x) => x.colaboradorId === col.id && x.origem === ORIGEM_VALOR.MARCACOES);
         return {
           ...mascararColaborador(col, false), cargo: k?.cargo ?? null, lotacao: lot.principal ? { unidadeLotacaoId: lot.principal.unidadeLotacaoId, unidadeLotacaoNome: lot.principal.unidadeLotacaoNome, centroCusto: lot.principal.centroCusto } : null,
+          vigenciasDeLotacao: lots.filter((l) => l.colaboradorId === col.id && l.situacao !== "CANCELADA" && (!c.leituraPorLotacaoDe || l.unidadeLotacaoId === c.leituraPorLotacaoDe)).map((l) => ({ unidadeLotacaoId: l.unidadeLotacaoId, vigenciaInicio: l.vigenciaInicio, vigenciaFim: l.vigenciaFim ?? null })),
           outrasLotacoes: lot.todas.filter((l) => l !== lot.principal).map((l) => ({ unidadeLotacaoId: l.unidadeLotacaoId, unidadeLotacaoNome: l.unidadeLotacaoNome, percentualRateioBp: l.percentualRateioBp })),
           identificadores: ids.filter((i) => i.colaboradorId === col.id).map((i) => ({ tipo: i.tipo, fonte: i.fonte, valor: i.tipo === "PIS" ? "•••" : i.valor })),
           horas: consMarc?.totais ?? null, inconsistencias: consMarc?.inconsistencias?.length ?? 0,

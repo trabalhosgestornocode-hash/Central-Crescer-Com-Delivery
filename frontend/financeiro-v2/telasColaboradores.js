@@ -57,7 +57,7 @@ export function consultasComplementaresDeColaboradores(f = {}, competencia = "")
   switch (secao) {
     case "visao": return { hoje: ["colaboradores/operacao-dia", {}], financeiro: ["colaboradores/acompanhamento-financeiro", {}], resumo: ["colaboradores", {}], gestao: ["colaboradores/gestao", {}], integracoes: ["colaboradores/integracoes", {}], externas: ["colaboradores/de-outras-empresas", {}], conferencia: ["colaboradores/conferencia-salarial", {}] };
     case "escalas": return { lista: ["colaboradores", {}] };
-    case "vrvt": return { config: ["colaboradores/config-beneficios", {}], obrigacoes: ["colaboradores/beneficios-diarios/obrigacoes", Object.fromEntries(["tipo", "referencia", "quinzena", "inicio", "fim"].filter((n) => f[n]).map((n) => [n, f[n]]))] };
+    case "vrvt": return { config: ["colaboradores/config-beneficios", {}], manuais: ["colaboradores/beneficios-manuais", {}], obrigacoes: ["colaboradores/beneficios-diarios/obrigacoes", Object.fromEntries(["tipo", "referencia", "quinzena", "inicio", "fim"].filter((n) => f[n]).map((n) => [n, f[n]]))] };
     case "fluxo": return {};
     case "equipe": return { gestao: ["colaboradores/gestao", {}], externas: ["colaboradores/de-outras-empresas", {}] };
     case "perfil": return col ? { ponto: ["colaboradores/ponto", { colaborador: col, ...org }], financeiro: ["colaboradores/acompanhamento-financeiro", {}], escala: ["colaboradores/escalas", {}], ...jornada } : {};
@@ -1118,7 +1118,7 @@ export function colaboradores(dados, f = {}, ctx = {}) {
   const mapa = {
     visao: () => ({ corpo: visao(r, c, x) }), equipe: () => equipe(r, c, x), perfil: () => perfilPessoa(semPessoa ? {} : r, c, x),
     calendario: () => (semPessoa ? { corpo: escolherPessoa(r, "calendario", "Escolha um colaborador para ver o calendário de ponto do mês.") } : calendario(r, c, x)),
-    escalas: () => escalasDaGestao(r, f, c), vrvt: () => ({ corpo: beneficiosDiarios(r, f, { permissoes: ctx.permissoes ?? [], config: complementar(x, "config"), obrigacoes: complementar(x, "obrigacoes"), erroObrigacoes: x?.obrigacoes?.erro ?? null }) }), fluxo: () => ({ corpo: fluxoDoFechamento(r) }), horas: () => horasDaEquipe(r, c, x), comparativo: () => comparativo(r, c, x), acompanhamento: () => acompanhamento(r, c, x), conferencia: () => conferenciaSalarial(r, c), fechamento: () => fechamentoGuiado(r, c, x),
+    escalas: () => escalasDaGestao(r, f, c), vrvt: () => ({ corpo: beneficiosDiarios(r, f, { permissoes: ctx.permissoes ?? [], config: complementar(x, "config"), obrigacoes: complementar(x, "obrigacoes"), manuais: complementar(x, "manuais"), erroObrigacoes: x?.obrigacoes?.erro ?? null }) }), fluxo: () => ({ corpo: fluxoDoFechamento(r) }), horas: () => horasDaEquipe(r, c, x), comparativo: () => comparativo(r, c, x), acompanhamento: () => acompanhamento(r, c, x), conferencia: () => conferenciaSalarial(r, c), fechamento: () => fechamentoGuiado(r, c, x),
     folha: () => folhaOficial(r, c), beneficios: () => beneficiosArea(r, c), integracoes: () => integracoesArea(r, c),
   };
   const v = (semPessoa && secao === "perfil") ? { corpo: escolherPessoa(r, "perfil", "Escolha um colaborador para abrir o perfil.") } : mapa[secao]();
