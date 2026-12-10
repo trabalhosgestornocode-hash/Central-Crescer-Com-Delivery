@@ -190,7 +190,10 @@ export function resolverUnidade({ cfg, grupo, textos, documentoDestinatario = nu
   // A marca só resolve "de qual unidade?" quando o cadastro foi lido e nenhuma OUTRA loja conhecida tem a mesma marca.
   const marcaInequivoca = (u) => cadastro !== CADASTRO.INDISPONIVEL && marcasDe(u).filter((m) => marcasCitadas.has(m))
     .every((m) => todas.filter((x) => marcasDe(x).includes(m)).length === 1 && !naoHabilitadas.some((x) => contemPalavras(nomeCanonico(x.nome), m)));
-  const expressa = fortes.size > 0 || Boolean(citada && (somenteLeitura || (marcaBasta && marcaInequivoca(citada))));
+  // 10/12 (caso real: "<compra> <marca da loja>" num grupo com duas empresas ficava sem unidade, só como pendência): com o cadastro
+  // CONSULTADO, a marca INEQUÍVOCA (nenhuma outra loja conhecida, habilitada ou não, com ela) identifica a loja também na primeira
+  // mensagem. Marca de rede com várias lojas, cadastro indisponível ou não gerido continuam perguntando.
+  const expressa = fortes.size > 0 || Boolean(citada && (somenteLeitura || ((marcaBasta || cadastro === CADASTRO.CONSULTADO) && marcaInequivoca(citada))));
   // Pagador/CNPJ/conversa de uma loja identificam a EMPRESA; a LOJA só quando o cadastro foi consultado e a empresa só tem ela.
   const lojaUnicaDaEmpresa = (u) => cadastro === null || (cadastro === CADASTRO.CONSULTADO && !naoHabilitadas.some((x) => x.organizacaoId === u.organizacaoId));
   const documentoDe = peloDocumento.length === 1 ? peloDocumento[0] : null;

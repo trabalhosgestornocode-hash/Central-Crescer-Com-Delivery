@@ -42,6 +42,14 @@ import { faixaDeUso, resolverLimites, validarRegra } from "../mova-financeiro/do
 import { mascararDocumento } from "../mova-financeiro/dominio/identidadeFiscal.js";
 import { AUTOMACAO, ErroDeAprovacao, ESTADO_CONFERENCIA, TIPOS_INFORMADOS, contasRelacionadas, linhaDoTempo, montarConferencia } from "../mova-financeiro/index.js";
 import { normalizarTelefoneBr } from "../mova-financeiro/dominio/entregadores.js";
+import { bloqueioDeAplicacaoAtual } from "../mova-financeiro/dominio/configuracao.js";
+
+/** 10/12: item da Caixa/proposta com o bloqueio de aplicação recalculado agora (cadastro e regras atuais), não o congelado na criação. */
+function comBloqueioAtual(mova, ctx, item) {
+  if (!item?.proposta) return item;
+  const bloqueio = bloqueioDeAplicacaoAtual(mova.cfg, { unidadeId: ctx.unidadeId, tipo: item.proposta.tipo, estado: item.proposta.estado, bloqueioGravado: item.proposta.bloqueioDeAplicacao });
+  return { ...item, proposta: { ...item.proposta, bloqueioDeAplicacao: bloqueio } };
+}
 
 const recusa = (status, codigo, mensagem) => Object.assign(new Error(mensagem), { codigoHttp: status, codigo });
 // ------------------------------------------------------------------ cadastro dos entregadores (23/11)
@@ -185,13 +193,17 @@ export const CONSULTAS_MOVA = Object.freeze({
     const busca = typeof params.busca === "string" && params.busca.trim() ? params.busca.slice(0, 120) : d.legenda ?? "";
     return { busca, itens: contasRelacionadas(await contasDaSessao(nucleo, ctx), busca) };
   },
-  "/mova/caixa": async ({ ctx, mova }) => { exigirVer(ctx); return mova.consultas.caixaDeEntrada(escopo(ctx)); },
+  "/mova/caixa": async ({ ctx, mova }) => {
+    exigirVer(ctx);
+    const c = await mova.consultas.caixaDeEntrada(escopo(ctx));
+    return { ...c, itens: c.itens.map((i) => comBloqueioAtual(mova, ctx, i)), aguardandoUnidade: c.aguardandoUnidade.map((i) => comBloqueioAtual(mova, ctx, i)) };
+  },
   "/mova/proposta": async ({ ctx, mova, params }) => {
     exigirVer(ctx);
     if (!UUID.test(params.id ?? "")) throw recusa(400, "PARAMETRO_INVALIDO", "Proposta inválida.");
     const p = await mova.consultas.proposta({ ...escopo(ctx), id: params.id.toLowerCase() });
     if (!p) throw recusa(404, "PROPOSTA_NAO_ENCONTRADA", "Proposta não encontrada nesta unidade.");
-    return p;
+    return comBloqueioAtual(mova, ctx, p);
   },
   "/mova/documento": async ({ ctx, mova, params }) => {
     exigirVer(ctx);
