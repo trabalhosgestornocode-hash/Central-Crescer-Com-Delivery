@@ -50,6 +50,10 @@ produtosRouter.delete("/cmv/rascunhos/:rid", editarProdutos, cmv.excluirRascunho
 produtosRouter.get("/cmv/homologacao/previa", cmv.previaHomologacao);
 produtosRouter.post("/cmv/homologacao/lote", homologarFicha, cmv.homologarSelecionadas);
 produtosRouter.post("/cmv/fichas", editarProdutos, cmv.criarFicha);
+// Versões homologadas (181): custos junto, por isso exigem cmv.ver. Recuperar uma versão é edição de receita.
+produtosRouter.get("/cmv/fichas/:id/versoes", requirePermissao(PERMISSOES.CMV_VER), cmv.versoes);
+produtosRouter.get("/cmv/fichas/:id/versoes/comparar", requirePermissao(PERMISSOES.CMV_VER), cmv.compararVersoes);
+produtosRouter.post("/cmv/fichas/:id/versoes/:numero/restaurar", editarProdutos, cmv.restaurarVersao);
 produtosRouter.get("/cmv/fichas/:id/recuperacao", cmv.recuperarFicha);
 // Ficha operacional (2.1): leitura com o módulo; escrita com produtos.editar. Foto em base64 (limite de corpo em app.js).
 produtosRouter.get("/cmv/fichas/:id/operacional", cmv.obterOperacional);

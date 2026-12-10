@@ -703,3 +703,12 @@ button.c2-barras-rot { color: var(--c2-tinta); }
 .c2-card > .c2-disp-selo { top: 46px; right: 10px; }
 .c2-card > .c2-disp-selo-ativo { right: 19px; }
 .c2-faixa-txt strong { flex: none; }
+
+/* versões da ficha */
+.c2-vers { border: 1px solid var(--c2-linha); border-radius: 12px; padding: 14px 16px; margin: 12px 0; }
+.c2-vers-atual { background: var(--c2-fundo); }
+.c2-vers-topo { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.c2-vers-fin { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; margin: 10px 0 0; }
+.c2-vers-fin dt { color: var(--c2-sec); font-size: .78rem; } .c2-vers-fin dd { margin: 2px 0 0; font-weight: 700; }
+.c2-hom-conf { display: flex; flex-wrap: wrap; align-items: end; gap: 12px 20px; margin-bottom: 12px; }
+.c2-dialogo .c2-tabela { width: 100%; font-size: .88rem; }

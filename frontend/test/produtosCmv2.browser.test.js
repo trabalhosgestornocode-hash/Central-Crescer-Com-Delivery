@@ -120,6 +120,9 @@ const servidorTratador = async (req, res) => {
         if (c === "/api/v1/produtos/cmv/catalogo") return json(res, 200, { data: d.comercial.catalogo });
         if (c === "/api/v1/produtos/cmv/disponibilidade") { for (const i of d.comercial.catalogo.itens) if (corpo.ids.includes(i.id)) i.disponibilidade = corpo.status; return json(res, 200, { data: { alterados: corpo.ids.length } }); }
         if ((m = c.match(/^\/api\/v1\/produtos\/([^/]+)\/homologacao$/))) { const i = d.comercial.catalogo.itens.find((y) => y.id === m[1]); i.homologacao = corpo.acao === "homologar" ? "homologada" : "pendente"; i.homologavel = corpo.acao !== "homologar"; return json(res, 200, { data: { id: m[1] } }); }
+        if (/\/versoes\/comparar$/.test(c)) return json(res, 200, { data: d.comercial.comparacao });
+        if (/\/versoes\/\d+\/restaurar$/.test(c)) return json(res, 200, { data: { versao: 1 } });
+        if (/\/versoes$/.test(c)) return json(res, 200, { data: d.comercial.versoes });
         if (c === "/api/v1/produtos/cmv/precos/empresas") return json(res, 200, { data: { empresas: [{ id: "org", nome: "Loja A", atual: true }, { id: "org2", nome: "Loja B", atual: false }] } });
         if (c === "/api/v1/produtos/cmv/precos/previa") return json(res, 200, { data: corpo.aba ? d.comercial.previa(corpo.empresas) : { abas: ["TESTE"] } });
         if (c === "/api/v1/produtos/cmv/precos/aplicar") return json(res, 200, { data: { precos: 2, faixas_peso: 2, empresas: 2 } });
@@ -656,7 +659,12 @@ const comercialSintetico = () => {
     produtos: [{ id: `${id}-bolo`, nome: "BOLO BASE", preco_balcao: null, disponibilidade: "ativo" }, { id: `${id}-cook`, nome: "COOKIE TRADICIONAL", preco_balcao: null, disponibilidade: "ativo" }],
     itens: [{ linha: 4, nome: "Bolo Base", categoria: "Doces", tipo: "produto", valor: "positivo", preco: 20, qualidade: "exata", produto_id: `${id}-bolo`, candidatos: [], preco_atual: null, situacao: "novo", marcado: true, permitido: true },
       { linha: 5, nome: "Cookie", categoria: "Doces", tipo: "produto", valor: "positivo", preco: 9, qualidade: "sugestao", produto_id: null, candidatos: [`${id}-cook`], preco_atual: null, situacao: "revisar", marcado: false, permitido: true }] })) });
-  return { catalogo: catalogoC, previa };
+  const retrato = (qtd, custo, preparo) => ({ produto: { id: "bolo", nome: "BOLO BASE" }, rendimento: 12, unidade_rendimento: null, mao_de_obra: [], preparo, custos: { unitario: custo },
+    componentes: [{ tipo: "preparacao", ref_id: "cb", nome: "CREME BASE", quantidade: qtd, unidade: "g", custo: custo, peso_bruto: null }], preparacoes_versoes: [{ produto_id: "cb", numero: 2 }] });
+  const dif = { componentes: [{ mudanca: "alterado", nome: "CREME BASE", de: 400, para: 450, unidade: "g", campos: ["quantidade"] }], rendimento: null, preparo: null, mao_de_obra: false, sem_mudanca_tecnica: false };
+  const versoes = { atual: { ...retrato(450, 6, null), homologacao: "pendente", sem_preparo: true }, versoes: [{ numero: 1, homologado_em: "2026-12-10T12:00:00Z", homologado_por: "Admin", observacao: "conferida", sem_preparo: true, retrato: retrato(400, 5, null), diferencas: dif,
+    financeiro: { custo_homologado: 5, custo_atual: 6, variacao: 1, variacao_pct: 20, preco_balcao: 20, cmv_pct: 30, margem_bruta: 14, pendencia_financeira: false } }] };
+  return { catalogo: catalogoC, previa, versoes, comparacao: { ...dif, custo: { custo_homologado: 5, custo_atual: 6, variacao: 1 } } };
 };
 
 describe("Produtos / CMV — gestão comercial (navegador real)", { skip: PULAR, timeout: 600_000 }, () => {
@@ -726,6 +734,26 @@ describe("Produtos / CMV — gestão comercial (navegador real)", { skip: PULAR,
       assert.equal(await pagina.$('[data-acao="homologacao"]'), null);
       assert.deepEqual(erros, []);
     } finally { api.papel = "admin"; await contexto.close(); }
+  });
+
+  test("versões: custo na homologação × atual, ver ficha aprovada, comparar e recuperar como nova revisão", async () => {
+    const { pagina, contexto, erros } = await abrirCatalogo();
+    try {
+      await pagina.click('.c2-menu-btn[data-id="bolo"]'); await pagina.click('.c2-menu [data-com="ficha"]');
+      await pagina.click('.c2-aba[data-aba="historico"]'); await pagina.waitForSelector(".c2-vers-fin");
+      const t = await pagina.textContent("#c2-versoes");
+      for (const trecho of ["Versão atual", "Versão 1", "Custo na homologação", "20%", "sem modo de preparo", "400 g → 450 g"]) assert.ok(t.includes(trecho), trecho);
+      await foto(pagina, "versoes-ficha");
+      await pagina.click('[data-com="ver-versao"][data-numero="1"]'); await pagina.waitForSelector(".c2-dialogo[open] table");
+      assert.match(await pagina.textContent(".c2-dialogo"), /preparação v2/);
+      await foto(pagina, "versoes-retrato", false);
+      await pagina.click('.c2-dialogo button');
+      await pagina.click('[data-com="comparar"]'); await pagina.waitForFunction(() => /Custo:/.test(document.querySelector("#c2-cmp-res")?.textContent ?? ""));
+      await pagina.click('[data-com="restaurar"]'); await pagina.click('.c2-dialogo button[value="sim"]');
+      for (let n = 0; n < 50 && !api.chamadas.some((y) => y.endsWith("/versoes/1/restaurar")); n++) await pagina.waitForTimeout(100);
+      assert.ok(api.chamadas.some((y) => y.endsWith("/versoes/1/restaurar")));
+      assert.deepEqual(erros, []);
+    } finally { await contexto.close(); }
   });
 
   test("importação: arquivo, aba, prévia por empresa, escolha espelhada na outra loja e confirmação", async () => {

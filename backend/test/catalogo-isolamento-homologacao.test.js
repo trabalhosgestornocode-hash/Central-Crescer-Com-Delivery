@@ -13,6 +13,23 @@ function criarBanco(tabelas) {
   const log = [];
   const db = {
     tabelas, log,
+    // Dublê das funções da 181 (o SQL real é testado à parte num PostgreSQL): mesma regra de assinatura e versão.
+    async rpc(nome, args) {
+      const sig = (pid) => JSON.stringify([db.tabelas.produtos.find((p) => p.id === pid)?.rendimento, (db.tabelas.ficha_tecnica ?? []).filter((f) => f.produto_id === pid)]);
+      if (nome === "fn_assinaturas") return { data: Object.fromEntries(args.p_ids.map((i) => [i, sig(i)])), error: null };
+      if (nome !== "fn_homologar_fichas") return { data: null, error: { message: "does not exist" } };
+      const homologadas = [];
+      for (const it of args.p_itens) {
+        const p = db.tabelas.produtos.find((x) => x.id === it.produto_id && x.organizacao_id === args.p_org);
+        if (!p || sig(p.id) !== it.assinatura) return { data: null, error: { message: "FICHA_MUDOU" } };
+        const t = (db.tabelas.ficha_versoes ??= []); const numero = t.filter((x) => x.produto_id === p.id).length + 1;
+        t.push({ organizacao_id: args.p_org, produto_id: p.id, numero, retrato: structuredClone(it.retrato), custo_unitario: it.custo, homologado_por_nome: args.p_usuario_nome });
+        Object.assign(p, { homologacao: "homologada", homologacao_motivo: null, homologado_em: "2026-12-10T00:00:00Z", homologado_por_nome: args.p_usuario_nome, homologado_custo: it.custo });
+        (db.tabelas.produto_historico ??= []).push({ organizacao_id: args.p_org, produto_id: p.id, campo: "homologacao", valor_novo: `homologada (versão ${numero})` });
+        homologadas.push(p.id);
+      }
+      return { data: { homologadas, ja_estavam: [] }, error: null };
+    },
     from(nome) {
       const f = []; let op = "select"; let payload = null; let lim = null; let ord = null; let faixa = null;
       const aplica = (rows) => rows.filter((r) => f.every((x) => x.op === "eq" ? r[x.col] === x.val : x.op === "neq" ? r[x.col] !== x.val : x.op === "in" ? x.val.includes(r[x.col]) : true));
@@ -399,4 +416,14 @@ test("DEPENDÊNCIA: produto só é homologado depois da preparação; o lote pro
   const r = await svc.homologarLote({ organizacaoId: A, ids: [id(1), id(5)], usuario: ADMIN });
   assert.deepEqual(r.recusadas, []);
   assert.deepEqual(r.homologadas, [id(5), id(1)]);
+});
+
+test("VERSÃO: cada homologação grava um retrato novo; custo e edição posteriores não mudam o anterior; reabrir não apaga", async () => {
+  const { db, svc } = await ambiente();
+  await svc.definirHomologacao({ organizacaoId: A, produtoId: id(1), acao: "homologar", usuario: ADMIN });
+  db.tabelas.insumos.find((i) => i.id === id(901)).preco_unitario = 0.02;
+  await svc.definirHomologacao({ organizacaoId: A, produtoId: id(1), acao: "reabrir", usuario: ADMIN });
+  await svc.definirHomologacao({ organizacaoId: A, produtoId: id(1), acao: "homologar", usuario: ADMIN });
+  const v = db.tabelas.ficha_versoes;
+  assert.deepEqual(v.map((x) => [x.numero, x.custo_unitario, x.retrato.componentes[0].custo_unitario_base]), [[1, 1, 0.01], [2, 2, 0.02]]);
 });

@@ -643,7 +643,7 @@ async function abrirFicha(id, aba = "composicao") {
     // Em /pendencias, "homologacao" é a ELEGIBILIDADE ({ elegivel, motivos }); o estado da ficha vem em "situacao".
     const homolog = item?.situacao === "homologada" ? "homologada" : null;
     const rendTxt = prep ? `O lote rende ${numero(d.porcionamento.rendimento, 3)} ${E(unidadeRend(d.porcionamento.unidade_rendimento, d.porcionamento.rendimento))}.` : `O lote rende ${numero(d.porcionamento.rendimento, 3)} ${Number(d.porcionamento.rendimento) === 1 ? "porção" : "porções"}.`;
-    const abas = [["composicao", "Composição"], ["preparo", "Modo de preparo"], ["producao", "Rendimento e produção"], ...(verCustos ? [["custos", "Custos e rentabilidade"]] : []), ["apresentacao", "Apresentação"], ["historico", "Histórico"]];
+    const abas = [["composicao", "Composição"], ["preparo", "Modo de preparo"], ["producao", "Rendimento e produção"], ...(verCustos ? [["custos", "Custos e rentabilidade"]] : []), ["apresentacao", "Apresentação"], ["historico", verCustos ? "Versões e histórico" : "Histórico"]];
     const ci = st.cat?.itens.find((x) => x.id === id) ?? null;
     const variacao = variacaoDe(ci?.tamanho);
     const custoConfiavel = !pendencias.some((p) => ["critica", "alta"].includes(p.criticidade)) && !semCusto;
@@ -706,7 +706,7 @@ async function abrirFicha(id, aba = "composicao") {
           ${podeEditar() ? `<details class="c2-preco-det" ${canais.length ? "" : "open"}><summary>Informar preço praticado</summary><form class="c2-preco-form" data-form="preco" data-id="${E(id)}"><label class="c2-campo"><span>Canal</span><select name="canal">${["balcao", "ifood", "app", "uber", "outro"].map((k) => `<option value="${k}">${E(CANAL[k])}</option>`).join("")}</select></label><label class="c2-campo"><span>Preço praticado (R$)</span><input name="preco" inputmode="decimal" required placeholder="24,90" /></label><input type="hidden" name="origem" value="cardápio vigente" /><button class="c2-btn c2-btn-sec">Salvar preço</button></form></details>` : ""}
           </section>` : ""}`,
       apresentacao: () => op.secaoApresentacao(),
-      historico: () => `<section class="c2-secao"><h2 class="c2-h2">Histórico de alterações</h2>${histLista.length ? `<ul class="c2-hist">${histLista.map((h) => `<li><time>${E(fmtDataHora(h.created_at ?? h.quando ?? ""))}</time> ${E(h.usuario_nome ?? h.quem ?? "sistema")}: ${E((h.mudancas ?? [h]).map((m) => `${m.rotulo ?? m.campo} ${m.valor_anterior ?? ""} → ${m.valor_novo ?? ""}`).join("; "))}</li>`).join("")}</ul>` : `<p class="c2-dado-sec">Sem alterações registradas.</p>`}</section>`,
+      historico: () => `${verCustos ? '<div id="c2-versoes"><p class="c2-dado-sec">Carregando versões…</p></div>' : ""}<section class="c2-secao"><h2 class="c2-h2">Histórico de alterações</h2>${histLista.length ? `<ul class="c2-hist">${histLista.map((h) => `<li><time>${E(fmtDataHora(h.created_at ?? h.quando ?? ""))}</time> ${E(h.usuario_nome ?? h.quem ?? "sistema")}: ${E((h.mudancas ?? [h]).map((m) => `${m.rotulo ?? m.campo} ${m.valor_anterior ?? ""} → ${m.valor_novo ?? ""}`).join("; "))}</li>`).join("")}</ul>` : `<p class="c2-dado-sec">Sem alterações registradas.</p>`}</section>`,
     };
     if (!painel[aba]) aba = "composicao";
 
@@ -716,6 +716,7 @@ async function abrirFicha(id, aba = "composicao") {
       <div class="c2-ficha-foto ${foto ? "" : "c2-ficha-foto-vazia"}">${foto ? `<img src="${E(foto)}" alt="Foto oficial de ${E(rec.nome)}" />` : `<span aria-hidden="true">${E(String(rec.nome).trim().charAt(0))}</span><button class="c2-link c2-ficha-foto-add" data-aba="apresentacao">Adicionar foto</button>`}</div>
       <div class="c2-ficha-id"><p class="c2-ficha-nat">${E(NATUREZA[rec.natureza]?.rotulo ?? "")}${ci && !prep ? ` <span>${E(categoriaDe(ci.tipo))}</span>` : ""}${variacao ? ` <span>${E(variacao)}</span>` : ""}</p><h1 class="c2-ficha-nome">${E(rec.nome)}</h1>
         <div class="c2-ficha-status">${chip(item?.situacao)}
+          ${dadosOp && !dadosOp.operacional?.etapas?.length && !dadosOp.operacional?.padrao_montagem ? '<span class="c2-tag" title="A composição pode ser homologada; a operação não está completa">sem modo de preparo</span>' : ""}
           <span class="c2-prog" title="Cadastro da ficha"><span class="c2-prog-barra"><span style="--p:${prog.total ? Math.round((prog.ok / prog.total) * 100) : 0}%"></span></span>cadastro ${prog.ok} de ${prog.total}</span>
           ${dadosOp?.completude_operacional ? `<span class="c2-prog" title="Modo de preparo"><span class="c2-prog-barra"><span style="--p:${dadosOp.completude_operacional.total ? Math.round((dadosOp.completude_operacional.ok / dadosOp.completude_operacional.total) * 100) : 0}%"></span></span>preparo ${dadosOp.completude_operacional.ok} de ${dadosOp.completude_operacional.total}</span>` : ""}</div></div>
       <div class="c2-ficha-acoes">
@@ -736,6 +737,7 @@ async function abrirFicha(id, aba = "composicao") {
     <nav class="c2-abas" role="tablist" aria-label="Seções da ficha">${abas.map(([k, r]) => `<button role="tab" class="c2-aba" data-aba="${k}" aria-selected="${k === aba}" ${k === aba ? "" : 'tabindex="-1"'}>${r}</button>`).join("")}</nav>
     <div class="c2-aba-painel" role="tabpanel" id="c2-painel">${painel[aba]()}</div>
     ${["preparo", "producao", "apresentacao"].includes(aba) ? op.barraSalvar() : ""}`;
+    if (aba === "historico" && verCustos) com.carregarVersoes(id);
     st.fichaAtual = { id, aba };
   } catch (e) { c.innerHTML = erroHtml(e); }
 }
@@ -973,6 +975,8 @@ async function abrirHomologacao() {
     const p = await cmv2PreviaHomologacao();
     c.innerHTML = `<header class="c2-topo"><div><h1 class="c2-h1">Homologação de fichas</h1>
       <p class="c2-dado-sec">Homologar torna o custo oficial. Só entram fichas sem pendência técnica (incluindo as preparações usadas por elas). Preço de venda não é exigido.</p></div></header>
+    <p class="c2-aviso">Elegível significa que o sistema não achou pendência. Não substitui a conferência da receita por quem a conhece.</p>
+    <p class="c2-dado">${p.elegiveis.filter((i) => i.sem_preparo).length} elegível(is) ainda sem modo de preparo (a composição é homologada; a operação segue incompleta).</p>
     <p class="c2-dado">${p.elegiveis.length} elegível(is) · ${p.bloqueadas.length} bloqueada(s) · ${p.homologadas} já homologada(s)${p.padronizadas ? ` · ${p.padronizadas} padronizada(s) da franquia, fora deste fluxo` : ""}</p>
     <form id="c2-hom-form"><div class="c2-hom-topo"><label class="c2-opcao-inline"><input type="checkbox" id="c2-hom-todas" /> Selecionar todas as elegíveis</label>
       ${podeHomologar() ? `<button class="c2-btn" type="submit">Homologar selecionadas</button>` : ""}</div>
@@ -980,7 +984,8 @@ async function abrirHomologacao() {
         <label class="c2-campo"><span>Tipo</span><select id="c2-hom-natureza"><option value="">Preparações e produtos</option><option value="preparacao">Só preparações</option><option value="produto_final">Só produtos finais</option></select></label>
         <label class="c2-campo"><span>Categoria</span><select id="c2-hom-categoria"><option value="">Todas</option>${[...new Set(p.elegiveis.map((i) => i.categoria).filter(Boolean))].sort().map((c) => `<option value="${E(c)}">${E(c)}</option>`).join("")}</select></label>
       </div>
-      <ul class="c2-lista">${p.elegiveis.map((i) => `<li class="c2-linha c2-linha-estatica" data-natureza="${E(i.natureza ?? "")}" data-cat="${E(i.categoria ?? "")}"><label class="c2-opcao-inline"><input type="checkbox" name="hom" value="${E(i.id)}" /> <span class="c2-linha-nome">${E(i.nome)}</span></label>${chip(i.situacao)}${i.depende_de?.length ? `<span class="c2-linha-info">depende de: ${E(i.depende_de.map((d) => d.nome).join(", "))}</span>` : ""}<button type="button" class="c2-link" data-acao="abrir-ficha" data-id="${E(i.id)}">Ver ficha</button></li>`).join("")}</ul></form>
+      ${podeHomologar() ? `<div class="c2-hom-conf"><label class="c2-campo c2-campo-larga"><span>Observação da aprovação (opcional)</span><input name="observacao" maxlength="500" /></label><label class="c2-opcao-inline"><input type="checkbox" id="c2-hom-conferi" /> Conferi as fichas selecionadas</label></div>` : ""}
+      <ul class="c2-lista">${p.elegiveis.map((i) => `<li class="c2-linha c2-linha-estatica" data-natureza="${E(i.natureza ?? "")}" data-cat="${E(i.categoria ?? "")}" data-deps="${E((i.depende_de ?? []).map((d) => d.id).join(" "))}"><label class="c2-opcao-inline"><input type="checkbox" name="hom" value="${E(i.id)}" /> <span class="c2-linha-nome">${E(i.nome)}</span></label>${chip(i.situacao)}${i.depende_de?.length ? `<span class="c2-linha-info">depende de: ${E(i.depende_de.map((d) => d.nome).join(", "))}</span>` : ""}${i.sem_preparo ? '<span class="c2-tag">sem preparo</span>' : ""}<button type="button" class="c2-link" data-acao="abrir-ficha" data-id="${E(i.id)}">Ver ficha</button></li>`).join("")}</ul></form>
     ${p.homologadas_inconsistentes?.length ? `<h2 class="c2-h2">Homologadas que precisam de nova revisão (${p.homologadas_inconsistentes.length})</h2><p class="c2-dado-sec">Foram homologadas antes e hoje não passariam na verificação. A homologação continua valendo até alguém revisar: nada é revogado automaticamente.</p><ul class="c2-lista">${p.homologadas_inconsistentes.map((i) => `<li class="c2-linha c2-linha-estatica"><span class="c2-linha-nome">${E(i.nome)}</span>${crit(i.criticidade)}<span class="c2-linha-info">${E(i.motivos.join(" "))}</span></li>`).join("")}</ul>` : ""}
     ${p.bloqueadas.length ? `<h2 class="c2-h2">Bloqueadas e por quê</h2><ul class="c2-lista">${p.bloqueadas.map((i) => `<li class="c2-linha c2-linha-estatica"><span class="c2-linha-nome">${E(i.nome)}</span>${chip(i.situacao)}<span class="c2-linha-info">${E(i.motivos.join(" "))}</span></li>`).join("")}</ul>` : ""}`;
   } catch (e) { c.innerHTML = erroHtml(e); }
@@ -990,7 +995,7 @@ async function abrirHomologacao() {
 const ctxComercial = {
   repintar: () => { const y = window.scrollY; pintar(); window.scrollTo(0, y); },
   recarregar: async ({ manterArea = false } = {}) => { await carregarBase(true); if (!manterArea) ctxComercial.repintar(); },
-  abrirFicha: (id) => abrirFicha(id),
+  abrirFicha: (id, aba) => abrirFicha(id, aba),
   // Imprimir: abre a visão de PRODUÇÃO (sem custos) e chama a impressão do navegador.
   imprimir: async (id) => {
     await abrirFicha(id);
@@ -1067,7 +1072,15 @@ document.addEventListener("change", async (ev) => {
     if (Number.isNaN(n)) toast("Use números no formato 30 ou 32,5."); pintar();
   }
   // "Selecionar todas" vale para o que está visível pelo filtro.
-  if (ev.target.id === "c2-hom-todas") for (const c of document.querySelectorAll('[name="hom"]')) c.checked = ev.target.checked && !c.closest("li").hidden;
+  if (ev.target.id === "c2-hom-todas") {
+    for (const c of document.querySelectorAll('[name="hom"]')) c.checked = ev.target.checked && !c.closest("li").hidden;
+    for (const c of [...document.querySelectorAll('[name="hom"]:checked')]) c.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+  // Marcar um produto marca junto as preparações de que ele depende (mesmo as escondidas pelo filtro).
+  if (ev.target.name === "hom" && ev.target.checked) {
+    const marcar = (cx) => { for (const dep of (cx.closest("li").dataset.deps ?? "").split(" ").filter(Boolean)) { const d = document.querySelector(`#c2-hom-form [name="hom"][value="${dep}"]`); if (d && !d.checked) { d.checked = true; marcar(d); } } };
+    marcar(ev.target);
+  }
   if (ev.target.id === "c2-hom-natureza" || ev.target.id === "c2-hom-categoria") {
     const nat = el("#c2-hom-natureza").value; const cat = el("#c2-hom-categoria").value;
     for (const li of document.querySelectorAll("#c2-hom-form li[data-natureza]")) {
@@ -1092,8 +1105,9 @@ document.addEventListener("submit", async (ev) => {
   if (f.id === "c2-hom-form") {
     ev.preventDefault(); const ids = [...f.querySelectorAll('[name="hom"]:checked')].map((x) => x.value);
     if (!ids.length) { toast("Selecione ao menos uma ficha."); return; }
+    if (!el("#c2-hom-conferi")?.checked) { toast("Marque que você conferiu as fichas selecionadas."); return; }
     if (!await com.confirmar(`Homologar ${ids.length} ficha(s)`, "O custo passa a ser o oficial. Preparações são processadas primeiro; as fichas continuam editáveis.", "Homologar")) return;
-    try { const r = await cmv2HomologarLote(ids); toast(`${r.homologadas.length} homologada(s); ${r.recusadas.length} recusada(s).`); await carregarBase(true); abrirHomologacao(); } catch (e) { avisoErro(e); }
+    try { const r = await cmv2HomologarLote(ids, f.querySelector('[name="observacao"]')?.value || null); toast(`${r.homologadas.length} homologada(s); ${r.recusadas.length} recusada(s).`); await carregarBase(true); abrirHomologacao(); } catch (e) { avisoErro(e); }
     return;
   }
   const tipo = f.dataset.form; if (!tipo) return; ev.preventDefault();

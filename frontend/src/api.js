@@ -692,7 +692,10 @@ export const cmv2Rascunho = (id) => dd(getJson(`${PC}/rascunhos/${encodeURICompo
 export const cmv2SalvarRascunho = (id, corpo) => dd(id ? putJson(`${PC}/rascunhos/${encodeURIComponent(id)}`, corpo) : postJson(`${PC}/rascunhos`, corpo));
 export const cmv2ExcluirRascunho = (id) => dd(delJson(`${PC}/rascunhos/${encodeURIComponent(id)}`));
 export const cmv2PreviaHomologacao = () => dd(getJson(`${PC}/homologacao/previa`));
-export const cmv2HomologarLote = (ids) => dd(postJson(`${PC}/homologacao/lote`, { ids }));
+export const cmv2HomologarLote = (ids, observacao) => dd(postJson(`${PC}/homologacao/lote`, { ids, observacao }));
+export const cmv2Versoes = (id) => dd(getJson(`${PC}/fichas/${encodeURIComponent(id)}/versoes`));
+export const cmv2CompararVersoes = (id, de, para) => dd(getJson(`${PC}/fichas/${encodeURIComponent(id)}/versoes/comparar?de=${encodeURIComponent(de)}&para=${encodeURIComponent(para)}`));
+export const cmv2RestaurarVersao = (id, numero) => dd(postJson(`${PC}/fichas/${encodeURIComponent(id)}/versoes/${encodeURIComponent(numero)}/restaurar`, {}));
 export const cmv2CriarFicha = (corpo) => dd(postJson(`${PC}/fichas`, corpo));
 export const cmv2Recuperacao = (id) => dd(getJson(`${PC}/fichas/${encodeURIComponent(id)}/recuperacao`));
 export const cmv2Simular = (id, corpo) => dd(postJson(`${PC}/fichas/${encodeURIComponent(id)}/simular`, corpo));

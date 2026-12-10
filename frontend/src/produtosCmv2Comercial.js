@@ -270,6 +270,57 @@ export async function telaRevisao() {
   ${lista("Ativos sem preço de balcão", r.ativos_sem_preco)}${lista("Nomes repetidos", r.duplicados)}`;
 }
 
+// ------------------------------------------------------------------ versões homologadas (aba "Versões e histórico")
+const rotuloVersao = (n) => (n === "atual" ? "Ficha atual" : `Versão ${n}`);
+const qtd = (v, u) => (v == null ? "—" : `${numero(v, 3)} ${u ?? ""}`.trim());
+const valorOu = (v, fmt, vazio = "—") => (v == null ? vazio : fmt(v));
+const sinal = (v, fmt) => (v == null ? "—" : `${v > 0 ? "+" : ""}${fmt(v)}`);
+
+function htmlRetrato(r) {
+  const p = r.preparo;
+  return `<table class="c2-tabela c2-tabela-comp"><thead><tr><th scope="col">Componente</th><th scope="col">Quantidade</th><th scope="col">Bruto → líquido</th><th scope="col" class="c2-num">Custo no lote</th></tr></thead>
+    <tbody>${r.componentes.map((c) => `<tr><td>${E(c.nome)}${c.tipo === "preparacao" ? ` <span class="c2-tag c2-tag-prep">preparação${(r.preparacoes_versoes ?? []).find((x) => x.produto_id === c.ref_id)?.numero ? ` v${r.preparacoes_versoes.find((x) => x.produto_id === c.ref_id).numero}` : ""}</span>` : ""}${c.embalagem ? ' <span class="c2-tag">embalagem</span>' : ""}</td>
+      <td data-rotulo="Quantidade">${E(qtd(c.quantidade, c.unidade))}</td><td data-rotulo="Bruto → líquido">${c.peso_bruto ? `${numero(c.peso_bruto)} → ${numero(c.peso_liquido)} g` : "—"}</td><td data-rotulo="Custo no lote" class="c2-num">${valorOu(c.custo, moeda)}</td></tr>`).join("")}</tbody></table>
+    <p class="c2-dado">Rendimento: ${E(qtd(r.rendimento, r.unidade_rendimento))} · Custo por unidade: ${valorOu(r.custos?.unitario, moeda)}${r.mao_de_obra?.length ? ` · Mão de obra: ${E(r.mao_de_obra.map((m) => `${m.funcao} ${numero(m.minutos)} min`).join(", "))}` : ""}</p>
+    ${p ? `<h3 class="c2-h3">Modo de preparo</h3><ol>${(p.etapas ?? []).map((e) => `<li>${E(e.texto)}</li>`).join("")}</ol>` : `<p class="c2-nota">Sem modo de preparo nesta versão: aprovação da composição, não da operação.</p>`}`;
+}
+
+function htmlDiferencas(d) {
+  if (d.sem_mudanca_tecnica) return `<p class="c2-ok-msg">Mesma receita, rendimento, mão de obra e preparo.</p>`;
+  const item = (c) => (c.mudanca === "alterado" ? `<strong>${E(c.nome)}</strong>: ${E(qtd(c.de, c.unidade))} → ${E(qtd(c.para, c.unidade))}${c.de === c.para ? ` (mudou ${E(c.campos.join(", ").replaceAll("_", " "))})` : ""}` : `<strong>${E(c.nome)}</strong>: ${c.mudanca} (${E(qtd(c.de ?? c.para, c.unidade))})`);
+  return `<ul class="c2-hist">${d.componentes.map((c) => `<li>${item(c)}</li>`).join("")}
+    ${d.rendimento ? `<li><strong>Rendimento</strong>: ${E(qtd(d.rendimento.de, d.rendimento.unidade_de))} → ${E(qtd(d.rendimento.para, d.rendimento.unidade_para))}</li>` : ""}
+    ${d.preparo ? `<li><strong>Modo de preparo</strong>: ${!d.preparo.tinha ? "preenchido depois" : !d.preparo.tem ? "removido" : "alterado"}<br><small>${E(d.preparo.antes.join(" → ") || "sem etapas")} ⟶ ${E(d.preparo.depois.join(" → ") || "sem etapas")}</small></li>` : ""}
+    ${d.mao_de_obra ? `<li><strong>Mão de obra</strong> alterada</li>` : ""}</ul>`;
+}
+
+function htmlFinanceiro(f) {
+  const cel = (r, v) => `<div><dt>${r}</dt><dd>${v}</dd></div>`;
+  return `<dl class="c2-vers-fin">${cel("Custo na homologação", valorOu(f.custo_homologado, moeda))}${cel("Custo atual", valorOu(f.custo_atual, moeda, "Desconhecido"))}
+    ${cel("Variação", sinal(f.variacao, moeda))}${cel("Variação %", sinal(f.variacao_pct, (v) => pct(v, 1)))}${cel("CMV atual", valorOu(f.cmv_pct, (v) => pct(v, 1)))}${cel("Margem bruta atual", valorOu(f.margem_bruta, moeda))}</dl>
+    ${f.pendencia_financeira ? `<p class="c2-aviso">Pendência financeira: há item sem custo. A rentabilidade não é calculada.</p>` : f.preco_balcao == null ? `<p class="c2-nota">Sem preço de balcão: CMV e margem indisponíveis.</p>` : ""}`;
+}
+
+/** Preenche o espaço de versões da ficha (só para quem vê custos). */
+export async function carregarVersoes(id) {
+  const alvo = el("#c2-versoes"); if (!alvo) return;
+  const g = geracaoContexto();
+  let r;
+  try { r = await api.cmv2Versoes(id); } catch (e) { alvo.innerHTML = `<p class="c2-aviso">${E(e.message ?? "Não foi possível carregar as versões.")}</p>`; return; }
+  if (contextoMudou(g) || el("#c2-versoes") !== alvo) return;
+  if (!r?.atual || !Array.isArray(r.versoes)) { alvo.innerHTML = ""; return; } // resposta fora do formato não derruba o histórico
+  estado.versoes = { id, ...r };
+  const a = r.atual; const vs = r.versoes;
+  const opcoes = (sel) => ["atual", ...vs.map((v) => v.numero)].map((n) => `<option value="${n}" ${String(n) === String(sel) ? "selected" : ""}>${rotuloVersao(n)}</option>`).join("");
+  alvo.innerHTML = `<section class="c2-secao"><h2 class="c2-h2">Versões homologadas</h2>
+    <p class="c2-dado-sec">Cada homologação guarda a ficha inteira como foi aprovada. Editar a ficha não altera versões anteriores.</p>
+    <article class="c2-vers c2-vers-atual"><div class="c2-vers-topo"><strong>Versão atual</strong><span class="c2-tag ${a.homologacao === "homologada" ? "c2-tag-ok" : ""}">${a.homologacao === "homologada" ? "homologada" : "em revisão"}</span>${a.sem_preparo ? '<span class="c2-tag">sem modo de preparo</span>' : ""}<button type="button" class="c2-link" data-com="ver-versao" data-numero="atual">Ver ficha</button></div>
+      <p class="c2-dado">Custo atual: <strong>${valorOu(a.custos.unitario, moeda, "desconhecido")}</strong></p></article>
+    ${vs.length ? vs.map((v, i) => `<article class="c2-vers"><div class="c2-vers-topo"><strong>Versão ${v.numero}</strong>${i === 0 ? '<span class="c2-tag">última homologada</span>' : ""}${v.sem_preparo ? '<span class="c2-tag">sem modo de preparo</span>' : ""}<button type="button" class="c2-link" data-com="ver-versao" data-numero="${v.numero}">Ver ficha</button>${pode("produtos.editar") && !v.diferencas.sem_mudanca_tecnica ? `<button type="button" class="c2-link" data-com="restaurar" data-numero="${v.numero}">Recuperar como nova revisão</button>` : ""}</div>
+      <p class="c2-dado-sec">${E(fmtDataHora(v.homologado_em))}${v.homologado_por ? ` · ${E(v.homologado_por)}` : ""}${v.observacao ? ` · ${E(v.observacao)}` : ""}</p>${htmlFinanceiro(v.financeiro)}</article>`).join("") : `<p class="c2-dado-sec">Esta ficha ainda não foi homologada.</p>`}
+    ${vs.length ? `<h3 class="c2-h3">Comparar</h3><div class="c2-filtros"><label class="c2-campo"><span>De</span><select id="c2-cmp-de">${opcoes(vs[0].numero)}</select></label><label class="c2-campo"><span>Para</span><select id="c2-cmp-para">${opcoes("atual")}</select></label><button type="button" class="c2-btn c2-btn-sec" data-com="comparar">Comparar</button></div><div id="c2-cmp-res">${htmlDiferencas(vs[0].diferencas)}</div>` : ""}</section>`;
+}
+
 // ------------------------------------------------------------------ eventos (delegados pela tela)
 /** Trata cliques desta área. Devolve true quando o clique era dela. */
 export async function aoClicarComercial(ev, ctx) {
@@ -302,7 +353,7 @@ export async function aoClicarComercial(ev, ctx) {
     }
     case "lote-homologar": {
       const ids = [...estado.selecao];
-      if (!ids.length || !await confirmar(`Homologar ${ids.length} ficha(s) selecionada(s)`, "Só entram as que não têm pendência técnica; as demais voltam com o motivo. Preparações são processadas primeiro.", "Homologar")) break;
+      if (!ids.length || !await confirmar(`Homologar ${ids.length} ficha(s) selecionada(s)`, "Ao confirmar, você declara que conferiu as receitas selecionadas. Só entram as sem pendência técnica; as demais voltam com o motivo.", "Homologar")) break;
       const g = geracaoContexto();
       const r = await api.cmv2HomologarLote(ids);
       if (contextoMudou(g)) break;
@@ -315,6 +366,27 @@ export async function aoClicarComercial(ev, ctx) {
     case "limpar": estado.selecao.clear(); ctx.repintar(); break;
     case "lote": if (estado.selecao.size) await mudarStatus([...estado.selecao], status, "", ctx); break;
     case "imp-aplicar": await aplicarImportacao(ctx); break;
+    case "ver-versao": {
+      const n = b.dataset.numero; const v = estado.versoes;
+      const r = n === "atual" ? v.atual : v.versoes.find((x) => String(x.numero) === n)?.retrato;
+      if (r) dialogo(`<h2 class="c2-h2">${rotuloVersao(n)} — ${E(r.produto.nome)}</h2>${htmlRetrato(r)}<form method="dialog" class="c2-dialogo-rodape"><button class="c2-btn c2-btn-sec">Fechar</button></form>`);
+      break;
+    }
+    case "comparar": {
+      const d = await api.cmv2CompararVersoes(estado.versoes.id, el("#c2-cmp-de").value, el("#c2-cmp-para").value);
+      el("#c2-cmp-res").innerHTML = `${htmlDiferencas(d)}<p class="c2-dado-sec">Custo: ${valorOu(d.custo.custo_homologado, moeda, "desconhecido")} → ${valorOu(d.custo.custo_atual, moeda, "desconhecido")} (${sinal(d.custo.variacao, moeda)})</p>`;
+      break;
+    }
+    case "restaurar": {
+      const n = b.dataset.numero; const alvo = estado.versoes.id;
+      if (!await confirmar(`Recuperar a versão ${n}`, "A receita, o rendimento, a mão de obra e o preparo daquela versão voltam como uma NOVA revisão. As versões gravadas não mudam. Custos e preços continuam os atuais.", "Recuperar")) break;
+      const g = geracaoContexto();
+      await api.cmv2RestaurarVersao(alvo, n);
+      if (contextoMudou(g)) break;
+      toast("Receita recuperada. A ficha está em revisão.");
+      await ctx.recarregar({ manterArea: true }); await ctx.abrirFicha(alvo, "historico");
+      break;
+    }
     case "validar": await api.cmv2ValidarCardapio(); toast("Composição do cardápio validada."); ctx.repintar(); break;
     default: break;
   }
