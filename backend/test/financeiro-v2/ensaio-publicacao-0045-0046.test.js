@@ -9,13 +9,13 @@ import { criarCifraDeDadosPessoais } from "../../src/modules/financeiro-v2/index
 import { reversaoDa0046 } from "../../scripts/fv2/reversao0046.mjs";
 import { reversaoDa0045 } from "../../scripts/fv2/reversao0045.mjs";
 import { atualizar } from "../../scripts/fv2/pacoteProducao.mjs";
-import { motivoParaPular, comoAplicacao } from "./helpers/postgres.js";
+import { EM_POSTGRES, motivoParaPular, comoAplicacao } from "./helpers/postgres.js";
 import { ESCOPOS_PADRAO, ctx, montar, UNI_A, ORG_A, ORG_B, UNI_B } from "./helpers/cenario.js";
 
 const cifra = criarCifraDeDadosPessoais(randomBytes(32));
 const A = ctx(); const B = ctx(ORG_B, UNI_B);
 
-test("ENSAIO 0045+0046 sobre a base 0044: dados preservados, isolamento, sem exclusão física, geração idempotente e sem pagamento", { skip: motivoParaPular(), timeout: 300000 }, async () => {
+test("ENSAIO 0045+0046 sobre a base 0044: dados preservados, isolamento, sem exclusão física, geração idempotente e sem pagamento", { skip: EM_POSTGRES ? motivoParaPular() : "ensaio de publicação: só no modo FV2_REPOSITORIO=postgres (precisa do banco real do cenário)", timeout: 300000 }, async () => {
   const { nucleo: n, repositorio } = montar({ cifraDeDadosPessoais: cifra });
   const interno = await repositorio.interno(); const dono = await interno.dono();
   const q = (sql) => dono.query(sql);
