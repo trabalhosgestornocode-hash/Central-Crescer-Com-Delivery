@@ -11,7 +11,7 @@
 // Conflito entre evidências (texto diz uma, documento diz outra) ⇒ DOCUMENTO_DE_OUTRA_UNIDADE / UNIDADE_CONFLITANTE: bloqueia.
 // Nenhuma evidência ⇒ UNIDADE_NAO_IDENTIFICADA: bloqueia e pede esclarecimento. Documento de unidade FORA do grupo ⇒ bloqueia.
 import { normalizar, normalizarDocumento } from "./configuracao.js";
-import { RESULTADO_PAGADOR, unidadePeloPagador } from "./pagador.js";
+import { RESULTADO_PAGADOR, documentoUtil, unidadePeloPagador } from "./pagador.js";
 
 export const RESULTADO_UNIDADE = Object.freeze({
   IDENTIFICADA: "IDENTIFICADA",
@@ -190,7 +190,10 @@ export function resolverUnidade({ cfg, grupo, textos, documentoDestinatario = nu
   // A marca só resolve "de qual unidade?" quando o cadastro foi lido e nenhuma OUTRA loja conhecida tem a mesma marca.
   const marcaInequivoca = (u) => cadastro !== CADASTRO.INDISPONIVEL && marcasDe(u).filter((m) => marcasCitadas.has(m))
     .every((m) => todas.filter((x) => marcasDe(x).includes(m)).length === 1 && !naoHabilitadas.some((x) => contemPalavras(nomeCanonico(x.nome), m)));
-  const expressa = fortes.size > 0 || Boolean(citada && (somenteLeitura || (marcaBasta && marcaInequivoca(citada))));
+  // 10/12 (caso real: "<compra> <marca da loja>" num grupo com duas empresas ficava sem unidade, só como pendência): com o cadastro
+  // CONSULTADO, a marca INEQUÍVOCA (nenhuma outra loja conhecida, habilitada ou não, com ela) identifica a loja também na primeira
+  // mensagem. Marca de rede com várias lojas, cadastro indisponível ou não gerido continuam perguntando.
+  const expressa = fortes.size > 0 || Boolean(citada && (somenteLeitura || ((marcaBasta || cadastro === CADASTRO.CONSULTADO) && marcaInequivoca(citada))));
   // Pagador/CNPJ/conversa de uma loja identificam a EMPRESA; a LOJA só quando o cadastro foi consultado e a empresa só tem ela.
   const lojaUnicaDaEmpresa = (u) => cadastro === null || (cadastro === CADASTRO.CONSULTADO && !naoHabilitadas.some((x) => x.organizacaoId === u.organizacaoId));
   const documentoDe = peloDocumento.length === 1 ? peloDocumento[0] : null;
@@ -222,6 +225,11 @@ export function resolverUnidade({ cfg, grupo, textos, documentoDestinatario = nu
   if (citada && expressa) return confirmaIa(citada) ? { resultado: RESULTADO_UNIDADE.IDENTIFICADA, unidade: citada, evidencia: "TEXTO" } : { resultado: RESULTADO_UNIDADE.CONFLITANTE, unidade: null, evidencia: "TEXTO_X_IA" };
   if (pagadorDe) {
     if (!confirmaIa(pagadorDe)) return { resultado: RESULTADO_UNIDADE.CONFLITANTE, unidade: null, evidencia: "PAGADOR_X_IA" };
+    // Documento do pagador marcado no cadastro como EXCLUSIVO da loja (o dono confirmou que nenhuma outra loja da empresa paga com ele):
+    // identifica a LOJA mesmo com outras lojas da empresa no cadastro (boleto sem legenda no grupo). O nome continua valendo só a empresa.
+    if (pg.evidencia === "DOCUMENTO_DO_PAGADOR" && (pagadorDe.pagadores?.documentosExclusivos ?? []).includes(documentoUtil(String(documentoPagador ?? "")))) {
+      return { resultado: RESULTADO_UNIDADE.IDENTIFICADA, unidade: pagadorDe, evidencia: "DOCUMENTO_EXCLUSIVO_DO_PAGADOR" };
+    }
     return lojaUnicaDaEmpresa(pagadorDe) ? { resultado: RESULTADO_UNIDADE.IDENTIFICADA, unidade: pagadorDe, evidencia: pg.evidencia } : naoDefinitiva;
   }
   if (documentoDe) {

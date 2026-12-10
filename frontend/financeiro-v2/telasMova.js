@@ -160,7 +160,9 @@ function contarNumeros(raiz) {
  * @param {{secao:string, ler:(url:string)=>Promise<object>, enviar:(url:string, corpo:object)=>Promise<object>,
  *          sessao:{permissoes:string[], escritaHabilitada:boolean, unidadeNome:string}, aoContador?:(n:number)=>void}} deps
  */
-export function montarMova(alvo, { secao, ler, enviar, sessao, aoContador = () => {} }) {
+import { contaDoItem, guardarContaDaMensagem, podeIrParaOCalendario } from "./contaDaMensagem.js";
+
+export function montarMova(alvo, { secao, ler, enviar, sessao, aoContador = () => {}, armazenamento = globalThis.sessionStorage, irPara = (hash) => { location.hash = hash; } }) {
   const perm = sessao.permissoes ?? [];
   const escrita = sessao.escritaHabilitada === true;
   const pode = {
@@ -168,6 +170,7 @@ export function montarMova(alvo, { secao, ler, enviar, sessao, aoContador = () =
     configurar: perm.includes("financeiro_v2.configurar") && escrita,
     cancelar: perm.includes("financeiro_v2.cancelar") && escrita,
     documentos: perm.includes("financeiro_v2.documentos"),
+    registrar: perm.includes("financeiro_v2.registrar") && escrita,
   };
   const st = { secao: secaoValida(secao), sub: "funcionamento", filtro: "revisar", busca: "", conf: { motivo: null, saida: null }, relacionadas: new Map(), gaveta: null, animar: true };
   const cache = new Map(); // chave → { carregando:Promise } | { ok, dados } | { erro }
@@ -415,6 +418,12 @@ export function montarMova(alvo, { secao, ler, enviar, sessao, aoContador = () =
     if (p?.sinaisDeInjecao) pend.push("Mensagem com texto suspeito (parece tentar dar ordens ao MOVA): revise com atenção.");
     if (competenciaAConfirmar(p)) pend.push("Competência não informada na mensagem: confirme antes de aprovar.");
     const confirmarBaixa = p?.tipo === "BAIXA_DE_OBRIGACAO" && p.conciliacao?.situacao === "CONFERIDA" && p.estado === "AGUARDANDO_REVISAO";
+    // 10/12: boleto/conta com valor e vencimento que ficou só como pendência (sem proposta): leva para Contas a Pagar já preenchido.
+    const calendario = podeIrParaOCalendario(i) ? el("section", { classe: "mova-decisao", "data-mova-calendario": "" },
+      el("h3", { texto: "Registrar no calendário" }),
+      el("p", { classe: "nota", texto: `Conta de ${reais(x.valorCentavos)} com vencimento ${dataBr(x.vencimento)}. Abre Contas a Pagar com os dados preenchidos e as contas de vencimento próximo listadas, para conferir se ela já não existe. Nada é gravado sem a sua confirmação.` }),
+      pode.registrar ? el("div", { classe: "mova-acoes" }, botao("Registrar no calendário", { "data-mova": "registrar-calendario", "data-evento": i.eventoId }, "primario"))
+        : el("p", { classe: "mova-alerta mova-alerta--info", texto: escrita ? "Registrar conta exige a permissão de registro nesta unidade." : "A escrita no Financeiro está desligada." })) : null;
     const decisao = p && p.estado === "AGUARDANDO_REVISAO" ? el("section", { classe: "mova-decisao" },
       el("h3", { texto: "Decisão" }),
       motivo ? el("p", { classe: "mova-alerta mova-alerta--info", texto: motivo }) : null,
@@ -437,6 +446,7 @@ export function montarMova(alvo, { secao, ler, enviar, sessao, aoContador = () =
       p ? el("div", { classe: "mova-gaveta-resumo" }, seloDe(ESTADO_PROPOSTA, p.estado), el("span", { classe: "nota", texto: `Proposta ${curto(p.id)}` })) : null,
       pend.length ? el("ul", { classe: "mova-pendencias" }, pend.map((t) => el("li", { texto: t }))) : null,
       decisao,
+      calendario,
       el("h3", { texto: "Mensagem original" }),
       el("blockquote", { classe: "mova-mensagem" }, el("p", { texto: i.texto ?? "(sem texto)" }), el("footer", { classe: "nota" },
         `${i.participante?.nomeExibicao ?? "Sem nome"} (${i.participante?.referencia ?? "—"}) · ${horaBr(i.recebidoEm)} · `, el("span", { title: "O nome exibido no WhatsApp não é prova de identidade.", texto: "nome exibido" }))),
@@ -806,6 +816,12 @@ export function montarMova(alvo, { secao, ler, enviar, sessao, aoContador = () =
         const r = await acaoNoServidor(b, () => enviar("/api/fv2/acoes/mova/aplicar", { propostaId: id, ...(conta?.value ? { contaId: conta.value } : {}) }), { sucesso: "Proposta aprovada e lançada no Financeiro.", recarregar: ["caixa", "visao-geral", "operacoes"] });
         if (r.ok) fecharGaveta();
         return;
+      }
+      case "registrar-calendario": {
+        const item = todosDaCaixa().find((x) => x.eventoId === b.dataset.evento);
+        if (!podeIrParaOCalendario(item)) return avisar("Esta mensagem não tem valor e vencimento lidos.", false);
+        if (!guardarContaDaMensagem(armazenamento, contaDoItem(item))) return avisar("Não foi possível abrir o formulário neste navegador.", false);
+        return irPara("#/contas-a-pagar?daMensagem=1");
       }
       case "rejeitar": {
         const v = await perguntar({ titulo: "Rejeitar a proposta?", texto: "Nada é lançado no Financeiro. O motivo fica no histórico da proposta.", campos: [{ nome: "motivo", rotulo: "Motivo da rejeição", tipo: "textarea", obrigatorio: true, min: 3 }], confirmar: "Rejeitar", perigo: true });

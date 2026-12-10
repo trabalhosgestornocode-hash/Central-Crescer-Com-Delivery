@@ -1143,6 +1143,17 @@ export async function carregarConfiguracao(pool, { identidadeServico, modo = "SI
  * LEITURA para o Centro Financeiro (Caixa de Entrada). Só para quem já passou pela sessão autenticada com financeiro_v2.ver
  * na unidade (a rota confere). Itens sem unidade (aguardando esclarecimento) vêm à parte, só do grupo da unidade.
  */
+/**
+ * 10/12: leitura guardada na PERGUNTA pendente (mensagem de texto, ou documento ainda sem unidade): só os campos da conta, para o
+ * Centro Financeiro mostrar valor e vencimento e oferecer "Registrar no calendário". Nunca o evento nem a pergunta inteira.
+ */
+const CAMPOS_DA_PENDENCIA = ["tipoDocumento", "intencao", "valorCentavos", "vencimento", "dataPagamento", "dataEmissao", "competencia", "favorecido", "identificadorDocumento", "confianca", "camposAusentes", "justificativa"];
+export function leituraDaPendencia(saida) {
+  if (!saida || typeof saida !== "object") return null;
+  const l = Object.fromEntries(CAMPOS_DA_PENDENCIA.filter((k) => saida[k] !== undefined && saida[k] !== null).map((k) => [k, saida[k]]));
+  return Object.keys(l).length ? { ...l, fonte: "PENDENCIA" } : null;
+}
+
 export function criarConsultasPostgres({ pool }) {
   const q = consultar(pool);
   const mascararJid = (j) => { const d = String(j ?? "").split("@")[0].replace(/\D/g, ""); return d ? `…${d.slice(-4)}` : null; };
@@ -1151,7 +1162,7 @@ export function criarConsultasPostgres({ pool }) {
     participante: { referencia: mascararJid(r.participante_jid), nomeExibicao: r.nome_exibicao, nomeNaoEProvaDeIdentidade: true },
     documento: r.sha256 ? { sha256: r.sha256, mime: r.mime, nomeArquivo: r.nome_arquivo } : null,
     // 15A (V-1): texto puro não tem documento — a leitura da IA vem da proposta (marcada como tal).
-    dadosExtraidos: r.leitura ?? (r.dados?.leitura ? { ...r.dados.leitura, fonte: "PROPOSTA" } : null),
+    dadosExtraidos: r.leitura ?? (r.dados?.leitura ? { ...r.dados.leitura, fonte: "PROPOSTA" } : null) ?? leituraDaPendencia(r.saida_pendente),
     proposta: r.proposta_id ? { id: r.proposta_id, tipo: r.proposta_tipo, estado: r.proposta_estado, valorCentavos: r.valor_centavos === null ? null : Number(r.valor_centavos),
       categoriaSugerida: r.dados?.categoriaSugerida ?? null, datas: r.dados?.datas ?? null, bloqueioDeAplicacao: r.dados?.bloqueioDeAplicacao ?? null, sinaisDeInjecao: r.dados?.sinaisDeInjecao ?? false,
       competenciaPendente: r.dados?.competenciaPendente === true, competenciaRevisada: r.dados?.competenciaRevisada ?? null } : null,
@@ -1161,7 +1172,8 @@ export function criarConsultasPostgres({ pool }) {
     select e.evento_id, e.recebido_em, e.tipo, e.texto, e.participante_jid, pa.nome_exibicao, ev.sha256, ev.mime, ev.nome_arquivo, d.leitura,
            p.id as proposta_id, p.tipo as proposta_tipo, p.estado as proposta_estado, p.valor_centavos, p.dados,
            (select coalesce(jsonb_agg(jsonb_build_object('decisao', x.decisao, 'motivo', x.motivo, 'em', x.em, 'propostaId', x.proposta_id) order by x.seq), '[]'::jsonb)
-              from mova.decisao x where x.evento_id = e.evento_id) as decisoes
+              from mova.decisao x where x.evento_id = e.evento_id) as decisoes,
+           (select m.leitura->'saida' from mova.mensagem_pendente m where m.evento_id = e.evento_id and m.resolvida_em is null order by m.criada_em desc limit 1) as saida_pendente
       from mova.evento e
       left join mova.participante pa on pa.grupo_jid = e.grupo_jid and pa.participante_jid = e.participante_jid
       left join lateral (select coalesce(e.documento_sha256, (select d2.sha256 from mova.documento d2 where d2.evento_id = e.evento_id limit 1)) as sha) ds on true
