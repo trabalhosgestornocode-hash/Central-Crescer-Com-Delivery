@@ -43,7 +43,7 @@ export function htmlIndicadores(ind, { meta, acima }) {
 }
 
 /** Card de um produto (stretched link: o nome é o botão; o card inteiro é clicável). */
-export function htmlCard(p, ci, { meta }) {
+export function htmlCard(p, ci, { meta, controles = "" }) {
   const tipo = ci?.tipo ?? p.tipo; const prep = tipo === "submontagem";
   const variacao = variacaoDe(ci?.tamanho);
   const c = ci?.principal ?? null;
@@ -51,7 +51,7 @@ export function htmlCard(p, ci, { meta }) {
   const foto = ci?.imagem_url;
   const pend = ci ? ci.pendencias : p.pendencias.filter((x) => x.codigo !== "sem_preco_venda").length;
   const valores = !!ci;
-  return `<li><article class="c2-card ${pend ? "c2-card-pend" : ""} ${acimaMeta(c, meta) ? "c2-card-meta" : ""}">
+  return `<li><article class="c2-card c2-est-${ci?.disponibilidade ?? "ativo"} ${pend ? "c2-card-pend" : ""} ${acimaMeta(c, meta) ? "c2-card-meta" : ""}">${controles}
     <div class="c2-card-foto c2-cat-${E(tipo)}">${foto ? `<img src="${E(foto)}" alt="" loading="lazy" />` : ilustracao(tipo)}</div>
     <div class="c2-card-corpo">
       <p class="c2-card-cat">${E(categoriaDe(tipo))}${variacao ? ` <span>${E(variacao)}</span>` : ""}</p>
@@ -74,17 +74,21 @@ export function htmlCard(p, ci, { meta }) {
  * Card da vitrine do Modo Gestão: a foto e o preço vêm primeiro; CMV em destaque ao lado do preço; custo, margem bruta e
  * contribuição numa linha secundária. Selo de homologação sobre a foto. Valor desconhecido = "—", nunca zero.
  */
-export function htmlCardGestao(p, ci, { meta }) {
+export function htmlCardGestao(p, ci, { meta, controles = "" }) {
   const tipo = ci?.tipo ?? p.tipo; const variacao = variacaoDe(ci?.tamanho);
   const c = ci?.principal ?? null; const cust = ci?.custo; const foto = ci?.imagem_url;
   const pend = ci ? ci.pendencias : p.pendencias.filter((x) => x.codigo !== "sem_preco_venda").length;
   const alerta = acimaMeta(c, meta); const neg = c?.margem_contribuicao != null && c.margem_contribuicao < 0;
   const s = SITUACAO[p.situacao] ?? SITUACAO.rascunho;
   // Pendência vem antes do selo: uma ficha homologada que perdeu um custo nunca aparece só como "Homologada".
-  const selo = pend ? `<span class="c2-selo ${p.situacao === "inconsistente" ? "c2-selo-bad" : "c2-selo-pend"}">${pend} pendência${pend === 1 ? "" : "s"}</span>`
-    : p.situacao === "homologada" ? `<span class="c2-selo c2-selo-ok" title="Custo oficial aprovado pela empresa"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7"/></svg>Homologada</span>`
+  // Homologação é um estado à parte da situação técnica: ficha homologada com custo pendente mostra os dois.
+  const homologada = ci?.homologacao === "homologada";
+  const check = `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7"/></svg>`;
+  const selo = pend && homologada ? `<span class="c2-selo c2-selo-ok" title="Receita homologada">${check}Homologada · ${pend} pendência${pend === 1 ? "" : "s"}</span>`
+    : pend ? `<span class="c2-selo ${p.situacao === "inconsistente" ? "c2-selo-bad" : "c2-selo-pend"}">${pend} pendência${pend === 1 ? "" : "s"}</span>`
+    : homologada || p.situacao === "homologada" ? `<span class="c2-selo c2-selo-ok" title="Custo oficial aprovado pela empresa"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7"/></svg>Homologada</span>`
       : `<span class="c2-selo c2-selo-${s.tom}">${E(s.rotulo)}</span>`;
-  return `<li><article class="c2-card c2-vitrine ${pend ? "c2-card-pend" : ""} ${alerta || neg ? "c2-card-meta" : ""}">
+  return `<li><article class="c2-card c2-vitrine c2-est-${ci?.disponibilidade ?? "ativo"} ${pend ? "c2-card-pend" : ""} ${alerta || neg ? "c2-card-meta" : ""}">${controles}
     <div class="c2-card-foto c2-cat-${E(tipo)}">${foto ? `<img src="${E(foto)}" alt="" loading="lazy" />` : ilustracao(tipo)}${selo}</div>
     <div class="c2-card-corpo">
       <p class="c2-card-cat">${E(categoriaDe(tipo))}${variacao ? ` · <span>${E(variacao)}</span>` : ""}</p>
@@ -102,12 +106,12 @@ export function htmlCardGestao(p, ci, { meta }) {
 }
 
 /** Linha da lista (tabela) — mesmas informações do card, em colunas. */
-export function htmlLinhaTabela(p, ci, { meta, comPreco = true }) {
+export function htmlLinhaTabela(p, ci, { meta, comPreco = true, controles = "" }) {
   const tipo = ci?.tipo ?? p.tipo; const prep = tipo === "submontagem"; const c = ci?.principal ?? null;
   const pend = ci ? ci.pendencias : p.pendencias.filter((x) => x.codigo !== "sem_preco_venda").length;
   const variacao = variacaoDe(ci?.tamanho);
-  return `<tr><th scope="row"><span class="c2-lin"><span class="c2-lin-foto c2-cat-${E(tipo)}">${ci?.imagem_url ? `<img src="${E(ci.imagem_url)}" alt="" loading="lazy" />` : ilustracao(tipo)}</span>
-      <span class="c2-lin-txt"><button class="c2-link c2-lin-nome" data-acao="abrir-ficha" data-id="${E(p.id)}">${E(p.nome)}</button><small>${E(categoriaDe(tipo))}${variacao ? ` · ${E(variacao)}` : ""}</small></span></span></th>
+  return `<tr class="c2-est-${ci?.disponibilidade ?? "ativo"}"><th scope="row"><span class="c2-lin"><span class="c2-lin-foto c2-cat-${E(tipo)}">${ci?.imagem_url ? `<img src="${E(ci.imagem_url)}" alt="" loading="lazy" />` : ilustracao(tipo)}</span>
+      <span class="c2-lin-txt"><button class="c2-link c2-lin-nome" data-acao="abrir-ficha" data-id="${E(p.id)}">${E(p.nome)}</button><small>${E(categoriaDe(tipo))}${variacao ? ` · ${E(variacao)}` : ""}</small></span>${controles ? `<span class="c2-lin-ctl">${controles}</span>` : ""}</span></th>
     <td data-rotulo="Situação">${chip(p.situacao)}${pend ? ` <span class="c2-card-npend">${pend}</span>` : ""}</td>
     ${ci ? `<td data-rotulo="${prep ? "Custo por unidade" : "Custo"}" class="c2-num">${ci.custo != null ? moeda(ci.custo, prep ? { unidade: unidadeRend(ci.unidade_rendimento, 1) } : {}) : '<span class="c2-dado-sec">indisponível</span>'}</td>
     <td data-rotulo="${prep ? "Rendimento" : "Preço"}" class="c2-num">${prep ? `${numero(ci.rendimento, 3)} ${E(unidadeRend(ci.unidade_rendimento, ci.rendimento))}` : c ? `${moeda(c.preco)} <small>${E(CANAL[c.canal] ?? c.canal)}</small>` : '<span class="c2-dado-sec">sem preço</span>'}</td>

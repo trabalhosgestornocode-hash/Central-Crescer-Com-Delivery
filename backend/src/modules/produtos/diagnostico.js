@@ -160,7 +160,7 @@ export function produtosEmCiclo(grafo) {
  * @param {object} grafo de carregarGrafo()
  * @param {{precoVendaPorProduto?: Map<string, number|null>}} [opcoes] preço vigente (qualquer canal) por produto
  */
-export function diagnosticarOrganizacao(grafo, { precoVendaPorProduto = new Map(), pendenciasCarga = null } = {}) {
+export function diagnosticarOrganizacao(grafo, { precoVendaPorProduto = new Map(), pendenciasCarga = null, incluirInativos = false } = {}) {
   const ciclos = produtosEmCiclo(grafo);
   const porProduto = new Map(); // id -> [{codigo, detalhe, causa}]
   const raizes = new Map(); // chave da causa -> {codigo, alvo, nome, detalhe, sugestao, diretos:Set}
@@ -168,7 +168,7 @@ export function diagnosticarOrganizacao(grafo, { precoVendaPorProduto = new Map(
   const raiz = (chave, base) => { if (!raizes.has(chave)) raizes.set(chave, { ...base, chave, diretos: new Set() }); return raizes.get(chave); };
 
   for (const p of grafo.produtos) {
-    if (p.ativo === false) continue;
+    if (p.ativo === false && !incluirInativos) continue;
     const linhas = (grafo.fichaByProd.get(p.id) ?? []).filter(ativa);
     if (!linhas.length) add(p.id, { codigo: "sem_componentes", causa: `prod:${p.id}` });
     if (ciclos.has(p.id)) add(p.id, { codigo: "ciclo", causa: `ciclo:${p.id}` });
@@ -232,7 +232,7 @@ export function diagnosticarOrganizacao(grafo, { precoVendaPorProduto = new Map(
       criticidade: CATALOGO_PENDENCIAS[r.codigo].criticidade, ...CATALOGO_PENDENCIAS[r.codigo] };
   }).sort((a, b) => CRITICIDADE[b.criticidade] - CRITICIDADE[a.criticidade] || b.qtd_impactados - a.qtd_impactados);
 
-  const produtos = grafo.produtos.filter((p) => p.ativo !== false).map((p) => {
+  const produtos = grafo.produtos.filter((p) => incluirInativos || p.ativo !== false).map((p) => {
     const pend = porProduto.get(p.id) ?? [];
     const pior = pend.reduce((m, x) => Math.max(m, CRITICIDADE[CATALOGO_PENDENCIAS[x.codigo].criticidade]), -1);
     const situacao = situacaoFicha({ produto: p, pendencias: pend, pior });
@@ -287,7 +287,7 @@ export function dimensoesDaFicha(item, { temPreco, temCondicoesCanal }) {
 
 const semPendenciaTecnica = (p) => !p.pendencias.some((x) => x.codigo !== "sem_preco_venda");
 
-function resumir(produtos, grafo, causasRaiz) {
+export function resumir(produtos, grafo, causasRaiz) {
   const conta = (f) => produtos.filter(f).length;
   const insumosAtivos = [...grafo.insumoById.values()].filter((i) => i.ativo !== false);
   const insumosSemCusto = insumosAtivos.filter((i) => i.custo_zero_declarado !== true && !(Number(i.preco_unitario) > 0)).length;
@@ -298,7 +298,8 @@ function resumir(produtos, grafo, causasRaiz) {
     insumos: grafo.insumoById.size,
     insumos_sem_custo: insumosSemCusto,
     insumos_custo_zero_declarado: insumosAtivos.filter((i) => i.custo_zero_declarado === true).length,
-    homologadas: conta((p) => p.situacao === "homologada"),
+    // Homologação é um estado próprio: conta a ficha homologada mesmo que hoje tenha uma pendência (ex.: custo perdido).
+    homologadas: conta((p) => p.homologacao === "homologada"),
     elegiveis_homologacao: conta((p) => elegibilidadeHomologacao(p).elegivel),
     rendimentos_suspeitos: causasRaiz.filter((c) => c.codigo === "rendimento_unidade_suspeita").length,
     sem_preco_venda: conta((p) => p.pendencias.some((x) => x.codigo === "sem_preco_venda")),

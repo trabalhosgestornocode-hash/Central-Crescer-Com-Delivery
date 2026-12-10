@@ -106,17 +106,18 @@ test("homologação efetiva: dentro da tolerância permanece homologada", () => 
   assert.deepEqual(homologacaoEfetiva("p", gHom(0.03)), { estado: "homologada", motivo: null }); // custo 3,00 = homologado
   assert.deepEqual(homologacaoEfetiva("p", gHom(0.0301)), { estado: "homologada", motivo: null }); // +0,33% < 0,5%
 });
-test("homologação efetiva: mudança de preço de insumo além de 0,5% invalida (custo_alterado)", () => {
+test("homologação efetiva: mudança de custo NÃO invalida; volta como variação para o aviso financeiro", () => {
   assert.equal(HOMOLOGACAO_TOLERANCIA_CUSTO, 0.005);
-  assert.deepEqual(homologacaoEfetiva("p", gHom(0.0320)), { estado: "pendente", motivo: "custo_alterado" });
-  assert.deepEqual(homologacaoEfetiva("p", gHom(0.0250)), { estado: "pendente", motivo: "custo_alterado" }); // para baixo também
+  for (const [preco, sinal] of [[0.0320, 1], [0.0250, -1]]) {
+    const r = homologacaoEfetiva("p", gHom(preco));
+    assert.equal(r.estado, "homologada"); assert.equal(Math.sign(r.custo_variacao), sinal);
+  }
 });
 test("homologação efetiva: pendente traz o motivo gravado; nao_aplicavel (Subways) nunca muda", () => {
   assert.deepEqual(homologacaoEfetiva("p", gHom(0.03, { estado: "pendente", motivo: "composicao_alterada" })), { estado: "pendente", motivo: "composicao_alterada" });
   assert.deepEqual(homologacaoEfetiva("p", gHom(0.5, { estado: "nao_aplicavel" })), { estado: "nao_aplicavel", motivo: null });
 });
-test("CMV homologado some quando o custo se afasta do homologado", () => {
+test("CMV da ficha homologada segue o custo ATUAL quando o insumo é reajustado", () => {
   const r = resumoProduto({ produtoId: "p", grafo: gHom(0.05), precoVenda: 20 });
-  assert.equal(r.homologacao, "pendente"); assert.equal(r.homologacao_motivo, "custo_alterado");
-  assert.equal(r.cmv_homologado_pct, null); assert.equal(r.motivo_sem_cmv_homologado, "pendente_homologacao");
+  assert.equal(r.homologacao, "homologada"); assert.equal(r.cmv_homologado_pct, 25);
 });

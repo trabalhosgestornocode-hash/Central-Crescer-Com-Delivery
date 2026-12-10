@@ -13,6 +13,8 @@ import {
 import { bloqueiosDaCarga, pendenciasCargaAbertas, conferirPendenciasCarga } from "./pendenciasCarga.js";
 import { lerTudo } from "./custo.js";
 // Critério ÚNICO de integridade (o mesmo da experiência nova) + pendências de carga paginadas.
+import { preparacoesControladas, planejarHomologacao } from "./homologacao.js";
+import { montarRetrato } from "./versoes.js";
 import { pendenciasCargaPorProduto, diagnosticoIntegridade, motivosIntegridade } from "./integridade.js";
 
 export async function listarProdutos({ organizacaoId, vendavel, tipo }) {
@@ -296,51 +298,108 @@ export async function atualizarProduto({ organizacaoId, id, dados, usuario }) {
 // (homologacao != 'nao_aplicavel'). Subways/cadastro manual não têm esse controle.
 // Homologar exige ficha ÍNTEGRA; reabrir devolve a 'pendente'. Sempre auditado.
 // ===========================================================================
-export async function definirHomologacao({ organizacaoId, produtoId, acao, usuario, integridade = null }) {
+export async function definirHomologacao({ organizacaoId, produtoId, acao, usuario, observacao = null }) {
   const id = v.uuid(produtoId, "Produto");
   if (!["homologar", "reabrir"].includes(acao)) throw ApiError.badRequest('Ação inválida: use "homologar" ou "reabrir".');
+  const p = await produtoComControle(organizacaoId, id);
+  if (acao === "homologar") {
+    const r = await homologarFichas({ organizacaoId, ids: [id], usuario, observacao });
+    if (r.erros.length) throw r.erros[0].erro;
+    return { id, homologacao: "homologada", alterado: r.homologadas.includes(id) };
+  }
+  const efetiva = homologacaoEfetiva(id, await carregarGrafo(organizacaoId));
+  if (efetiva.estado === "pendente") return { id, homologacao: "pendente", alterado: false };
+  // Reabrir não apaga nada: as versões homologadas continuam em ficha_versoes.
+  const { error } = await supabase.from("produtos")
+    .update({ homologacao: "pendente", homologacao_motivo: "reaberta_manualmente", homologado_em: null, homologado_por: null, homologado_por_nome: null, homologado_custo: null })
+    .eq("id", p.id).eq("organizacao_id", organizacaoId);
+  if (error) throw ApiError.badRequest(error.message);
+  await registrarHistorico({ organizacaoId, produtoId: id, usuario, mudancas: [{ campo: "homologacao", rotulo: "Homologação da ficha", valor_anterior: efetiva.estado, valor_novo: "pendente" }] });
+  return { id, homologacao: "pendente", alterado: true };
+}
+
+async function produtoComControle(organizacaoId, id) {
   const { data: p, error } = await supabase
     .from("produtos").select("id, nome, homologacao").eq("organizacao_id", organizacaoId).eq("id", id).single();
   if (error && /homologacao|does not exist|schema cache|could not find/i.test(error.message)) throw ApiError.badRequest("Homologação indisponível neste ambiente (migration 157 não aplicada).");
   if (!p) throw ApiError.notFound("Produto não encontrado");
   if (p.homologacao === "nao_aplicavel" || p.homologacao == null) throw new ApiError(409, `"${p.nome}" não tem controle de homologação (cadastro manual).`);
+  return p;
+}
 
-  const grafo = integridade?.grafo ?? await carregarGrafo(organizacaoId);
-  const efetiva = homologacaoEfetiva(id, grafo);
-  let custoAgora = null;
-  if (acao === "homologar") {
-    const res = resumoProduto({ produtoId: id, grafo, precoVenda: null });
-    if (["sem_componentes", "insumo_sem_custo", "insumo_inativo"].includes(res.status_ficha.chave)) {
-      throw new ApiError(409, `A ficha de "${p.nome}" está incompleta (${res.status_ficha.label}). Complete-a antes de homologar.`, { status_ficha: res.status_ficha });
-    }
-    const cargas = integridade?.cargas ?? await pendenciasCargaPorProduto(organizacaoId);
-    const carga = bloqueiosDaCarga(id, grafo, cargas);
-    if (carga.preparacoes.length) {
-      throw new ApiError(409, `"${p.nome}" usa preparação com pendência da planilha ainda não conferida (${carga.preparacoes.map((x) => x.nome).join(", ")}). Confira a preparação primeiro.`, { codigo: "PREPARACAO_COM_PENDENCIA_DA_CARGA" });
-    }
-    if (carga.proprias.length) {
-      throw new ApiError(409, `A ficha de "${p.nome}" tem ${carga.proprias.length} pendência(s) da planilha (item descartado, nome sem correspondência ou custo inválido). Corrija a ficha e marque as pendências como conferidas antes de homologar.`, { codigo: "PENDENCIAS_DA_CARGA" });
-    }
-    // Critério ÚNICO de integridade (mesmo motor da experiência nova, vale com ou sem products_cmv_v2): olha as
-    // preparações em qualquer nível, insumo sem custo, rendimento suspeito, unidade ausente, ciclo. Nenhuma chamada
-    // direta à API homologa ficha que a Central de Pendências marca como não confiável.
-    const integ = integridade ?? await diagnosticoIntegridade(organizacaoId, { grafo, cargas });
-    const motivos = motivosIntegridade(integ.porId.get(id));
-    if (motivos.length) {
-      throw new ApiError(409, `A ficha de "${p.nome}" não passa na verificação de integridade: ${motivos.join(" ")}`, { codigo: "FICHA_SEM_INTEGRIDADE", motivos });
-    }
-    custoAgora = custoTotalProduto(id, grafo); // custo HOMOLOGADO: base da invalidação por mudança de preço
+/** Recusa (com o motivo) uma ficha que não pode ser homologada agora; `grafo` já reflete o que o lote aprovou antes. */
+function validarParaHomologar(p, { grafo, integridade, cargas }) {
+  const res = resumoProduto({ produtoId: p.id, grafo, precoVenda: null });
+  if (["sem_componentes", "insumo_sem_custo", "insumo_inativo"].includes(res.status_ficha.chave)) {
+    throw new ApiError(409, `A ficha de "${p.nome}" está incompleta (${res.status_ficha.label}). Complete-a antes de homologar.`, { status_ficha: res.status_ficha });
   }
-  const novo = acao === "homologar" ? "homologada" : "pendente";
-  // Já está no estado pedido e o estado é VÁLIDO (nada mudou desde a homologação): nada a fazer.
-  if (efetiva.estado === novo && !(novo === "homologada" && p.homologacao !== "homologada")) return { id, homologacao: novo, alterado: false };
-  const patch = acao === "homologar"
-    ? { homologacao: "homologada", homologacao_motivo: null, homologado_em: new Date().toISOString(), homologado_por: null, homologado_por_nome: usuario?.nome ?? usuario?.email ?? null, homologado_custo: custoAgora }
-    : { homologacao: "pendente", homologacao_motivo: "reaberta_manualmente", homologado_em: null, homologado_por: null, homologado_por_nome: null, homologado_custo: null };
-  const { error: eUp } = await supabase.from("produtos").update(patch).eq("id", id).eq("organizacao_id", organizacaoId);
-  if (eUp) throw ApiError.badRequest(eUp.message);
-  await registrarHistorico({ organizacaoId, produtoId: id, usuario, mudancas: [{ campo: "homologacao", rotulo: "Homologação da ficha", valor_anterior: efetiva.estado + (efetiva.motivo ? ` (${efetiva.motivo})` : ""), valor_novo: novo }] });
-  return { id, homologacao: novo, alterado: true };
+  const carga = bloqueiosDaCarga(p.id, grafo, cargas);
+  if (carga.preparacoes.length) {
+    throw new ApiError(409, `"${p.nome}" usa preparação com pendência da planilha ainda não conferida (${carga.preparacoes.map((x) => x.nome).join(", ")}). Confira a preparação primeiro.`, { codigo: "PREPARACAO_COM_PENDENCIA_DA_CARGA" });
+  }
+  if (carga.proprias.length) {
+    throw new ApiError(409, `A ficha de "${p.nome}" tem ${carga.proprias.length} pendência(s) da planilha (item descartado, nome sem correspondência ou custo inválido). Corrija a ficha e marque as pendências como conferidas antes de homologar.`, { codigo: "PENDENCIAS_DA_CARGA" });
+  }
+  // Critério ÚNICO de integridade (o mesmo da Central de Pendências): preparações em qualquer nível, insumo sem custo,
+  // rendimento suspeito, unidade ausente, ciclo.
+  const motivos = motivosIntegridade(integridade.porId.get(p.id));
+  if (motivos.length) {
+    throw new ApiError(409, `A ficha de "${p.nome}" não passa na verificação de integridade: ${motivos.join(" ")}`, { codigo: "FICHA_SEM_INTEGRIDADE", motivos });
+  }
+  const pendentes = preparacoesControladas(p.id, grafo).filter((dep) => (grafo.homologacaoById.get(dep) ?? "pendente") !== "homologada");
+  if (pendentes.length) {
+    throw new ApiError(409, `"${p.nome}" usa preparação ainda não homologada (${pendentes.map((x) => grafo.nomeProdById.get(x)).join(", ")}). Homologue a preparação primeiro.`, { codigo: "PREPARACAO_NAO_HOMOLOGADA" });
+  }
+}
+
+function erroDeHomologacao(error) {
+  const m = error?.message ?? "";
+  if (/does not exist|schema cache|could not find/i.test(m)) return ApiError.badRequest("Homologação indisponível neste ambiente (migration 181 não aplicada).");
+  if (/FICHA_MUDOU|PREPARACAO_NAO_HOMOLOGADA/.test(m)) return new ApiError(409, "Uma ficha mudou durante a homologação. Nada foi homologado: gere a prévia de novo.", { codigo: "FICHA_MUDOU" });
+  return ApiError.badRequest(m);
+}
+
+/**
+ * Homologa uma ou várias fichas: valida cada uma, monta o RETRATO de quem passou e grava tudo numa transação
+ * (versão + estado). O banco aborta se qualquer ficha tiver mudado desde a leitura.
+ */
+export async function homologarFichas({ organizacaoId, ids, usuario, observacao = null }) {
+  const unicos = [...new Set(ids)];
+  const resultado = { homologadas: [], ja_estavam: [], erros: [] };
+  // A assinatura é lida ANTES do grafo: qualquer mudança entre as duas leituras é detectada na gravação.
+  const { data: assinaturas, error: eA } = await supabase.rpc("fn_assinaturas", { p_org: organizacaoId, p_ids: unicos });
+  if (eA) throw erroDeHomologacao(eA);
+  const grafo = await carregarGrafo(organizacaoId);
+  const cargas = await pendenciasCargaPorProduto(organizacaoId);
+  const integridade = await diagnosticoIntegridade(organizacaoId, { grafo, cargas });
+  const [mao, ops, origens] = await Promise.all([
+    carregarMaoDeObra(organizacaoId).catch(() => new Map()),
+    lerTudo((de, ate) => supabase.from("ficha_operacional").select("*").eq("organizacao_id", organizacaoId).order("produto_id").range(de, ate)),
+    lerTudo((de, ate) => supabase.from("catalogo_origem").select("entidade_id, referencia").eq("organizacao_id", organizacaoId).eq("entidade", "produto").order("id").range(de, ate)),
+  ]);
+  const opPor = new Map((ops.data ?? []).map((o) => [o.produto_id, o]));
+  const categoria = new Map((origens.data ?? []).map((o) => [o.entidade_id, o.referencia?.fontes?.[0]?.categoria ?? null]));
+  const plano = planejarHomologacao(integridade.diag.produtos, grafo);
+  const itens = [];
+  for (const id of unicos.sort((a, b) => (plano.get(a)?.ordem ?? 0) - (plano.get(b)?.ordem ?? 0))) {
+    try {
+      const p = await produtoComControle(organizacaoId, v.uuid(id, "Produto"));
+      if (p.homologacao === "homologada") { resultado.ja_estavam.push(id); continue; }
+      validarParaHomologar(p, { grafo, integridade, cargas });
+      const retrato = montarRetrato(id, { grafo, operacional: opPor.get(id) ?? null, maoDeObra: mao.get(id) ?? [], categoria: categoria.get(id) ?? null });
+      itens.push({ produto_id: id, assinatura: assinaturas?.[id] ?? null, custo: retrato.custos.unitario, retrato, observacao: v.textoOpcional(observacao, "Observação", { max: 500 }) });
+      grafo.homologacaoById.set(id, "homologada"); // libera quem depende dela, mais adiante no mesmo lote
+    } catch (e) {
+      resultado.erros.push({ id, erro: e });
+    }
+  }
+  if (itens.length) {
+    const { data, error } = await supabase.rpc("fn_homologar_fichas", { p_org: organizacaoId, p_itens: itens, p_usuario_nome: usuario?.nome ?? null, p_usuario_email: usuario?.email ?? null });
+    if (error) throw erroDeHomologacao(error);
+    resultado.homologadas.push(...(data?.homologadas ?? []));
+    resultado.ja_estavam.push(...(data?.ja_estavam ?? []));
+  }
+  return resultado;
 }
 
 /**
@@ -373,22 +432,12 @@ export async function conferirPendenciasDaCarga({ organizacaoId, produtoId, usua
   return { id, conferidas: abertas.length };
 }
 
-/** Homologa várias fichas de uma vez (cada uma validada individualmente: ficha incompleta é recusada e reportada). */
+/** Homologa várias fichas de uma vez (cada uma validada; a gravação é única). */
 export async function homologarLote({ organizacaoId, ids, usuario }) {
   if (!Array.isArray(ids) || !ids.length) throw ApiError.badRequest("Informe ao menos uma ficha.");
   if (ids.length > 500) throw ApiError.badRequest("No máximo 500 fichas por vez.");
-  const resultado = { homologadas: [], ja_estavam: [], recusadas: [] };
-  // Um único diagnóstico para o lote (mesmo critério da homologação individual, sem N cargas do grafo).
-  const integridade = await diagnosticoIntegridade(organizacaoId);
-  for (const id of [...new Set(ids)]) {
-    try {
-      const r = await definirHomologacao({ organizacaoId, produtoId: id, acao: "homologar", usuario, integridade });
-      (r.alterado ? resultado.homologadas : resultado.ja_estavam).push(id);
-    } catch (e) {
-      resultado.recusadas.push({ id, motivo: e.message });
-    }
-  }
-  return resultado;
+  const r = await homologarFichas({ organizacaoId, ids, usuario });
+  return { homologadas: r.homologadas, ja_estavam: r.ja_estavam, recusadas: r.erros.map((x) => ({ id: x.id, motivo: x.erro.message })) };
 }
 
 /**
@@ -692,16 +741,17 @@ export async function adicionarComponente({ organizacaoId, produtoId, dados, usu
     }
     throw ApiError.badRequest(res.error.message);
   }
+  await registrarComposicao({ organizacaoId, pid, usuario, linha, rotulo: "Item adicionado à receita", para: linha.quantidade });
   return recalcularEObter(organizacaoId, pid);
 }
 
-export async function atualizarComponente({ organizacaoId, produtoId, fichaId, dados }) {
+export async function atualizarComponente({ organizacaoId, produtoId, fichaId, dados, usuario }) {
   const pid = v.uuid(produtoId, "Produto");
   const fid = v.uuid(fichaId, "Item da ficha");
   await garantirProduto(organizacaoId, pid);
 
   const { data: linha } = await supabase
-    .from("ficha_tecnica").select("id, produto_id, insumo_id, subproduto_id").eq("id", fid).single();
+    .from("ficha_tecnica").select("id, produto_id, insumo_id, subproduto_id, quantidade").eq("id", fid).single();
   if (!linha || linha.produto_id !== pid) throw ApiError.notFound("Item da ficha não encontrado.");
 
   const b = v.corpo(dados);
@@ -731,21 +781,33 @@ export async function atualizarComponente({ organizacaoId, produtoId, fichaId, d
     res = await supabase.from("ficha_tecnica").update({ quantidade: patch.quantidade }).eq("id", fid);
   }
   if (res.error) throw ApiError.badRequest(res.error.message);
+  if (patch.quantidade !== undefined && Number(patch.quantidade) !== Number(linha.quantidade)) {
+    await registrarComposicao({ organizacaoId, pid, usuario, linha, rotulo: "Quantidade alterada", de: linha.quantidade, para: patch.quantidade });
+  }
   return recalcularEObter(organizacaoId, pid);
 }
 
-export async function removerComponente({ organizacaoId, produtoId, fichaId }) {
+/** Toda mudança de composição entra no histórico da ficha (nome do componente e quantidade na unidade-base). */
+async function registrarComposicao({ organizacaoId, pid, usuario, linha, rotulo, de = null, para = null }) {
+  const tabela = linha.insumo_id ? "insumos" : "produtos";
+  const { data } = await supabase.from(tabela).select("nome").eq("organizacao_id", organizacaoId).eq("id", linha.insumo_id ?? linha.subproduto_id).maybeSingle();
+  const com = (q) => (q == null ? null : `${data?.nome ?? "item"} — ${Number(q)}`);
+  await registrarHistorico({ organizacaoId, produtoId: pid, usuario, mudancas: [{ campo: "ficha_composicao", rotulo, valor_anterior: com(de), valor_novo: com(para) }] });
+}
+
+export async function removerComponente({ organizacaoId, produtoId, fichaId, usuario }) {
   const pid = v.uuid(produtoId, "Produto");
   const fid = v.uuid(fichaId, "Item da ficha");
   await garantirProduto(organizacaoId, pid);
 
   const { data: linha } = await supabase
-    .from("ficha_tecnica").select("id, produto_id").eq("id", fid).single();
+    .from("ficha_tecnica").select("id, produto_id, insumo_id, subproduto_id, quantidade").eq("id", fid).single();
   if (!linha || linha.produto_id !== pid) throw ApiError.notFound("Item da ficha não encontrado.");
 
   // Remover da ficha NÃO exclui o insumo da unidade — só a linha da ficha.
   const { error } = await supabase.from("ficha_tecnica").delete().eq("id", fid);
   if (error) throw ApiError.badRequest(error.message);
+  await registrarComposicao({ organizacaoId, pid, usuario, linha, rotulo: "Item removido da receita", de: linha.quantidade });
   return recalcularEObter(organizacaoId, pid);
 }
 
@@ -776,7 +838,14 @@ export async function excluirProduto({ organizacaoId, id }) {
       { bloqueio: "vendas", quantidade: nVendas, sugestao: "inativar" });
   }
 
-  // 2) É componente da ficha de outro produto?
+  // 2) Tem versão homologada? O retrato aprovado não pode sumir junto com o produto.
+  const { count: nVersoes } = await supabase.from("ficha_versoes").select("id", { count: "exact", head: true }).eq("produto_id", produtoId);
+  if (nVersoes > 0) {
+    throw new ApiError(409, `"${prod.nome}" não pode ser excluído: possui ${nVersoes} versão(ões) homologada(s). Inative o produto para tirá-lo de circulação preservando o histórico.`,
+      { bloqueio: "versoes", quantidade: nVersoes, sugestao: "inativar" });
+  }
+
+  // 3) É componente da ficha de outro produto?
   const { data: usos } = await supabase
     .from("ficha_tecnica").select("produto_id").eq("subproduto_id", produtoId);
   if (usos?.length) {

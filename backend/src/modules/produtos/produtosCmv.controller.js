@@ -22,7 +22,10 @@ export const obterRascunho = h((req) => s.obterRascunho({ organizacaoId: org(req
 export const salvarRascunho = h((req) => s.salvarRascunho({ organizacaoId: org(req), id: req.params.rid, body: req.body, usuario: identidadeOperacional(req) }));
 export const excluirRascunho = h((req) => s.excluirRascunho({ organizacaoId: org(req), id: req.params.rid }));
 export const previaHomologacao = h((req) => s.previaHomologacao({ organizacaoId: org(req) }));
-export const homologarSelecionadas = h((req) => s.homologarSelecionadas({ organizacaoId: org(req), ids: req.body?.ids, usuario: identidadeOperacional(req) }));
+export const homologarSelecionadas = h((req) => s.homologarSelecionadas({ organizacaoId: org(req), ids: req.body?.ids, observacao: req.body?.observacao, usuario: identidadeOperacional(req) }));
+export const versoes = h((req) => s.versoes({ organizacaoId: org(req), produtoId: req.params.id }));
+export const compararVersoes = h((req) => s.compararVersoes({ organizacaoId: org(req), produtoId: req.params.id, de: req.query.de, para: req.query.para }));
+export const restaurarVersao = h((req) => s.restaurarVersao({ organizacaoId: org(req), produtoId: req.params.id, numero: req.params.numero, usuario: identidadeOperacional(req) }));
 export const recuperarFicha = h((req) => s.recuperarFicha({ organizacaoId: org(req), produtoId: req.params.id }));
 export const simular = h((req) => s.simular({ organizacaoId: org(req), produtoId: req.params.id, canal: req.body?.canal, preco: req.body?.preco, metaCmv: req.body?.meta_cmv, margemContribuicaoAlvo: req.body?.margem_contribuicao_alvo }));
 // Ficha OPERACIONAL (2.1). Custos só para quem tem cmv.ver; a visão de produção nunca tem custo.

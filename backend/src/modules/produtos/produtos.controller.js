@@ -98,6 +98,7 @@ export const atualizarComponente = asyncHandler(async (req, res) => {
     produtoId: req.params.id,
     fichaId: req.params.fichaId,
     dados: req.body ?? {},
+    usuario: identidadeOperacional(req),
   });
   res.json({ data });
 });
@@ -107,6 +108,7 @@ export const removerComponente = asyncHandler(async (req, res) => {
     organizacaoId: req.tenant.organizacaoId,
     produtoId: req.params.id,
     fichaId: req.params.fichaId,
+    usuario: identidadeOperacional(req),
   });
   res.json({ data });
 });

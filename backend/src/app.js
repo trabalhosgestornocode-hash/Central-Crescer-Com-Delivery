@@ -90,6 +90,7 @@ export function createApp() {
   app.use("/api/v1/administrativo/site-institucional/midias", express.json({ limit: "8mb" }));
   app.use("/api/v1/administrativo/gestao-crescer/importacoes", express.json({ limit: LIMITES_CORPO.gestaoCrescerImportacao }));
   app.use("/api/publico/site", express.json({ limit: "64kb" }));
+  app.use(/^\/api\/v1\/produtos\/cmv\/precos\//, express.json({ limit: "5mb" }));
   app.use(express.json({ limit: LIMITES_CORPO.padrao }));
 
   app.use(morgan(emProducao ? "combined" : "dev", {

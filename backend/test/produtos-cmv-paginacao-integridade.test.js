@@ -15,7 +15,7 @@ function criarBanco(tabelas) {
   const log = [];
   const db = {
     tabelas, log, rpcs: [],
-    rpc(nome, args) { db.rpcs.push({ nome, args }); return Promise.resolve({ data: { lote_id: "l", corrigidos: args.p_itens?.length ?? 0, alterado: true }, error: null }); },
+    rpc(nome, args) { db.rpcs.push({ nome, args }); return Promise.resolve({ data: { lote_id: "l", corrigidos: args.p_itens?.length ?? 0, alterado: true, homologadas: nome === "fn_homologar_fichas" ? args.p_itens.map((i) => i.produto_id) : undefined }, error: null }); },
     from(nome) {
       const f = []; let op = "select"; let payload = null; const ords = []; let faixa = null; let lim = null;
       const ok = (r) => f.every((x) => (x.op === "eq" ? r[x.col] === x.val : x.op === "neq" ? JSON.stringify(r[x.col]) !== JSON.stringify(x.val) && r[x.col] !== x.val : x.op === "in" ? x.val.includes(r[x.col]) : true));
