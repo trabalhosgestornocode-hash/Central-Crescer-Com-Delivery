@@ -149,3 +149,18 @@ t("BC-10 documento que NÃO é cobrança (comprovante) com pedido de pagamento c
   assert.deepEqual([h.decisao, h.motivo], ["BLOQUEADO", "INTENCAO_PROIBIDA:PEDIR_PAGAMENTO"]);
   assert.equal((await propostas(s)).length, 0);
 });
+
+test("BC-11 documento do pagador EXCLUSIVO da loja identifica a loja mesmo com outras lojas da empresa; sem a marca, pergunta", async () => {
+  const { validarConfiguracao } = await import("../../src/modules/mova-financeiro/index.js");
+  const { resolverUnidade } = await import("../../src/modules/mova-financeiro/dominio/unidade.js");
+  const O = "00000000-0000-4000-8000-00000000000f", L = "00000000-0000-4000-8000-0000000000f1", G = "120000000000000077@g.us";
+  const fontes = { situacao: "CONFIRMADA", sistemaDeLoja: "SAIPOS", plataformas: ["IFOOD"], anotaAiPelaSaipos: false };
+  const montar = (exclusivo) => validarConfiguracao({ modo: "SIMULACAO", identidadeServico: { usuarioId: "eeeeeeee-0000-4000-8000-0000000000f2" },
+    unidades: [{ organizacaoId: O, unidadeId: L, nome: "Loja Alfa", apelidos: ["alfa"], fontes, pagadores: [{ documento: "11222333000181", ...(exclusivo ? { exclusivoDaLoja: true } : {}) }] }],
+    gruposAutorizados: [{ grupoId: G, unidades: [L], acesso: "ABERTO" }],
+    unidadesNaoHabilitadas: [{ organizacaoId: O, unidadeId: "00000000-0000-4000-8000-0000000000f3", nome: "Loja Beta" }], cadastroDeUnidades: "CONSULTADO" });
+  const r = (cfg) => resolverUnidade({ cfg, grupo: { unidades: [L] }, textos: [], documentoPagador: "11.222.333/0001-81" });
+  assert.equal(r(montar(false)).resultado, "UNIDADE_NAO_IDENTIFICADA");
+  const x = r(montar(true));
+  assert.deepEqual([x.resultado, x.unidade?.unidadeId, x.evidencia], ["IDENTIFICADA", L, "DOCUMENTO_EXCLUSIVO_DO_PAGADOR"]);
+});
