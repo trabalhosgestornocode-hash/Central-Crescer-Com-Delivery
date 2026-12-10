@@ -215,7 +215,7 @@ export function montarRecuperacao(produtoId, grafo, diagItem, precos = []) {
   const cods = new Set((diagItem?.pendencias ?? []).map((x) => x.codigo));
   const etapaDe = { sem_componentes: "ingredientes", quantidade_invalida: "ingredientes", insumo_sem_custo: "ingredientes", insumo_inativo: "ingredientes",
     preparacao_comprometida: "ingredientes", ciclo: "ingredientes", rendimento_unidade_suspeita: "porcionamento", rendimento_expansao_alta: "porcionamento",
-    rendimento_sem_unidade: "porcionamento", sem_preco_venda: "precos", quantidade_unidade_suspeita: "ingredientes" };
+    rendimento_sem_unidade: "porcionamento", sem_preco_venda: "precos", pendencia_carga: "ingredientes", quantidade_unidade_suspeita: "ingredientes" };
   const pendentes = new Set([...cods].map((c) => etapaDe[c]).filter(Boolean));
   const etapas = ETAPAS_POR_NATUREZA[natureza].map((e) => ({
     etapa: e,

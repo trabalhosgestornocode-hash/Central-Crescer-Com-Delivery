@@ -13,6 +13,7 @@ const DIM = { g: ["massa", 1], kg: ["massa", 1000], ml: ["volume", 1], l: ["volu
 const ativa = (f) => f.ativo !== false;
 
 /** Abaixo disto (rendimento ÷ massa dos componentes) o rendimento é tratado como erro de unidade provável. */
+import { descreverPendenciaCarga } from "./pendenciasCarga.js";
 import { linhasSuspeitas } from "./quantidades.js";
 export const RAZAO_RENDIMENTO_MIN = 0.05;
 /** Acima disto, aviso (expansão improvável sem água/ar declarados — ex.: gelato com overrun deve ser conferido). */
@@ -83,8 +84,8 @@ export const CATALOGO_PENDENCIAS = {
     correcao: "Informe a quantidade usada ou remova a linha.",
   },
   pendencia_carga: {
-    criticidade: "alta", onde: "Origem (planilha importada)",
-    problema: "A importação registrou um item que precisa de conferência (linha descartada, nome sem correspondência ou custo inválido na planilha).",
+    criticidade: "alta", onde: "Itens da planilha a conferir",
+    problema: "Um item da planilha original não entrou corretamente na ficha.",
     impacto: "A ficha pode estar sem um componente que existia na planilha original.",
     correcao: "Compare a ficha com a planilha, ajuste o que faltar e marque as pendências da carga como conferidas.",
   },
@@ -181,7 +182,7 @@ export function diagnosticarOrganizacao(grafo, { precoVendaPorProduto = new Map(
     if (ciclos.has(p.id)) add(p.id, { codigo: "ciclo", causa: `ciclo:${p.id}` });
     // Pendências PRÓPRIAS da carga (a propagação pelas preparações é feita abaixo, como as demais).
     const carga = pendenciasCarga?.(p.id);
-    if (carga?.length) add(p.id, { codigo: "pendencia_carga", causa: `prod:${p.id}`, detalhe: [...new Set(carga.map((x) => x.codigo))] });
+    if (carga?.length) add(p.id, { codigo: "pendencia_carga", causa: `prod:${p.id}`, detalhe: [...new Set(carga.map((x) => x.codigo))], textos: [...new Set(carga.map(descreverPendenciaCarga))] });
     for (const f of linhas) {
       const q = Number(f.quantidade);
       if (!Number.isFinite(q) || q <= 0) add(p.id, { codigo: "quantidade_invalida", causa: `prod:${p.id}`, detalhe: f.id });
