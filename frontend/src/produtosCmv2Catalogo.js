@@ -81,8 +81,12 @@ export function htmlCardGestao(p, ci, { meta, controles = "" }) {
   const alerta = acimaMeta(c, meta); const neg = c?.margem_contribuicao != null && c.margem_contribuicao < 0;
   const s = SITUACAO[p.situacao] ?? SITUACAO.rascunho;
   // Pendência vem antes do selo: uma ficha homologada que perdeu um custo nunca aparece só como "Homologada".
-  const selo = pend ? `<span class="c2-selo ${p.situacao === "inconsistente" ? "c2-selo-bad" : "c2-selo-pend"}">${pend} pendência${pend === 1 ? "" : "s"}</span>`
-    : p.situacao === "homologada" ? `<span class="c2-selo c2-selo-ok" title="Custo oficial aprovado pela empresa"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7"/></svg>Homologada</span>`
+  // Homologação é um estado à parte da situação técnica: ficha homologada com custo pendente mostra os dois.
+  const homologada = ci?.homologacao === "homologada";
+  const check = `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7"/></svg>`;
+  const selo = pend && homologada ? `<span class="c2-selo c2-selo-ok" title="Receita homologada">${check}Homologada · ${pend} pendência${pend === 1 ? "" : "s"}</span>`
+    : pend ? `<span class="c2-selo ${p.situacao === "inconsistente" ? "c2-selo-bad" : "c2-selo-pend"}">${pend} pendência${pend === 1 ? "" : "s"}</span>`
+    : homologada || p.situacao === "homologada" ? `<span class="c2-selo c2-selo-ok" title="Custo oficial aprovado pela empresa"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7"/></svg>Homologada</span>`
       : `<span class="c2-selo c2-selo-${s.tom}">${E(s.rotulo)}</span>`;
   return `<li><article class="c2-card c2-vitrine c2-est-${ci?.disponibilidade ?? "ativo"} ${pend ? "c2-card-pend" : ""} ${alerta || neg ? "c2-card-meta" : ""}">${controles}
     <div class="c2-card-foto c2-cat-${E(tipo)}">${foto ? `<img src="${E(foto)}" alt="" loading="lazy" />` : ilustracao(tipo)}${selo}</div>

@@ -298,7 +298,8 @@ export function resumir(produtos, grafo, causasRaiz) {
     insumos: grafo.insumoById.size,
     insumos_sem_custo: insumosSemCusto,
     insumos_custo_zero_declarado: insumosAtivos.filter((i) => i.custo_zero_declarado === true).length,
-    homologadas: conta((p) => p.situacao === "homologada"),
+    // Homologação é um estado próprio: conta a ficha homologada mesmo que hoje tenha uma pendência (ex.: custo perdido).
+    homologadas: conta((p) => p.homologacao === "homologada"),
     elegiveis_homologacao: conta((p) => elegibilidadeHomologacao(p).elegivel),
     rendimentos_suspeitos: causasRaiz.filter((c) => c.codigo === "rendimento_unidade_suspeita").length,
     sem_preco_venda: conta((p) => p.pendencias.some((x) => x.codigo === "sem_preco_venda")),

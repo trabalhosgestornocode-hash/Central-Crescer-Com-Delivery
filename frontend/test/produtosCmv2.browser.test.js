@@ -119,6 +119,7 @@ const servidorTratador = async (req, res) => {
       if (d.comercial) {
         if (c === "/api/v1/produtos/cmv/catalogo") return json(res, 200, { data: d.comercial.catalogo });
         if (c === "/api/v1/produtos/cmv/disponibilidade") { for (const i of d.comercial.catalogo.itens) if (corpo.ids.includes(i.id)) i.disponibilidade = corpo.status; return json(res, 200, { data: { alterados: corpo.ids.length } }); }
+        if ((m = c.match(/^\/api\/v1\/produtos\/([^/]+)\/homologacao$/))) { const i = d.comercial.catalogo.itens.find((y) => y.id === m[1]); i.homologacao = corpo.acao === "homologar" ? "homologada" : "pendente"; i.homologavel = corpo.acao !== "homologar"; return json(res, 200, { data: { id: m[1] } }); }
         if (c === "/api/v1/produtos/cmv/precos/empresas") return json(res, 200, { data: { empresas: [{ id: "org", nome: "Loja A", atual: true }, { id: "org2", nome: "Loja B", atual: false }] } });
         if (c === "/api/v1/produtos/cmv/precos/previa") return json(res, 200, { data: corpo.aba ? d.comercial.previa(corpo.empresas) : { abas: ["TESTE"] } });
         if (c === "/api/v1/produtos/cmv/precos/aplicar") return json(res, 200, { data: { precos: 2, faixas_peso: 2, empresas: 2 } });
@@ -645,7 +646,7 @@ describe("Perfil COZINHA + QR Code (2.1) — navegador real", { skip: PULAR, tim
 
 // ---------------------------------------------------------------- gestão comercial: disponibilidade, importação, buffet
 const comercialSintetico = () => {
-  const item = (id, nome, tipo, disponibilidade) => ({ id, nome, tipo, vendavel: tipo !== "submontagem", disponibilidade, situacao: "aguardando_revisao", pendencias: 0, custo_confiavel: true, custo: 5, custo_lote: 5, rendimento: 1, canais: [], principal: null });
+  const item = (id, nome, tipo, disponibilidade) => ({ id, nome, tipo, vendavel: tipo !== "submontagem", disponibilidade, homologacao: "pendente", homologavel: id === "bolo", situacao: "aguardando_revisao", pendencias: 0, custo_confiavel: true, custo: 5, custo_lote: 5, rendimento: 1, canais: [], principal: null });
   const itens = [item("bolo", "BOLO BASE", "sobremesa", "ativo"), item("cap", "CAPPUCCINO", "bebida", "pausado"), item("cook", "COOKIE TRADICIONAL", "sobremesa", "ativo"), item("velho", "TORTA ANTIGA", "sobremesa", "inativo"), item("cb", "CREME BASE", "submontagem", "ativo")];
   const catalogoC = { itens, indicadores: { produtos: 2, preparacoes: 1, completas: 2, incompletas: 0, com_preco: 0, custo_conhecido: 2, cmv_medio_simples: null, cmv_medio_amostra: 0, margem_negativa: 0, condicoes_configuradas: false } };
   const previa = (empresas) => ({ abas: ["TESTE"], coluna_preco: "Preço balcão (R$)", coluna_nome: "Produto", empresas: empresas.map((id, n) => ({
@@ -683,7 +684,7 @@ describe("Produtos / CMV — gestão comercial (navegador real)", { skip: PULAR,
       assert.deepEqual(await nomes(pagina), ["TORTA ANTIGA"]);
       await pagina.click('[data-disp-filtro="todos"]');
       await pagina.click('.c2-menu-btn[data-id="bolo"]');
-      assert.deepEqual(await pagina.$$eval(".c2-menu [role=menuitem]", (e) => e.map((x) => x.textContent.replace("✓", "").trim())), ["Ativo", "Pausado", "Inativo", "Editar ficha", "Editar preço", "Consultar histórico"]);
+      assert.deepEqual(await pagina.$$eval(".c2-menu [role=menuitem]", (e) => e.map((x) => x.textContent.replace("✓", "").trim())), ["Ativo", "Pausado", "Inativo", "Editar ficha técnica", "Editar preço de balcão", "Homologar ficha", "Consultar histórico", "Imprimir ficha"]);
       assert.equal(await pagina.$(".c2-ficha-status"), null, "o menu não abre a ficha");
       await foto(pagina, "comercial-menu", false);
       await pagina.click('.c2-menu [data-status="pausado"]');
@@ -704,6 +705,27 @@ describe("Produtos / CMV — gestão comercial (navegador real)", { skip: PULAR,
       await pagina.waitForSelector(".c2-dialogo[open] h2");
       assert.deepEqual(erros, []);
     } finally { await contexto.close(); }
+  });
+
+  test("menu: homologar e revisar com confirmação; ação some para quem não é elegível ou não é administrador", async () => {
+    const { pagina, contexto, erros } = await abrirCatalogo();
+    const acoes = async (id) => { await pagina.click(`.c2-menu-btn[data-id="${id}"]`); const r = await pagina.$$eval(".c2-menu [role=menuitem]", (e) => e.map((x) => x.textContent.replace("✓", "").trim())); await pagina.keyboard.press("Escape"); return r; };
+    try {
+      assert.ok(!(await acoes("cook")).includes("Homologar ficha"), "com pendência não há homologar");
+      await pagina.click('.c2-menu-btn[data-id="bolo"]'); await pagina.click('.c2-menu [data-com="homologar"]');
+      await pagina.click('.c2-dialogo button[value="sim"]');
+      await pagina.waitForFunction(() => !document.querySelector(".c2-dialogo"));
+      for (let n = 0; n < 50 && !api.corpos.some((x) => x.chamada.endsWith("/homologacao")); n++) await pagina.waitForTimeout(100); // a requisição sai depois do diálogo fechar
+      assert.deepEqual(api.corpos.findLast((x) => x.chamada.endsWith("/homologacao")).corpo, { acao: "homologar" });
+      await pagina.waitForTimeout(600);
+      assert.ok((await acoes("bolo")).includes("Revisar homologação"));
+      api.papel = "consulta"; await pagina.reload();
+      await pagina.waitForFunction(() => document.querySelector("#menu li[data-rota]"));
+      await abrirProdutosQualquer(pagina); await pagina.click('.c2-nav-item[data-area="produtos"]'); await pagina.waitForSelector(".c2-menu-btn");
+      assert.deepEqual(await acoes("bolo"), ["Ver ficha técnica", "Consultar histórico", "Imprimir ficha"]);
+      assert.equal(await pagina.$('[data-acao="homologacao"]'), null);
+      assert.deepEqual(erros, []);
+    } finally { api.papel = "admin"; await contexto.close(); }
   });
 
   test("importação: arquivo, aba, prévia por empresa, escolha espelhada na outra loja e confirmação", async () => {

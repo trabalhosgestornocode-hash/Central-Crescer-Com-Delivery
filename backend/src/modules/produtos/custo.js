@@ -109,14 +109,14 @@ export function custoTotalProduto(produtoId, grafo, prof = 0) {
   return total / rendimentoDe(produtoId, grafo);
 }
 
-/** Variação relativa do custo, desde a homologação, que a invalida (mudança de preço de insumo, p.ex.). */
+/** Variação de custo, desde a homologação, a partir da qual a tela avisa (não invalida). */
 export const HOMOLOGACAO_TOLERANCIA_CUSTO = 0.005;
 
 /**
- * Homologação EFETIVA: o estado gravado, a menos que o custo atual tenha se afastado do custo homologado
- * além da tolerância — aí vale 'pendente' com motivo 'custo_alterado' (composição e rendimento já são
- * invalidados no banco por gatilho, migration 158). Produtos sem controle ('nao_aplicavel') nunca mudam.
- * @returns {{estado: string, motivo: string|null}}
+ * Homologação TÉCNICA: o estado gravado. Quem devolve a ficha para revisão é o banco (gatilhos 158/180), quando muda a
+ * receita, o rendimento, o aproveitamento ou o padrão de preparo. Mudança de CUSTO não invalida a receita aprovada:
+ * volta em `custo_variacao` (fração) quando passa da tolerância, para virar aviso financeiro à parte.
+ * @returns {{estado: string, motivo: string|null, custo_variacao?: number}}
  */
 export function homologacaoEfetiva(produtoId, grafo) {
   const estado = grafo.homologacaoById?.get(produtoId) ?? "nao_aplicavel";
@@ -124,8 +124,8 @@ export function homologacaoEfetiva(produtoId, grafo) {
   if (estado !== "homologada") return { estado, motivo: estado === "pendente" ? motivo : null };
   const base = Number(grafo.homologadoCustoById?.get(produtoId));
   if (Number.isFinite(base) && base > 0) {
-    const atual = custoTotalProduto(produtoId, grafo);
-    if (Math.abs(atual - base) / base > HOMOLOGACAO_TOLERANCIA_CUSTO) return { estado: "pendente", motivo: "custo_alterado" };
+    const variacao = (custoTotalProduto(produtoId, grafo) - base) / base;
+    if (Math.abs(variacao) > HOMOLOGACAO_TOLERANCIA_CUSTO) return { estado, motivo: null, custo_variacao: variacao };
   }
   return { estado, motivo: null };
 }

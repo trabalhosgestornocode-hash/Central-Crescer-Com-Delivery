@@ -4,10 +4,27 @@
 import { dimensoesDaFicha, CATALOGO_PENDENCIAS } from "./diagnostico.js";
 import { custoTotalProduto, rendimentoDe } from "./custo.js";
 import { simularPreco } from "./precificacao.js";
+import { planejarHomologacao } from "./homologacao.js";
+import { homologacaoEfetiva } from "./custo.js";
 import { disponibilidadeDe } from "./disponibilidade.js";
 
 const ORDEM_CANAL = ["balcao", "app", "ifood", "uber", "outro"];
 const CRIT = { critica: 3, alta: 2, media: 1, baixa: 0 };
+
+function estadosDaFicha(d, p, grafo, tecnicas) {
+  const h = p.homologacao ?? "nao_aplicavel";
+  const cods = new Set(tecnicas.map((x) => x.codigo));
+  const receita = [...cods].filter((c) => c !== "insumo_sem_custo");
+  const grave = receita.some((c) => CATALOGO_PENDENCIAS[c]?.criticidade === "critica");
+  const revisar = h === "pendente" && !!p.homologacao_motivo;
+  const ef = h === "homologada" ? homologacaoEfetiva(d.id, grafo) : null;
+  return {
+    homologacao: h, homologacao_motivo: h === "pendente" ? p.homologacao_motivo ?? null : null,
+    situacao_tecnica: grave ? "inconsistente" : receita.length ? "incompleta" : revisar ? "em_revisao" : "apta",
+    custo_pendente: cods.has("insumo_sem_custo"),
+    custo_variacao_pct: ef?.custo_variacao != null ? ef.custo_variacao * 100 : null,
+  };
+}
 
 /** Custo direto das linhas de embalagem da ficha (a embalagem dentro de preparações fica no custo dos ingredientes). */
 function custoEmbalagemDireta(id, grafo) {
@@ -26,6 +43,7 @@ function custoEmbalagemDireta(id, grafo) {
  */
 export function montarCatalogo({ grafo, precos, condicoes, diag }) {
   const prodById = new Map(grafo.produtos.map((p) => [p.id, p]));
+  const plano = planejarHomologacao(diag.produtos, grafo);
   const itens = diag.produtos.map((d) => {
     const p = prodById.get(d.id) ?? {};
     const tecnicas = d.pendencias.filter((x) => x.codigo !== "sem_preco_venda");
@@ -49,7 +67,9 @@ export function montarCatalogo({ grafo, precos, condicoes, diag }) {
     const pior = tecnicas.reduce((m, x) => Math.max(m, CRIT[CATALOGO_PENDENCIAS[x.codigo]?.criticidade] ?? 0), -1);
     return {
       id: d.id, nome: d.nome, tipo: d.tipo, vendavel: d.vendavel, tamanho: p.tamanho ?? null, imagem_url: p.imagem_url ?? null,
-      disponibilidade: disponibilidadeDe(p), situacao: d.situacao, pendencias: tecnicas.length, pior_criticidade: pior < 0 ? null : Object.keys(CRIT).find((k) => CRIT[k] === pior),
+      disponibilidade: disponibilidadeDe(p), situacao: d.situacao,
+      // Quatro estados independentes: disponibilidade, situação técnica, homologação e preço comercial.
+      ...estadosDaFicha(d, p, grafo, tecnicas), homologavel: !!plano.get(d.id)?.elegivel, preco_validado: canais.some((c) => c.canal === "balcao"), pendencias: tecnicas.length, pior_criticidade: pior < 0 ? null : Object.keys(CRIT).find((k) => CRIT[k] === pior),
       custo_confiavel: dims.custo_confiavel, custo_lote: lote, custo, rendimento: rend, unidade_rendimento: grafo.unidadeRendimentoById?.get(d.id) ?? null,
       custo_embalagem: custo == null || prep ? null : custoEmbalagemDireta(d.id, grafo) / rend, // por unidade vendida
       canais, principal: canais[0] ?? null,

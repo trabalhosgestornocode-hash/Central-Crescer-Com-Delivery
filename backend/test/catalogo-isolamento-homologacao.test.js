@@ -118,18 +118,13 @@ test("repetir a homologação de uma ficha ainda válida não altera nada (idemp
   const r = await svc.definirHomologacao({ organizacaoId: A, produtoId: id(1), acao: "homologar", usuario: ADMIN });
   assert.equal(r.alterado, false);
 });
-test("INVALIDAÇÃO por custo: reajuste de insumo > 0,5% invalida; a lista mostra 'pendente/custo_alterado'; rehomologar renova o custo base", async () => {
+test("CUSTO não invalida: reajuste de insumo mantém a receita homologada, com o responsável e o custo de referência", async () => {
   const { db, svc } = await ambiente();
   await svc.definirHomologacao({ organizacaoId: A, produtoId: id(1), acao: "homologar", usuario: ADMIN });
-  let lista = (await svc.listarFichasCatalogo({ organizacaoId: A })).itens.find((i) => i.id === id(1));
-  assert.equal(lista.homologacao, "homologada"); assert.equal(lista.homologado_por_nome, "Admin Teste");
   db.tabelas.insumos.find((i) => i.id === id(901)).preco_unitario = 0.0102; // +2%
-  lista = (await svc.listarFichasCatalogo({ organizacaoId: A })).itens.find((i) => i.id === id(1));
-  assert.equal(lista.homologacao, "pendente"); assert.equal(lista.homologacao_motivo, "custo_alterado");
-  assert.equal(lista.homologado_por_nome, null); assert.equal(lista.pode_homologar, true);
-  const r = await svc.definirHomologacao({ organizacaoId: A, produtoId: id(1), acao: "homologar", usuario: ADMIN });
-  assert.equal(r.alterado, true);
-  assert.ok(Math.abs(T(db, 1).homologado_custo - 1.02) < 1e-9);
+  const lista = (await svc.listarFichasCatalogo({ organizacaoId: A })).itens.find((i) => i.id === id(1));
+  assert.equal(lista.homologacao, "homologada"); assert.equal(lista.homologado_por_nome, "Admin Teste");
+  assert.ok(Math.abs(T(db, 1).homologado_custo - 1) < 1e-9);
 });
 test("reabrir homologação registra motivo e limpa responsável", async () => {
   const { db, svc } = await ambiente();
@@ -310,12 +305,12 @@ test("PREPARAÇÃO ISOLADA: preparação de OUTRA empresa não é encontrada; pr
   await assert.rejects(() => addPrep(svc, A, 3, { subproduto_id: id(5), quantidade: 1 }), /não encontrado/i); // produto da B pelo contexto A
   assert.equal(db.tabelas.ficha_tecnica.length, n);
 });
-test("PREPARAÇÃO + HOMOLOGAÇÃO: adicionar muda o custo além da tolerância => a ficha homologada deixa de valer (custo_alterado)", async () => {
+test("PREPARAÇÃO + HOMOLOGAÇÃO: dublê sem gatilho — só o custo mudou, a homologação gravada permanece (o banco é quem devolve por composição)", async () => {
   const { svc } = await ambientePrep();
   await svc.definirHomologacao({ organizacaoId: A, produtoId: id(1), acao: "homologar", usuario: ADMIN });
   await addPrep(svc, A, 1, { subproduto_id: id(5), quantidade: 200, unidade: "g" });
   const it = (await svc.listarFichasCatalogo({ organizacaoId: A })).itens.find((i) => i.id === id(1));
-  assert.equal(it.homologacao, "pendente"); assert.equal(it.homologacao_motivo, "custo_alterado");
+  assert.equal(it.homologacao, "homologada");
 });
 test("PREPARAÇÃO: a lista de produtos expõe rendimento e unidade (para o seletor) e só as da própria empresa", async () => {
   const { svc } = await ambientePrep();
@@ -393,4 +388,15 @@ test("DETALHE: pendência da planilha aberta aparece em catalogo.bloqueios_carga
   assert.deepEqual(d.catalogo.bloqueios_carga, { proprias: 1, preparacoes: [] });
   const d5 = await svc.obterProduto({ organizacaoId: A, id: id(5) });
   assert.deepEqual(d5.catalogo.bloqueios_carga.preparacoes, ["Produto 1"]);
+});
+
+test("DEPENDÊNCIA: produto só é homologado depois da preparação; o lote processa a preparação primeiro", async () => {
+  const { db, svc } = await ambientePrep();
+  await addPrep(svc, A, 1, { subproduto_id: id(5), quantidade: 200, unidade: "g" });
+  const prep = db.tabelas.produtos.find((p) => p.id === id(5));
+  Object.assign(prep, { homologacao: "pendente", rendimento: 50 });
+  await assert.rejects(svc.definirHomologacao({ organizacaoId: A, produtoId: id(1), acao: "homologar", usuario: ADMIN }), /preparação ainda não homologada/);
+  const r = await svc.homologarLote({ organizacaoId: A, ids: [id(1), id(5)], usuario: ADMIN });
+  assert.deepEqual(r.recusadas, []);
+  assert.deepEqual(r.homologadas, [id(5), id(1)]);
 });

@@ -697,3 +697,9 @@ button.c2-barras-rot { color: var(--c2-tinta); }
 .c2-buffet-faixas li { display: grid; padding: 10px 14px; border: 1px solid var(--c2-linha); border-radius: 12px; }
 .c2-buffet-faixas small { color: var(--c2-sec); }
 @media (max-width: 860px) { .c2-lote { position: static; } .c2-lote-acoes { margin-left: 0; width: 100%; } .c2-lote-acoes .c2-btn { flex: 1; } }
+
+#c2-hom-form li[hidden] { display: none; }
+/* disponibilidade abaixo do menu (não disputa espaço com o selo de homologação) e título da faixa sem corte */
+.c2-card > .c2-disp-selo { top: 46px; right: 10px; }
+.c2-card > .c2-disp-selo-ativo { right: 19px; }
+.c2-faixa-txt strong { flex: none; }

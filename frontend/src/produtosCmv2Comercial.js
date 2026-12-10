@@ -31,7 +31,7 @@ export function htmlFiltroDisponibilidade(todos, mapa) {
   const n = { todos: todos.length, ativo: 0, pausado: 0, inativo: 0 };
   for (const p of todos) n[dispDe(mapa, p.id)]++;
   return `<div class="c2-disp-barra"><div class="c2-disp-filtros" role="group" aria-label="Disponibilidade no cardápio">${FILTROS.map(([k, r]) => `<button type="button" class="c2-disp-f c2-disp-f-${k}" data-disp-filtro="${k}" aria-pressed="${estado.filtro === k}">${r} <small>${n[k]}</small></button>`).join("")}</div>
-    <span class="c2-disp-acoes">${pode("produtos.editar") ? `<button type="button" class="c2-link" data-com="selecionar">${estado.selecionando ? "Cancelar seleção" : "Selecionar vários"}</button><button type="button" class="c2-link" data-area-ir="importar">Importar preços</button>` : ""}<button type="button" class="c2-link" data-area-ir="revisao">Revisão comercial</button></span></div>`;
+    <span class="c2-disp-acoes">${pode("produtos.editar") ? `<button type="button" class="c2-link" data-com="selecionar">${estado.selecionando ? "Cancelar seleção" : "Selecionar vários"}</button><button type="button" class="c2-link" data-area-ir="importar">Importar preços</button>` : ""}<button type="button" class="c2-link" data-area-ir="revisao">Revisão comercial</button>${pode("configuracoes.gerenciar") ? `<button type="button" class="c2-link" data-acao="homologacao">Homologar fichas</button>` : ""}</span></div>`;
 }
 
 export function htmlLote(filtrados, visiveis) {
@@ -41,7 +41,7 @@ export function htmlLote(filtrados, visiveis) {
   return `<div class="c2-lote" role="region" aria-label="Alteração em lote"><strong aria-live="polite">${n} selecionado${n === 1 ? "" : "s"}</strong>
     <button type="button" class="c2-link" data-com="todos">Selecionar os ${filtrados.length} filtrados</button>
     <button type="button" class="c2-link" data-com="limpar">Limpar</button>
-    <span class="c2-lote-acoes">${Object.entries(DISPONIBILIDADE).map(([k, r]) => `<button type="button" class="c2-btn c2-btn-sec c2-btn-p" data-com="lote" data-status="${k}" ${n ? "" : "disabled"}><span class="c2-disp-ponto c2-disp-${k}"></span>${k === "ativo" ? "Ativar" : k === "pausado" ? "Pausar" : "Inativar"}</button>`).join("")}</span></div>`;
+    <span class="c2-lote-acoes">${Object.entries(DISPONIBILIDADE).map(([k, r]) => `<button type="button" class="c2-btn c2-btn-sec c2-btn-p" data-com="lote" data-status="${k}" ${n ? "" : "disabled"}><span class="c2-disp-ponto c2-disp-${k}"></span>${k === "ativo" ? "Ativar" : k === "pausado" ? "Pausar" : "Inativar"}</button>`).join("")}${pode("configuracoes.gerenciar") ? `<button type="button" class="c2-btn c2-btn-p" data-com="lote-homologar" ${n ? "" : "disabled"}>Homologar</button>` : ""}</span></div>`;
 }
 
 /** Controles sobrepostos ao card/linha: indicação discreta, caixa de seleção e menu de três pontos. */
@@ -51,7 +51,7 @@ export function htmlControles(p, mapa) {
   const d = ci.disponibilidade ?? "ativo";
   return `${estado.selecionando ? `<label class="c2-disp-check"><input type="checkbox" data-sel="${E(p.id)}" ${estado.selecao.has(p.id) ? "checked" : ""} /><span class="c2-sr">Selecionar ${E(p.nome)}</span></label>` : ""}
     <span class="c2-disp-selo c2-disp-selo-${d}"><span class="c2-disp-ponto c2-disp-${d}"></span><span class="${d === "ativo" ? "c2-sr" : ""}">${DISPONIBILIDADE[d]}</span></span>
-    <button type="button" class="c2-menu-btn" data-com="menu" data-id="${E(p.id)}" data-nome="${E(p.nome)}" data-status="${d}" aria-haspopup="menu" aria-label="Ações de ${E(p.nome)}"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="3" r="1.5"/><circle cx="8" cy="8" r="1.5"/><circle cx="8" cy="13" r="1.5"/></svg></button>`;
+    <button type="button" class="c2-menu-btn" data-com="menu" data-id="${E(p.id)}" data-nome="${E(p.nome)}" data-status="${d}" data-homolog="${E(ci.homologacao ?? "nao_aplicavel")}" data-homologavel="${ci.homologavel ? "1" : ""}" aria-haspopup="menu" aria-label="Ações de ${E(p.nome)}"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="3" r="1.5"/><circle cx="8" cy="8" r="1.5"/><circle cx="8" cy="13" r="1.5"/></svg></button>`;
 }
 
 // ------------------------------------------------------------------ menu, confirmação e histórico
@@ -65,9 +65,13 @@ function abrirMenu(btn) {
   const m = document.createElement("div");
   m.className = "c2-menu"; m.dataset.id = btn.dataset.id; m.setAttribute("role", "menu");
   const editar = pode("produtos.editar");
+  const homologa = pode("configuracoes.gerenciar");
+  const h = btn.dataset.homolog;
   const item = (com, rot, extra = "") => `<button type="button" role="menuitem" data-com="${com}" data-id="${E(btn.dataset.id)}" data-nome="${E(btn.dataset.nome)}" ${extra}>${rot}</button>`;
   m.innerHTML = `${editar ? Object.entries(DISPONIBILIDADE).map(([k, r]) => item("status", `<span class="c2-disp-ponto c2-disp-${k}"></span>${r}${btn.dataset.status === k ? '<span class="c2-menu-atual" aria-label="situação atual">✓</span>' : ""}`, `data-status="${k}" ${btn.dataset.status === k ? "disabled" : ""}`)).join("") + "<hr />" : ""}
-    ${item("ficha", "Editar ficha")}${editar ? item("preco", "Editar preço") : ""}${item("historico", "Consultar histórico")}`;
+    ${item("ficha", editar ? "Editar ficha técnica" : "Ver ficha técnica")}${editar ? item("preco", "Editar preço de balcão") : ""}
+    ${homologa && h === "pendente" && btn.dataset.homologavel ? item("homologar", "Homologar ficha") : ""}${homologa && h === "homologada" ? item("reabrir", "Revisar homologação") : ""}
+    ${item("historico", "Consultar histórico")}${item("imprimir", "Imprimir ficha")}`;
   (el("#c2") ?? document.body).appendChild(m);
   const r = btn.getBoundingClientRect();
   const alt = m.offsetHeight; const abaixo = r.bottom + 4 + alt <= window.innerHeight;
@@ -86,7 +90,7 @@ function dialogo(html) {
   return d;
 }
 
-const confirmar = (titulo, texto, rotulo) => new Promise((ok) => {
+export const confirmar = (titulo, texto, rotulo) => new Promise((ok) => {
   const d = dialogo(`<h2 class="c2-h2">${E(titulo)}</h2><p class="c2-dado-sec">${E(texto)}</p><form method="dialog" class="c2-dialogo-rodape"><button class="c2-btn c2-btn-sec" value="nao">Cancelar</button><button class="c2-btn" value="sim">${E(rotulo)}</button></form>`);
   d.addEventListener("close", () => ok(d.returnValue === "sim"));
 });
@@ -276,12 +280,36 @@ export async function aoClicarComercial(ev, ctx) {
   if (!b) { if (!ev.target.closest(".c2-menu, .c2-dialogo")) fecharFlutuantes(); return false; }
   const { com, id, nome, status } = b.dataset;
   if (com === "menu") { abrirMenu(b); return true; }
-  if (com !== "imp-aplicar" && com !== "lote") fecharFlutuantes();
+  if (!["imp-aplicar", "lote", "lote-homologar"].includes(com)) fecharFlutuantes();
   switch (com) {
     case "status": await mudarStatus([id], status, nome, ctx); break;
     case "ficha": ctx.abrirFicha(id); break;
     case "preco": await ctx.abrirFicha(id); { const d = el(".c2-preco-det"); if (d) { d.open = true; d.querySelector('[name="preco"]')?.focus(); d.scrollIntoView({ block: "center" }); } } break;
     case "historico": await historico(id, nome); break;
+    case "imprimir": await ctx.imprimir(id); break;
+    case "homologar": case "reabrir": {
+      const reabrir = com === "reabrir";
+      const ok = await confirmar(reabrir ? `Revisar homologação: ${nome}` : `Homologar: ${nome}`,
+        reabrir ? "A ficha volta para revisão (assim como os produtos que a usam, quando a receita mudar). O histórico é mantido." : "O custo passa a ser o oficial desta ficha. Ela continua editável: mudar a receita devolve para revisão.",
+        reabrir ? "Reabrir para revisão" : "Homologar");
+      if (!ok) break;
+      const g = geracaoContexto();
+      await api.definirHomologacaoFicha(id, reabrir ? "reabrir" : "homologar");
+      if (contextoMudou(g)) break;
+      toast(reabrir ? "Ficha devolvida para revisão." : "Ficha homologada.");
+      await ctx.recarregar();
+      break;
+    }
+    case "lote-homologar": {
+      const ids = [...estado.selecao];
+      if (!ids.length || !await confirmar(`Homologar ${ids.length} ficha(s) selecionada(s)`, "Só entram as que não têm pendência técnica; as demais voltam com o motivo. Preparações são processadas primeiro.", "Homologar")) break;
+      const g = geracaoContexto();
+      const r = await api.cmv2HomologarLote(ids);
+      if (contextoMudou(g)) break;
+      toast(`${r.homologadas.length} homologada(s); ${r.recusadas.length} recusada(s).`);
+      estado.selecao.clear(); estado.selecionando = false; await ctx.recarregar();
+      break;
+    }
     case "selecionar": estado.selecionando = !estado.selecionando; estado.selecao.clear(); ctx.repintar(); break;
     case "todos": estado.selecao = new Set(estado.filtrados); ctx.repintar(); break;
     case "limpar": estado.selecao.clear(); ctx.repintar(); break;

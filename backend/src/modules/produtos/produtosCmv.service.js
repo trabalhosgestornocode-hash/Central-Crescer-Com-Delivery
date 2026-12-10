@@ -19,6 +19,7 @@ import { naturezaCusto } from "../insumos/insumos.calc.js";
 import { pendenciasCargaAbertas, CODIGOS_CARGA_BLOQUEANTES } from "./pendenciasCarga.js";
 import { homologadasComInconsistencia } from "./integridade.js";
 import { montarCatalogo } from "./catalogoIndicadores.js";
+import { planejarHomologacao } from "./homologacao.js";
 import { disponibilidadeDe } from "./disponibilidade.js";
 
 const tabelaAusente = (e) => e && /does not exist|schema cache|could not find|column/i.test(e.message ?? "");
@@ -51,8 +52,9 @@ async function contexto(organizacaoId, { incluirInativos = false } = {}) {
   const [precos, condicoes, cargas] = await Promise.all([
     precosDaOrganizacao(grafo),
     condicoesComerciais({ organizacaoId }).catch(() => ({ configurado: false, canais: [] })),
-    lerTudo((de, ate) => supabase.from("catalogo_origem").select("entidade_id, pendencias").eq("organizacao_id", organizacaoId).eq("entidade", "produto").order("id").range(de, ate)),
+    lerTudo((de, ate) => supabase.from("catalogo_origem").select("entidade_id, referencia, pendencias").eq("organizacao_id", organizacaoId).eq("entidade", "produto").order("id").range(de, ate)),
   ]);
+  const categorias = new Map((cargas.data ?? []).map((o) => [o.entidade_id, o.referencia?.fontes?.[0]?.categoria ?? null]));
   const cargaPorProduto = new Map();
   for (const o of cargas.data ?? []) cargaPorProduto.set(o.entidade_id, [...(cargaPorProduto.get(o.entidade_id) ?? []), ...(o.pendencias ?? [])]);
   const precoVigente = new Map([...precos].map(([id, ls]) => [id, Math.max(0, ...ls.map((l) => Number(l.preco) || 0)) || null]));
@@ -62,7 +64,7 @@ async function contexto(organizacaoId, { incluirInativos = false } = {}) {
     precoVendaPorProduto: precoVigente.size ? precoVigente : new Map([["__sem_tabela__", null]]),
     pendenciasCarga: (pid) => pendenciasCargaAbertas(cargaPorProduto.get(pid) ?? []).filter((x) => CODIGOS_CARGA_BLOQUEANTES.has(x.codigo)),
   });
-  return { grafo, precos, precoVigente, condicoes, diag };
+  return { grafo, precos, precoVigente, condicoes, diag, categorias };
 }
 
 /** Modelo de operação inferido dos DADOS (nunca do nome/ID): orienta quais etapas e textos o front mostra. */
@@ -347,8 +349,13 @@ export async function simular({ organizacaoId, produtoId, canal, preco, metaCmv,
 
 // ------------------------------------------------------------------ homologação revisada
 export async function previaHomologacao({ organizacaoId }) {
-  const { diag } = await contexto(organizacaoId);
-  const itens = diag.produtos.map((p) => ({ id: p.id, nome: p.nome, tipo: p.tipo, situacao: p.situacao, homologacao: p.homologacao, ...elegibilidadeHomologacao(p) }));
+  const { diag, grafo, categorias } = await contexto(organizacaoId);
+  const plano = planejarHomologacao(diag.produtos, grafo);
+  const itens = diag.produtos.map((p) => {
+    const r = plano.get(p.id);
+    return { id: p.id, nome: p.nome, tipo: p.tipo, situacao: p.situacao, homologacao: p.homologacao, natureza: p.tipo === "submontagem" ? "preparacao" : "produto_final",
+      categoria: categorias.get(p.id) ?? null, elegivel: r.elegivel, motivos: r.motivos, ordem: r.ordem, depende_de: r.depende_de.map((id) => ({ id, nome: grafo.nomeProdById.get(id) })) };
+  }).sort((a, b) => a.ordem - b.ordem || a.nome.localeCompare(b.nome, "pt-BR"));
   return {
     elegiveis: itens.filter((i) => i.elegivel),
     bloqueadas: itens.filter((i) => !i.elegivel && i.situacao !== "homologada" && i.homologacao !== "nao_aplicavel"),
@@ -367,7 +374,7 @@ export async function homologarSelecionadas({ organizacaoId, ids, usuario }) {
   const elegivel = new Map(previa.elegiveis.map((i) => [i.id, i]));
   const bloqueio = new Map(previa.bloqueadas.map((i) => [i.id, i]));
   const resultado = { homologadas: [], recusadas: [] };
-  for (const id of [...new Set(ids)]) {
+  for (const id of [...new Set(ids)].sort((a, b) => (elegivel.get(a)?.ordem ?? 0) - (elegivel.get(b)?.ordem ?? 0))) {
     if (!elegivel.has(id)) { resultado.recusadas.push({ id, motivo: bloqueio.get(id)?.motivos.join("; ") || "Não elegível nesta unidade." }); continue; }
     try { const r = await definirHomologacao({ organizacaoId, produtoId: id, acao: "homologar", usuario }); if (r.alterado) resultado.homologadas.push(id); }
     catch (e) { resultado.recusadas.push({ id, motivo: e.message }); }
