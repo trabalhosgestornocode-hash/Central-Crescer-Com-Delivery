@@ -842,6 +842,11 @@ function detalheDe(chave) {
   return [`/api/fv2/${rota}?${qs({ competencia: undefined, id })}`, desenho];
 }
 async function abrirDetalhe(chave, origem) {
+  // Linha aberta na Central: lembrada com a chave do conjunto (conta + período) e a posição, para a "Próxima pendência".
+  if (chave.startsWith("cb-linha:") && estado.cbDados) {
+    const id = chave.slice("cb-linha:".length);
+    estado.cbAtual = { id, chave: cb.chaveDoConjunto(estado.cbDados), indice: cb.indiceNaLista(estado.cbDados, estado.filtros[estado.rota]?.ordem, id) };
+  }
   // Pendência: a lista de pessoas com acesso (para escolher responsável) vem do servidor, uma vez por unidade.
   if (chave.startsWith("pendencia:") && estado.pessoas === null) {
     const r = await consultorPainel.consultar(`/api/fv2/pessoas?${qs({ competencia: undefined })}`, cabecalhos());

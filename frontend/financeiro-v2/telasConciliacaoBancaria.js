@@ -16,7 +16,7 @@ const ORIGEM = { MANUAL: "Lançamento manual", MOVA: "MOVA", UNICRED: "Extrato" 
 
 let seq = 0;
 /** Formulário de AÇÃO: grava de verdade, exige a caixa de confirmação; o resultado é anunciado. */
-const acao = ({ url, campos, aviso, rotulo, classe = "" }) => `<form class="acao acao--embutida cb-acao ${classe}" data-acao="${esc(url)}" data-recarregar="lista">${campos}
+const acao = ({ url, campos, aviso, rotulo, classe = "", recarregar = "lista" }) => `<form class="acao acao--embutida cb-acao ${classe}" data-acao="${esc(url)}" data-recarregar="${esc(recarregar)}">${campos}
 <label class="caixa-marcar"><input type="checkbox" name="confirmar" required> ${esc(aviso)}</label>
 <button type="submit" class="botao botao--primario">${esc(rotulo)}</button><p class="resultado-acao" role="status" aria-live="polite"></p></form>`;
 const oculto = (nome, v) => `<input type="hidden" name="${esc(nome)}" value="${esc(v)}">`;
@@ -282,15 +282,15 @@ ${s.bloqueados?.length ? `<details><summary>${esc(String(s.bloqueados.length))} 
 }
 
 /** Rejeitar UMA sugestão desta linha (vale só para este candidato, nas mesmas condições; não bloqueia o fornecedor; dá para desfazer). */
-const formRejeitar = (propostaId, x) => `<form class="acao acao--embutida cb-rejeitar" data-acao="/api/fv2/acoes/conciliacao-bancaria/rejeitar-sugestao" data-recarregar="cb-linha:${esc(propostaId)}">${oculto("proposta", propostaId)}${oculto("candidato", x.id)}${oculto("candidatoTipo", x.tipo)}
-<label class="cb-rejeitar__motivo">Motivo (opcional) <input name="motivo" maxlength="300" placeholder="Por que não é este"></label>
-<button type="submit" class="botao botao--pequeno botao--secundario">Não é este</button><p class="resultado-acao" role="status" aria-live="polite"></p></form>`;
+const formRejeitar = (propostaId, x) => acao({ url: "/api/fv2/acoes/conciliacao-bancaria/rejeitar-sugestao", rotulo: "Não é este", classe: "cb-rejeitar cb-acao--secundaria", recarregar: `cb-linha:${propostaId}`,
+  aviso: "Confirmo: esta sugestão não corresponde a esta linha. Ela deixa de aparecer nas mesmas condições (não cancela conta, não concilia, não baixa; posso desfazer).",
+  campos: `${oculto("proposta", propostaId)}${oculto("candidato", x.id)}${oculto("candidatoTipo", x.tipo)}<label class="cb-rejeitar__motivo">Motivo (opcional) <input name="motivo" maxlength="300" placeholder="Por que não é este"></label>` });
 function rejeitadas(d, ctx) {
   const r = d.inteligencia?.rejeicoes;
   if (!r || (!r.ativas.length && !r.historico.length)) return "";
   const l = d.linha;
   const item = (x, ativa) => `<li><span><strong>${esc(x.candidato?.contraparte ?? x.candidato?.descricao ?? "Candidato")}</strong> · ${esc(moeda(x.candidato?.saldoCentavos ?? x.candidato?.valorCentavos ?? 0))}<br><span class="nota">${ativa ? "Rejeitada" : x.desfeita ? "Rejeição desfeita" : "Substituída por rejeição mais recente"} em ${esc(dataBR(String(x.desfeita?.em ?? x.em).slice(0, 10)))}${x.motivo ? ` · motivo: ${esc(x.motivo)}` : ""}${x.desfeita?.justificativa ? ` · ${esc(x.desfeita.justificativa)}` : ""}</span></span>
-${ativa && pode(ctx, "conciliar") ? `<form class="acao acao--embutida" data-acao="/api/fv2/acoes/conciliacao-bancaria/desfazer-rejeicao" data-recarregar="cb-linha:${esc(l.propostaId)}">${oculto("proposta", l.propostaId)}${oculto("rejeicao", x.id)}<button type="submit" class="botao botao--pequeno">Desfazer rejeição</button><p class="resultado-acao" role="status" aria-live="polite"></p></form>` : ""}</li>`;
+${ativa && pode(ctx, "conciliar") ? acao({ url: "/api/fv2/acoes/conciliacao-bancaria/desfazer-rejeicao", rotulo: "Desfazer rejeição", classe: "cb-acao--secundaria", recarregar: `cb-linha:${l.propostaId}`, aviso: "Confirmo: desfazer esta rejeição (o histórico é mantido).", campos: `${oculto("proposta", l.propostaId)}${oculto("rejeicao", x.id)}` }) : ""}</li>`;
   return `<section class="cb-inteligencia" aria-label="Sugestões rejeitadas"><h3>Sugestões rejeitadas nesta linha</h3>
 ${r.ativas.length ? `<ul class="lista-simples">${r.ativas.map((x) => item(x, true)).join("")}</ul>` : '<p class="nota">Nenhuma rejeição ativa.</p>'}
 ${r.historico.length ? `<details><summary>Histórico (${esc(String(r.historico.length))})</summary><ul class="lista-simples">${r.historico.map((x) => item(x, false)).join("")}</ul></details>` : ""}
@@ -307,9 +307,9 @@ function confirmacoesDaTransferencia(d, ctx, me) {
   const sugerida = me.finalidades?.[0]?.codigo;
   return `<div class="cb-confirmacoes"><h4>Confirmações (separadas)</h4>
 <p><strong>1. Movimentação bancária:</strong> ${t.bancaria ? `confirmada em ${esc(quando(t.bancaria))}` : "não confirmada"}</p>
-${!t.bancaria && pode_ ? `<form class="acao acao--embutida" data-acao="/api/fv2/acoes/conciliacao-bancaria/confirmar-transferencia" data-recarregar="cb-linha:${esc(l.propostaId)}">${oculto("proposta", l.propostaId)}${oculto("etapa", "BANCARIA")}<button type="submit" class="botao botao--pequeno">Confirmar que a transferência ocorreu</button><p class="resultado-acao" role="status" aria-live="polite"></p></form>` : ""}
+${!t.bancaria && pode_ ? acao({ url: "/api/fv2/acoes/conciliacao-bancaria/confirmar-transferencia", rotulo: "Confirmar que a transferência ocorreu", classe: "cb-acao--secundaria", recarregar: `cb-linha:${l.propostaId}`, aviso: "Confirmo: a movimentação bancária ocorreu entre as contas (não confirma a finalidade).", campos: `${oculto("proposta", l.propostaId)}${oculto("etapa", "BANCARIA")}` }) : ""}
 <p><strong>2. Finalidade financeira:</strong> ${t.finalidade ? `${esc(ROTULO_FINALIDADE[t.finalidade.codigo] ?? t.finalidade.codigo)} · confirmada em ${esc(quando(t.finalidade))}` : "não confirmada"}</p>
-${pode_ ? `<form class="acao acao--embutida" data-acao="/api/fv2/acoes/conciliacao-bancaria/confirmar-transferencia" data-recarregar="cb-linha:${esc(l.propostaId)}">${oculto("proposta", l.propostaId)}${oculto("etapa", "FINALIDADE")}<label>Finalidade <select name="finalidade">${(d.inteligencia?.finalidadesConfirmaveis ?? []).map((c) => `<option value="${esc(c)}"${c === sugerida ? " selected" : ""}>${esc(ROTULO_FINALIDADE[c] ?? c)}</option>`).join("")}</select></label><button type="submit" class="botao botao--pequeno">Confirmar finalidade</button><p class="resultado-acao" role="status" aria-live="polite"></p></form>` : ""}
+${pode_ ? acao({ url: "/api/fv2/acoes/conciliacao-bancaria/confirmar-transferencia", rotulo: "Confirmar finalidade", classe: "cb-acao--secundaria", recarregar: `cb-linha:${l.propostaId}`, aviso: "Confirmo a finalidade escolhida (não cria empréstimo, receita, despesa, baixa nem conciliação).", campos: `${oculto("proposta", l.propostaId)}${oculto("etapa", "FINALIDADE")}<label>Finalidade <select name="finalidade">${(d.inteligencia?.finalidadesConfirmaveis ?? []).map((c) => `<option value="${esc(c)}"${c === sugerida ? " selected" : ""}>${esc(ROTULO_FINALIDADE[c] ?? c)}</option>`).join("")}</select></label>` }) : ""}
 <p class="nota">Confirmar não cria empréstimo, receita, despesa, baixa nem conciliação, e não altera a outra empresa. Confirmar a transferência não confirma a finalidade (e vice-versa).</p></div>`;
 }
 
