@@ -4,6 +4,7 @@
 import { dimensoesDaFicha, CATALOGO_PENDENCIAS } from "./diagnostico.js";
 import { custoTotalProduto, rendimentoDe } from "./custo.js";
 import { simularPreco } from "./precificacao.js";
+import { disponibilidadeDe } from "./disponibilidade.js";
 
 const ORDEM_CANAL = ["balcao", "app", "ifood", "uber", "outro"];
 const CRIT = { critica: 3, alta: 2, media: 1, baixa: 0 };
@@ -48,19 +49,22 @@ export function montarCatalogo({ grafo, precos, condicoes, diag }) {
     const pior = tecnicas.reduce((m, x) => Math.max(m, CRIT[CATALOGO_PENDENCIAS[x.codigo]?.criticidade] ?? 0), -1);
     return {
       id: d.id, nome: d.nome, tipo: d.tipo, vendavel: d.vendavel, tamanho: p.tamanho ?? null, imagem_url: p.imagem_url ?? null,
-      situacao: d.situacao, pendencias: tecnicas.length, pior_criticidade: pior < 0 ? null : Object.keys(CRIT).find((k) => CRIT[k] === pior),
+      disponibilidade: disponibilidadeDe(p), situacao: d.situacao, pendencias: tecnicas.length, pior_criticidade: pior < 0 ? null : Object.keys(CRIT).find((k) => CRIT[k] === pior),
       custo_confiavel: dims.custo_confiavel, custo_lote: lote, custo, rendimento: rend, unidade_rendimento: grafo.unidadeRendimentoById?.get(d.id) ?? null,
       custo_embalagem: custo == null || prep ? null : custoEmbalagemDireta(d.id, grafo) / rend, // por unidade vendida
       canais, principal: canais[0] ?? null,
     };
   });
-  const vendaveis = itens.filter((i) => i.vendavel && i.tipo !== "submontagem");
+  const catalogo = itens.filter((i) => i.vendavel && i.tipo !== "submontagem");
+  // Os indicadores são do cardápio ATIVO; pausados e inativos só são contados (o catálogo completo segue em `itens`).
+  const vendaveis = catalogo.filter((i) => i.disponibilidade === "ativo");
   const comCmv = vendaveis.filter((i) => i.principal?.cmv_pct != null);
   return {
     itens,
     indicadores: {
       produtos: vendaveis.length,
-      preparacoes: itens.length - vendaveis.length,
+      preparacoes: itens.length - catalogo.length,
+      disponibilidade: { todos: catalogo.length, ativo: vendaveis.length, pausado: catalogo.filter((i) => i.disponibilidade === "pausado").length, inativo: catalogo.filter((i) => i.disponibilidade === "inativo").length },
       completas: vendaveis.filter((i) => i.pendencias === 0).length,
       incompletas: vendaveis.filter((i) => i.pendencias > 0).length,
       com_preco: vendaveis.filter((i) => i.canais.length).length,

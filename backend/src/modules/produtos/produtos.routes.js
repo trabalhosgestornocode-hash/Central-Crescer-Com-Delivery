@@ -1,6 +1,7 @@
 import { Router } from "express";
 import * as controller from "./produtos.controller.js";
 import * as cmv from "./produtosCmv.controller.js";
+import * as com from "./comercial.controller.js";
 import { requirePermissao, requireAlgumaPermissao, requireModulo } from "../../middlewares/auth.js";
 import { MODULOS } from "../../shared/modulos.js";
 import { PERMISSOES } from "../../shared/permissoes.js";
@@ -24,6 +25,14 @@ produtosRouter.use("/cmv", requireModulo(MODULOS.PRODUTOS_CMV_2)); // piloto: s�
 // rotas da ficha abaixo (lista de middlewares/perfilCozinha.js); as demais rotas desta área carregam custos.
 produtosRouter.get("/cmv/producao", cmv.listarProducao);
 produtosRouter.get("/cmv/saude", cmv.saude);
+// Gestão comercial (179): disponibilidade, importação de preços de balcão, buffet por kg e revisão do cardápio.
+produtosRouter.put("/cmv/disponibilidade", editarProdutos, com.disponibilidade);
+produtosRouter.get("/cmv/precos/empresas", editarProdutos, com.destinos);
+produtosRouter.post("/cmv/precos/previa", editarProdutos, com.previa);
+produtosRouter.post("/cmv/precos/aplicar", editarProdutos, com.aplicar);
+produtosRouter.get("/cmv/buffet", requirePermissao(PERMISSOES.CMV_VER), com.buffet);
+produtosRouter.get("/cmv/revisao-comercial", requirePermissao(PERMISSOES.CMV_VER), com.revisao);
+produtosRouter.post("/cmv/revisao-comercial/validar", editarProdutos, com.validar);
 produtosRouter.get("/cmv/pendencias", cmv.pendencias);
 produtosRouter.get("/cmv/mentoria", cmv.mentoria);
 // Catálogo com custos, preços e margens: só quem vê CMV (cozinha e perfis sem cmv.ver não recebem valores).

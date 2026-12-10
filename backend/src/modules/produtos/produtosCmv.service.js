@@ -9,7 +9,7 @@ import { supabase } from "../../config/supabase.js";
 import { ApiError } from "../../shared/ApiError.js";
 import * as v from "../../shared/validar.js";
 import { carregarGrafo, lerTudo, recalcularCache, produtosAfetadosPorProduto, produtosAfetadosPorInsumo, custoTotalProduto, componentesDiretos, rendimentoDe } from "./custo.js";
-import { diagnosticarOrganizacao, elegibilidadeHomologacao, dimensoesDaFicha, CATALOGO_PENDENCIAS } from "./diagnostico.js";
+import { diagnosticarOrganizacao, resumir, elegibilidadeHomologacao, dimensoesDaFicha, CATALOGO_PENDENCIAS } from "./diagnostico.js";
 import { previaRevisaoRendimentos, validarLoteRendimentos } from "./revisaoRendimento.js";
 import { calcularAproveitamento } from "./aproveitamento.js";
 import { simularPreco } from "./precificacao.js";
@@ -19,6 +19,7 @@ import { naturezaCusto } from "../insumos/insumos.calc.js";
 import { pendenciasCargaAbertas, CODIGOS_CARGA_BLOQUEANTES } from "./pendenciasCarga.js";
 import { homologadasComInconsistencia } from "./integridade.js";
 import { montarCatalogo } from "./catalogoIndicadores.js";
+import { disponibilidadeDe } from "./disponibilidade.js";
 
 const tabelaAusente = (e) => e && /does not exist|schema cache|could not find|column/i.test(e.message ?? "");
 
@@ -45,7 +46,7 @@ async function origensDaOrganizacao(organizacaoId) {
 }
 
 /** Contexto completo de UMA leitura (um grafo, sem N+1). */
-async function contexto(organizacaoId) {
+async function contexto(organizacaoId, { incluirInativos = false } = {}) {
   const grafo = await carregarGrafo(organizacaoId);
   const [precos, condicoes, cargas] = await Promise.all([
     precosDaOrganizacao(grafo),
@@ -57,6 +58,7 @@ async function contexto(organizacaoId) {
   const precoVigente = new Map([...precos].map(([id, ls]) => [id, Math.max(0, ...ls.map((l) => Number(l.preco) || 0)) || null]));
   // Mapa sempre "presente": a falta de preço é exibida como pendência (dimensão comercial, não técnica).
   const diag = diagnosticarOrganizacao(grafo, {
+    incluirInativos,
     precoVendaPorProduto: precoVigente.size ? precoVigente : new Map([["__sem_tabela__", null]]),
     pendenciasCarga: (pid) => pendenciasCargaAbertas(cargaPorProduto.get(pid) ?? []).filter((x) => CODIGOS_CARGA_BLOQUEANTES.has(x.codigo)),
   });
@@ -80,17 +82,22 @@ export function perfilOperacao(grafo) {
 
 export async function saude({ organizacaoId }) {
   const { grafo, precos, precoVigente, condicoes, diag } = await contexto(organizacaoId);
-  const vendaveis = diag.produtos.filter((p) => p.vendavel && p.tipo !== "submontagem");
+  // Indicadores do CARDÁPIO ATIVO: produto final pausado aparece à parte (inativo já fica fora do diagnóstico).
+  // Preparações continuam inteiras no diagnóstico, usadas ou não por produto pausado.
+  const pausados = new Set(grafo.produtos.filter((p) => disponibilidadeDe(p) === "pausado" && p.tipo !== "submontagem").map((p) => p.id));
+  const emCardapio = diag.produtos.filter((p) => !pausados.has(p.id));
+  const vendaveis = emCardapio.filter((p) => p.vendavel && p.tipo !== "submontagem");
   const comPreco = vendaveis.filter((p) => precoVigente.get(p.id) > 0).length;
   const temCond = !!condicoes.configurado;
-  const dims = diag.produtos.map((p) => dimensoesDaFicha(p, { temPreco: precoVigente.get(p.id) > 0, temCondicoesCanal: temCond }));
+  const dims = emCardapio.map((p) => dimensoesDaFicha(p, { temPreco: precoVigente.get(p.id) > 0, temCondicoesCanal: temCond }));
   const { data: corr, error: eCorr } = await supabase.from("catalogo_correcoes").select("tipo, created_at").eq("organizacao_id", organizacaoId).order("created_at", { ascending: false }).limit(500);
   const evolucao = {};
   for (const c of tabelaAusente(eCorr) ? [] : corr ?? []) { const m = String(c.created_at).slice(0, 7); evolucao[m] = (evolucao[m] ?? 0) + 1; }
   const ultimaAtualizacaoCusto = [...grafo.insumoById.values()].map((i) => i.preco_atualizado_em).filter(Boolean).sort().at(-1) ?? null;
   return {
     perfil: perfilOperacao(grafo),
-    resumo: diag.resumo,
+    resumo: pausados.size ? resumir(emCardapio, grafo, diag.causasRaiz) : diag.resumo,
+    pausados: pausados.size,
     dimensoes: {
       receita_completa: dims.filter((d) => d.receita_completa).length,
       custo_confiavel: dims.filter((d) => d.custo_confiavel).length,
@@ -122,7 +129,7 @@ export async function pendencias({ organizacaoId }) {
 
 /** Catálogo visual (cards/lista) com custo, preço oficial, CMV e margens por produto. Somente leitura. */
 export async function catalogo({ organizacaoId }) {
-  return montarCatalogo(await contexto(organizacaoId));
+  return montarCatalogo(await contexto(organizacaoId, { incluirInativos: true }));
 }
 
 // ------------------------------------------------------------------ D1: custo zero declarado
@@ -228,7 +235,7 @@ export function montarRecuperacao(produtoId, grafo, diagItem, precos = []) {
 
 export async function recuperarFicha({ organizacaoId, produtoId }) {
   const id = v.uuid(produtoId, "Produto");
-  const { grafo, precos, diag } = await contexto(organizacaoId);
+  const { grafo, precos, diag } = await contexto(organizacaoId, { incluirInativos: true });
   if (!grafo.produtos.some((p) => p.id === id)) throw ApiError.notFound("Produto não encontrado nesta unidade.");
   const rec = montarRecuperacao(id, grafo, diag.produtos.find((p) => p.id === id), precos.get(id) ?? []);
   const { data: rasc } = await supabase.from("produto_rascunhos").select("*").eq("organizacao_id", organizacaoId).eq("produto_id", id).maybeSingle();
@@ -319,7 +326,7 @@ export async function criarFicha({ organizacaoId, body, usuario }) {
 // ------------------------------------------------------------------ precificação
 export async function simular({ organizacaoId, produtoId, canal, preco, metaCmv, margemContribuicaoAlvo }) {
   const id = v.uuid(produtoId, "Produto");
-  const { grafo, precos, condicoes, diag } = await contexto(organizacaoId);
+  const { grafo, precos, condicoes, diag } = await contexto(organizacaoId, { incluirInativos: true });
   const item = diag.produtos.find((p) => p.id === id);
   if (!item) throw ApiError.notFound("Produto não encontrado nesta unidade.");
   const dims = dimensoesDaFicha(item, { temPreco: true, temCondicoesCanal: true });

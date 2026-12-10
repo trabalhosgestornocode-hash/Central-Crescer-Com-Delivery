@@ -8,6 +8,7 @@ import { pode } from "./sessao.js";
 import { state } from "./state.js";
 import { registrarResetDeContexto, geracaoContexto, contextoMudou, doContexto, ehRespostaDeOutroContexto } from "./contextoEscopo.js";
 import * as op from "./fichaOperacionalTela.js";
+import * as com from "./produtosCmv2Comercial.js";
 import * as api from "./api.js";
 import { CANAL, categoriaDe, htmlIndicadores, htmlCard, htmlCardGestao, htmlLinhaTabela, cabecalhoTabela, htmlAnalise, htmlBarras, variacaoDe, ilustracao, ORDEM_CATEGORIA } from "./produtosCmv2Catalogo.js";
 import {
@@ -141,6 +142,8 @@ async function carregarBase(forcar = false) {
       cmv2ListaProducao().then((x) => (Array.isArray(x?.itens) ? x.itens : null)).catch(() => null)]);
     if (contextoMudou(g)) return; // resposta da unidade anterior: descartada
     [st.saude, st.pend, st.rascunhos, st.cat, st.producao] = r;
+    // Indicadores, gráficos e categorias olham só o cardápio ATIVO; `todos` guarda o catálogo completo para as listas.
+    if (Array.isArray(st.cat?.itens)) st.cat = { ...st.cat, todos: st.cat.itens, itens: st.cat.itens.filter((i) => (i.disponibilidade ?? "ativo") === "ativo" || i.tipo === "submontagem" || !i.vendavel) };
     if (st.modo) queueMicrotask(pintarNav); // recarga após uma correção: atualiza o contador de pendências
     // Catálogo é complementar: resposta ausente ou fora do formato não derruba a tela (cai para situação e pendências).
     if (!Array.isArray(st.cat?.itens) || !st.cat?.indicadores) st.cat = null;
@@ -158,8 +161,8 @@ function irArea(area) {
 function pintar() {
   const c = el("#c2-conteudo"); if (!c) return;
   if (st.erro) { c.innerHTML = erroHtml(st.erro); return; }
-  const fn = { visao: telaVisao, produtos: () => telaLista("final"), preparacoes: () => telaLista("preparacao"), insumos: telaInsumos, pendencias: telaPendencias, precificacao: telaPrecificacao,
-    rentabilidade: telaRentabilidade, aprender: telaAprender }[st.area] ?? telaVisao;
+  const fn = { visao: telaVisao, produtos: () => telaLista("final"), preparacoes: () => telaLista("preparacao"), insumos: telaInsumos, pendencias: telaPendencias, precificacao: telaPrecificacaoCompleta,
+    rentabilidade: telaRentabilidade, aprender: telaAprender, importar: com.telaImportar, revisao: com.telaRevisao }[st.area] ?? telaVisao;
   const r = fn();
   if (r instanceof Promise) {
     c.innerHTML = esqueleto(5);
@@ -319,10 +322,12 @@ function ordenar(itens, mapa, ordem) {
 
 function telaLista(tipo) {
   const prep = tipo === "preparacao";
-  const mapa = st.cat ? new Map(st.cat.itens.map((i) => [i.id, i])) : null;
+  const mapa = st.cat ? new Map((st.cat.todos ?? st.cat.itens).map((i) => [i.id, i])) : null;
   const tipoDe = (p) => mapa?.get(p.id)?.tipo ?? p.tipo;
-  const todos = st.pend.produtos.filter((p) => (prep ? p.tipo === "submontagem" : p.tipo !== "submontagem"));
-  let itens = filtrarProdutos(st.pend.produtos, { busca: st.filtros.busca, situacao: st.filtros.situacao, tipo });
+  const base = prep ? st.pend.produtos : com.comInativos(st.pend.produtos, st.cat);
+  const todos = base.filter((p) => (prep ? p.tipo === "submontagem" : p.tipo !== "submontagem"));
+  let itens = filtrarProdutos(base, { busca: st.filtros.busca, situacao: st.filtros.situacao, tipo });
+  if (!prep) itens = com.filtrarPorDisponibilidade(itens, mapa);
   if (st.filtros.categoria !== "todas") itens = itens.filter((p) => tipoDe(p) === st.filtros.categoria);
   itens = ordenar(itens, mapa, st.filtros.ordem);
   const sits = [...new Set(todos.map((p) => p.situacao))];
@@ -353,10 +358,11 @@ function telaLista(tipo) {
     </div>
   </div>
   ${rascunhosHtml(prep)}
+  ${prep ? "" : `${com.htmlFiltroDisponibilidade(todos, mapa)}${com.htmlLote(itens, visiveis)}`}
   <p class="c2-contagem" aria-live="polite">${itens.length} ${itens.length === 1 ? "item" : "itens"}${itens.length !== todos.length ? ` de ${todos.length}` : ""}</p>
   ${!itens.length ? `<p class="c2-vazio-curto">Nenhum item com esses filtros.</p>`
-    : vis === "cards" ? `<ul class="c2-cards">${visiveis.map((p) => htmlCard(p, mapa?.get(p.id), { meta })).join("")}</ul>`
-      : `<div class="c2-tabela-envolve"><table class="c2-tabela c2-tabela-cat">${cabecalhoTabela(prep, !!mapa, !!st.cat?.indicadores.com_preco)}<tbody>${visiveis.map((p) => htmlLinhaTabela(p, mapa?.get(p.id), { meta, comPreco: !!st.cat?.indicadores.com_preco })).join("")}</tbody></table></div>`}
+    : vis === "cards" ? `<ul class="c2-cards">${visiveis.map((p) => htmlCard(p, mapa?.get(p.id), { meta, controles: com.htmlControles(p, mapa) })).join("")}</ul>`
+      : `<div class="c2-tabela-envolve"><table class="c2-tabela c2-tabela-cat">${cabecalhoTabela(prep, !!mapa, !!st.cat?.indicadores.com_preco)}<tbody>${visiveis.map((p) => htmlLinhaTabela(p, mapa?.get(p.id), { meta, comPreco: !!st.cat?.indicadores.com_preco, controles: com.htmlControles(p, mapa) })).join("")}</tbody></table></div>`}
   ${itens.length > visiveis.length ? `<div class="c2-mais"><button class="c2-btn c2-btn-sec" data-acao="mostrar-mais">Mostrar mais ${Math.min(PASSO, itens.length - visiveis.length)}</button><span class="c2-dado-sec">${visiveis.length} de ${itens.length}</span></div>` : ""}`;
 }
 
@@ -391,10 +397,11 @@ function telaCatalogoGestao({ itens, todos, visiveis, vis, ordens, sits, mapa, m
     </div>
   </div>
   ${rascunhosHtml(false)}
+  ${com.htmlFiltroDisponibilidade(todos, mapa)}${com.htmlLote(itens, visiveis)}
   <p class="c2-contagem" aria-live="polite">${itens.length} ${itens.length === 1 ? "item" : "itens"}${itens.length !== todos.length ? ` de ${todos.length}` : ""}${meta != null ? ` · meta de CMV ${pct(meta, 0)}` : ""}</p>
   ${!itens.length ? `<p class="c2-vazio-curto">Nenhum item com esses filtros.</p>`
-    : vis === "cards" ? `<ul class="c2-cards c2-cards-vitrine">${visiveis.map((p) => htmlCardGestao(p, mapa?.get(p.id), { meta })).join("")}</ul>`
-      : `<div class="c2-tabela-envolve"><table class="c2-tabela c2-tabela-cat">${cabecalhoTabela(false, !!mapa, !!ind?.com_preco)}<tbody>${visiveis.map((p) => htmlLinhaTabela(p, mapa?.get(p.id), { meta, comPreco: !!ind?.com_preco })).join("")}</tbody></table></div>`}
+    : vis === "cards" ? `<ul class="c2-cards c2-cards-vitrine">${visiveis.map((p) => htmlCardGestao(p, mapa?.get(p.id), { meta, controles: com.htmlControles(p, mapa) })).join("")}</ul>`
+      : `<div class="c2-tabela-envolve"><table class="c2-tabela c2-tabela-cat">${cabecalhoTabela(false, !!mapa, !!ind?.com_preco)}<tbody>${visiveis.map((p) => htmlLinhaTabela(p, mapa?.get(p.id), { meta, comPreco: !!ind?.com_preco, controles: com.htmlControles(p, mapa) })).join("")}</tbody></table></div>`}
   ${itens.length > visiveis.length ? `<div class="c2-mais"><button class="c2-btn c2-btn-sec" data-acao="mostrar-mais">Mostrar mais ${Math.min(PASSO, itens.length - visiveis.length)}</button><span class="c2-dado-sec">${visiveis.length} de ${itens.length}</span></div>` : ""}`;
 }
 
@@ -581,6 +588,9 @@ function telaPrecificacao() {
   </form>
   <div id="c2-sim-res" aria-live="polite"></div>`;
 }
+
+/** Precificação por item + (se a empresa vende por peso) o buffet por quilo. */
+async function telaPrecificacaoCompleta() { return telaPrecificacao() + await com.htmlBuffet(); }
 
 const numBR = (s) => { const t = String(s ?? "").trim(); if (!t) return null; const n = Number(t.replace(/\./g, "").replace(",", ".")); return Number.isFinite(n) ? n : NaN; };
 
@@ -973,7 +983,14 @@ async function abrirHomologacao() {
 }
 
 // ================================================================== eventos
+const ctxComercial = {
+  repintar: () => { const y = window.scrollY; pintar(); window.scrollTo(0, y); },
+  recarregar: async ({ manterArea = false } = {}) => { await carregarBase(true); if (!manterArea) ctxComercial.repintar(); },
+  abrirFicha: (id) => abrirFicha(id),
+};
+
 async function aoClicar(ev) {
+  if (await com.aoClicarComercial(ev, ctxComercial)) return;
   const fx = ev.target.closest('[data-acao="faixa-maturidade"]');
   if (fx) { // abre/fecha sem repintar a tela (o catálogo não pisca nem perde a rolagem)
     st.matAberta = fx.getAttribute("aria-expanded") !== "true";
@@ -1032,6 +1049,7 @@ document.addEventListener("input", (ev) => {
 });
 document.addEventListener("change", async (ev) => {
   if (!el("#c2")) return;
+  try { if (await com.aoMudarComercial(ev, ctxComercial)) return; } catch (e) { falhaAcao(e); return; }
   const m = { "c2-sit": "situacao", "c2-crit": "criticidade", "c2-cod": "codigo", "c2-cat": "categoria", "c2-ordem": "ordem" }[ev.target.id];
   if (m) { st.filtros[m] = ev.target.value; st.limite = PASSO; pintar(); }
   if (ev.target.id === "c2-meta") {

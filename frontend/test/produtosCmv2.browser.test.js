@@ -97,9 +97,7 @@ let servidor; let base; let browser;
 const json = (res, status, corpo) => { res.writeHead(status, { "Content-Type": "application/json" }); res.end(JSON.stringify(corpo)); };
 const lerCorpo = (req) => new Promise((ok) => { let b = ""; req.on("data", (c) => (b += c)); req.on("end", () => { try { ok(b ? JSON.parse(b) : null); } catch { ok(null); } }); });
 
-before(async () => {
-  if (PULAR) return;
-  servidor = createServer(async (req, res) => {
+const servidorTratador = async (req, res) => {
     const u = new URL(req.url, "http://x"); const c = u.pathname; let m;
     if (c === "/api/config") return json(res, 200, { supabaseUrl: "http://127.0.0.1:9", supabaseAnonKey: "x" });
     if (c.startsWith("/api/v1/")) {
@@ -117,6 +115,16 @@ before(async () => {
       if (c === "/api/v1/realtime/credencial") return json(res, 200, { data: { topicos: [], expiraEm: new Date(Date.now() + 300e3).toISOString(), validadeS: 300 } });
       if (c === "/api/v1/cmv") { res.writeHead(400, { "Content-Type": "application/json" }); return res.end(JSON.stringify({ error: "Tabela comercial (balcão) não configurada para esta unidade.", codigo: "TABELA_NAO_CONFIGURADA" })); }
       if (c === "/api/v1/produtos/cmv/saude") return json(res, 200, { data: d.saude });
+      // Gestão comercial: só existe quando o cenário traz `d.comercial`.
+      if (d.comercial) {
+        if (c === "/api/v1/produtos/cmv/catalogo") return json(res, 200, { data: d.comercial.catalogo });
+        if (c === "/api/v1/produtos/cmv/disponibilidade") { for (const i of d.comercial.catalogo.itens) if (corpo.ids.includes(i.id)) i.disponibilidade = corpo.status; return json(res, 200, { data: { alterados: corpo.ids.length } }); }
+        if (c === "/api/v1/produtos/cmv/precos/empresas") return json(res, 200, { data: { empresas: [{ id: "org", nome: "Loja A", atual: true }, { id: "org2", nome: "Loja B", atual: false }] } });
+        if (c === "/api/v1/produtos/cmv/precos/previa") return json(res, 200, { data: corpo.aba ? d.comercial.previa(corpo.empresas) : { abas: ["TESTE"] } });
+        if (c === "/api/v1/produtos/cmv/precos/aplicar") return json(res, 200, { data: { precos: 2, faixas_peso: 2, empresas: 2 } });
+        if (c === "/api/v1/produtos/cmv/buffet") return json(res, 200, { data: { faixas: [{ codigo: "dias", rotulo: "Dias normais", preco_kg: 100 }], itens: [{ id: "cb", nome: "CREME BASE", custo_kg: 25 }] } });
+        if (c === "/api/v1/produtos/cmv/revisao-comercial") return json(res, 200, { data: { contagens: { ativos: 3, pausados: 0, inativos: 0, ativos_com_preco: 0, ativos_sem_preco: 3, homologados: 0, duplicidades: 0 }, ativos_sem_preco: [{ id: "bolo", nome: "BOLO BASE" }], duplicados: [], ultima_validacao: null } });
+      }
       if (c === "/api/v1/produtos/cmv/pendencias") return json(res, 200, { data: d.pend });
       if (c === "/api/v1/produtos/cmv/rascunhos" && req.method === "GET") return json(res, 200, { data: [] });
       if (c === "/api/v1/produtos/cmv/rascunhos" && req.method === "POST") return json(res, 200, { data: { id: "r1", ...corpo } });
@@ -172,7 +180,11 @@ before(async () => {
     const arq = resolve(RAIZ, "." + (c === "/" ? "/index.html" : c));
     if (!arq.startsWith(RAIZ + sep)) { res.writeHead(403).end(); return; }
     try { res.setHeader("Content-Type", MIME[extname(arq)] ?? "application/octet-stream"); res.end(readFileSync(arq)); } catch { res.writeHead(404).end(); }
-  });
+};
+
+before(async () => {
+  if (PULAR) return;
+  servidor = createServer(servidorTratador);
   await new Promise((r) => servidor.listen(0, "127.0.0.1", r));
   base = `http://127.0.0.1:${servidor.address().port}`;
   browser = await chromium.launch({ headless: true, ...(process.env.CHECKLIST_BROWSER_CHANNEL ? { channel: process.env.CHECKLIST_BROWSER_CHANNEL } : {}) });
@@ -626,6 +638,113 @@ describe("Perfil COZINHA + QR Code (2.1) — navegador real", { skip: PULAR, tim
       await pagina.click('#menu li[data-rota="producao"]'); await pagina.waitForSelector(".c2-prod-lista");
       await pagina.click(`[data-abrir="${FICHA_CB}"]`); await pagina.waitForSelector('[data-op="etiqueta"]');
       assert.ok(await pagina.$("[data-editar]"), "gestão com produtos.editar edita");
+      assert.deepEqual(erros, []);
+    } finally { await contexto.close(); }
+  });
+});
+
+// ---------------------------------------------------------------- gestão comercial: disponibilidade, importação, buffet
+const comercialSintetico = () => {
+  const item = (id, nome, tipo, disponibilidade) => ({ id, nome, tipo, vendavel: tipo !== "submontagem", disponibilidade, situacao: "aguardando_revisao", pendencias: 0, custo_confiavel: true, custo: 5, custo_lote: 5, rendimento: 1, canais: [], principal: null });
+  const itens = [item("bolo", "BOLO BASE", "sobremesa", "ativo"), item("cap", "CAPPUCCINO", "bebida", "pausado"), item("cook", "COOKIE TRADICIONAL", "sobremesa", "ativo"), item("velho", "TORTA ANTIGA", "sobremesa", "inativo"), item("cb", "CREME BASE", "submontagem", "ativo")];
+  const catalogoC = { itens, indicadores: { produtos: 2, preparacoes: 1, completas: 2, incompletas: 0, com_preco: 0, custo_conhecido: 2, cmv_medio_simples: null, cmv_medio_amostra: 0, margem_negativa: 0, condicoes_configuradas: false } };
+  const previa = (empresas) => ({ abas: ["TESTE"], coluna_preco: "Preço balcão (R$)", coluna_nome: "Produto", empresas: empresas.map((id, n) => ({
+    id, nome: n ? "Loja B" : "Loja A", duplicidades: [],
+    resumo: { linhas: 2, com_preco_positivo: 2, exatas: 1, sugestoes: 1, ambiguas: 0, sem_correspondencia: 0, zero: 0, vazio: 0, buffet: 0, sistema_fora_da_planilha: 1 },
+    peso: [{ codigo: "dias", rotulo: "Dias normais", preco_kg: 100, preco_atual: null, marcado: true, ordem: 0 }],
+    produtos: [{ id: `${id}-bolo`, nome: "BOLO BASE", preco_balcao: null, disponibilidade: "ativo" }, { id: `${id}-cook`, nome: "COOKIE TRADICIONAL", preco_balcao: null, disponibilidade: "ativo" }],
+    itens: [{ linha: 4, nome: "Bolo Base", categoria: "Doces", tipo: "produto", valor: "positivo", preco: 20, qualidade: "exata", produto_id: `${id}-bolo`, candidatos: [], preco_atual: null, situacao: "novo", marcado: true, permitido: true },
+      { linha: 5, nome: "Cookie", categoria: "Doces", tipo: "produto", valor: "positivo", preco: 9, qualidade: "sugestao", produto_id: null, candidatos: [`${id}-cook`], preco_atual: null, situacao: "revisar", marcado: false, permitido: true }] })) });
+  return { catalogo: catalogoC, previa };
+};
+
+describe("Produtos / CMV — gestão comercial (navegador real)", { skip: PULAR, timeout: 600_000 }, () => {
+  before(async () => {
+    if (PULAR) return;
+    servidor = createServer(servidorTratador); await new Promise((r) => servidor.listen(0, "127.0.0.1", r));
+    base = `http://127.0.0.1:${servidor.address().port}`;
+    browser = await chromium.launch({ headless: true });
+  });
+  after(async () => { await browser?.close(); if (servidor) await new Promise((r) => servidor.close(r)); });
+  const abrirCatalogo = async (viewport) => {
+    usar({ ...sintetico(), comercial: comercialSintetico() }, "Loja A"); api.papel = "admin";
+    const app = await abrirApp(viewport); await abrirProdutosQualquer(app.pagina);
+    await app.pagina.click('.c2-nav-item[data-area="produtos"]'); await app.pagina.waitForSelector(".c2-disp-filtros");
+    return app;
+  };
+  const nomes = (pagina) => pagina.$$eval(".c2-card-nome", (e) => e.map((x) => x.textContent.trim()).sort());
+
+  test("filtros com contagem, menu de três pontos, lote com confirmação e histórico", async () => {
+    const { pagina, contexto, erros } = await abrirCatalogo();
+    try {
+      assert.deepEqual(await pagina.$$eval(".c2-disp-f", (e) => e.map((x) => x.textContent.replace(/\s+/g, " ").trim())), ["Todos 4", "Ativos 2", "Pausados 1", "Inativos 1"]);
+      await foto(pagina, "comercial-catalogo");
+      await pagina.click('[data-disp-filtro="inativo"]');
+      assert.deepEqual(await nomes(pagina), ["TORTA ANTIGA"]);
+      await pagina.click('[data-disp-filtro="todos"]');
+      await pagina.click('.c2-menu-btn[data-id="bolo"]');
+      assert.deepEqual(await pagina.$$eval(".c2-menu [role=menuitem]", (e) => e.map((x) => x.textContent.replace("✓", "").trim())), ["Ativo", "Pausado", "Inativo", "Editar ficha", "Editar preço", "Consultar histórico"]);
+      assert.equal(await pagina.$(".c2-ficha-status"), null, "o menu não abre a ficha");
+      await foto(pagina, "comercial-menu", false);
+      await pagina.click('.c2-menu [data-status="pausado"]');
+      await pagina.waitForSelector('.c2-card.c2-est-pausado .c2-menu-btn[data-id="bolo"]');
+      assert.deepEqual(api.corpos.at(-1).corpo, { ids: ["bolo"], status: "pausado" });
+      await pagina.click('[data-com="selecionar"]');
+      await pagina.click('[data-com="todos"]');
+      await pagina.click('[data-com="lote"][data-status="inativo"]');
+      await pagina.waitForSelector(".c2-dialogo[open]");
+      const antes = api.corpos.length;
+      await pagina.click('.c2-dialogo button[value="nao"]');
+      assert.equal(api.corpos.length, antes, "cancelar não grava");
+      await pagina.click('[data-com="lote"][data-status="inativo"]');
+      await pagina.click('.c2-dialogo button[value="sim"]');
+      await pagina.waitForFunction(() => document.querySelector('[data-disp-filtro="inativo"] small')?.textContent === "4");
+      assert.equal(api.corpos.at(-1).corpo.ids.length, 4);
+      await pagina.click('.c2-menu-btn[data-id="cook"]'); await pagina.click('.c2-menu [data-com="historico"]');
+      await pagina.waitForSelector(".c2-dialogo[open] h2");
+      assert.deepEqual(erros, []);
+    } finally { await contexto.close(); }
+  });
+
+  test("importação: arquivo, aba, prévia por empresa, escolha espelhada na outra loja e confirmação", async () => {
+    const { pagina, contexto, erros } = await abrirCatalogo();
+    try {
+      await pagina.click('[data-area-ir="importar"]');
+      await pagina.waitForSelector("#c2-imp-arquivo");
+      await pagina.check('[data-imp-empresa="org2"]');
+      await pagina.setInputFiles("#c2-imp-arquivo", { name: "teste.xlsx", mimeType: "application/octet-stream", buffer: Buffer.from("PK teste") });
+      await pagina.selectOption("#c2-imp-aba", "TESTE");
+      await pagina.waitForSelector(".c2-tabela-imp");
+      await pagina.selectOption('[data-imp-produto][data-emp="org"][data-linha="5"]', "org-cook");
+      assert.equal(await pagina.inputValue('[data-imp-produto][data-emp="org2"][data-linha="5"]'), "org2-cook");
+      await foto(pagina, "comercial-importacao");
+      await pagina.click('[data-com="imp-aplicar"]');
+      await pagina.click('.c2-dialogo button[value="sim"]');
+      await pagina.waitForFunction(() => !document.querySelector(".c2-dialogo"));
+      await pagina.waitForTimeout(500);
+      const envio = api.corpos.find((x) => x.chamada.endsWith("/precos/aplicar")).corpo;
+      assert.deepEqual(envio.empresas.map((e) => e.itens.map((i) => i.produto_id)), [["org-bolo", "org-cook"], ["org2-bolo", "org2-cook"]]);
+      assert.ok(!JSON.stringify(envio.empresas).includes('"preco":'), "o preço não é enviado pelo navegador");
+      assert.deepEqual(erros, []);
+    } finally { await contexto.close(); }
+  });
+
+  test("buffet, revisão comercial e celular sem rolagem horizontal", async () => {
+    const { pagina, contexto, erros } = await abrirCatalogo();
+    try {
+      await pagina.setViewportSize({ width: 390, height: 844 });
+      assert.ok(await semRolagemHorizontal(pagina), "catálogo no celular");
+      await pagina.click('.c2-menu-btn[data-id="bolo"]');
+      await foto(pagina, "comercial-celular", false);
+      await pagina.keyboard.press("Escape");
+      await area(pagina, "precificacao");
+      await pagina.waitForSelector("#c2-buffet");
+      assert.match(await pagina.textContent("#c2-bf-res"), /25%/);
+      assert.ok(await semRolagemHorizontal(pagina), "buffet no celular");
+      await area(pagina, "produtos");
+      await pagina.click('[data-area-ir="revisao"]');
+      await pagina.waitForSelector('[data-com="validar"]');
+      assert.ok(await semRolagemHorizontal(pagina), "revisão no celular");
       assert.deepEqual(erros, []);
     } finally { await contexto.close(); }
   });
