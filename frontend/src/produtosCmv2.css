@@ -720,3 +720,11 @@ button.c2-barras-rot { color: var(--c2-tinta); }
 .c2-qtd-valores { margin: 6px 0 4px; }
 .c2-qtd-acoes { display: flex; flex-wrap: wrap; align-items: end; gap: 10px 14px; margin-top: 8px; }
 @media (max-width: 860px) { .c2-qtd-acoes .c2-campo, .c2-qtd-acoes .c2-btn { flex: 1 1 100%; } }
+
+/* rentabilidade por quilo (buffet) */
+.c2-bf-mini { width: 100%; border-collapse: collapse; font-size: .74rem; font-variant-numeric: tabular-nums; margin-top: 8px; }
+.c2-bf-mini caption { text-align: left; font-weight: 700; padding-bottom: 4px; }
+.c2-bf-mini th, .c2-bf-mini td { padding: 2px 3px; text-align: right; font-weight: 500; }
+.c2-bf-mini th:first-child { text-align: left; }
+.c2-bf-mini thead th { color: var(--c2-sec); font-weight: 600; }
+.c2-bf-mini tbody th small { display: block; color: var(--c2-sec); }
