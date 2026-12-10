@@ -202,6 +202,15 @@ function recebimentosPorOrigem(linhas) {
 <p class="nota">A origem é lida do histórico do extrato só para organizar. Repasse de plataforma liquida recebível (não é receita nova); taxa de processamento e juros de antecipação são conferidos no recebível, separadamente.</p>`;
 }
 
+function creditosPorSituacao(c) {
+  if (!c?.categorias?.length) return "";
+  const u = c.universo;
+  return `<section class="card"><h2 class="cb-h2">Créditos por situação</h2>
+<p class="nota">${esc(String(u.creditos))} crédito(s): ${esc(String(u.conciliados))} conciliado(s) e ${esc(String(u.pendentes))} pendente(s) — ${esc(String(u.pendentesComCandidato))} com recebível/pagamento candidato e ${esc(String(u.pendentesSemCandidato))} sem candidato (${esc(String(u.pendentesSemCandidatoQuePedemRecebivel))} pedem "conferir recebível"; os demais são transferência/devolução a conferir).</p>
+<ul class="cb-origens">${c.categorias.map((g) => `<li><strong>${esc(g.rotulo)}</strong><span>${esc(String(g.quantidade))} crédito(s) · ${esc(moeda(g.valorCentavos))}</span><span class="nota">${esc(String(g.pendentes))} pendente(s)</span></li>`).join("")}</ul>
+<p class="nota">${esc(c.aviso)}</p></section>`;
+}
+
 function transferencias(d) {
   const t = d.transferenciasEEstornos;
   if (!t) return '<p class="nota">Sem informação.</p>';
@@ -247,7 +256,7 @@ ${painel("visao", `${resumo(d.resumo)}
 ${tabelaDeLinhas(d, linhas)}</section>
 ${semLinha(d)}`)}
 ${painel("pagamentos", tabela("Saídas do extrato", linhas.filter((l) => l.sentido === "SAIDA"), "Nenhuma saída com estes filtros."))}
-${painel("recebimentos", `<section class="card"><h2 class="cb-h2">Créditos por origem</h2>${recebimentosPorOrigem(linhas) || '<p class="nota">Nenhum crédito no período.</p>'}</section>${tabela("Entradas do extrato", linhas.filter((l) => l.sentido === "ENTRADA"), "Nenhuma entrada com estes filtros.")}`)}
+${painel("recebimentos", `${creditosPorSituacao(d.creditos)}<section class="card"><h2 class="cb-h2">Créditos por origem</h2>${recebimentosPorOrigem(linhas) || '<p class="nota">Nenhum crédito no período.</p>'}</section>${tabela("Entradas do extrato", linhas.filter((l) => l.sentido === "ENTRADA"), "Nenhuma entrada com estes filtros.")}`)}
 ${painel("agrupada", `<p class="nota">Uma linha que paga várias contas (ou várias linhas para uma conta). Abra a linha para ver as combinações de soma EXATA sugeridas; diferença não explicada nunca é completada nem rateada.</p>${tabela("Agrupadas e divergentes", linhas.filter((l) => ["AGRUPADA", "DIVERGENTE"].includes(l.classe) || (l.situacao === "REGISTRADA" && l.sentido === "SAIDA")), "Nenhuma linha agrupada ou divergente.")}`)}
 ${painel("transferencias", `<section class="card">${transferencias(d)}</section>`)}
 ${painel("historico", `<section class="card"><h2 class="cb-h2">Conciliações do período</h2>${historico(d, linhas)}</section>`)}`;
@@ -288,6 +297,22 @@ ${r.historico.length ? `<details><summary>Histórico (${esc(String(r.historico.l
 <p class="nota">Rejeitar não bloqueia o fornecedor: a sugestão volta, dizendo o motivo, se a versão, o saldo ou as evidências mudarem.</p></section>`;
 }
 
+const ROTULO_FINALIDADE = { TRANSFERENCIA_SIMPLES: "Transferência simples", ANTECIPACAO: "Antecipação", REEMBOLSO: "Reembolso", PAGAMENTO_POR_OUTRA_EMPRESA: "Pagamento por outra empresa", REPASSE_TERCEIRO: "Repasse para terceiro", DESPESA_COMPARTILHADA: "Despesa compartilhada", ENCARGO_TRABALHISTA: "Encargo trabalhista (ex.: FGTS)", SEM_FINALIDADE_COMPROVADA: "Sem finalidade comprovada" };
+/** Duas confirmações separadas: (1) o dinheiro andou entre as contas; (2) para que serviu. Nenhuma cria lançamento, baixa ou conciliação. */
+function confirmacoesDaTransferencia(d, ctx, me) {
+  const t = d.inteligencia?.transferenciaConfirmada ?? {};
+  const l = d.linha;
+  const quando = (r) => dataBR(String(r.em).slice(0, 10));
+  const pode_ = pode(ctx, "conciliar");
+  const sugerida = me.finalidades?.[0]?.codigo;
+  return `<div class="cb-confirmacoes"><h4>Confirmações (separadas)</h4>
+<p><strong>1. Movimentação bancária:</strong> ${t.bancaria ? `confirmada em ${esc(quando(t.bancaria))}` : "não confirmada"}</p>
+${!t.bancaria && pode_ ? `<form class="acao acao--embutida" data-acao="/api/fv2/acoes/conciliacao-bancaria/confirmar-transferencia" data-recarregar="cb-linha:${esc(l.propostaId)}">${oculto("proposta", l.propostaId)}${oculto("etapa", "BANCARIA")}<button type="submit" class="botao botao--pequeno">Confirmar que a transferência ocorreu</button><p class="resultado-acao" role="status" aria-live="polite"></p></form>` : ""}
+<p><strong>2. Finalidade financeira:</strong> ${t.finalidade ? `${esc(ROTULO_FINALIDADE[t.finalidade.codigo] ?? t.finalidade.codigo)} · confirmada em ${esc(quando(t.finalidade))}` : "não confirmada"}</p>
+${pode_ ? `<form class="acao acao--embutida" data-acao="/api/fv2/acoes/conciliacao-bancaria/confirmar-transferencia" data-recarregar="cb-linha:${esc(l.propostaId)}">${oculto("proposta", l.propostaId)}${oculto("etapa", "FINALIDADE")}<label>Finalidade <select name="finalidade">${(d.inteligencia?.finalidadesConfirmaveis ?? []).map((c) => `<option value="${esc(c)}"${c === sugerida ? " selected" : ""}>${esc(ROTULO_FINALIDADE[c] ?? c)}</option>`).join("")}</select></label><button type="submit" class="botao botao--pequeno">Confirmar finalidade</button><p class="resultado-acao" role="status" aria-live="polite"></p></form>` : ""}
+<p class="nota">Confirmar não cria empréstimo, receita, despesa, baixa nem conciliação, e não altera a outra empresa. Confirmar a transferência não confirma a finalidade (e vice-versa).</p></div>`;
+}
+
 /** Sugestões do motor único no painel da linha: pagamentos já registrados (vínculo), contas em aberto (baixa) e combinações. */
 function inteligencia(d, ctx) {
   const ia = d.inteligencia;
@@ -301,9 +326,9 @@ function inteligencia(d, ctx) {
   const oc = ia.origemCredito;
   const origem = oc ? `<section class="cb-inteligencia"><h3>Origem provável do crédito: ${esc(oc.rotulo)}</h3><p class="nota">${esc(oc.aviso)}${oc.naoEFaturamento ? " Provavelmente não é faturamento novo." : ""}</p><p><strong>Documento que falta para conciliar:</strong> ${esc(oc.documentoNecessario)}</p></section>` : "";
   const me = ia.movimentoEntreEmpresas;
-  const entreEmp = me ? `<section class="cb-inteligencia"><h3>Movimento entre empresas</h3><ol class="lista-simples">${me.sequencia.map((x) => `<li><strong>${esc(x.papel)}</strong> · ${esc(x.data)} · ${esc(moeda(x.valorCentavos))} <span class="nota">${esc(x.historico)}</span></li>`).join("")}</ol>${me.finalidades.map((f) => `<p><strong>${esc(f.texto)}</strong> <span class="nota">(${f.confianca === "PROVAVEL" ? "provável" : "não comprovada"})</span>${(f.detalhe ?? []).map((x) => x.conta ? ` — conta em aberto compatível: ${esc(x.conta)}` : "").join("")}</p>`).join("")}${me.evidencias.map((x) => `<p class="nota">${esc(x)}</p>`).join("")}<p class="nota">${esc(me.aviso)}</p></section>` : "";
+  const entreEmp = me ? `<section class="cb-inteligencia"><h3>Movimento entre empresas</h3><ol class="lista-simples">${me.sequencia.map((x) => `<li><strong>${esc(x.papel)}</strong> · ${esc(x.data)} · ${esc(moeda(x.valorCentavos))} <span class="nota">${esc(x.historico)}</span></li>`).join("")}</ol>${me.finalidades.map((f) => `<p><strong>${esc(f.texto)}</strong> <span class="nota">(${f.confianca === "PROVAVEL" ? "provável" : "não comprovada"})</span>${(f.detalhe ?? []).map((x) => x.conta ? ` — conta em aberto compatível: ${esc(x.conta)}` : "").join("")}</p>`).join("")}${me.evidencias.map((x) => `<p class="nota">${esc(x)}</p>`).join("")}<p class="nota">${esc(me.aviso)}</p>${confirmacoesDaTransferencia(d, ctx, me)}</section>` : "";
   const ci = ia.composicaoDaSaidaIntegral;
-  const comp = ci ? `<section class="cb-inteligencia"><h3>Esta saída pode ser uma despesa dividida entre empresas (hipótese aritmética)</h3><p class="nota">${esc(ci.aviso)}</p>${ci.composicoes.map((x) => `<ul class="lista-simples"><li>Saída integral: <strong>${esc(moeda(x.integralCentavos))}</strong></li><li>Parte desta empresa: ${esc(moeda(x.partePropria.valorCentavos))} — ${esc(x.partePropria.contraparteNome ?? x.partePropria.descricao ?? "conta")} (${esc(String(x.partePropria.situacao).toLowerCase())}, ${x.partePropria.pagamentosRegistrados} pagamento(s) registrado(s))</li><li>Recebido de outras empresas: ${esc(moeda(x.recebidoCentavos))} (${x.recebidoDeOutrasEmpresas.map((e) => `${esc(dataBR(e.data))} ${esc(moeda(e.valorCentavos))}`).join("; ")})</li><li>${x.residualCentavos === 0 ? "<strong>Fecha exatamente.</strong>" : `Residual sem explicação: <strong>${esc(moeda(x.residualCentavos))}</strong> (não classificado; precisa de documento)`}</li></ul>`).join("")}</section>` : "";
+  const comp = ci ? `<section class="cb-inteligencia"><h3>Esta saída pode ser uma despesa dividida entre empresas (hipótese matemática — não é cobrança compartilhada confirmada)</h3><p class="nota">${esc(ci.aviso)}</p>${ci.composicoes.map((x) => `<ul class="lista-simples"><li>Saída integral: <strong>${esc(moeda(x.integralCentavos))}</strong></li><li>Parte desta empresa: ${esc(moeda(x.partePropria.valorCentavos))} — ${esc(x.partePropria.contraparteNome ?? x.partePropria.descricao ?? "conta")} (${esc(String(x.partePropria.situacao).toLowerCase())}, ${x.partePropria.pagamentosRegistrados} pagamento(s) registrado(s))</li><li>Recebido de outras empresas: ${esc(moeda(x.recebidoCentavos))} (${x.recebidoDeOutrasEmpresas.map((e) => `${esc(dataBR(e.data))} ${esc(moeda(e.valorCentavos))}`).join("; ")})</li><li>${x.residualCentavos === 0 ? "<strong>Fecha exatamente.</strong>" : `Residual sem explicação: <strong>${esc(moeda(x.residualCentavos))}</strong> (não classificado; precisa de documento)`}</li></ul>`).join("")}</section>` : "";
   return `<div class="cb-ia">
 ${rejeitadas(d, ctx)}
 ${comp}

@@ -139,7 +139,7 @@ export async function iniciarEntregadoresEmbutido({ env = process.env, log = () 
   agendadorEntregadores = criarAgendadorEntregadores({ executar: () => executarCiclo({
     unidades: cfg.unidades, registrar: (e) => log("info", "fv2.entregadores_ciclo", e), comAutomacao: (fn) => automacao.run(true, fn),
     unidadeLiberada: async (u) => (await obter().liberacoes.consultar(u)).escrita === true,
-    criarNucleo: (u) => criarNucleoFinanceiro({ despesasCompartilhadas: despesasCompartilhadasLigadas(), repositorio: obter().repositorio, exigirConcessaoPersistida: true, entregadores: obter().entregadores, escoposAutorizados: [{ organizacaoId: u.organizacaoId, unidadeId: u.unidadeId }] }),
+    criarNucleo: (u) => criarNucleoFinanceiro({ despesasCompartilhadas: despesasCompartilhadasLigadas(), conciliacaoExperimental: process.env.FV2_CONCILIACAO_EXPERIMENTAL === "1", repositorio: obter().repositorio, exigirConcessaoPersistida: true, entregadores: obter().entregadores, escoposAutorizados: [{ organizacaoId: u.organizacaoId, unidadeId: u.unidadeId }] }),
   }) });
   agendadorEntregadores.iniciar();
   return { habilitado: true };

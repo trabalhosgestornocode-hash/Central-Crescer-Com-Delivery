@@ -146,3 +146,19 @@ test("CBI-REJ-5 dois operadores rejeitam ao mesmo tempo sem perder histórico; r
   const q3 = await n.consultarSugestoesRejeitadas(c, { propostaId: depois[0].propostaId });
   assert.equal(q3.ativas.length, 1); assert.equal(q3.historico.length, 1);
 });
+
+test("CBI-TRF confirmação da transferência bancária × finalidade são independentes, sem efeito financeiro, isoladas e com permissão", async () => {
+  const { nucleo: n, c, propostaId } = await cenario();
+  const antes = JSON.stringify([(await n.consultarRegistros(c, { tipo: "MOVIMENTACAO" })).length, (await n.consultarRegistros(c, { tipo: "LIQUIDACAO" })).length, (await n.consultarRegistros(c, { tipo: "OBRIGACAO" })).length, (await n.consultarRegistros(c, { tipo: "INTERCOMPANY" })).length]);
+  const r1 = await ESCRITAS["/conciliacao-bancaria/confirmar-transferencia"].fazer(n, c, { proposta: propostaId, etapa: "BANCARIA" });
+  assert.ok(r1.transferenciaConfirmada.bancaria); assert.equal(r1.transferenciaConfirmada.finalidade, null, "confirmar a transferência não confirma a finalidade");
+  const r2 = await n.confirmarTransferenciaDaLinha(c, { propostaId, etapa: "FINALIDADE", finalidade: "ENCARGO_TRABALHISTA", observacao: "FGTS" });
+  assert.equal(r2.transferenciaConfirmada.finalidade.codigo, "ENCARGO_TRABALHISTA"); assert.ok(r2.transferenciaConfirmada.bancaria);
+  assert.equal(r2.transferenciaConfirmada.historico.length, 2);
+  const det = await n.detalharLinhaDoExtrato(c, { propostaId });
+  assert.equal(det.inteligencia.transferenciaConfirmada.finalidade.codigo, "ENCARGO_TRABALHISTA");
+  assert.equal(JSON.stringify([(await n.consultarRegistros(c, { tipo: "MOVIMENTACAO" })).length, (await n.consultarRegistros(c, { tipo: "LIQUIDACAO" })).length, (await n.consultarRegistros(c, { tipo: "OBRIGACAO" })).length, (await n.consultarRegistros(c, { tipo: "INTERCOMPANY" })).length]), antes, "nenhum registro financeiro criado");
+  await rejeita(n.confirmarTransferenciaDaLinha(c, { propostaId, etapa: "FINALIDADE", finalidade: "INVENTADA" }), CODIGO.ENTRADA_INVALIDA);
+  await assert.rejects(n.confirmarTransferenciaDaLinha(ctx(ORG_B, UNI_B), { propostaId, etapa: "BANCARIA" }));
+  await assert.rejects(n.confirmarTransferenciaDaLinha(ctx(ORG_A, UNI_A, ["financeiro_v2.ver"]), { propostaId, etapa: "BANCARIA" }));
+});

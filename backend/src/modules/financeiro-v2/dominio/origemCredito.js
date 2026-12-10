@@ -29,3 +29,23 @@ export function origemDoCredito(historico) {
   return { codigo: r.codigo, rotulo: r.rotulo, documentoNecessario: r.documento, naoEFaturamento: Boolean(r.naoEFaturamento), comprovada: false, aviso: AVISO };
 }
 const AVISO = "Pista pelo texto do extrato: não comprova a origem nem cria recebível ou faturamento.";
+
+/** Situação OPERACIONAL do crédito para a Central (organiza o trabalho; nunca comprova nem cria recebível). */
+export const CATEGORIA_CREDITO = Object.freeze({
+  RECEBIVEL_LOCALIZADO: "Recebível previsto e localizado",
+  RECEBIVEL_NAO_CADASTRADO: "Recebível ainda não cadastrado (origem provável: plataforma/adquirente)",
+  ANTECIPACAO: "Antecipação de recebíveis",
+  REPASSE_PLATAFORMA: "Repasse de plataforma (conferir no relatório oficial)",
+  CONTA_PROPRIA: "Transferência de conta própria / entre empresas",
+  ORIGEM_PROVAVEL: "Crédito com origem provável (documento a conferir)",
+  SEM_ORIGEM: "Crédito sem origem comprovada",
+});
+const PLATAFORMAS = new Set(["IFOOD_PAGO", "IFOOD", "99FOOD", "FIRSTDATA", "STONE", "LIQUIDACAO_CARTAO", "VOUCHER"]);
+export function categoriaDoCredito(historico, { temCandidato = false, conciliado = false } = {}) {
+  const o = origemDoCredito(historico);
+  if (conciliado || temCandidato) return "RECEBIVEL_LOCALIZADO";
+  if (o.codigo === "ANTECIPACAO_CARTAO") return "ANTECIPACAO";
+  if (["GRUPO", "TRANSFERENCIA", "DEVOLUCAO"].includes(o.codigo)) return "CONTA_PROPRIA";
+  if (PLATAFORMAS.has(o.codigo)) return "RECEBIVEL_NAO_CADASTRADO";
+  return "SEM_ORIGEM";
+}

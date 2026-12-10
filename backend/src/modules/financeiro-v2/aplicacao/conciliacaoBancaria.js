@@ -17,7 +17,7 @@ import { saldoNoFimDe, saldoNoInicioDe } from "../dominio/tesouraria.js";
 import { saldoDe } from "../dominio/titulos.js";
 import { NIVEL, TIPO_CANDIDATO, alvoDaLinha, alvoDoTitulo, avaliarCandidato, candidatoDaLinha, candidatoDeMovimentacao, combinacoesComSoma,
   documentosFiscaisDoTexto, memoriaDeFavorecidos, paresDeTransferenciaEEstorno, sugerir } from "../dominio/correspondenciaInteligente.js";
-import { origemDoCredito } from "../dominio/origemCredito.js";
+import { origemDoCredito, categoriaDoCredito, CATEGORIA_CREDITO } from "../dominio/origemCredito.js";
 import { comporSaidaIntegral, ehTransferenciaDireta, reconhecerMovimentoEntreEmpresas } from "../dominio/transferenciaEntreEmpresas.js";
 
 /** Classificação GERENCIAL de uma linha do extrato (não lança nada; só diz o que a linha é). */
@@ -105,6 +105,32 @@ const TEXTO_EVIDENCIA_VOLTOU = Object.freeze({ IDENTIFICADOR: "identificador igu
 /** Dois operadores na mesma linha: o segundo recebe conflito de versão; refaz a leitura e grava em cima do estado novo (nenhum histórico se perde). */
 async function comNovaTentativa(fn, tentativas = 4) {
   for (let i = 1; ; i += 1) { try { return await fn(); } catch (e) { if (e?.codigo !== CODIGO.CONFLITO_VERSAO || i >= tentativas) throw e; } }
+}
+/** Finalidades que a PESSOA pode confirmar para uma transferência entre empresas (a bancária é confirmada à parte). */
+export const FINALIDADES_CONFIRMAVEIS = Object.freeze(["TRANSFERENCIA_SIMPLES", "ANTECIPACAO", "REEMBOLSO", "PAGAMENTO_POR_OUTRA_EMPRESA", "REPASSE_TERCEIRO", "DESPESA_COMPARTILHADA", "ENCARGO_TRABALHISTA", "SEM_FINALIDADE_COMPROVADA"]);
+/**
+ * Créditos do período por situação operacional. `universo` reconcilia os números: todos os créditos = conciliados + pendentes;
+ * os pendentes sem candidato são os que pedem "conferir recebível/finalidade" (o conjunto que aparece como pendência de recebível).
+ * Preparada para recebíveis oficiais: quando eles existirem como recebível em aberto, o crédito passa a RECEBIVEL_LOCALIZADO sozinho.
+ */
+export function resumirCreditos(linhas) {
+  const creditos = linhas.filter((l) => l.sentido === "ENTRADA" && l.situacao !== "DESCARTADA" && !l.parDeEstorno);
+  const grupos = {};
+  const conciliada = (l) => ["CONCILIADA", "REGISTRADA_CONCILIADA"].includes(l.situacao);
+  for (const l of creditos) {
+    const cat = categoriaDoCredito(l.historico, { temCandidato: (l.candidatos?.length ?? 0) > 0, conciliado: conciliada(l) });
+    const g = (grupos[cat] ??= { codigo: cat, rotulo: CATEGORIA_CREDITO[cat], quantidade: 0, valorCentavos: 0, pendentes: 0, porOrigem: {} });
+    g.quantidade += 1; g.valorCentavos += l.valorCentavos; if (!conciliada(l)) g.pendentes += 1;
+    const o = origemDoCredito(l.historico); g.porOrigem[o.codigo] = (g.porOrigem[o.codigo] ?? 0) + 1;
+  }
+  const pendentes = creditos.filter((l) => !conciliada(l));
+  const semCandidato = pendentes.filter((l) => !(l.candidatos?.length));
+  return {
+    categorias: Object.values(grupos).sort((a, b) => b.valorCentavos - a.valorCentavos),
+    universo: { creditos: creditos.length, conciliados: creditos.length - pendentes.length, pendentes: pendentes.length, pendentesComCandidato: pendentes.length - semCandidato.length,
+      pendentesSemCandidato: semCandidato.length, pendentesSemCandidatoQuePedemRecebivel: semCandidato.filter((l) => !(ehTransferenciaDireta(l.historico) || origemDoCredito(l.historico).naoEFaturamento)).length },
+    aviso: "Categorias organizam o trabalho a partir do texto do extrato e dos recebíveis cadastrados; não comprovam a origem nem criam recebível ou faturamento. Falta o relatório oficial da adquirente/plataforma para comprovar.",
+  };
 }
 export const rejeicoesAtivasDe = (p) => (p?.sugestoesRejeitadas ?? []).filter((r) => !r.desfeita && !r.substituidaPor);
 /**
@@ -388,12 +414,15 @@ export function operacoesDaConciliacaoBancaria(b, formacao) {
 
   /** Saída integral × o que outras empresas devolveram/anteciparam × conta da parte própria (existente, em qualquer situação). Só leitura. */
   async function composicaoDaSaida(cx, tx, contaId, linha, alvo) {
+    if (b.conciliacaoExperimental !== true) return null; // experimental: só com a chave própria ligada
     if (linha.sentido !== "SAIDA" || Math.abs(linha.valorCentavos) < 80000 || ehTransferenciaDireta(linha.historico)) return null; // a saída que é transferência ao grupo se explica pelo espelho, não por composição
     const desloca = (n) => new Date(Date.parse(`${linha.data}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
     const dv = await carregar(cx, tx, { inicio: desloca(-30), fim: desloca(10), contaId });
     const entradas = dv.conta ? montarLinhas(dv).filter((l) => l.sentido === "ENTRADA" && l.situacao !== "DESCARTADA" && ehTransferenciaDireta(l.historico)) : [];
     if (!entradas.length) return null;
-    const todas = (await tx.listar(cx, TIPO.OBRIGACAO)).filter((o) => o.situacao !== "CANCELADA" && o.valorBaseCentavos > 0 && o.valorBaseCentavos < Math.abs(linha.valorCentavos));
+    const mesesDe = (iso) => Number(iso.slice(0, 4)) * 12 + Number(iso.slice(5, 7));
+    const todas = (await tx.listar(cx, TIPO.OBRIGACAO)).filter((o) => o.situacao !== "CANCELADA" && o.valorBaseCentavos > 0 && o.valorBaseCentavos < Math.abs(linha.valorCentavos)
+      && (!o.competencia || Math.abs(mesesDe(`${o.competencia}-01`) - mesesDe(linha.data)) <= 2)); // competência compatível (±2 meses)
     const idsCp = [...new Set(todas.map((t) => t.contraparteId).filter(Boolean))];
     const cps = new Map((idsCp.length ? await tx.obterVarios(cx, TIPO.CONTRAPARTE, idsCp) : []).map((c) => [c.id, c]));
     const liqs = (await tx.listar(cx, TIPO.LIQUIDACAO)).filter((l) => l.situacao !== "ESTORNADA");
@@ -406,7 +435,7 @@ export function operacoesDaConciliacaoBancaria(b, formacao) {
         identidade: ev.identidade, pagamentosRegistrados: pagas.length, liquidadoCentavos: pagas.reduce((x, l) => x + (l.valorCentavos ?? 0), 0) };
     });
     const r = comporSaidaIntegral(linha, entradas, contas);
-    return r.composicoes.length ? r : null;
+    return r.composicoes.length ? { ...r, natureza: "HIPOTESE_MATEMATICA", experimental: true } : null;
   }
 
   async function movimentoEntreEmpresasDaLinha(cx, tx, contaId, linha, alvo) {
@@ -464,7 +493,7 @@ export function operacoesDaConciliacaoBancaria(b, formacao) {
         const { semLinha, duplicados } = pagamentosSemLinha(d, linhas, per);
         return {
           contas, conta: { id: d.conta.id, nome: d.conta.nome }, periodo: { inicio: per.inicio, fim: per.fim }, filtros: f,
-          saldos: saldos(d, linhas, per), resumo: resumir(linhas), indicadores: indicadores(linhas), linhas: filtrar(linhas, f), totalLinhas: linhas.length,
+          saldos: saldos(d, linhas, per), resumo: resumir(linhas), indicadores: indicadores(linhas), creditos: resumirCreditos(linhas), linhas: filtrar(linhas, f), totalLinhas: linhas.length,
           transferenciasEEstornos: (() => { const t = paresDeTransferenciaEEstorno(linhas.filter((l) => l.situacao !== "DESCARTADA"));
             return { pares: t.pares.map((x) => ({ ...x, saida: resumoDaLinha(x.saida), entrada: resumoDaLinha(x.entrada) })), transferenciasSemPar: t.transferenciasSemPar.map((x) => ({ ...x, linha: resumoDaLinha(x.linha) })), aviso: t.aviso }; })(),
           atualizadoEm: b.agora?.() ?? null,
@@ -498,7 +527,9 @@ export function operacoesDaConciliacaoBancaria(b, formacao) {
         const entreEmpresas = ["REGISTRADA", "PENDENTE_REGISTRO", "PENDENTE_VINCULO"].includes(linha.situacao) ? await sugestaoEntreEmpresas(cx, tx, linha, alvo, memoria, rej) : null;
         // 10/12: movimento entre empresas reconhecido SÓ pelo que esta empresa enxerga (entrada do grupo + saída de mesmo valor, reembolso aberto). Sem leitura da outra empresa.
         const movimentoEntreEmpresas = await movimentoEntreEmpresasDaLinha(cx, tx, d.conta.id, linha, alvo);
-        const composicaoDaSaidaIntegral = await composicaoDaSaida(cx, tx, d.conta.id, linha, alvo);
+        const despesaCompartilhada = await blocoDespesaCompartilhadaDaLinha(b, tx, cx, linha);
+        // Relação cadastrada / cobrança confirmada manda; a hipótese aritmética só aparece sem elas (e com a chave experimental ligada).
+        const composicaoDaSaidaIntegral = despesaCompartilhada ? null : await composicaoDaSaida(cx, tx, d.conta.id, linha, alvo);
         const combinacoes = linha.situacao === "REGISTRADA" && linha.sentido === "SAIDA"
           ? combinacoesComSoma(linha.valorCentavos, titulos.filter((t) => sugestaoTitulos?.sugestoes.some((x) => x.id === t.id) || avaliarCandidato(alvo, t, { memoria }).identidade)
             .map((t) => ({ id: t.id, valorCentavos: t.saldoCentavos, descricao: t.descricao, contraparteNome: t.contraparteNome, vencimento: t.data })))
@@ -510,9 +541,9 @@ export function operacoesDaConciliacaoBancaria(b, formacao) {
         const docs = (await tx.listar(cx, TIPO.DOCUMENTO)).filter((x) => x.situacao === "VIGENTE").slice(-60).map((x) => ({ id: x.id, tipo: x.tipo, descricao: x.descricao ?? null }));
         return {
           conta, linha, sugeridos, documentos: docs, classificacoes: CLASSIFICACAO_BANCARIA,
-          inteligencia: { pagamentos: sugestaoPagamentos, titulos: sugestaoTitulos, combinacoes, entreEmpresas, rejeicoes: { ativas: rejeicoesAtivasDe(p), historico: (p.sugestoesRejeitadas ?? []).filter((r) => r.desfeita || r.substituidaPor) }, movimentoEntreEmpresas, composicaoDaSaidaIntegral, origemCredito: linha.sentido === "ENTRADA" ? origemDoCredito(linha.historico) : null, acoes: acoesPossiveis(linha, sugestaoPagamentos, sugestaoTitulos, entreEmpresas) },
+          inteligencia: { pagamentos: sugestaoPagamentos, titulos: sugestaoTitulos, combinacoes, entreEmpresas, rejeicoes: { ativas: rejeicoesAtivasDe(p), historico: (p.sugestoesRejeitadas ?? []).filter((r) => r.desfeita || r.substituidaPor) }, movimentoEntreEmpresas, transferenciaConfirmada: p.transferenciaConfirmada ?? { bancaria: null, finalidade: null }, finalidadesConfirmaveis: FINALIDADES_CONFIRMAVEIS, composicaoDaSaidaIntegral, origemCredito: linha.sentido === "ENTRADA" ? origemDoCredito(linha.historico) : null, acoes: acoesPossiveis(linha, sugestaoPagamentos, sugestaoTitulos, entreEmpresas) },
           // 0039: despesa compartilhada entre empresas — explicação da saída integral/antecipação ou sugestão (somente leitura).
-          despesaCompartilhada: await blocoDespesaCompartilhadaDaLinha(b, tx, cx, linha),
+          despesaCompartilhada: despesaCompartilhada ? { ...despesaCompartilhada, natureza: despesaCompartilhada.situacao === "LIGADA" ? "COBRANCA_COMPARTILHADA_CONFIRMADA" : "RELACAO_CADASTRADA_SUGERIDA" } : null,
         };
       });
     },
@@ -740,6 +771,31 @@ export function operacoesDaConciliacaoBancaria(b, formacao) {
         const feita = { ...r, desfeita: { por: cx.usuarioId, em: b.agora(), justificativa: justificativa ?? null } };
         await b.alterar(tx, cx, TIPO.PROPOSTA, p, { sugestoesRejeitadas: p.sugestoesRejeitadas.map((x) => (x.id === rejeicaoId ? feita : x)) }, EVENTO_HISTORICO.CORRECAO, `Rejeição de sugestão desfeita${justificativa ? `: ${justificativa}` : ""}`);
         return { propostaId, rejeicao: feita, repetida: false };
+      }));
+    },
+
+    /**
+     * Transferência entre empresas: DUAS confirmações independentes, ambas só no escopo desta empresa e sem efeito financeiro
+     * (não cria empréstimo, receita, despesa, baixa nem conciliação; não lê nem grava na outra empresa).
+     *  - etapa "BANCARIA": o dinheiro realmente saiu/entrou entre contas (par/comprovante conferido);
+     *  - etapa "FINALIDADE": para que serviu (reembolso, despesa compartilhada, FGTS…). Uma não implica a outra.
+     */
+    confirmarTransferenciaDaLinha(ctx, entrada = {}) {
+      semCamposDesconhecidos(entrada, ["propostaId", "etapa", "finalidade", "observacao"], "transferencia");
+      const propostaId = exigirUuid(entrada.propostaId, "propostaId");
+      const etapa = String(entrada.etapa ?? "");
+      if (!["BANCARIA", "FINALIDADE"].includes(etapa)) falhar(CODIGO.ENTRADA_INVALIDA, "etapa deve ser BANCARIA ou FINALIDADE.", { campo: "etapa" });
+      const finalidade = etapa === "FINALIDADE" ? String(entrada.finalidade ?? "") : null;
+      if (etapa === "FINALIDADE" && !FINALIDADES_CONFIRMAVEIS.includes(finalidade)) falhar(CODIGO.ENTRADA_INVALIDA, "Finalidade desconhecida.", { campo: "finalidade" });
+      const observacao = exigirTexto(entrada.observacao, "observacao", { max: 300, opcional: true });
+      return comNovaTentativa(() => b.executar(ctx, ACAO.CONCILIAR, async (cx, tx) => {
+        const p = await b.obterOuFalhar(tx, cx, TIPO.PROPOSTA, propostaId, "Linha do extrato");
+        if (p.operacao !== OP.MOVIMENTACAO_BANCARIA || p.estado === E.SUBSTITUIDA) falhar(CODIGO.OPERACAO_INVALIDA, "Não é linha de extrato vigente.");
+        const atual = p.transferenciaConfirmada ?? { bancaria: null, finalidade: null };
+        const registro = { ...(etapa === "FINALIDADE" ? { codigo: finalidade } : {}), observacao: observacao ?? null, por: cx.usuarioId, em: b.agora() };
+        const novo = { ...atual, [etapa === "BANCARIA" ? "bancaria" : "finalidade"]: registro, historico: [...(atual.historico ?? []), { etapa, ...registro }] };
+        await b.alterar(tx, cx, TIPO.PROPOSTA, p, { transferenciaConfirmada: novo }, EVENTO_HISTORICO.CORRECAO, `Transferência entre empresas: ${etapa === "BANCARIA" ? "movimentação bancária confirmada" : `finalidade confirmada (${finalidade})`}`);
+        return { propostaId, transferenciaConfirmada: novo };
       }));
     },
 
