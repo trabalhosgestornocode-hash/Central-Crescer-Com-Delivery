@@ -1,0 +1,101 @@
+// 10/12/2026 — rejeição PERSISTENTE de sugestão da Central 2.0: grava na proposta da linha (com histórico), não volta nas mesmas condições,
+// pode ser desfeita, volta com o motivo se algo relevante mudar, é idempotente, isolada por unidade e exige permissão. 100% SINTÉTICO.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { ESCRITAS } from "../../src/modules/fv2-integracao/escritas.js";
+import { CONSULTAS } from "../../src/modules/fv2-integracao/consultas.js";
+import { assinaturaDaSugestao, porqueVoltou, sugerirRespeitandoRejeicoes } from "../../src/modules/financeiro-v2/aplicacao/conciliacaoBancaria.js";
+import { alvoDaLinha, TIPO_CANDIDATO } from "../../src/modules/financeiro-v2/dominio/correspondenciaInteligente.js";
+import { ORG_A, ORG_B, UNI_A, UNI_B, ctx, montarComCadastros, saida, rejeita } from "./helpers/cenario.js";
+import { PERIODO_SETEMBRO, unicredExtrato } from "./helpers/arquivos.js";
+import { CODIGO } from "../../src/modules/financeiro-v2/dominio/erros.js";
+
+const PER = { inicio: "2026-09-01", fim: "2026-09-30" };
+const ACEITE = { aceitarPendencias: true, justificativa: "Pendências sintéticas aceitas no teste." };
+
+async function cenario() {
+  const m = await montarComCadastros();
+  const { nucleo: n, c, banco } = m;
+  const mov = (await n.registrarMovimentacao(c, saida(banco.id, 5000, { dataEfetiva: "2026-09-18", descricao: "Pagamento atacado" }))).movimentacao;
+  const r = await n.receberArquivoParaImportacao(c, { fonte: "UNICRED", tipoRelatorio: "UNICRED_EXTRATO", tipoMime: "text/csv", ...PERIODO_SETEMBRO,
+    conteudo: unicredExtrato({ saldoInicial: 100000, lancamentos: [{ data: "18/09/2026", historico: "DEBITO PAGAMENTO PIX ( Doc.: PGTO PIX / ATACADO SINTETICO )", valor: -5000 }] }) });
+  const imp = (await n.confirmarImportacao(c, { importacaoId: r.importacao.id, impressaoPrevia: r.importacao.impressaoPrevia, ...(r.previa.totalDivergencias ? ACEITE : {}) })).importacao;
+  await n.gerarPropostas(c, { importacaoId: imp.id, contaBancariaId: banco.id });
+  const linhas = async () => (await n.consultarConciliacaoBancaria(c, { contaId: banco.id, ...PER })).linhas;
+  return { ...m, mov, linhas, propostaId: (await linhas())[0].propostaId };
+}
+
+test("CBI-REJ rejeitar: some das sugestões nas mesmas condições, registra quem/quando/motivo/evidências/versão, é idempotente e não apaga histórico", async () => {
+  const { nucleo: n, c, mov, linhas, propostaId } = await cenario();
+  assert.equal((await linhas())[0].candidatos.length, 1);
+  const antes = await n.detalharLinhaDoExtrato(c, { propostaId });
+  assert.ok(antes.inteligencia.pagamentos.sugestoes.some((x) => x.id === mov.id));
+  const r1 = await n.rejeitarSugestaoDaLinha(c, { propostaId, candidatoId: mov.id, candidatoTipo: "PAGAMENTO", motivo: "Não é este pagamento." });
+  assert.equal(r1.repetida, false);
+  assert.equal(r1.rejeicao.por, c.usuarioId);
+  assert.equal(r1.rejeicao.motivo, "Não é este pagamento.");
+  assert.ok(r1.rejeicao.assinatura.evidencias.length > 0 && "versao" in r1.rejeicao.assinatura);
+  assert.equal(r1.rejeicao.unidadeId, c.unidadeId);
+  const depois = await n.detalharLinhaDoExtrato(c, { propostaId });
+  assert.ok(!(depois.inteligencia.pagamentos?.sugestoes ?? []).some((x) => x.id === mov.id), "não volta como sugestão");
+  assert.notEqual(depois.inteligencia.pagamentos?.principalId, mov.id);
+  assert.equal(depois.inteligencia.pagamentos.rejeitadasOcultas.length, 1);
+  assert.equal(depois.inteligencia.rejeicoes.ativas.length, 1);
+  const l = (await linhas())[0];
+  assert.equal(l.candidatos.length, 0, "a lista também não o oferece");
+  assert.equal(l.situacao, "PENDENTE_REGISTRO");
+  const r2 = await n.rejeitarSugestaoDaLinha(c, { propostaId, candidatoId: mov.id, candidatoTipo: "PAGAMENTO" });
+  assert.equal(r2.repetida, true);
+  assert.equal((await n.consultarSugestoesRejeitadas(c, { propostaId })).ativas.length, 1, "idempotente: nenhuma rejeição duplicada");
+});
+
+test("CBI-REJ-2 desfazer: a rejeição vai ao histórico (nada apagado), a sugestão volta e a rejeição pode ser refeita", async () => {
+  const { nucleo: n, c, mov, linhas, propostaId } = await cenario();
+  const { rejeicao } = await n.rejeitarSugestaoDaLinha(c, { propostaId, candidatoId: mov.id, candidatoTipo: "PAGAMENTO" });
+  const d = await n.desfazerRejeicaoDeSugestao(c, { propostaId, rejeicaoId: rejeicao.id, justificativa: "Era este mesmo." });
+  assert.equal(d.rejeicao.desfeita.por, c.usuarioId);
+  assert.equal((await n.desfazerRejeicaoDeSugestao(c, { propostaId, rejeicaoId: rejeicao.id })).repetida, true);
+  const q = await n.consultarSugestoesRejeitadas(c, { propostaId });
+  assert.equal(q.ativas.length, 0); assert.equal(q.historico.length, 1);
+  assert.equal((await linhas())[0].candidatos.length, 1, "a sugestão volta");
+  const de = await n.detalharLinhaDoExtrato(c, { propostaId });
+  assert.ok(de.inteligencia.pagamentos.sugestoes.some((x) => x.id === mov.id));
+  await n.rejeitarSugestaoDaLinha(c, { propostaId, candidatoId: mov.id, candidatoTipo: "PAGAMENTO" });
+  const q2 = await n.consultarSugestoesRejeitadas(c, { propostaId });
+  assert.equal(q2.ativas.length, 1); assert.equal(q2.historico.length, 1, "o histórico da rejeição desfeita continua");
+  await rejeita(n.desfazerRejeicaoDeSugestao(c, { propostaId, rejeicaoId: "00000000-0000-4000-8000-000000000000" }), CODIGO.NAO_ENCONTRADO);
+});
+
+test("CBI-REJ-3 só rejeita candidato que é sugestão atual; isolamento por unidade; permissão de conciliar; rotas HTTP", async () => {
+  const { nucleo: n, c, mov, propostaId } = await cenario();
+  await rejeita(n.rejeitarSugestaoDaLinha(c, { propostaId, candidatoId: "00000000-0000-4000-8000-000000000001", candidatoTipo: "OBRIGACAO" }), CODIGO.OPERACAO_INVALIDA);
+  await assert.rejects(n.rejeitarSugestaoDaLinha(ctx(ORG_B, UNI_B), { propostaId, candidatoId: mov.id, candidatoTipo: "PAGAMENTO" }));
+  await assert.rejects(n.rejeitarSugestaoDaLinha(ctx(ORG_A, UNI_A, ["financeiro_v2.ver"]), { propostaId, candidatoId: mov.id, candidatoTipo: "PAGAMENTO" }));
+  const r = await ESCRITAS["/conciliacao-bancaria/rejeitar-sugestao"].fazer(n, c, { proposta: propostaId, candidato: mov.id, candidatoTipo: "PAGAMENTO", motivo: "Pela rota." });
+  assert.equal(r.rejeicao.motivo, "Pela rota.");
+  const lista = await CONSULTAS["/conciliacao-bancaria/rejeicoes"](n, c, { id: propostaId });
+  assert.equal(lista.ativas.length, 1);
+  await assert.rejects(CONSULTAS["/conciliacao-bancaria/rejeicoes"](n, ctx(ORG_B, UNI_B), { id: propostaId }));
+  const d = await ESCRITAS["/conciliacao-bancaria/desfazer-rejeicao"].fazer(n, c, { proposta: propostaId, rejeicao: r.rejeicao.id });
+  assert.ok(d.rejeicao.desfeita);
+});
+
+test("CBI-REJ-4 reapresentação transparente: mudou versão, saldo ou evidência → volta dizendo por quê; mesmas condições → fica oculto (puro)", () => {
+  const alvo = alvoDaLinha({ propostaId: "L", sentido: "SAIDA", valorCentavos: 5000, data: "2026-09-18", historico: "DEBITO PAGAMENTO PIX ( Doc.: PGTO PIX / ATACADO SINTETICO )" });
+  const cand = (o = {}) => ({ id: "T1", tipo: TIPO_CANDIDATO.OBRIGACAO, sentido: "SAIDA", valorCentavos: 5000, saldoCentavos: 5000, data: "2026-09-18", competencia: "2026-09", descricao: "Conta", nomes: ["Atacado Sintético"], versao: 1, ...o });
+  const base = sugerirRespeitandoRejeicoes(alvo, [cand()], {}, []);
+  const rej = { id: "R1", candidatoTipo: TIPO_CANDIDATO.OBRIGACAO, candidatoId: "T1", assinatura: assinaturaDaSugestao(base.sugestoes[0]), em: "x" };
+  const igual = sugerirRespeitandoRejeicoes(alvo, [cand()], {}, [rej]);
+  assert.equal(igual.sugestoes.length, 0); assert.equal(igual.rejeitadasOcultas.length, 1);
+  assert.notEqual(igual.nivel, "COMPROVADA", "sem o rejeitado o nível é recalculado");
+  const alterado = sugerirRespeitandoRejeicoes(alvo, [cand({ versao: 2 })], {}, [rej]);
+  assert.equal(alterado.sugestoes.length, 1);
+  assert.match(alterado.sugestoes[0].reapresentada.porque.join(" "), /versão 1 → 2/);
+  const semNome = sugerirRespeitandoRejeicoes(alvo, [cand({ nomes: [], descricao: "" })], {}, [{ ...rej, assinatura: { ...rej.assinatura, evidencias: ["VALOR_IGUAL", "MESMA_DATA", "MESMA_COMPETENCIA"] } }]);
+  assert.match(semNome.sugestoes[0]?.reapresentada?.porque.join(" ") ?? "", /^$|nova evidência/);
+  assert.deepEqual(porqueVoltou(rej.assinatura, rej.assinatura), []);
+  const desfeita = sugerirRespeitandoRejeicoes(alvo, [cand()], {}, [{ ...rej, desfeita: { por: "u" } }]);
+  assert.equal(desfeita.sugestoes.length, 1, "rejeição desfeita não oculta");
+  const outroCandidato = sugerirRespeitandoRejeicoes(alvo, [cand({ id: "T2" })], {}, [rej]);
+  assert.equal(outroCandidato.sugestoes.length, 1, "a rejeição vale só para aquele candidato (não bloqueia o fornecedor)");
+});

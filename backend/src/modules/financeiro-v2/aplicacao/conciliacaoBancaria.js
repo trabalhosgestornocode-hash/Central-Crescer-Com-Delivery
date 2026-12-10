@@ -86,6 +86,43 @@ function propostaVigentePorRegistro(propostas) {
   return porRegistro;
 }
 
+// ── 10/12: rejeição PERSISTENTE de sugestão (sem tabela nova: fica na proposta da linha, com histórico, RLS e auditoria do núcleo) ──
+/** Assinatura do candidato no momento da rejeição: "as mesmas condições" = mesma versão, mesmo saldo/valor e mesmas evidências favoráveis. */
+export function assinaturaDaSugestao(x) {
+  const c = x.candidato ?? {};
+  return { versao: c.versao ?? null, saldoCentavos: c.saldoCentavos ?? c.valorCentavos ?? null, valorCentavos: c.valorCentavos ?? null, evidencias: [...new Set((x.favoraveis ?? []).map((e) => e.codigo))].sort() };
+}
+/** Por que um candidato rejeitado voltou: só mudanças relevantes (versão, saldo, evidência nova). Vazio = mesmas condições. */
+export function porqueVoltou(antes, agora) {
+  const motivos = [];
+  if (antes.versao !== agora.versao && agora.versao !== null) motivos.push(`o registro foi alterado (versão ${antes.versao ?? "?"} → ${agora.versao})`);
+  if (antes.saldoCentavos !== agora.saldoCentavos) motivos.push("o saldo/valor mudou");
+  const novas = agora.evidencias.filter((e) => !antes.evidencias.includes(e));
+  if (novas.length) motivos.push(`nova evidência: ${novas.map((e) => (TEXTO_EVIDENCIA_VOLTOU[e] ?? e)).join(", ")}`);
+  return motivos;
+}
+const TEXTO_EVIDENCIA_VOLTOU = Object.freeze({ IDENTIFICADOR: "identificador igual", DOCUMENTO_FISCAL: "CPF/CNPJ igual", FAVORECIDO: "favorecido confere", MEMORIA: "decisão anterior confirmada", VALOR_IGUAL: "valor igual", MESMA_DATA: "mesma data", DATA_NA_JANELA: "data na janela", MESMA_COMPETENCIA: "mesma competência" });
+export const rejeicoesAtivasDe = (p) => (p?.sugestoesRejeitadas ?? []).filter((r) => !r.desfeita && !r.substituidaPor);
+/**
+ * Sugestões respeitando as rejeições ativas da linha: o candidato rejeitado nas MESMAS condições sai (e o nível é recalculado sem ele);
+ * se algo relevante mudou, ele volta marcado com o motivo. Rejeição vale só para esta linha e este candidato (nunca bloqueia fornecedor).
+ */
+export function sugerirRespeitandoRejeicoes(alvo, candidatos, opcoes, rejeicoes = []) {
+  const ativas = rejeicoes.filter((r) => !r.desfeita && !r.substituidaPor);
+  if (!ativas.length) return { ...sugerir(alvo, candidatos, opcoes), rejeitadasOcultas: [] };
+  const ocultar = new Set(); const voltou = new Map();
+  for (const c of candidatos) {
+    const r = ativas.find((a) => a.candidatoId === c.id && a.candidatoTipo === c.tipo);
+    if (!r) continue;
+    const ass = assinaturaDaSugestao({ candidato: c, favoraveis: avaliarCandidato(alvo, c, opcoes).favoraveis });
+    const porque = porqueVoltou(r.assinatura, ass);
+    if (porque.length) voltou.set(c.id, { rejeicaoId: r.id, porque, rejeitadaEm: r.em }); else ocultar.add(c.id);
+  }
+  const s = sugerir(alvo, candidatos.filter((c) => !ocultar.has(c.id)), opcoes);
+  s.sugestoes = s.sugestoes.map((x) => (voltou.has(x.id) ? { ...x, reapresentada: voltou.get(x.id) } : x));
+  return { ...s, rejeitadasOcultas: ativas.filter((a) => ocultar.has(a.candidatoId)).map((a) => ({ rejeicaoId: a.id, candidatoId: a.candidatoId, candidatoTipo: a.candidatoTipo, motivo: a.motivo ?? null, por: a.por, em: a.em })) };
+}
+
 export function operacoesDaConciliacaoBancaria(b, formacao) {
   function validarPeriodo(entrada, extras = []) {
     semCamposDesconhecidos(entrada, ["contaId", "inicio", "fim", ...extras], "consulta");
@@ -170,7 +207,7 @@ export function operacoesDaConciliacaoBancaria(b, formacao) {
         historico, favorecido: partes.favorecido ?? null, saldoAposCentavos: p.saldoInformadoCentavos ?? r.dados?.saldoAposCentavos ?? null,
         estadoProposta: p.estado, classe: corr?.classe ?? null, rotuloClasse: corr?.classe ? ROTULO_CLASSE_EXTRATO[corr.classe] : null, evidencias: corr?.evidencias ?? [],
         classificacao: p.classificacaoBancaria ?? null, sugestaoClassificacao: sugerirClassificacao(historico, p.comando.sentido, p.categoriaBancaria),
-        divergenciaRegistrada: p.divergenciaRegistrada ?? null, comprovanteDocumentoIds: p.comprovanteDocumentoIds ?? [], reabertaDe: p.reabertaDe ?? null,
+        sugestoesRejeitadas: rejeicoesAtivasDe(p).length, divergenciaRegistrada: p.divergenciaRegistrada ?? null, comprovanteDocumentoIds: p.comprovanteDocumentoIds ?? [], reabertaDe: p.reabertaDe ?? null,
       };
       let situacao; let movimentacao = null; let candidatos = [];
       if (p.estado === E.APLICADA) {
@@ -185,7 +222,10 @@ export function operacoesDaConciliacaoBancaria(b, formacao) {
       } else if (corr && CLASSES_COM_PAGAMENTO.includes(corr.classe) && dec?.tipo !== "NOVA") {
         // 10/12: a correspondência foi gravada na importação; se o pagamento JÁ foi conciliado com outra linha depois disso, ele não
         // é mais candidato (antes, 13% das pendências de vínculo de novembro mostravam um pagamento já conciliado como sugestão).
-        candidatos = (corr.movimentacaoIds ?? []).map((id) => movPorId.get(id)).filter(Boolean).filter((m) => (m.situacaoConciliacao ?? "NAO_CONCILIADA") === "NAO_CONCILIADA").map((m) => candidato(m, base, pagamentosDe));
+        const rejeitadas = rejeicoesAtivasDe(p);
+        candidatos = (corr.movimentacaoIds ?? []).map((id) => movPorId.get(id)).filter(Boolean).filter((m) => (m.situacaoConciliacao ?? "NAO_CONCILIADA") === "NAO_CONCILIADA")
+          .filter((m) => !rejeitadas.some((r) => r.candidatoId === m.id && r.assinatura?.versao === (m.versao ?? null) && r.assinatura?.valorCentavos === m.valorCentavos)) // rejeitado nas mesmas condições: não volta
+          .map((m) => candidato(m, base, pagamentosDe));
         situacao = candidatos.length ? "PENDENTE_VINCULO" : "PENDENTE_REGISTRO";
       } else {
         situacao = "PENDENTE_REGISTRO";
@@ -377,16 +417,16 @@ export function operacoesDaConciliacaoBancaria(b, formacao) {
 
   /** Ações possíveis, cada uma mapeada a uma rota JÁ existente (nenhuma operação financeira nova). */
   /** Operações entre empresas em aberto que esta linha pode reembolsar (mesmo motor de evidências; valor e data sozinhos não comprovam). */
-  async function sugestaoEntreEmpresas(cx, tx, linha, alvo, memoria) {
+  async function sugestaoEntreEmpresas(cx, tx, linha, alvo, memoria, rejeicoes = []) {
     const papel = linha.sentido === "ENTRADA" ? "CREDORA" : "DEVEDORA";
     const abertas = (await tx.listar(cx, TIPO.INTERCOMPANY)).filter((r) => r.papel === papel && r.situacao !== "LIQUIDADO" && (r.saldoCentavos ?? 0) > 0);
     if (!abertas.length) return null;
     const candidatos = abertas.map((r) => ({
-      id: r.id, tipo: linha.sentido === "ENTRADA" ? TIPO_CANDIDATO.RECEBIVEL : TIPO_CANDIDATO.OBRIGACAO, sentido: linha.sentido, valorCentavos: r.valorCentavos, saldoCentavos: r.saldoCentavos,
+      id: r.id, versao: r.versao ?? null, tipo: linha.sentido === "ENTRADA" ? TIPO_CANDIDATO.RECEBIVEL : TIPO_CANDIDATO.OBRIGACAO, sentido: linha.sentido, valorCentavos: r.valorCentavos, saldoCentavos: r.saldoCentavos,
       data: r.vencimento ?? r.dataPagamento ?? null, competencia: null, descricao: r.descricao ?? "", contraparteNome: r.contraparteNome ?? null, nomes: [r.contraparteNome].filter(Boolean),
       documentos: [], documentosFiscais: documentosFiscaisDoTexto(`${r.contraparteNome ?? ""} ${r.descricao ?? ""}`), situacao: r.situacao,
     }));
-    const s = sugerir(alvo, candidatos, { memoria });
+    const s = sugerirRespeitandoRejeicoes(alvo, candidatos, { memoria }, rejeicoes);
     return s.sugestoes.length && [NIVEL.COMPROVADA, NIVEL.PROVAVEL, NIVEL.AMBIGUA].includes(s.nivel) ? s : null; // divergente (só o nome confere) é ruído: a marca do grupo aparece em quase toda descrição
   }
 
@@ -407,7 +447,7 @@ export function operacoesDaConciliacaoBancaria(b, formacao) {
     return a;
   }
 
-  return {
+  const ops = {
     /** Tela da Central: contas, período, saldos (oficial × registrado), resumo por situação/classe e as linhas (com filtros). */
     consultarConciliacaoBancaria(ctx, entrada = {}) {
       const per = validarPeriodo(entrada, ["situacao", "classe", "sentido", "favorecido", "classificacao"]);
@@ -446,11 +486,12 @@ export function operacoesDaConciliacaoBancaria(b, formacao) {
         const alvo = alvoDaLinha(linha);
         // 1) pagamentos já registrados (vínculo, sem baixa nova) · 2) contas/recebíveis em aberto (baixa) · 3) combinações exatas.
         const pagamentos = linha.situacao === "PENDENTE_VINCULO" || linha.situacao === "PENDENTE_REGISTRO"
-          ? (await pagamentosDaConta(tx, cx, d.conta.id)).map((m) => candidatoDeMovimentacao(m, { nomes: m.nomes })) : [];
-        const sugestaoPagamentos = pagamentos.length ? sugerir(alvo, pagamentos, { memoria }) : null;
-        const sugestaoTitulos = ["REGISTRADA", "PENDENTE_REGISTRO"].includes(linha.situacao) && titulos.length ? sugerir(alvo, titulos, { memoria }) : null;
+          ? (await pagamentosDaConta(tx, cx, d.conta.id)).map((m) => ({ ...candidatoDeMovimentacao(m, { nomes: m.nomes }), versao: m.versao ?? null })) : [];
+        const rej = p.sugestoesRejeitadas ?? [];
+        const sugestaoPagamentos = pagamentos.length ? sugerirRespeitandoRejeicoes(alvo, pagamentos, { memoria }, rej) : null;
+        const sugestaoTitulos = ["REGISTRADA", "PENDENTE_REGISTRO"].includes(linha.situacao) && titulos.length ? sugerirRespeitandoRejeicoes(alvo, titulos, { memoria }, rej) : null;
         // 10/12: a linha pode ser o reembolso de uma operação entre empresas em aberto (esta empresa credora recebe / devedora paga). Só sugestão.
-        const entreEmpresas = ["REGISTRADA", "PENDENTE_REGISTRO", "PENDENTE_VINCULO"].includes(linha.situacao) ? await sugestaoEntreEmpresas(cx, tx, linha, alvo, memoria) : null;
+        const entreEmpresas = ["REGISTRADA", "PENDENTE_REGISTRO", "PENDENTE_VINCULO"].includes(linha.situacao) ? await sugestaoEntreEmpresas(cx, tx, linha, alvo, memoria, rej) : null;
         // 10/12: movimento entre empresas reconhecido SÓ pelo que esta empresa enxerga (entrada do grupo + saída de mesmo valor, reembolso aberto). Sem leitura da outra empresa.
         const movimentoEntreEmpresas = await movimentoEntreEmpresasDaLinha(cx, tx, d.conta.id, linha, alvo);
         const composicaoDaSaidaIntegral = await composicaoDaSaida(cx, tx, d.conta.id, linha, alvo);
@@ -465,7 +506,7 @@ export function operacoesDaConciliacaoBancaria(b, formacao) {
         const docs = (await tx.listar(cx, TIPO.DOCUMENTO)).filter((x) => x.situacao === "VIGENTE").slice(-60).map((x) => ({ id: x.id, tipo: x.tipo, descricao: x.descricao ?? null }));
         return {
           conta, linha, sugeridos, documentos: docs, classificacoes: CLASSIFICACAO_BANCARIA,
-          inteligencia: { pagamentos: sugestaoPagamentos, titulos: sugestaoTitulos, combinacoes, entreEmpresas, movimentoEntreEmpresas, composicaoDaSaidaIntegral, origemCredito: linha.sentido === "ENTRADA" ? origemDoCredito(linha.historico) : null, acoes: acoesPossiveis(linha, sugestaoPagamentos, sugestaoTitulos, entreEmpresas) },
+          inteligencia: { pagamentos: sugestaoPagamentos, titulos: sugestaoTitulos, combinacoes, entreEmpresas, rejeicoes: { ativas: rejeicoesAtivasDe(p), historico: (p.sugestoesRejeitadas ?? []).filter((r) => r.desfeita || r.substituidaPor) }, movimentoEntreEmpresas, composicaoDaSaidaIntegral, origemCredito: linha.sentido === "ENTRADA" ? origemDoCredito(linha.historico) : null, acoes: acoesPossiveis(linha, sugestaoPagamentos, sugestaoTitulos, entreEmpresas) },
           // 0039: despesa compartilhada entre empresas — explicação da saída integral/antecipação ou sugestão (somente leitura).
           despesaCompartilhada: await blocoDespesaCompartilhadaDaLinha(b, tx, cx, linha),
         };
@@ -645,5 +686,69 @@ export function operacoesDaConciliacaoBancaria(b, formacao) {
       if (p.estado !== E.APROVADA) await formacao.aprovarProposta(ctx, { propostaId, justificativa });
       return formacao.aplicarProposta(ctx, { propostaId, justificativa });
     },
+
+    /**
+     * REJEITA uma sugestão da linha (candidato = pagamento, conta a pagar/recebível ou operação entre empresas). Fica na proposta da linha,
+     * com quem, quando, motivo, evidências e a versão do candidato. Vale só para esta linha e este candidato, nas mesmas condições.
+     */
+    async rejeitarSugestaoDaLinha(ctx, entrada = {}) {
+      semCamposDesconhecidos(entrada, ["propostaId", "candidatoId", "candidatoTipo", "motivo"], "rejeicao");
+      const propostaId = exigirUuid(entrada.propostaId, "propostaId");
+      const candidatoId = exigirUuid(entrada.candidatoId, "candidatoId");
+      const candidatoTipo = String(entrada.candidatoTipo ?? "");
+      if (!Object.values(TIPO_CANDIDATO).includes(candidatoTipo)) falhar(CODIGO.ENTRADA_INVALIDA, "candidatoTipo desconhecido.", { campo: "candidatoTipo" });
+      const motivo = exigirTexto(entrada.motivo, "motivo", { max: 300, opcional: true });
+      const det = await ops.detalharLinhaDoExtrato(ctx, { propostaId });
+      const visivel = [det.inteligencia?.pagamentos, det.inteligencia?.titulos, det.inteligencia?.entreEmpresas].filter(Boolean).flatMap((x) => x.sugestoes)
+        .find((x) => x.id === candidatoId && x.tipo === candidatoTipo);
+      return b.executar(ctx, ACAO.CONCILIAR, async (cx, tx) => {
+        const p = await b.obterOuFalhar(tx, cx, TIPO.PROPOSTA, propostaId, "Linha do extrato");
+        if (p.operacao !== OP.MOVIMENTACAO_BANCARIA || p.estado === E.SUBSTITUIDA) falhar(CODIGO.OPERACAO_INVALIDA, "Não é linha de extrato vigente.");
+        if (!["PENDENTE_VINCULO", "PENDENTE_REGISTRO", "REGISTRADA"].includes(det.linha.situacao)) falhar(CODIGO.OPERACAO_INVALIDA, "Só uma linha ainda sem conciliação tem sugestões a rejeitar.");
+        const atuais = p.sugestoesRejeitadas ?? [];
+        const ja = atuais.find((r) => !r.desfeita && !r.substituidaPor && r.candidatoId === candidatoId && r.candidatoTipo === candidatoTipo);
+        if (ja && !visivel?.reapresentada) return { propostaId, rejeicao: ja, repetida: true }; // idempotente: já está rejeitada nas mesmas condições
+        if (!visivel) falhar(CODIGO.OPERACAO_INVALIDA, "Este candidato não é uma sugestão atual desta linha.", { motivo: "NAO_E_SUGESTAO_ATUAL" });
+        const quando = b.agora();
+        const nova = {
+          id: b.gerarId(), candidatoTipo, candidatoId, assinatura: assinaturaDaSugestao(visivel), nivelNaEpoca: det.inteligencia.titulos?.nivel ?? det.inteligencia.pagamentos?.nivel ?? null,
+          candidato: { contraparte: visivel.candidato.contraparteNome ?? null, descricao: String(visivel.candidato.descricao ?? "").slice(0, 120), valorCentavos: visivel.candidato.valorCentavos ?? null, saldoCentavos: visivel.candidato.saldoCentavos ?? null, data: visivel.candidato.data ?? null },
+          motivo: motivo ?? null, organizacaoId: cx.organizacaoId, unidadeId: cx.unidadeId, por: cx.usuarioId, em: quando, desfeita: null, substituidaPor: null,
+        };
+        const lista = atuais.map((r) => (r === ja ? { ...r, substituidaPor: nova.id } : r)); // reapresentada e rejeitada de novo: a anterior fica no histórico
+        await b.alterar(tx, cx, TIPO.PROPOSTA, p, { sugestoesRejeitadas: [...lista, nova] }, EVENTO_HISTORICO.CORRECAO, `Sugestão rejeitada${motivo ? `: ${motivo}` : ""}`);
+        return { propostaId, rejeicao: nova, repetida: false };
+      });
+    },
+
+    /** Desfaz a rejeição (a decisão fica no histórico; nada é apagado). A sugestão volta a aparecer se ainda for compatível. */
+    desfazerRejeicaoDeSugestao(ctx, entrada = {}) {
+      semCamposDesconhecidos(entrada, ["propostaId", "rejeicaoId", "justificativa"], "desfazer-rejeicao");
+      const propostaId = exigirUuid(entrada.propostaId, "propostaId");
+      const rejeicaoId = exigirUuid(entrada.rejeicaoId, "rejeicaoId");
+      const justificativa = exigirTexto(entrada.justificativa, "justificativa", { max: 300, opcional: true });
+      return b.executar(ctx, ACAO.CONCILIAR, async (cx, tx) => {
+        const p = await b.obterOuFalhar(tx, cx, TIPO.PROPOSTA, propostaId, "Linha do extrato");
+        const r = (p.sugestoesRejeitadas ?? []).find((x) => x.id === rejeicaoId);
+        if (!r) falhar(CODIGO.NAO_ENCONTRADO, "Rejeição não encontrada nesta linha.");
+        if (r.desfeita) return { propostaId, rejeicao: r, repetida: true };
+        if (r.substituidaPor) falhar(CODIGO.TRANSICAO_INVALIDA, "Esta rejeição já foi substituída por uma mais recente.");
+        const feita = { ...r, desfeita: { por: cx.usuarioId, em: b.agora(), justificativa: justificativa ?? null } };
+        await b.alterar(tx, cx, TIPO.PROPOSTA, p, { sugestoesRejeitadas: p.sugestoesRejeitadas.map((x) => (x.id === rejeicaoId ? feita : x)) }, EVENTO_HISTORICO.CORRECAO, `Rejeição de sugestão desfeita${justificativa ? `: ${justificativa}` : ""}`);
+        return { propostaId, rejeicao: feita, repetida: false };
+      });
+    },
+
+    /** Consulta as rejeições da linha (ativas e histórico). */
+    consultarSugestoesRejeitadas(ctx, entrada = {}) {
+      semCamposDesconhecidos(entrada, ["propostaId"], "consulta");
+      const propostaId = exigirUuid(entrada.propostaId, "propostaId");
+      return b.consultar(ctx, async (cx, tx) => {
+        const p = await b.obterOuFalhar(tx, cx, TIPO.PROPOSTA, propostaId, "Linha do extrato");
+        const todas = p.sugestoesRejeitadas ?? [];
+        return { propostaId, ativas: todas.filter((r) => !r.desfeita && !r.substituidaPor), historico: todas.filter((r) => r.desfeita || r.substituidaPor) };
+      });
+    },
   };
+  return ops;
 }

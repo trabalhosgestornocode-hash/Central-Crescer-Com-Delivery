@@ -33,6 +33,24 @@ export function ordenarLinhas(linhas, ordem = "data") {
   if (ordem === "situacao") return l.sort((a, b) => (PESO_SITUACAO[a.situacao] ?? 9) - (PESO_SITUACAO[b.situacao] ?? 9) || porData(a, b));
   return l.sort(porData);
 }
+/** Chave do conjunto na tela (empresa/conta + período): mudou o conjunto, a "linha atual" deixa de valer. */
+export const chaveDoConjunto = (d) => `${d?.conta?.id ?? ""}|${d?.periodo?.inicio ?? ""}|${d?.periodo?.fim ?? ""}`;
+/**
+ * PRÓXIMA PENDÊNCIA depois da linha atual, no MESMO conjunto que a tela mostra (filtros do servidor + ordenação escolhida).
+ * A posição é a da linha atual na lista ordenada; se ela já saiu do conjunto (foi conciliada e o filtro a esconde), vale o índice
+ * que ela tinha (os seguintes sobem uma posição). Sem linha atual: a primeira pendente. Sem mais: { linha: null, fim: true }.
+ */
+export function proximaPendencia(d, ordem = "data", atual = null) {
+  const lista = ordenarLinhas(d?.linhas ?? [], ordem);
+  const valida = atual && atual.chave === chaveDoConjunto(d) ? atual : null;
+  let inicio = 0;
+  if (valida) { const i = lista.findIndex((l) => l.propostaId === valida.id); inicio = i >= 0 ? i + 1 : Math.min(valida.indice ?? 0, lista.length); }
+  const linha = lista.slice(inicio).find(PENDENTE) ?? null;
+  const restantes = lista.filter(PENDENTE).length;
+  return { linha, indice: linha ? lista.indexOf(linha) : null, fim: !linha, restantes, mensagem: linha ? null : (restantes ? "Esta é a última pendência do conjunto selecionado (não há outras depois dela)." : "Não existem pendências no conjunto selecionado.") };
+}
+/** Posição de uma linha na lista ordenada (para lembrar a linha atual). */
+export const indiceNaLista = (d, ordem, propostaId) => ordenarLinhas(d?.linhas ?? [], ordem).findIndex((l) => l.propostaId === propostaId);
 const PENDENTE = (l) => ["PENDENTE_VINCULO", "PENDENTE_REGISTRO", "REGISTRADA"].includes(l.situacao) && !l.parDeEstorno;
 
 function filtros(d, ctxOrdem = "data", ctxAba = "") {
@@ -153,13 +171,13 @@ function cabecalho(d, ctx) {
   const resolvidas = i ? linhas - i.pendentes.quantidade : null;
   const cobertura = linhas && resolvidas !== null ? Math.round((resolvidas / linhas) * 100) : null;
   const comprovadas = d.resumo?.porClasse?.COMPROVADA?.quantidade ?? 0;
-  const proxima = ordenarLinhas((d.linhas ?? []).filter(PENDENTE), "data")[0];
+  const haPendentes = (d.linhas ?? []).some(PENDENTE);
   const meta = [ctx.unidadeNome, d.conta.nome, d.periodo.inicio.slice(0, 7) === d.periodo.fim.slice(0, 7) ? `competência ${d.periodo.inicio.slice(5, 7)}/${d.periodo.inicio.slice(0, 4)}` : null,
     `${dataBR(d.periodo.inicio)} a ${dataBR(d.periodo.fim)}`, d.saldos?.dataFinalOficial ? `extrato até ${dataBR(d.saldos.dataFinalOficial)}` : null].filter(Boolean);
   return `<header class="cabecalho cb-cabecalho"><div><h1>Conciliação bancária</h1><p class="subtitulo">${meta.map(esc).join(" · ")}</p>
 <p class="nota cb-cobertura">${cobertura === null ? "" : `${esc(String(resolvidas))} de ${esc(String(linhas))} linha(s) resolvidas (${esc(String(cobertura))}%)`}${d.atualizadoEm ? ` · atualizado ${esc(dataBR(String(d.atualizadoEm).slice(0, 10)))} ${esc(String(d.atualizadoEm).slice(11, 16))}` : ""}</p></div>
 <div class="cb-cabecalho__acoes">
-${proxima ? `<button type="button" class="botao" data-detalhe="cb-linha:${esc(proxima.propostaId)}">Próxima pendência</button>` : ""}
+${haPendentes ? '<button type="button" class="botao" data-cb-proxima>Próxima pendência</button><span class="nota" role="status" aria-live="polite" data-cb-proxima-msg></span>' : ""}
 <button type="button" class="botao" data-cb-exportar>Exportar CSV</button>
 ${comprovadas && pode(ctx, "conciliar") ? `<button type="button" class="botao botao--primario" data-detalhe="cb-lote:${esc(d.conta.id)}|${esc(d.periodo.inicio)}|${esc(d.periodo.fim)}">Conferir lote de comprovadas (${esc(String(comprovadas))})</button>` : ""}
 </div></header>`;
@@ -236,7 +254,7 @@ ${painel("historico", `<section class="card"><h2 class="cb-h2">Conciliações do
 }
 
 /** Bloco das sugestões explicadas (motor único). */
-function sugestoesExplicadas(titulo, s, { acaoDe } = {}) {
+function sugestoesExplicadas(titulo, s, { acaoDe, rejeitar = null } = {}) {
   if (!s) return "";
   const TOM_NIVEL = { COMPROVADA: "ok", PROVAVEL: "info", AMBIGUA: "alerta", DIVERGENTE: "erro", SEM_CORRESPONDENCIA: "neutro" };
   const ev = (lista, sinal) => lista.map((e) => `<li class="cb-ev cb-ev--${sinal}">${sinal === "a-favor" ? "✓" : "✗"} ${esc(e.texto)}</li>`).join("");
@@ -244,13 +262,30 @@ function sugestoesExplicadas(titulo, s, { acaoDe } = {}) {
   const cartao = (x) => `<li class="cb-sug${x.principal ? " cb-sug--principal" : ""}"><div class="cb-sug__topo"><strong>${esc(nome(x.candidato))}</strong>${valor(x.candidato.saldoCentavos ?? x.candidato.valorCentavos)}</div>
 <span class="nota">${x.candidato.data ? esc(dataBR(x.candidato.data)) : ""}${x.candidato.descricao && x.candidato.descricao !== nome(x.candidato) ? ` · ${esc(x.candidato.descricao)}` : ""}${x.candidato.conta ? ` · ${esc(x.candidato.conta.nome)}` : ""}</span>
 <span class="nota">Diferença de valor: ${esc(x.diferencaCentavos ? moeda(x.diferencaCentavos) : "nenhuma")} · ${x.diferencaDias === null ? "sem data" : x.diferencaDias === 0 ? "mesma data" : `${esc(String(Math.abs(x.diferencaDias)))} dia(s) de distância`} · pontuação ${esc(String(x.pontuacao))}</span>
-<ul class="cb-evidencias">${ev(x.favoraveis, "a-favor")}${ev(x.contrarias, "contra")}</ul>${acaoDe ? acaoDe(x) : ""}</li>`;
+<ul class="cb-evidencias">${ev(x.favoraveis, "a-favor")}${ev(x.contrarias, "contra")}</ul>${x.reapresentada ? `<p class="cb-voltou" role="note"><strong>Voltou a ser sugerida</strong> (rejeitada em ${esc(dataBR(String(x.reapresentada.rejeitadaEm ?? "").slice(0, 10)))}): ${esc(x.reapresentada.porque.join("; "))}.</p>` : ""}${acaoDe ? acaoDe(x) : ""}${rejeitar ? formRejeitar(rejeitar.propostaId, x) : ""}</li>`;
   return `<section class="cb-inteligencia" aria-label="${esc(titulo)}"><h3>${esc(titulo)}</h3>
 <p class="cb-situacao"><span class="selo selo--${TOM_NIVEL[s.nivel] ?? "neutro"}">${esc(s.rotulo)}</span> <span>${esc(s.motivo)}</span></p>
 ${s.sugestoes.length ? `<ol class="cb-sugestoes">${s.sugestoes.map(cartao).join("")}</ol>` : ""}
+${s.rejeitadasOcultas?.length ? `<p class="nota">${esc(String(s.rejeitadasOcultas.length))} sugestão(ões) rejeitada(s) por uma pessoa não aparece(m) aqui (veja "Sugestões rejeitadas" abaixo).</p>` : ""}
 ${s.outrosCandidatos ? `<p class="nota">Mais ${esc(String(s.outrosCandidatos))} candidato(s) com pontuação menor.</p>` : ""}
 ${s.bloqueados?.length ? `<details><summary>${esc(String(s.bloqueados.length))} candidato(s) bloqueado(s) por segurança</summary><ul class="lista-simples">${s.bloqueados.map((b) => `<li><span>${esc(nome(b.candidato))} · ${esc(moeda(b.candidato.saldoCentavos ?? b.candidato.valorCentavos))}<br><span class="nota">${esc(b.restricoes.map((r) => r.texto).join("; "))}</span></span></li>`).join("")}</ul></details>` : ""}
 <p class="nota">${esc(s.aviso)}</p></section>`;
+}
+
+/** Rejeitar UMA sugestão desta linha (vale só para este candidato, nas mesmas condições; não bloqueia o fornecedor; dá para desfazer). */
+const formRejeitar = (propostaId, x) => `<form class="acao acao--embutida cb-rejeitar" data-acao="/api/fv2/acoes/conciliacao-bancaria/rejeitar-sugestao" data-recarregar="cb-linha:${esc(propostaId)}">${oculto("proposta", propostaId)}${oculto("candidato", x.id)}${oculto("candidatoTipo", x.tipo)}
+<label class="cb-rejeitar__motivo">Motivo (opcional) <input name="motivo" maxlength="300" placeholder="Por que não é este"></label>
+<button type="submit" class="botao botao--pequeno botao--secundario">Não é este</button><p class="resultado-acao" role="status" aria-live="polite"></p></form>`;
+function rejeitadas(d, ctx) {
+  const r = d.inteligencia?.rejeicoes;
+  if (!r || (!r.ativas.length && !r.historico.length)) return "";
+  const l = d.linha;
+  const item = (x, ativa) => `<li><span><strong>${esc(x.candidato?.contraparte ?? x.candidato?.descricao ?? "Candidato")}</strong> · ${esc(moeda(x.candidato?.saldoCentavos ?? x.candidato?.valorCentavos ?? 0))}<br><span class="nota">${ativa ? "Rejeitada" : x.desfeita ? "Rejeição desfeita" : "Substituída por rejeição mais recente"} em ${esc(dataBR(String(x.desfeita?.em ?? x.em).slice(0, 10)))}${x.motivo ? ` · motivo: ${esc(x.motivo)}` : ""}${x.desfeita?.justificativa ? ` · ${esc(x.desfeita.justificativa)}` : ""}</span></span>
+${ativa && pode(ctx, "conciliar") ? `<form class="acao acao--embutida" data-acao="/api/fv2/acoes/conciliacao-bancaria/desfazer-rejeicao" data-recarregar="cb-linha:${esc(l.propostaId)}">${oculto("proposta", l.propostaId)}${oculto("rejeicao", x.id)}<button type="submit" class="botao botao--pequeno">Desfazer rejeição</button><p class="resultado-acao" role="status" aria-live="polite"></p></form>` : ""}</li>`;
+  return `<section class="cb-inteligencia" aria-label="Sugestões rejeitadas"><h3>Sugestões rejeitadas nesta linha</h3>
+${r.ativas.length ? `<ul class="lista-simples">${r.ativas.map((x) => item(x, true)).join("")}</ul>` : '<p class="nota">Nenhuma rejeição ativa.</p>'}
+${r.historico.length ? `<details><summary>Histórico (${esc(String(r.historico.length))})</summary><ul class="lista-simples">${r.historico.map((x) => item(x, false)).join("")}</ul></details>` : ""}
+<p class="nota">Rejeitar não bloqueia o fornecedor: a sugestão volta, dizendo o motivo, se a versão, o saldo ou as evidências mudarem.</p></section>`;
 }
 
 /** Sugestões do motor único no painel da linha: pagamentos já registrados (vínculo), contas em aberto (baixa) e combinações. */
@@ -258,6 +293,8 @@ function inteligencia(d, ctx) {
   const ia = d.inteligencia;
   if (!ia) return "";
   const l = d.linha;
+  const podeRejeitar = pode(ctx, "conciliar") && ["PENDENTE_VINCULO", "PENDENTE_REGISTRO", "REGISTRADA"].includes(l.situacao);
+  const rej = podeRejeitar ? { propostaId: l.propostaId } : null;
   const baixa = l.situacao === "REGISTRADA" && l.sentido === "SAIDA" && l.movimentacao && pode(ctx, "vincular_pagamento");
   const EFEITO = { VINCULAR_PAGAMENTO_EXISTENTE: "Vincular ao pagamento já registrado", BAIXAR_CONTA_ABERTA: "Baixar conta em aberto", BAIXAR_AGRUPADO: "Baixa agrupada", REGISTRAR_LINHA: "Registrar a linha", PREPARAR_CONTA: "Preparar conta a pagar", CONFERIR_RECEBIVEL: "Conferir o recebível", CONFERIR_FINALIDADE_TRANSFERENCIA: "Conferir a finalidade da transferência", CONFERIR_REEMBOLSO_ENTRE_EMPRESAS: "Conferir em Contas entre Empresas", DESFAZER: "Desfazer vínculo" };
   const comb = ia.combinacoes?.combinacoes ?? [];
@@ -268,13 +305,14 @@ function inteligencia(d, ctx) {
   const ci = ia.composicaoDaSaidaIntegral;
   const comp = ci ? `<section class="cb-inteligencia"><h3>Esta saída pode ser uma despesa dividida entre empresas (hipótese aritmética)</h3><p class="nota">${esc(ci.aviso)}</p>${ci.composicoes.map((x) => `<ul class="lista-simples"><li>Saída integral: <strong>${esc(moeda(x.integralCentavos))}</strong></li><li>Parte desta empresa: ${esc(moeda(x.partePropria.valorCentavos))} — ${esc(x.partePropria.contraparteNome ?? x.partePropria.descricao ?? "conta")} (${esc(String(x.partePropria.situacao).toLowerCase())}, ${x.partePropria.pagamentosRegistrados} pagamento(s) registrado(s))</li><li>Recebido de outras empresas: ${esc(moeda(x.recebidoCentavos))} (${x.recebidoDeOutrasEmpresas.map((e) => `${esc(dataBR(e.data))} ${esc(moeda(e.valorCentavos))}`).join("; ")})</li><li>${x.residualCentavos === 0 ? "<strong>Fecha exatamente.</strong>" : `Residual sem explicação: <strong>${esc(moeda(x.residualCentavos))}</strong> (não classificado; precisa de documento)`}</li></ul>`).join("")}</section>` : "";
   return `<div class="cb-ia">
+${rejeitadas(d, ctx)}
 ${comp}
 ${entreEmp}
 ${origem}
-${sugestoesExplicadas("Pagamentos já registrados que podem ser esta linha", ia.pagamentos)}
-${sugestoesExplicadas(l.sentido === "SAIDA" ? "Operação entre empresas em aberto que esta saída pode reembolsar" : "Operação entre empresas em aberto que este crédito pode reembolsar", ia.entreEmpresas)}
+${sugestoesExplicadas("Pagamentos já registrados que podem ser esta linha", ia.pagamentos, { rejeitar: rej })}
+${sugestoesExplicadas(l.sentido === "SAIDA" ? "Operação entre empresas em aberto que esta saída pode reembolsar" : "Operação entre empresas em aberto que este crédito pode reembolsar", ia.entreEmpresas, { rejeitar: rej })}
 ${sugestoesExplicadas(l.sentido === "SAIDA" ? "Contas a pagar em aberto que esta saída pode quitar" : "Recebíveis em aberto que este crédito pode liquidar", ia.titulos, {
-    acaoDe: (x) => (baixa && x.candidato.tipo === "OBRIGACAO" ? `<button type="button" class="botao botao--pequeno" data-detalhe="vinculo:${esc(x.id)}|${esc(l.movimentacao.id)}">${x.diferencaCentavos < 0 ? "Prévia da baixa parcial" : "Prévia da baixa"}</button>` : "") })}
+    rejeitar: rej, acaoDe: (x) => (baixa && x.candidato.tipo === "OBRIGACAO" ? `<button type="button" class="botao botao--pequeno" data-detalhe="vinculo:${esc(x.id)}|${esc(l.movimentacao.id)}">${x.diferencaCentavos < 0 ? "Prévia da baixa parcial" : "Prévia da baixa"}</button>` : "") })}
 ${comb.length ? `<section class="cb-inteligencia"><h3>Combinações com soma exata</h3><p class="nota">Contas cuja soma é exatamente o valor da linha. Nada é rateado: só soma exata, e a baixa só acontece depois da prévia e da confirmação.</p>
 ${comb.map((c, i) => `<form class="cb-agrupada" aria-label="Combinação ${i + 1}"><ul class="lista-simples">${c.itens.map((t) => `<li><label class="caixa-marcar"><input type="checkbox" data-cb-agrupar value="${esc(t.id)}" checked> ${esc(t.contraparteNome ?? t.descricao ?? "")}${t.descricao && t.contraparteNome ? ` · ${esc(t.descricao)}` : ""}${t.vencimento ? ` · vence ${esc(dataBR(t.vencimento))}` : ""}</label>${valor(t.valorCentavos)}</li>`).join("")}</ul>${baixa ? `<button type="button" class="botao" data-cb-previa-agrupada="${esc(l.movimentacao.id)}">Prévia da baixa agrupada</button>` : ""}</form>`).join("")}
 ${ia.combinacoes.limiteAtingido ? '<p class="nota">A busca parou no limite de segurança: pode haver outras combinações.</p>' : ""}</section>` : ""}

@@ -295,6 +295,7 @@ export const CONSULTAS = Object.freeze({
   // 04/12 — Central de Conciliação Bancária (só leitura).
   "/conciliacao-bancaria": (n, c, p) => n.consultarConciliacaoBancaria(c, { ...(p.conta ? { contaId: uuidOu(p.conta) } : {}), inicio: p.inicio, fim: p.fim,
     ...Object.fromEntries(["situacao", "classe", "sentido", "favorecido", "classificacao"].filter((k) => p[k]).map((k) => [k, String(p[k])])) }),
+  "/conciliacao-bancaria/rejeicoes": (n, c, p) => n.consultarSugestoesRejeitadas(c, { propostaId: uuidOu(p.id) }),
   "/conciliacao-bancaria/linha": (n, c, p) => n.detalharLinhaDoExtrato(c, { propostaId: uuidOu(p.id) }),
   "/conciliacao-bancaria/previa-comprovadas": (n, c, p) => n.previaDasComprovadas(c, { ...(p.conta ? { contaId: uuidOu(p.conta) } : {}), inicio: p.inicio, fim: p.fim }),
   "/conciliacao-bancaria/titulo": (n, c, p) => n.sugestoesDoTitulo(c, { tipo: p.tipo === "RECEBIVEL" ? "RECEBIVEL" : "OBRIGACAO", id: uuidOu(p.id) }),

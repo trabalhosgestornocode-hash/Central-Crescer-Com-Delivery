@@ -1485,6 +1485,16 @@ document.addEventListener("click", (e) => {
     for (const p of document.querySelectorAll("[data-cb-painel]")) p.hidden = p.dataset.cbPainel !== k;
     return;
   }
+  // Próxima pendência: a seguinte à linha aberta, no conjunto que a tela mostra (filtros, ordenação, empresa e competência).
+  const prox = e.target.closest?.("[data-cb-proxima]");
+  if (prox && estado.cbDados) {
+    const ordem = estado.filtros[estado.rota]?.ordem;
+    const r = cb.proximaPendencia(estado.cbDados, ordem, estado.cbAtual);
+    const msg = document.querySelector("[data-cb-proxima-msg]");
+    if (r.linha) { if (msg) msg.textContent = `${r.restantes} pendência(s) neste conjunto.`; abrirDetalhe(`cb-linha:${r.linha.propostaId}`, prox); }
+    else if (msg) { msg.textContent = r.mensagem; }
+    return;
+  }
   // Exportar as linhas que estão na tela (com os filtros aplicados) em CSV, gerado no navegador.
   if (e.target.closest?.("[data-cb-exportar]") && estado.cbDados) {
     const url = URL.createObjectURL(new Blob(["\ufeff", cb.csvDasLinhas(estado.cbDados)], { type: "text/csv;charset=utf-8" }));

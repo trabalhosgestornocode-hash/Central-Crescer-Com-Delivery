@@ -57,7 +57,7 @@ export async function pagamentosDaConta(tx, cx, contaId) {
     const cp = alvo?.contraparteId ? cps.get(alvo.contraparteId) ?? null : null;
     nomes.set(l.movimentacaoId, [...(nomes.get(l.movimentacaoId) ?? []), cp?.nome, alvo?.descricao].filter(Boolean));
   }
-  return movs.map((m) => ({ id: m.id, dataEfetiva: m.dataEfetiva, sentido: m.sentido, valorCentavos: m.valorCentavos, descricao: m.descricao ?? "", nomes: nomes.get(m.id) ?? [], documentos: [m.fonte?.idExterno].filter(Boolean), fonte: m.fonte?.sistema ?? "MANUAL" }));
+  return movs.map((m) => ({ id: m.id, versao: m.versao ?? null, dataEfetiva: m.dataEfetiva, sentido: m.sentido, valorCentavos: m.valorCentavos, descricao: m.descricao ?? "", nomes: nomes.get(m.id) ?? [], documentos: [m.fonte?.idExterno].filter(Boolean), fonte: m.fonte?.sistema ?? "MANUAL" }));
 }
 
 /** Venda formada do relatório de formas de pagamento (total do dia por forma), não de pedido. */
