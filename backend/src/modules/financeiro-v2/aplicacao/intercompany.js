@@ -11,9 +11,9 @@
 // Vencimento do reembolso é opcional (nunca inventado). Permissão: `registrar_intercompany` NAS DUAS empresas (cada lado confere a
 // concessão gravada no seu escopo); criar a conta que faltava exige também `registrar_obrigacao` (ou `registrar`) na devedora.
 import { CODIGO, falhar } from "../dominio/erros.js";
-import { ALVO_LIQUIDACAO, EVENTO_HISTORICO, SITUACAO_LIQUIDACAO, SITUACAO_TITULO, TIPO } from "../dominio/catalogos.js";
+import { ALVO_LIQUIDACAO, EVENTO_HISTORICO, SENTIDO, SITUACAO_LIQUIDACAO, SITUACAO_TITULO, TIPO } from "../dominio/catalogos.js";
 import { ACAO } from "../dominio/contexto.js";
-import { exigirCentavos, subtrair } from "../dominio/dinheiro.js";
+import { exigirCentavos, somar, subtrair } from "../dominio/dinheiro.js";
 import { competenciaDe, exigirData } from "../dominio/tempo.js";
 import { aplicarLiquidacao } from "../dominio/titulos.js";
 import { exigirTexto, exigirUuid, semCamposDesconhecidos } from "../dominio/validacao.js";
@@ -55,10 +55,36 @@ async function exigirSaidaDaCredora(tx, cx, movimentacaoId, valorCentavos) {
   const m = await tx.obter(cx, TIPO.MOVIMENTACAO, movimentacaoId);
   if (!m) falhar(CODIGO.NAO_ENCONTRADO, "Saída do extrato não encontrada na empresa pagadora.");
   if (m.sentido !== "SAIDA" || m.situacao !== "VALIDA" || m.valorCentavos !== valorCentavos) falhar(CODIGO.OPERACAO_INVALIDA, "A saída do extrato precisa ser válida e do mesmo valor do pagamento.", { motivo: "SAIDA_INCOMPATIVEL" });
-  const ligada = (await tx.listar(cx, TIPO.INTERCOMPANY, { onde: { movimentacaoId } }))[0];
+  const ligada = (await tx.listar(cx, TIPO.INTERCOMPANY, { onde: { movimentacaoId } }))[0]
+    ?? (await tx.listar(cx, TIPO.INTERCOMPANY)).find((r) => r.saidaDoGrupo === movimentacaoId);
   if (ligada) falhar(CODIGO.CONFLITO_IDEMPOTENCIA, "Esta saída do extrato já sustenta outra operação entre empresas.", { motivo: "SAIDA_JA_LIGADA", intercompanyId: ligada.id });
+  // 10/12: a saída precisa estar LIVRE — se já baixou uma conta (ou parte), ligá-la aqui pagaria duas vezes a mesma saída.
+  if ((m.alocadoCentavos ?? 0) !== 0) falhar(CODIGO.LIQUIDACAO_EXCEDE_MOVIMENTACAO, "Esta saída do extrato já está vinculada a outro pagamento.", { motivo: "SAIDA_JA_ALOCADA", alocadoCentavos: m.alocadoCentavos });
   return m;
 }
+
+/**
+ * 10/12 — a movimentação ligada a uma operação entre empresas fica CONSUMIDA (alocada): conciliada, fora das pendências "sem vínculo"
+ * e indisponível para baixa de conta, despesa ou receita. É assim que o extrato concilia sem duplicar pagamento nem virar faturamento.
+ */
+const consumirMovimento = (b, tx, cx, mov, valor, texto) => b.alterar(tx, cx, TIPO.MOVIMENTACAO, mov, {
+  alocadoCentavos: somar(mov.alocadoCentavos ?? 0, valor), entreEmpresasCentavos: somar(mov.entreEmpresasCentavos ?? 0, valor), // 0047: o banco soma esta parte ao conferir o alocado
+}, EVENTO_HISTORICO.CONCILIACAO, texto.slice(0, 500));
+
+function saldosPorEmpresa(itens) {
+  const m = new Map();
+  for (const i of itens) {
+    const k = i.contraparteUnidadeId ?? "?";
+    const e = m.get(k) ?? { contraparteUnidadeId: i.contraparteUnidadeId ?? null, contraparteNome: i.contraparteNome ?? null, aPagarCentavos: 0, aReceberCentavos: 0, abertos: 0 };
+    if (i.papel === PAPEL.DEVEDORA) e.aPagarCentavos += i.saldoCentavos; else e.aReceberCentavos += i.saldoCentavos;
+    if (i.saldoCentavos > 0) e.abertos += 1;
+    m.set(k, e);
+  }
+  return [...m.values()].map((e) => ({ ...e, liquidoCentavos: e.aReceberCentavos - e.aPagarCentavos }));
+}
+const divergenciasDe = (itens) => itens.flatMap((i) => i.divergencias.map((d) => ({ ...d, vinculoId: i.vinculoId, contraparteNome: i.contraparteNome })));
+const movimentoDoReembolso = (r, l) => (r.movimentosDoReembolso ?? []).find((x) => chaveDoLote(l, x.chave)) ?? null;
+const chaveDoLote = (l, chave) => l.chave === chave || String(l.chave).startsWith(`${chave}#`);
 
 export function operacoesEntreEmpresas(b) {
   const lado = (ctx, papel, v, contra, extra) => ({
@@ -107,8 +133,9 @@ export function operacoesEntreEmpresas(b) {
       const ja = await b.jaRegistrado(tx, cx, TIPO.INTERCOMPANY, `intercompany:${v.chave}:${PAPEL.CREDORA}`, impressao);
       if (ja) return { repetido: true, registro: ja };
       if (devedora.repetido) falhar(CODIGO.CONFLITO_IDEMPOTENCIA, "Operação entre empresas registrada só de um lado: revisar.", { motivo: "VINCULO_INCOMPLETO" });
-      if (v.movimentacaoCredoraId) await exigirSaidaDaCredora(tx, cx, v.movimentacaoCredoraId, v.valorCentavos);
+      const saida = v.movimentacaoCredoraId ? (await tx.travar(cx, `movimentacao:${v.movimentacaoCredoraId}`, "EXCLUSIVA"), await exigirSaidaDaCredora(tx, cx, v.movimentacaoCredoraId, v.valorCentavos)) : null;
       const registro = await b.criar(tx, cx, TIPO.INTERCOMPANY, { ...lado(cx, PAPEL.CREDORA, v, ctxDevedora, { vinculoId, impressao }), ...(grupo ? { pagamentoAgrupado: grupo } : {}) }, "Pagamento feito por esta empresa pela outra empresa do grupo");
+      if (saida) await consumirMovimento(b, tx, cx, saida, v.valorCentavos, "Saída ligada à operação entre empresas");
       return { repetido: false, registro };
     });
     if (devedora.repetido !== credora.repetido || devedora.registro.vinculoId !== credora.registro.vinculoId) falhar(CODIGO.CONFLITO_IDEMPOTENCIA, "Operação entre empresas inconsistente entre os dois lados: revisar.", { motivo: "VINCULO_INCOMPLETO" });
@@ -117,6 +144,62 @@ export function operacoesEntreEmpresas(b) {
       liquidacao: devedora.liquidacao ?? null, titulo: devedora.titulo ?? null, contaCriada: devedora.contaCriada ?? false,
       efeito: { novasSaidas: 0, despesasNaCredora: 0, despesasNaDevedora: devedora.contaCriada ? 1 : 0 },
     };
+  }
+
+  /** Liga UMA saída do extrato da credora a TODO o pagamento agrupado (o total do grupo = valor da saída). Uma vez só. */
+  async function ligarSaidaAoGrupo(tx, cx, grupoChave, movimentacaoId) {
+    await tx.travar(cx, `movimentacao:${movimentacaoId}`, "EXCLUSIVA");
+    await tx.travar(cx, `intercompany-grupo:${grupoChave}`, "EXCLUSIVA");
+    const doGrupo = (await tx.listar(cx, TIPO.INTERCOMPANY)).filter((r) => r.papel === PAPEL.CREDORA && r.pagamentoAgrupado?.chave === grupoChave);
+    if (!doGrupo.length) falhar(CODIGO.NAO_ENCONTRADO, "Pagamento agrupado não encontrado nesta empresa (a saída fica na empresa pagadora).");
+    if (doGrupo.every((r) => r.saidaDoGrupo === movimentacaoId)) return { repetido: true, registros: doGrupo };
+    if (doGrupo.some((r) => r.saidaDoGrupo || r.movimentacaoId)) falhar(CODIGO.OPERACAO_INVALIDA, "Este pagamento agrupado já está ligado a outra saída do extrato.", { motivo: "JA_LIGADA" });
+    const total = doGrupo.reduce((s, r) => s + r.valorCentavos, 0);
+    if (total !== doGrupo[0].pagamentoAgrupado.totalCentavos) falhar(CODIGO.OPERACAO_INVALIDA, "O grupo está incompleto nesta empresa: revisar antes de ligar a saída.", { motivo: "GRUPO_INCOMPLETO" });
+    const mov = await exigirSaidaDaCredora(tx, cx, movimentacaoId, total);
+    const registros = [];
+    for (const r of doGrupo) registros.push(await b.alterar(tx, cx, TIPO.INTERCOMPANY, r, { saidaDoGrupo: movimentacaoId }, EVENTO_HISTORICO.CONCILIACAO, "Saída do extrato do pagamento agrupado"));
+    await consumirMovimento(b, tx, cx, mov, total, `Saída ligada ao pagamento agrupado (${doGrupo.length} contas da outra empresa)`);
+    return { repetido: false, registros };
+  }
+
+  /**
+   * Liga o movimento do REEMBOLSO ao(s) vínculo(s) desta empresa: na DEVEDORA a SAÍDA que devolveu, na CREDORA a ENTRADA que recebeu.
+   * O movimento pode ser MAIOR que o reembolsado (ex.: devolveu centavos a mais): a diferença NÃO é ajustada nem vira receita —
+   * fica registrada como divergência residual, com justificativa obrigatória, e o movimento fica parcialmente conciliado (visível).
+   */
+  async function ligarMovimentoAoReembolso(tx, cx, { chave, movimentacaoId, justificativaDiferenca }) {
+    await tx.travar(cx, `movimentacao:${movimentacaoId}`, "EXCLUSIVA");
+    const recs = (await tx.listar(cx, TIPO.INTERCOMPANY)).filter((r) => (r.liquidacoes ?? []).some((l) => chaveDoLote(l, chave)));
+    if (!recs.length) falhar(CODIGO.NAO_ENCONTRADO, "Reembolso não encontrado nesta empresa.");
+    const papeis = new Set(recs.map((r) => r.papel));
+    if (papeis.size !== 1) falhar(CODIGO.OPERACAO_INVALIDA, "O reembolso mistura papéis nesta empresa: revisar.", { motivo: "PAPEIS_MISTURADOS" });
+    const entradas = recs.flatMap((r) => r.liquidacoes.filter((l) => chaveDoLote(l, chave)));
+    // O histórico de liquidações só cresce (regra do banco): a ligação fica à parte, em `movimentosDoReembolso`.
+    const ligadas = recs.flatMap((r) => (r.movimentosDoReembolso ?? []).filter((x) => x.chave === chave));
+    if (ligadas.length && ligadas.every((x) => x.movimentacaoId === movimentacaoId)) return { repetido: true, registros: recs };
+    if (ligadas.length) falhar(CODIGO.OPERACAO_INVALIDA, "Este reembolso já está ligado a outro movimento do extrato.", { motivo: "JA_LIGADA" });
+    const total = entradas.reduce((s, l) => s + l.valorCentavos, 0);
+    const sentido = recs[0].papel === PAPEL.DEVEDORA ? SENTIDO.SAIDA : SENTIDO.ENTRADA;
+    const mov = await tx.obter(cx, TIPO.MOVIMENTACAO, movimentacaoId);
+    if (!mov) falhar(CODIGO.NAO_ENCONTRADO, "Movimento do extrato não encontrado nesta empresa.");
+    if (mov.sentido !== sentido || mov.situacao !== "VALIDA") falhar(CODIGO.OPERACAO_INVALIDA, sentido === SENTIDO.SAIDA ? "Na empresa que devolve, o reembolso se liga a uma SAÍDA válida do extrato." : "Na empresa que recebe, o reembolso se liga a uma ENTRADA válida do extrato.", { motivo: "MOVIMENTO_INCOMPATIVEL" });
+    if ((mov.alocadoCentavos ?? 0) !== 0) falhar(CODIGO.LIQUIDACAO_EXCEDE_MOVIMENTACAO, "Este movimento do extrato já está vinculado a outro registro.", { motivo: "MOVIMENTO_JA_ALOCADO", alocadoCentavos: mov.alocadoCentavos });
+    if (mov.valorCentavos < total) falhar(CODIGO.LIQUIDACAO_INCOMPATIVEL, "O movimento do extrato é menor que o reembolso registrado.", { motivo: "MOVIMENTO_MENOR_QUE_REEMBOLSO", movimentoCentavos: mov.valorCentavos, reembolsoCentavos: total });
+    const residual = subtrair(mov.valorCentavos, total);
+    const justificativa = textoOpcional(justificativaDiferenca, "justificativaDiferenca", 500);
+    if (residual > 0 && !justificativa) falhar(CODIGO.ENTRADA_INVALIDA, "O movimento tem diferença em relação ao reembolso. Ela NÃO será ajustada: explique a diferença para registrá-la como divergência.", { motivo: "DIFERENCA_RESIDUAL", residualCentavos: residual, campo: "justificativaDiferenca" });
+    const registros = [];
+    for (const [i, r] of recs.entries()) {
+      const valorDeste = r.liquidacoes.filter((l) => chaveDoLote(l, chave)).reduce((t, l) => t + l.valorCentavos, 0);
+      const movimentosDoReembolso = [...(r.movimentosDoReembolso ?? []), { chave, movimentacaoId, valorCentavos: valorDeste, movimentoCentavos: mov.valorCentavos, registradoPor: cx.usuarioId, registradoEm: b.agora() }];
+      const divergencias = i === 0 && residual > 0
+        ? [...(r.divergencias ?? []), { tipo: "DIFERENCA_RESIDUAL", movimentacaoId, chave, valorCentavos: residual, justificativa, ajustada: false, registradoPor: cx.usuarioId, registradoEm: b.agora() }]
+        : r.divergencias ?? [];
+      registros.push(await b.alterar(tx, cx, TIPO.INTERCOMPANY, r, { movimentosDoReembolso, ...(divergencias.length ? { divergencias } : {}) }, EVENTO_HISTORICO.CONCILIACAO, `Movimento do extrato do reembolso${residual ? ` (diferença residual não ajustada: ${residual} centavos)` : ""}`));
+    }
+    await consumirMovimento(b, tx, cx, mov, total, "Reembolso entre empresas (não é receita nem despesa)");
+    return { repetido: false, registros, residualCentavos: residual };
   }
 
   async function reembolsarUm(emEscopo, ctxDevedora, ctxCredora, { vinculoId, valor, data, observacao, chave }) {
@@ -140,6 +223,17 @@ export function operacoesEntreEmpresas(b) {
     return { repetido: devedora.repetido, devedora: devedora.registro, credora: credora.registro };
   }
 
+  const movimentosDoReembolso = (e) => ({
+    devedora: uuidOpcional(e.movimentacaoDevedoraId, "movimentacaoDevedoraId"), credora: uuidOpcional(e.movimentacaoCredoraId, "movimentacaoCredoraId"),
+    justificativaDiferenca: textoOpcional(e.justificativaDiferenca, "justificativaDiferenca", 500),
+  });
+  async function ligarMovimentosDoReembolso(emEscopo, ctxDevedora, ctxCredora, chave, movs) {
+    const fora = { residualDevedoraCentavos: 0, residualCredoraCentavos: 0 };
+    if (movs.devedora) fora.residualDevedoraCentavos = (await emEscopo(ctxDevedora, (cx, tx) => ligarMovimentoAoReembolso(tx, cx, { chave, movimentacaoId: movs.devedora, justificativaDiferenca: movs.justificativaDiferenca }))).residualCentavos ?? 0;
+    if (movs.credora) fora.residualCredoraCentavos = (await emEscopo(ctxCredora, (cx, tx) => ligarMovimentoAoReembolso(tx, cx, { chave, movimentacaoId: movs.credora, justificativaDiferenca: movs.justificativaDiferenca }))).residualCentavos ?? 0;
+    return { movimentosLigados: { devedora: Boolean(movs.devedora), credora: Boolean(movs.credora) }, ...fora };
+  }
+
   return {
     /**
      * Pagamento feito por OUTRA empresa do grupo. `ctxDevedora` = empresa beneficiária (a conta é dela); `ctxCredora` = pagadora.
@@ -160,7 +254,8 @@ export function operacoesEntreEmpresas(b) {
      * Idempotente pela `chave` do grupo: repetir devolve os mesmos vínculos; itens diferentes com a mesma chave são conflito.
      */
     registrarPagamentoAgrupadoPorOutraEmpresa(ctxDevedora, ctxCredora, entrada) {
-      semCamposDesconhecidos(entrada, ["itens", "totalCentavos", "dataPagamento", "descricao", "vencimentoReembolso", "nomeDevedora", "nomeCredora", "chave", "comprovante"], "pagamentoAgrupado");
+      semCamposDesconhecidos(entrada, ["itens", "totalCentavos", "dataPagamento", "descricao", "vencimentoReembolso", "nomeDevedora", "nomeCredora", "chave", "comprovante", "movimentacaoCredoraId"], "pagamentoAgrupado");
+      const saidaDoGrupo = uuidOpcional(entrada.movimentacaoCredoraId, "movimentacaoCredoraId");
       const itens = Array.isArray(entrada?.itens) ? entrada.itens : falhar(CODIGO.ENTRADA_INVALIDA, "Informe as contas pagas no grupo.", { campo: "itens" });
       if (itens.length < 1 || itens.length > 60) falhar(CODIGO.ENTRADA_INVALIDA, "O pagamento agrupado tem de 1 a 60 contas.", { campo: "itens" });
       const totalCentavos = exigirCentavos(entrada.totalCentavos, "totalCentavos", { positivo: true });
@@ -186,8 +281,9 @@ export function operacoesEntreEmpresas(b) {
         }
         const repetidos = resultados.filter((r) => r.repetido).length;
         if (repetidos && repetidos !== resultados.length) falhar(CODIGO.CONFLITO_IDEMPOTENCIA, "Parte do grupo já estava registrada e parte não: revisar.", { motivo: "GRUPO_PARCIAL" });
+        const saida = saidaDoGrupo ? await emEscopo(ctxCredora, (cx, tx) => ligarSaidaAoGrupo(tx, cx, chave, saidaDoGrupo)) : null;
         return {
-          repetido: repetidos === resultados.length, grupo, vinculos: resultados.map((r) => ({ vinculoId: r.vinculoId, obrigacaoId: r.devedora.obrigacaoId, valorCentavos: r.devedora.valorCentavos })),
+          repetido: repetidos === resultados.length, grupo, saidaDoExtratoLigada: Boolean(saida), vinculos: resultados.map((r) => ({ vinculoId: r.vinculoId, obrigacaoId: r.devedora.obrigacaoId, valorCentavos: r.devedora.valorCentavos })),
           efeito: { novasSaidas: 0, despesasNaCredora: 0, despesasNaDevedora: 0, contasLiquidadas: resultados.filter((r) => !r.repetido).length },
         };
       });
@@ -198,7 +294,8 @@ export function operacoesEntreEmpresas(b) {
      * vínculo informado (nunca rateado por palpite). Tudo ou nada; cada vínculo segue as regras do reembolso individual.
      */
     registrarReembolsoEntreEmpresasEmLote(ctxDevedora, ctxCredora, entrada) {
-      semCamposDesconhecidos(entrada, ["itens", "totalCentavos", "data", "observacao", "chave"], "reembolsoEmLote");
+      semCamposDesconhecidos(entrada, ["itens", "totalCentavos", "data", "observacao", "chave", "movimentacaoDevedoraId", "movimentacaoCredoraId", "justificativaDiferenca"], "reembolsoEmLote");
+      const movs = movimentosDoReembolso(entrada);
       const itens = Array.isArray(entrada?.itens) && entrada.itens.length ? entrada.itens : falhar(CODIGO.ENTRADA_INVALIDA, "Informe os vínculos reembolsados.", { campo: "itens" });
       const totalCentavos = exigirCentavos(entrada.totalCentavos, "totalCentavos", { positivo: true });
       const chave = exigirTexto(entrada.chave, "chave", { max: 200 });
@@ -219,19 +316,24 @@ export function operacoesEntreEmpresas(b) {
         for (const x of lista) resultados.push(await reembolsarUm(emEscopo, ctxDevedora, ctxCredora, { vinculoId: x.vinculoId, valor: x.valor, data, observacao, chave: `${chave}#${x.vinculoId}` }));
         const repetidos = resultados.filter((r) => r.repetido).length;
         if (repetidos && repetidos !== resultados.length) falhar(CODIGO.CONFLITO_IDEMPOTENCIA, "Parte do lote já estava registrada e parte não: revisar.", { motivo: "LOTE_PARCIAL" });
-        return { repetido: repetidos === resultados.length, itens: resultados.map((r) => ({ vinculoId: r.devedora.vinculoId, saldoCentavos: r.devedora.saldoCentavos, situacao: r.devedora.situacao })) };
+        const ligacoes = await ligarMovimentosDoReembolso(emEscopo, ctxDevedora, ctxCredora, chave, movs);
+        return { repetido: repetidos === resultados.length, ...ligacoes, itens: resultados.map((r) => ({ vinculoId: r.devedora.vinculoId, saldoCentavos: r.devedora.saldoCentavos, situacao: r.devedora.situacao })) };
       });
     },
 
     /** REEMBOLSO (parcial ou integral): liquida os DOIS lados do mesmo vínculo. Não é receita nem despesa; nenhuma saída é criada. */
     registrarReembolsoEntreEmpresas(ctxDevedora, ctxCredora, entrada) {
-      semCamposDesconhecidos(entrada, ["vinculoId", "valorCentavos", "data", "observacao", "chave"], "reembolso");
+      semCamposDesconhecidos(entrada, ["vinculoId", "valorCentavos", "data", "observacao", "chave", "movimentacaoDevedoraId", "movimentacaoCredoraId", "justificativaDiferenca"], "reembolso");
+      const movs = movimentosDoReembolso(entrada);
       const vinculoId = exigirUuid(entrada.vinculoId, "vinculoId");
       const valor = exigirCentavos(entrada.valorCentavos, "valorCentavos", { positivo: true });
       const data = exigirData(entrada.data, "data");
       const chave = exigirTexto(entrada.chave, "chave", { max: 200 });
       const observacao = textoOpcional(entrada.observacao, "observacao");
-      return b.executarEntreEscopos([ctxDevedora, ctxCredora], ACAO.REGISTRAR_INTERCOMPANY, (emEscopo) => reembolsarUm(emEscopo, ctxDevedora, ctxCredora, { vinculoId, valor, data, observacao, chave }));
+      return b.executarEntreEscopos([ctxDevedora, ctxCredora], ACAO.REGISTRAR_INTERCOMPANY, async (emEscopo) => {
+        const r = await reembolsarUm(emEscopo, ctxDevedora, ctxCredora, { vinculoId, valor, data, observacao, chave });
+        return { ...r, ...(await ligarMovimentosDoReembolso(emEscopo, ctxDevedora, ctxCredora, chave, movs)) };
+      });
     },
 
     /** Liga a saída do EXTRATO (já importada) ao ativo da credora, uma única vez. Só na credora. */
@@ -244,9 +346,12 @@ export function operacoesEntreEmpresas(b) {
         const r = await b.obterOuFalhar(tx, cx, TIPO.INTERCOMPANY, id, "Operação entre empresas");
         if (r.papel !== PAPEL.CREDORA) falhar(CODIGO.OPERACAO_INVALIDA, "Só o lado da empresa pagadora recebe a saída do extrato.");
         if (r.movimentacaoId === movimentacaoId) return { repetido: true, registro: r };
-        if (r.movimentacaoId) falhar(CODIGO.OPERACAO_INVALIDA, "Esta operação já está ligada a outra saída do extrato.", { motivo: "JA_LIGADA" });
-        await exigirSaidaDaCredora(tx, cx, movimentacaoId, r.valorCentavos);
-        return { repetido: false, registro: await b.alterar(tx, cx, TIPO.INTERCOMPANY, r, { movimentacaoId }, EVENTO_HISTORICO.CONCILIACAO, "Saída do extrato da empresa pagadora") };
+        if (r.movimentacaoId || r.saidaDoGrupo) falhar(CODIGO.OPERACAO_INVALIDA, "Esta operação já está ligada a outra saída do extrato.", { motivo: "JA_LIGADA" });
+        if (r.pagamentoAgrupado) falhar(CODIGO.OPERACAO_INVALIDA, "Esta conta faz parte de um pagamento agrupado: ligue a saída ao grupo inteiro.", { motivo: "USAR_VINCULO_DO_GRUPO", grupoChave: r.pagamentoAgrupado.chave });
+        const mov = await exigirSaidaDaCredora(tx, cx, movimentacaoId, r.valorCentavos);
+        const registro = await b.alterar(tx, cx, TIPO.INTERCOMPANY, r, { movimentacaoId }, EVENTO_HISTORICO.CONCILIACAO, "Saída do extrato da empresa pagadora");
+        await consumirMovimento(b, tx, cx, mov, r.valorCentavos, "Saída ligada à operação entre empresas");
+        return { repetido: false, registro };
       });
     },
 
@@ -261,11 +366,73 @@ export function operacoesEntreEmpresas(b) {
           id: r.id, vinculoId: r.vinculoId, papel: r.papel, devedora: r.papel === PAPEL.DEVEDORA ? { organizacaoId: cx.organizacaoId, unidadeId: cx.unidadeId } : { organizacaoId: r.contraparteOrganizacaoId, unidadeId: r.contraparteUnidadeId, nome: r.contraparteNome },
           credora: r.papel === PAPEL.CREDORA ? { organizacaoId: cx.organizacaoId, unidadeId: cx.unidadeId } : { organizacaoId: r.contraparteOrganizacaoId, unidadeId: r.contraparteUnidadeId, nome: r.contraparteNome },
           contraparteNome: r.contraparteNome, descricao: r.descricao, dataPagamento: r.dataPagamento, valorCentavos: r.valorCentavos, reembolsadoCentavos: r.reembolsadoCentavos,
-          saldoCentavos: r.saldoCentavos, vencimento: r.vencimento ?? null, situacao: r.situacao, liquidacoes: r.liquidacoes ?? [], obrigacaoId: r.obrigacaoId ?? null,
-          saidaDoExtratoLigada: Boolean(r.movimentacaoId),
+          saldoCentavos: r.saldoCentavos, vencimento: r.vencimento ?? null, situacao: r.situacao, obrigacaoId: r.obrigacaoId ?? null,
+          liquidacoes: (r.liquidacoes ?? []).map((l) => ({ ...l, movimentoDoExtratoLigado: movimentoDoReembolso(r, l)?.movimentacaoId ?? null })),
+          saidaDoExtratoLigada: Boolean(r.movimentacaoId || r.saidaDoGrupo), movimentacaoId: r.movimentacaoId ?? r.saidaDoGrupo ?? null,
+          pagamentoAgrupado: r.pagamentoAgrupado ?? null, divergencias: r.divergencias ?? [], contraparteUnidadeId: r.contraparteUnidadeId, contraparteOrganizacaoId: r.contraparteOrganizacaoId,
         })).sort((x, y) => String(y.dataPagamento).localeCompare(String(x.dataPagamento)));
         const soma = (papel) => itens.filter((i) => i.papel === papel).reduce((s, i) => s + i.saldoCentavos, 0);
-        return { itens, totais: { aPagarCentavos: soma(PAPEL.DEVEDORA), aReceberCentavos: soma(PAPEL.CREDORA) } };
+        return { itens, totais: { aPagarCentavos: soma(PAPEL.DEVEDORA), aReceberCentavos: soma(PAPEL.CREDORA) }, porEmpresa: saldosPorEmpresa(itens), divergencias: divergenciasDe(itens) };
+      });
+    },
+
+    /** Liga depois a saída do extrato da pagadora a TODO um pagamento agrupado (só na credora). */
+    vincularSaidaAoPagamentoAgrupado(ctx, entrada) {
+      semCamposDesconhecidos(entrada, ["grupoChave", "movimentacaoId"], "vinculoSaidaGrupo");
+      const grupoChave = exigirTexto(entrada.grupoChave, "grupoChave", { max: 200 });
+      const movimentacaoId = exigirUuid(entrada.movimentacaoId, "movimentacaoId");
+      return b.executar(ctx, ACAO.REGISTRAR_INTERCOMPANY, (cx, tx) => ligarSaidaAoGrupo(tx, cx, grupoChave, movimentacaoId));
+    },
+
+    /** Liga depois o movimento do extrato de um reembolso já registrado (saída na devedora, entrada na credora). Só a empresa da sessão. */
+    vincularMovimentoDoReembolso(ctx, entrada) {
+      semCamposDesconhecidos(entrada, ["chave", "movimentacaoId", "justificativaDiferenca"], "vinculoReembolso");
+      const chave = exigirTexto(entrada.chave, "chave", { max: 200 });
+      const movimentacaoId = exigirUuid(entrada.movimentacaoId, "movimentacaoId");
+      return b.executar(ctx, ACAO.REGISTRAR_INTERCOMPANY, (cx, tx) => ligarMovimentoAoReembolso(tx, cx, { chave, movimentacaoId, justificativaDiferenca: entrada.justificativaDiferenca }));
+    },
+
+    /** Movimentos do extrato desta empresa ainda livres (nada alocado), para escolher a saída/entrada de uma operação entre empresas. */
+    movimentosLivresParaEntreEmpresas(ctx, { sentido = SENTIDO.SAIDA, valorCentavos = null } = {}) {
+      if (![SENTIDO.SAIDA, SENTIDO.ENTRADA].includes(sentido)) falhar(CODIGO.ENTRADA_INVALIDA, "sentido: SAIDA ou ENTRADA.", { campo: "sentido" });
+      return b.consultar(ctx, async (cx, tx) => {
+        const movs = (await tx.listar(cx, TIPO.MOVIMENTACAO, { onde: { sentido } }))
+          .filter((m) => m.situacao === "VALIDA" && !m.transferenciaId && !m.estornoId && (m.alocadoCentavos ?? 0) === 0 && (valorCentavos === null || m.valorCentavos === valorCentavos))
+          .sort((x, y) => String(y.dataEfetiva).localeCompare(String(x.dataEfetiva))).slice(0, 200);
+        return { itens: movs.map((m) => ({ id: m.id, data: m.dataEfetiva, contaId: m.contaId, descricao: m.descricao ?? m.fonte?.idExterno ?? null, valorCentavos: m.valorCentavos, sentido: m.sentido })) };
+      });
+    },
+
+    /**
+     * DEMONSTRATIVO entre empresas desta unidade: cada pagamento (aumenta o saldo entre as empresas) e cada reembolso (reduz), em ordem,
+     * com saldo acumulado por empresa e as divergências residuais (nunca ajustadas). Só leitura; o arquivo é montado por quem exporta.
+     */
+    demonstrativoEntreEmpresas(ctx, { inicio = null, fim = null, contraparteUnidadeId = null } = {}) {
+      if (inicio) exigirData(inicio, "inicio");
+      if (fim) exigirData(fim, "fim");
+      return b.consultar(ctx, async (cx, tx) => {
+        const recs = (await tx.listar(cx, TIPO.INTERCOMPANY)).filter((r) => !contraparteUnidadeId || r.contraparteUnidadeId === contraparteUnidadeId);
+        const eventos = [];
+        for (const r of recs) {
+          const sinal = r.papel === PAPEL.CREDORA ? 1 : -1; // + a receber da outra empresa; − a pagar à outra empresa
+          eventos.push({ data: r.dataPagamento, tipo: "PAGAMENTO_PELA_OUTRA_EMPRESA", papel: r.papel, contraparteUnidadeId: r.contraparteUnidadeId, contraparteNome: r.contraparteNome, descricao: r.descricao, valorCentavos: r.valorCentavos, efeitoCentavos: sinal * r.valorCentavos, vinculoId: r.vinculoId, grupo: r.pagamentoAgrupado?.chave ?? null, comprovante: r.pagamentoAgrupado?.comprovante ?? null, saidaDoExtratoLigada: Boolean(r.movimentacaoId || r.saidaDoGrupo) });
+          for (const l of r.liquidacoes ?? []) eventos.push({ data: l.data, tipo: "REEMBOLSO", papel: r.papel, contraparteUnidadeId: r.contraparteUnidadeId, contraparteNome: r.contraparteNome, descricao: l.observacao ?? "Reembolso", valorCentavos: l.valorCentavos, efeitoCentavos: -sinal * l.valorCentavos, vinculoId: r.vinculoId, grupo: null, comprovante: null, saidaDoExtratoLigada: Boolean(movimentoDoReembolso(r, l)) });
+        }
+        eventos.sort((x, y) => String(x.data).localeCompare(String(y.data)) || (x.tipo === y.tipo ? 0 : x.tipo === "REEMBOLSO" ? 1 : -1));
+        const acumulado = new Map();
+        const linhas = [];
+        for (const e of eventos) {
+          const saldo = (acumulado.get(e.contraparteUnidadeId) ?? 0) + e.efeitoCentavos;
+          acumulado.set(e.contraparteUnidadeId, saldo);
+          if ((!inicio || e.data >= inicio) && (!fim || e.data <= fim)) linhas.push({ ...e, saldoComAEmpresaCentavos: saldo });
+        }
+        const nomes = new Map(recs.map((r) => [r.contraparteUnidadeId, r.contraparteNome]));
+        return {
+          periodo: { inicio, fim }, linhas,
+          saldosFinais: [...acumulado.entries()].map(([unidadeId, saldo]) => ({ contraparteUnidadeId: unidadeId, contraparteNome: nomes.get(unidadeId) ?? null, saldoCentavos: saldo, leitura: saldo > 0 ? "A_RECEBER" : saldo < 0 ? "A_PAGAR" : "QUITADO" })),
+          divergencias: recs.flatMap((r) => (r.divergencias ?? []).map((d) => ({ ...d, vinculoId: r.vinculoId, contraparteNome: r.contraparteNome }))),
+          observacao: "Pagamentos e reembolsos entre empresas são patrimoniais: não entram no faturamento nem nas despesas operacionais. Diferenças não são ajustadas.",
+        };
       });
     },
   };

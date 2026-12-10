@@ -40,7 +40,7 @@ test("HX-2 casamento SÓ pelo SHA-256: casados, faltantes (não estão na export
 });
 
 test("HX-3 duplicidade: transação, linha digitável e hash são prova; favorecido+valor+competência é possível; só valor é fraca", () => {
-  const ex = [{ id: "o1", idTransacao: "E0000000020261208SINTETICO01", valorCentavos: 9500, situacao: "ABERTA" }, { id: "o2", linhaDigitavel: "00190.00009 01234.567891 23456.789012 3 45670000077700", valorCentavos: 77700 },
+  const ex = [{ id: "o1", idTransacao: "E0000000020261208SINTETICO01", valorCentavos: 4300, situacao: "ABERTA" }, { id: "o2", linhaDigitavel: "00190.00009 01234.567891 23456.789012 3 45670000077700", valorCentavos: 77700 },
     { id: "o3", documentoFavorecido: "11.222.333/0001-81", valorCentavos: 41000, competencia: "2026-11" }, { id: "o4", valorCentavos: 11111 }];
   assert.equal(compararComExistentes({ idTransacao: "E0000000020261208 SINTETICO01" }, ex).tipo, "DUPLICADO_CERTO");
   assert.equal(compararComExistentes({ linhaDigitavel: "00190000090123456789123456789012345670000077700" }, ex).com.id, "o2");
@@ -53,8 +53,8 @@ test("HX-3 duplicidade: transação, linha digitável e hash são prova; favorec
 test("HX-4 classificação: sem unidade ⇒ vínculo pendente; sem valor ⇒ insuficiente (nunca R$ 0,00); comprovante da conta aberta ⇒ paga; pago por outra empresa; agendamento não é liquidação; cancelada ⇒ possível duplicidade", () => {
   assert.equal(classificarItem({ valorCentavos: 100 }, { unidadeConfirmada: false }).classificacao, CLASSIFICACAO.VINCULO_PENDENTE);
   assert.equal(classificarItem({ valorCentavos: null }, { unidadeConfirmada: true }).classificacao, CLASSIFICACAO.DOCUMENTO_INSUFICIENTE);
-  const aberta = [{ id: "a1", idTransacao: "E0000000020261208SINTETICO02", situacao: "ABERTA", valorCentavos: 5400 }];
-  assert.deepEqual(classificarItem({ valorCentavos: 5400, tipoDocumento: "COMPROVANTE_PAGAMENTO", idTransacao: "E0000000020261208SINTETICO02" }, { existentes: aberta, unidadeConfirmada: true }), { classificacao: CLASSIFICACAO.PAGA, motivo: "COMPROVANTE_DE_CONTA_EXISTENTE", com: "a1" });
+  const aberta = [{ id: "a1", idTransacao: "E0000000020261208SINTETICO02", situacao: "ABERTA", valorCentavos: 2700 }];
+  assert.deepEqual(classificarItem({ valorCentavos: 2700, tipoDocumento: "COMPROVANTE_PAGAMENTO", idTransacao: "E0000000020261208SINTETICO02" }, { existentes: aberta, unidadeConfirmada: true }), { classificacao: CLASSIFICACAO.PAGA, motivo: "COMPROVANTE_DE_CONTA_EXISTENTE", com: "a1" });
   const pago = { valorCentavos: 66600, tipoDocumento: "COMPROVANTE_PAGAMENTO", situacaoTransacao: "CONCLUIDA", dataPagamento: "2026-12-08" };
   assert.equal(classificarItem(pago, { unidadeConfirmada: true, pagadorDaUnidade: false }).classificacao, CLASSIFICACAO.OUTRA_EMPRESA);
   assert.equal(classificarItem(pago, { unidadeConfirmada: true, pagadorDaUnidade: true }).classificacao, CLASSIFICACAO.NOVA_COMPROVADA);
@@ -80,4 +80,63 @@ test("HX-6 script: lê a pasta local, mede a cobertura e RECUSA gravar a prévia
   assert.deepEqual([r.cobertura.primeira, r.cobertura.ultima, r.cobertura.anexos, r.casados.length], ["2026-11-20 09:16", "2026-11-21 10:01", 1, 1]);
   assert.equal(dentroDoRepositorio(join(process.cwd(), "previa.json")), true);
   assert.equal(dentroDoRepositorio(join(pasta, "previa.json")), false);
+});
+
+// ---------------------------------------------------------------------------------------------- Etapa 3: associação por evidência
+import { FORCA, casarPorEvidencia, filtrarPeriodo } from "../../src/modules/mova-financeiro/auditoria/historicoExportado.js";
+
+const conversaEv = [
+  "25/11/2026 10:15 - Pessoa Sintética A: ‎<anexado: 00000012-PHOTO-2026-11-25-10-15-33.jpg>",
+  "boleto sintético da loja norte",
+  "25/11/2026 10:16 - Pessoa Sintética B: ‎<anexado: 00000013-PHOTO-2026-11-25-10-16-02.jpg>",
+  "outra coisa",
+  "26/11/2026 09:00 - Pessoa Sintética A: ‎<anexado: DOC-20261126-WA0001.pdf>",
+  "26/11/2026 09:00 - Pessoa Sintética A: ‎<anexado: DOC-20261126-WA0002.pdf>",
+  "10/11/2026 08:00 - Pessoa Sintética C: ‎<anexado: 00000001-PHOTO-2026-11-10-08-00-00.jpg>",
+].join("\n");
+
+test("HE-EV-1 sem hash: data/hora + remetente + legenda + nome + tipo ⇒ PROVAVEL, mas só PROPOSTA (nunca comprovada)", () => {
+  const mensagens = lerConversaExportada(conversaEv);
+  const [r] = casarPorEvidencia({ mensagens, anexosLivres: mensagens.filter((m) => m.anexo).map((m) => m.anexo),
+    faltantes: [{ id: "evt-9", em: "2026-11-25T13:15:40.000Z", remetente: "Pessoa Sintética A", legenda: "Boleto sintético da loja Norte", mime: "image/jpeg" }] });
+  assert.equal(r.forca, FORCA.PROVAVEL);
+  assert.equal(r.comprovada, false);
+  assert.equal(r.situacao, "PROPOSTA_REVISAO_HUMANA");
+  assert.equal(r.candidatos[0].anexo, "00000012-PHOTO-2026-11-25-10-15-33.jpg");
+  assert.deepEqual(r.candidatos[0].evidencias.sort(), ["DATA_HORA", "LEGENDA", "NOME_ARQUIVO", "REMETENTE", "TIPO"]);
+});
+
+test("HE-EV-2 dois anexos iguais no mesmo minuto ⇒ AMBIGUA; só data ⇒ FRACA; nada perto ⇒ SEM_CANDIDATO", () => {
+  const mensagens = lerConversaExportada(conversaEv);
+  const livres = mensagens.filter((m) => m.anexo).map((m) => m.anexo);
+  const [amb, fraca, nada] = casarPorEvidencia({ mensagens, anexosLivres: livres, faltantes: [
+    { id: "a", em: "2026-11-26T12:00:10.000Z", remetente: "Pessoa Sintética A", mime: "application/pdf" },
+    { id: "b", em: "2026-11-25T13:16:30.000Z" },
+    { id: "c", em: "2026-12-01T12:00:00.000Z", remetente: "Pessoa Sintética A" },
+  ] });
+  assert.equal(amb.forca, FORCA.AMBIGUA); assert.equal(amb.candidatos.length, 2);
+  assert.equal(fraca.forca, FORCA.FRACA);
+  assert.equal(nada.forca, FORCA.SEM_CANDIDATO);
+  assert.ok([amb, fraca, nada].every((x) => x.comprovada === false));
+});
+
+test("HE-EV-3 anexo já casado pelo hash não é candidato; período livre inclui datas anteriores a 22/11", () => {
+  const mensagens = lerConversaExportada(conversaEv);
+  const [r] = casarPorEvidencia({ mensagens, anexosLivres: [], faltantes: [{ id: "x", em: "2026-11-25T13:15:40.000Z", remetente: "Pessoa Sintética A" }] });
+  assert.equal(r.forca, FORCA.SEM_CANDIDATO);
+  const antes = filtrarPeriodo(mensagens, { inicio: "2026-11-01", fim: "2026-11-21" });
+  assert.deepEqual(antes.map((m) => m.anexo), ["00000001-PHOTO-2026-11-10-08-00-00.jpg"]);
+  assert.equal(filtrarPeriodo(mensagens, {}).length, mensagens.length);
+});
+
+test("HE-EV-4 pasta: período anterior à MOVA vira só anexo para classificar; a prévia traz porEvidencia sem casar nada sem hash", () => {
+  const pasta = mkdtempSync(join(tmpdir(), "mova-export-ev-"));
+  writeFileSync(join(pasta, "Conversa sintética.txt"), conversaEv);
+  for (const nome of ["00000012-PHOTO-2026-11-25-10-15-33.jpg", "00000001-PHOTO-2026-11-10-08-00-00.jpg"]) writeFileSync(join(pasta, nome), `bytes ${nome}`);
+  const r = auditarPasta(pasta, [{ id: "evt-9", sha256: sha("recomprimido"), em: "2026-11-25T13:15:40.000Z", remetente: "Pessoa Sintética A", legenda: "boleto sintético da loja norte", mime: "image/jpeg" }], { inicio: "2026-11-01" });
+  assert.equal(r.casados.length, 0, "sem hash igual, nada é casado");
+  assert.equal(r.porEvidencia[0].forca, FORCA.PROVAVEL);
+  assert.equal(r.porEvidencia[0].comprovada, false);
+  assert.ok(r.semRegistroNaMova.some((a) => a.nome.startsWith("00000001")), "anexo de antes da MOVA aparece para classificação");
+  assert.deepEqual(r.periodo, { inicio: "2026-11-01", fim: null });
 });

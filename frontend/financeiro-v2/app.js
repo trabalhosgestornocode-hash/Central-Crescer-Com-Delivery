@@ -11,6 +11,7 @@ import * as tes from "./telasTesouraria.js";
 import * as fm from "./telasFechamentoMes.js";
 import * as cb from "./telasConciliacaoBancaria.js";
 import * as dc from "./telasDespesasCompartilhadas.js";
+import * as ie from "./telasInterempresas.js";
 import * as colab from "./telasColaboradores.js";
 import { ligarEscalas } from "./telasEscalas.js";
 import { ligarAcompanhamento } from "./telasAcompanhamento.js";
@@ -334,7 +335,7 @@ function consultaDaRota() {
     case "caixa-e-bancos": return `/api/fv2/caixa-e-bancos?${qs({ competencia: undefined, inicio: f.inicio || inicioDoMes(estado.competencia), fim: f.fim || fimDoMes(estado.competencia), contaId: f.contaId, pagina, tamanho: 30 })}`;
     case "caixa-fisico": return `/api/fv2/caixa-fisico?${qs({ competencia: undefined, periodoInicio: inicioDoMes(estado.competencia), periodoFim: fimDoMes(estado.competencia) })}`;
     case "calendario": return `/api/fv2/calendario?${qs({ competencia: undefined, mes: estado.competencia })}`;
-    case "contas-entre-empresas": return `/api/fv2/contas-entre-empresas?${qs({ competencia: undefined })}`;
+    case "contas-entre-empresas": return `/api/fv2/interempresas?${qs({ competencia: undefined })}`;
     case "despesas-compartilhadas": return `/api/fv2/despesas-compartilhadas?${qs({ competencia: undefined })}`;
     case "colaboradores": {
       // 2.0 (09/12): consulta PRINCIPAL da visão; as complementares saem em paralelo (consultasDeColaboradores).
@@ -446,7 +447,7 @@ function desenhar(dados) {
     case "caixa-fisico": estado.caixaFisico = dados; return cf.caixaFisico(dados, { selecionado: estado.cfDia?.startsWith(estado.competencia) ? estado.cfDia : null, permissoes: permissoesDaUnidade(), visao: f.visao });
     case "caixa-e-bancos": if (!f.contaId) f.contas = dados.contas.map((c) => ({ id: c.id, nome: c.nome })); return tes.caixaEBancos(dados, f, { permissoes: permissoesDaUnidade() });
     case "calendario": estado.calendario = dados; return tes.calendario(dados, { selecionado: estado.diaSelecionado?.startsWith(dados.mes) ? estado.diaSelecionado : null, ctx: ctxPainel() });
-    case "contas-entre-empresas": return tes.contasEntreEmpresas(dados, { unidadeNome: nomeUnidade() });
+    case "contas-entre-empresas": return ie.interempresas(dados, { unidadeNome: nomeUnidade(), permissoes: permissoesDaUnidade() });
     case "colaboradores": if (Array.isArray(dados?.colaboradores) && dados.colaboradores[0]?.id) estado.colaboradoresBase = dados.colaboradores;
       return colab.colaboradores(dados, f, ctxColab());
     case "despesas-compartilhadas": return dc.despesasCompartilhadas(dados, { unidadeNome: nomeUnidade(), permissoes: permissoesDaUnidade(), competencia: estado.competencia });

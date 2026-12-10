@@ -198,6 +198,8 @@ export async function criarDemo({ relogio = () => new Date("2026-11-12T15:00:00Z
   const TESOURARIA = {
     // 08/12 (Colaboradores fase 2): as MESMAS consultas da plataforma (só com FV2_COLABORADORES=1); referências opacas → ids.
     ...Object.fromEntries(Object.keys(CONSULTAS).filter((k) => k.startsWith("/colaboradores")).map((k) => [`/api/fv2${k}`, (ctx, p) => CONSULTAS[k](nucleo, ctx, deRef(p))])),
+    // 10/12: Interempresas — as MESMAS consultas da plataforma (referências opacas → ids).
+    ...Object.fromEntries(Object.keys(CONSULTAS).filter((k) => k.startsWith("/interempresas")).map((k) => [`/api/fv2${k}`, (ctx, p) => CONSULTAS[k](nucleo, ctx, deRef(p))])),
     // Fases 04–06 (docs 42–44): as MESMAS consultas da plataforma (área SAIPOS, fechamento manual, operadoras, cards).
     // 04/12: Central de Conciliação Bancária — referências opacas voltam a ser ids antes de chegar à rota real.
     ...Object.fromEntries(["/conciliacao-bancaria", "/conciliacao-bancaria/linha", "/conciliacao-bancaria/previa-comprovadas"].map((k) => [`/api/fv2${k}`, (ctx, p) => CONSULTAS[k](nucleo, ctx, Object.fromEntries(Object.entries(p).map(([c, v]) => [c, typeof v === "string" && v.startsWith("ref-") ? reverso.get(v) ?? NENHUM : v])))])),
@@ -314,6 +316,8 @@ export async function criarDemo({ relogio = () => new Date("2026-11-12T15:00:00Z
   const ACOES = {
     // 08/12 (Colaboradores fase 2): as MESMAS ações da plataforma, inclusive os importadores com prévia e confirmação explícita.
     ...Object.fromEntries(Object.keys(ESCRITAS).filter((k) => k.startsWith("/colaboradores")).map((k) => [`/api/fv2/acoes${k}`, { campos: ESCRITAS[k].campos, fazer: (ctx, b) => ESCRITAS[k].fazer(nucleo, ctx, deRef(b)) }])),
+    // 10/12: Interempresas — gravar nas DUAS empresas exige a autorização vinculada, que a demonstração não tem: recusa com o motivo.
+    ...Object.fromEntries(Object.keys(ESCRITAS).filter((k) => k.startsWith("/interempresas")).map((k) => [`/api/fv2/acoes${k}`, { campos: ESCRITAS[k].campos, fazer: (ctx, b) => ESCRITAS[k].fazer(nucleo, ctx, deRef(b)) }])),
     // 04/12: Central de Conciliação Bancária (mesmas rotas da plataforma; referências opacas → ids).
     ...Object.fromEntries(["/conciliacao-bancaria/vincular-comprovadas", "/conciliacao-bancaria/desfazer", "/conciliacao-bancaria/classificar", "/conciliacao-bancaria/divergencia", "/conciliacao-bancaria/comprovante", "/conciliacao-bancaria/registrar-linha", "/propostas/vincular-pagamento", "/propostas/marcar-nova"]
       .map((k) => [`/api/fv2/acoes${k}`, { campos: ESCRITAS[k].campos, fazer: (ctx, b) => ESCRITAS[k].fazer(nucleo, ctx, Object.fromEntries(Object.entries(b).map(([c, v]) => [c, typeof v !== "string" ? v : ["propostas", "movimentacoes"].includes(c) ? v.split(",").filter(Boolean).map((x) => reverso.get(x.trim()) ?? NENHUM).join(",") : v.startsWith("ref-") ? reverso.get(v) ?? NENHUM : v]))) }])),

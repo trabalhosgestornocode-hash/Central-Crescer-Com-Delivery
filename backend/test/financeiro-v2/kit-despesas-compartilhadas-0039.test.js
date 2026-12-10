@@ -12,6 +12,7 @@ import { reversaoDa0043 } from "../../scripts/fv2/reversao0043.mjs";
 import { reversaoDa0044 } from "../../scripts/fv2/reversao0044.mjs";
 import { reversaoDa0045 } from "../../scripts/fv2/reversao0045.mjs";
 import { reversaoDa0046 } from "../../scripts/fv2/reversao0046.mjs";
+import { reversaoDa0047 } from "../../scripts/fv2/reversao0047.mjs";
 import { atualizar, BASE_INSTALADA } from "../../scripts/fv2/pacoteProducao.mjs";
 import { motivoParaPular, repositorioPostgresDeTeste } from "./helpers/postgres.js";
 import { ESCOPOS_PADRAO } from "./helpers/cenario.js";
@@ -27,7 +28,7 @@ test("KIT-0039 o kit de produção é o gerado agora (nada editado à mão); con
 
 test("KIT-0039 pacote: a partir da base 0038, o atualizar.sql aplica SÓ a 0039; a reversão só toca a 0039", () => {
   // 08/12: a 0039 já está em produção (base instalada agora é 0039); o kit da 0039 continua reproduzível a partir da 0038
-  assert.equal(BASE_INSTALADA, "0044"); // base instalada em produção (conferida em 10/12): o kit atual aplica só 0045+
+  assert.equal(BASE_INSTALADA, "0046"); // base instalada em produção (conferida em 10/12, 46 migrações): o kit atual aplica só 0047+
   const novo = atualizar();
   assert.doesNotMatch(novo, /values \('0039_/, "o pacote atual não reaplica a 0039");
   const sql = atualizar("0038", "0039");
@@ -53,6 +54,7 @@ test("KIT-0039 ensaio: reversão exata para a 0038, ida e volta idêntica, recus
       (select json_agg(conname || ':' || pg_get_constraintdef(oid) order by conname) from pg_constraint where connamespace = 'financeiro_v2'::regnamespace) restricoes,
       (select json_agg(relname order by relname) from pg_class where relnamespace = 'financeiro_v2'::regnamespace and relkind = 'r') tabelas`)).rows[0];
   await comoMigrador(`begin;
+${reversaoDa0047()}
 ${reversaoDa0046()}
 ${reversaoDa0045()}
 ${reversaoDa0044()}
