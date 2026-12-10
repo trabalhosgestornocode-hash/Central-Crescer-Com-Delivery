@@ -173,6 +173,16 @@ export function criarMotor({ cfg, porta, extrator, armazenamento: a, relogio = (
    * esclarecimento ou grupo de uma unidade), arquivo GUARDADO conferido (sha256, assinatura, PDF sem conteúdo ativo) e registro
    * efetivo antes de confirmar. A confirmação não tem valor nem conteúdo do arquivo (pode sair no grupo).
    */
+  /**
+   * 10/12: lojas oferecidas na pergunta "de qual unidade?" — as candidatas da evidência (marca de várias lojas, empresa pagadora)
+   * que a pessoa pode usar; sem candidatas (ou nenhuma dela), todas as unidades da pessoa, como antes.
+   */
+  function nomesDaPergunta(u, unidadesDaPessoa) {
+    const daPessoa = cfg.unidades.filter((x) => unidadesDaPessoa.includes(x.unidadeId));
+    const candidatas = (u.candidatas ?? []).filter((x) => unidadesDaPessoa.includes(x.unidadeId));
+    return (candidatas.length > 1 ? candidatas : daPessoa).map((x) => x.nome);
+  }
+
   async function receberSemLeitura(evento, { participante, daPessoa, esclarecimento, injecao, midiaLocal = null }) {
     const m = evento.midia;
     if (!MIMES_SEM_LEITURA.includes(m.mime)) return concluir(evento, { decisao: DECISAO.ORIENTACAO, motivo: "FORMATO_NAO_ACEITO_SEM_LEITURA", resposta: RESPOSTA_DOCUMENTO.formatoNaoAceito(), injecao });
@@ -185,7 +195,7 @@ export function criarMotor({ cfg, porta, extrator, armazenamento: a, relogio = (
     const comDocumentos = { ...daPessoa, unidades: daPessoa.unidades.filter((x) => CAPACIDADES[perfilNa(participante, x)]?.documentos) };
     const u = resolverUnidade({ cfg, grupo: comDocumentos, textos, marcaBasta: Boolean(esclarecimento) });
     if (u.resultado !== RESULTADO_UNIDADE.IDENTIFICADA) {
-      const nomes = cfg.unidades.filter((x) => comDocumentos.unidades.includes(x.unidadeId)).map((x) => x.nome);
+      const nomes = nomesDaPergunta(u, comDocumentos.unidades);
       if ((u.resultado === RESULTADO_UNIDADE.NAO_IDENTIFICADA || u.resultado === RESULTADO_UNIDADE.CONFLITANTE) && !esclarecimento) {
         // Pendente de identificação: a pessoa já pode enviar documentos em TODAS as unidades oferecidas; o original é guardado
         // (sem unidade) para a resposta poder ser conferida depois, quando a mensagem desta fila já tiver terminado.
@@ -678,7 +688,7 @@ export function criarMotor({ cfg, porta, extrator, armazenamento: a, relogio = (
       u = { resultado: RESULTADO_UNIDADE.IDENTIFICADA, unidade: unidadeDaPendencia, evidencia: "ESCLARECIDA_NA_CONVERSA" };
     }
     if (u.resultado !== RESULTADO_UNIDADE.IDENTIFICADA) {
-      const nomes = cfg.unidades.filter((x) => daPessoa.unidades.includes(x.unidadeId)).map((x) => x.nome);
+      const nomes = nomesDaPergunta(u, daPessoa.unidades);
       // 27/11: também depois de um esclarecimento a pergunta GUARDA a pendência (antes: "responda a esta mensagem" sem pendência =
       // beco sem saída; a resposta caía na conversa comum/CORE). A nova pendência é a operação original, do zero (nada é presumido).
       if (u.resultado === RESULTADO_UNIDADE.NAO_IDENTIFICADA || u.resultado === RESULTADO_UNIDADE.CONFLITANTE) {

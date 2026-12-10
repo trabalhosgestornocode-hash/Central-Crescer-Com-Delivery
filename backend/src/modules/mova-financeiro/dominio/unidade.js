@@ -81,20 +81,22 @@ function posicaoDaFrase(texto, forma, tolerante) {
 
 /**
  * Apelidos que são MARCA (não identificam a loja sozinhos): o começo do próprio nome, ou um apelido que também aparece no nome
- * de uma loja NÃO habilitada do cadastro. O nome completo da própria loja nunca vira marca.
+ * de OUTRA loja — não habilitada do cadastro ou (10/12) habilitada no MOVA. O nome completo da própria loja nunca vira marca.
+ * 10/12 (habilitação da segunda loja da mesma rede): antes só as NÃO habilitadas contavam; ao habilitar a segunda loja ela saía
+ * dessa lista e a marca comum ("<marca>") voltava a valer como a primeira loja — mensagem só com a marca ia para a loja errada.
  */
-export function marcasDaUnidade(u, naoHabilitadas = []) {
+export function marcasDaUnidade(u, naoHabilitadas = [], habilitadas = []) {
   const nome = nomeCanonico(u.nome);
-  const outros = naoHabilitadas.map((x) => nomeCanonico(x.nome));
+  const outros = [...naoHabilitadas, ...habilitadas.filter((x) => x.unidadeId !== u.unidadeId)].map((x) => nomeCanonico(x.nome));
   return (u.apelidos ?? []).filter((a) => a !== nome && (comecaCom(nome, a) || outros.some((o) => contemPalavras(o, a))));
 }
 
 /** Formas de cada loja: específicas das habilitadas (exatas) e das não habilitadas (tolerantes), da mais longa à mais curta. */
 function formasDasLojas(habilitadas, naoHabilitadas) {
-  const marcas = [...new Set(habilitadas.flatMap((u) => marcasDaUnidade(u, naoHabilitadas)))];
+  const marcas = [...new Set(habilitadas.flatMap((u) => marcasDaUnidade(u, naoHabilitadas, habilitadas)))];
   const formas = [];
   for (const u of habilitadas) {
-    const daMarca = new Set(marcasDaUnidade(u, naoHabilitadas));
+    const daMarca = new Set(marcasDaUnidade(u, naoHabilitadas, habilitadas));
     for (const a of new Set([nomeCanonico(u.nome), ...u.apelidos])) if (a && !daMarca.has(a)) formas.push({ forma: a.split(" "), unidade: u, habilitada: true });
   }
   const especificas = new Set(formas.map((f) => f.forma.join(" ")));
@@ -151,7 +153,7 @@ export function resolverUnidade({ cfg, grupo, textos, documentoDestinatario = nu
   const todas = cfg.unidades;
   const naoHabilitadas = cfg.unidadesNaoHabilitadas ?? [];
   const cadastro = cfg.cadastroDeUnidades ?? null; // null = não gerido (simulação/testes antigos): evidência como antes
-  const marcasDe = (u) => marcasDaUnidade(u, naoHabilitadas);
+  const marcasDe = (u) => marcasDaUnidade(u, naoHabilitadas, todas);
   // Documento: procura em TODAS as unidades configuradas, para detectar documento de unidade errada/fora do grupo.
   const doc = documentoDestinatario ? normalizarDocumento(documentoDestinatario) : "";
   const peloDocumento = doc ? todas.filter((u) => u.documentos.includes(doc)) : [];
@@ -160,7 +162,8 @@ export function resolverUnidade({ cfg, grupo, textos, documentoDestinatario = nu
   const naoHab = new Map(leituras.flatMap((l) => [...l.naoHab]));
   const marcasCitadas = new Set(leituras.flatMap((l) => [...l.marcas]));
   const desconhecida = leituras.some((l) => l.desconhecidas.size);
-  const daMarca = todas.filter((u) => marcasDe(u).some((m) => marcasCitadas.has(m)));
+  // 10/12: é da marca também a loja cujo NOME começa por ela, mesmo sem tê-la como apelido (a segunda loja da rede).
+  const daMarca = todas.filter((u) => marcasDe(u).some((m) => marcasCitadas.has(m)) || [...marcasCitadas].some((m) => comecaCom(nomeCanonico(u.nome), m)));
   const sug = sugestaoIa ? citacoesDoTexto(sugestaoIa, todas, naoHabilitadas) : null;
   // Loja NÃO habilitada citada: bloqueia antes de qualquer outra evidência (pagador, CNPJ, conversa de uma loja), para que
   // nenhuma delas redirecione o documento para outra loja. Citada junto de uma loja habilitada: conflito (pergunta).
@@ -189,13 +192,19 @@ export function resolverUnidade({ cfg, grupo, textos, documentoDestinatario = nu
   const citada = citadas[0] ?? null;
   // A marca só resolve "de qual unidade?" quando o cadastro foi lido e nenhuma OUTRA loja conhecida tem a mesma marca.
   const marcaInequivoca = (u) => cadastro !== CADASTRO.INDISPONIVEL && marcasDe(u).filter((m) => marcasCitadas.has(m))
-    .every((m) => todas.filter((x) => marcasDe(x).includes(m)).length === 1 && !naoHabilitadas.some((x) => contemPalavras(nomeCanonico(x.nome), m)));
+    .every((m) => todas.filter((x) => marcasDe(x).includes(m)).length === 1 && !naoHabilitadas.some((x) => contemPalavras(nomeCanonico(x.nome), m))
+      && !todas.some((x) => x !== u && contemPalavras(nomeCanonico(x.nome), m)));
   // 10/12 (caso real: "<compra> <marca da loja>" num grupo com duas empresas ficava sem unidade, só como pendência): com o cadastro
   // CONSULTADO, a marca INEQUÍVOCA (nenhuma outra loja conhecida, habilitada ou não, com ela) identifica a loja também na primeira
   // mensagem. Marca de rede com várias lojas, cadastro indisponível ou não gerido continuam perguntando.
   const expressa = fortes.size > 0 || Boolean(citada && (somenteLeitura || ((marcaBasta || cadastro === CADASTRO.CONSULTADO) && marcaInequivoca(citada))));
   // Pagador/CNPJ/conversa de uma loja identificam a EMPRESA; a LOJA só quando o cadastro foi consultado e a empresa só tem ela.
-  const lojaUnicaDaEmpresa = (u) => cadastro === null || (cadastro === CADASTRO.CONSULTADO && !naoHabilitadas.some((x) => x.organizacaoId === u.organizacaoId));
+  // 10/12: a outra loja da empresa conta também quando está HABILITADA (antes só a não habilitada impedia "loja única").
+  // (Cadastro não gerido — simulação/testes antigos — segue como antes.)
+  const lojaUnicaDaEmpresa = (u) => cadastro === null || (cadastro === CADASTRO.CONSULTADO
+    && !naoHabilitadas.some((x) => x.organizacaoId === u.organizacaoId) && !todas.some((x) => x !== u && x.organizacaoId === u.organizacaoId));
+  // 10/12: na dúvida, a pergunta oferece só as lojas da EMPRESA identificada (pagador/CNPJ) que estão na conversa.
+  const lojasDaEmpresa = (u) => doGrupo.filter((x) => x.organizacaoId === u.organizacaoId);
   const documentoDe = peloDocumento.length === 1 ? peloDocumento[0] : null;
   if (pg.resultado === RESULTADO_PAGADOR.CONFLITO) return { resultado: RESULTADO_UNIDADE.CONFLITANTE, unidade: null, evidencia: pg.evidencia };
   const pagadorDe = pg.unidade;
@@ -234,18 +243,25 @@ export function resolverUnidade({ cfg, grupo, textos, documentoDestinatario = nu
       return { resultado: RESULTADO_UNIDADE.IDENTIFICADA, unidade: pagadorDe, evidencia: "DOCUMENTO_EXCLUSIVO_DO_PAGADOR" };
     }
     if (!confirmaIa(pagadorDe)) return { resultado: RESULTADO_UNIDADE.CONFLITANTE, unidade: null, evidencia: "PAGADOR_X_IA" };
-    return lojaUnicaDaEmpresa(pagadorDe) ? { resultado: RESULTADO_UNIDADE.IDENTIFICADA, unidade: pagadorDe, evidencia: pg.evidencia } : naoDefinitiva;
+    return lojaUnicaDaEmpresa(pagadorDe) ? { resultado: RESULTADO_UNIDADE.IDENTIFICADA, unidade: pagadorDe, evidencia: pg.evidencia } : comCandidatas(naoDefinitiva, lojasDaEmpresa(pagadorDe));
   }
   if (documentoDe) {
     if (!confirmaIa(documentoDe)) return { resultado: RESULTADO_UNIDADE.CONFLITANTE, unidade: null, evidencia: "DOCUMENTO_X_IA" };
-    return lojaUnicaDaEmpresa(documentoDe) ? { resultado: RESULTADO_UNIDADE.IDENTIFICADA, unidade: documentoDe, evidencia: "DOCUMENTO" } : naoDefinitiva;
+    return lojaUnicaDaEmpresa(documentoDe) ? { resultado: RESULTADO_UNIDADE.IDENTIFICADA, unidade: documentoDe, evidencia: "DOCUMENTO" } : comCandidatas(naoDefinitiva, lojasDaEmpresa(documentoDe));
   }
   if (doGrupo.length === 1) {
     if (!confirmaIa(doGrupo[0])) return { resultado: RESULTADO_UNIDADE.CONFLITANTE, unidade: null, evidencia: "GRUPO_X_IA" };
     return lojaUnicaDaEmpresa(doGrupo[0]) || somenteLeitura ? { resultado: RESULTADO_UNIDADE.IDENTIFICADA, unidade: doGrupo[0], evidencia: "GRUPO_DE_UMA_UNIDADE" } : naoDefinitiva;
   }
-  // Grupo compartilhado sem evidência própria: a sugestão da IA NÃO basta.
+  // Grupo compartilhado sem evidência própria: a sugestão da IA NÃO basta. 10/12: marca de várias lojas da conversa ⇒ a pergunta
+  // oferece só essas lojas ("<marca A loja 1> ou <marca A loja 2>?"), nunca as de outra marca.
+  if (marcaNaConversa.length > 1 && !fortes.size) return comCandidatas({ resultado: RESULTADO_UNIDADE.NAO_IDENTIFICADA, unidade: null, evidencia: "MARCA_DE_VARIAS_LOJAS" }, marcaNaConversa);
   return { resultado: RESULTADO_UNIDADE.NAO_IDENTIFICADA, unidade: null, evidencia: null };
+}
+
+/** Lojas a oferecer na pergunta "de qual unidade?" (só com 2+ lojas; com uma, a evidência já não basta e a pergunta segue geral). */
+function comCandidatas(r, lojas) {
+  return lojas.length > 1 ? { ...r, candidatas: lojas } : r;
 }
 
 /**
