@@ -78,7 +78,9 @@ export async function carregarGrafo(organizacaoId) {
   for (const o of origens.data ?? []) if (o.referencia?.rendimento_planilha != null) rendimentoPlanilhaById.set(o.entidade_id, Number(o.referencia.rendimento_planilha));
   const decisoes = await lerTudo((de, ate) => supabase.from("catalogo_correcoes").select("id, tipo, entidade_id, antes, created_at").eq("organizacao_id", organizacaoId).order("id").range(de, ate)).catch(() => ({ data: [] }));
   const decisaoPorLinha = decisoesPorLinha(decisoes.data ?? []);
-  return { insumoById, nomeProdById, fichaByProd, produtos, rendimentoById, homologacaoById, homologadoCustoById, homologacaoMotivoById, unidadeRendimentoById, rendimentoPlanilhaById, decisaoPorLinha };
+  return { insumoById, nomeProdById, fichaByProd, produtos, rendimentoById, homologacaoById, homologadoCustoById, homologacaoMotivoById, unidadeRendimentoById, rendimentoPlanilhaById, decisaoPorLinha,
+    // Revenda: o custo é o de aquisição informado (null = desconhecido), não o de uma receita.
+    revendaById: new Map(produtos.filter((p) => p.revenda === true).map((p) => [p.id, p.custo_manual ?? null])) };
 }
 
 /**
@@ -101,6 +103,7 @@ const linhaAtiva = (f) => f.ativo !== false;
  */
 export function custoTotalProduto(produtoId, grafo, prof = 0) {
   if (prof > PROF_MAX) return 0;
+  if (grafo.revendaById?.has(produtoId)) return Number(grafo.revendaById.get(produtoId) ?? 0);
   let total = 0;
   for (const f of grafo.fichaByProd.get(produtoId) ?? []) {
     if (!linhaAtiva(f)) continue;

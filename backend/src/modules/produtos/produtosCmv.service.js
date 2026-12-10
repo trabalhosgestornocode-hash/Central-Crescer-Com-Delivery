@@ -317,10 +317,12 @@ export async function criarFicha({ organizacaoId, body, usuario }) {
   const unidade = b.unidade_rendimento ?? (preparacao ? null : null);
   if (preparacao && !["g", "kg", "ml", "l", "un"].includes(unidade)) throw ApiError.badRequest("Informe em que unidade a preparação rende (g, kg, ml, l ou un).");
   const { data, error } = await supabase.from("produtos").insert({
-    organizacao_id: organizacaoId, nome, tipo: preparacao ? "submontagem" : "outro", vendavel: !preparacao,
-    rendimento, unidade_rendimento: preparacao ? unidade : null, homologacao: "pendente", ativo: true,
+    organizacao_id: organizacaoId, nome, tipo: preparacao ? "submontagem" : b.categoria === "bebida" ? "bebida" : "outro", vendavel: !preparacao,
+    rendimento, unidade_rendimento: preparacao ? unidade : null, ativo: true,
+    // Revenda não tem receita a aprovar: fica fora da homologação técnica; custo desconhecido até ser informado.
+    ...(b.natureza === "revenda" ? { revenda: true, homologacao: "nao_aplicavel", custo_manual: Number(b.custo) > 0 ? Number(b.custo) : null } : { homologacao: "pendente" }),
   }).select("id, nome").single();
-  if (error) throw ApiError.badRequest(error.message);
+  if (error) throw /revenda/.test(error.message) ? ApiError.badRequest("Cadastro de revenda indisponível neste ambiente (migration 183 não aplicada).") : ApiError.badRequest(error.message);
   if (b.rascunho_id) await supabase.from("produto_rascunhos").update({ produto_id: data.id, atualizado_por: usuario?.nome ?? null, updated_at: new Date().toISOString() })
     .eq("id", v.uuid(b.rascunho_id, "Rascunho")).eq("organizacao_id", organizacaoId);
   return data;
