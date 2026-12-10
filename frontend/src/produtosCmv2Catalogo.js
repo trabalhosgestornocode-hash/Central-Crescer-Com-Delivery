@@ -27,6 +27,8 @@ const ILUSTRA = {
 export const ilustracao = (tipo) => `<svg viewBox="0 0 56 56" aria-hidden="true" ${TRACO}>${ILUSTRA[tipo] ?? ILUSTRA[{ chips: "adicional", confeitaria: "sobremesa", gelateria: "sobremesa", hamburgueria: "sanduiche" }[tipo] ?? "outro"]}</svg>`;
 
 const chip = (situacao) => { const s = SITUACAO[situacao] ?? SITUACAO.rascunho; return `<span class="c2-chip c2-${s.tom}">${E(s.rotulo)}</span>`; };
+// produto final custeado por peso/volume: o custo é por kg (ou l), não por unidade
+const porPeso = (ci) => (["g", "kg", "ml", "l"].includes(ci?.unidade_rendimento) ? { unidade: unidadeRend(ci.unidade_rendimento, 1) } : {});
 const acimaMeta = (c, meta) => meta != null && c?.cmv_pct != null && c.cmv_pct > meta;
 
 /** Indicadores do topo do catálogo (só valores calculáveis; média simples identificada como tal). */
@@ -98,7 +100,7 @@ export function htmlCardGestao(p, ci, { meta, controles = "" }) {
         <span class="c2-vit-cmv ${alerta ? "c2-vit-cmv-alerta" : ""}" title="CMV: custo ÷ preço"><small>CMV</small>${c?.cmv_pct != null ? pct(c.cmv_pct, 1) : "—"}</span>
       </div>
       <dl class="c2-vit-num">
-        <div><dt>Custo</dt><dd>${cust != null ? moeda(cust) : "—"}</dd></div>
+        <div><dt>Custo</dt><dd>${cust != null ? moeda(cust, porPeso(ci)) : "—"}</dd></div>
         <div><dt>M. bruta</dt><dd>${c?.margem_bruta != null ? moeda(c.margem_bruta) : "—"}</dd></div>
         <div class="${neg ? "c2-num-alerta" : ""}"><dt>Contribuição</dt><dd>${c?.margem_contribuicao != null ? moeda(c.margem_contribuicao) : "—"}</dd></div>
       </dl>
@@ -113,7 +115,7 @@ export function htmlLinhaTabela(p, ci, { meta, comPreco = true, controles = "" }
   return `<tr class="c2-est-${ci?.disponibilidade ?? "ativo"}"><th scope="row"><span class="c2-lin"><span class="c2-lin-foto c2-cat-${E(tipo)}">${ci?.imagem_url ? `<img src="${E(ci.imagem_url)}" alt="" loading="lazy" />` : ilustracao(tipo)}</span>
       <span class="c2-lin-txt"><button class="c2-link c2-lin-nome" data-acao="abrir-ficha" data-id="${E(p.id)}">${E(p.nome)}</button><small>${E(categoriaDe(tipo))}${variacao ? ` · ${E(variacao)}` : ""}</small></span>${controles ? `<span class="c2-lin-ctl">${controles}</span>` : ""}</span></th>
     <td data-rotulo="Situação">${chip(p.situacao)}${pend ? ` <span class="c2-card-npend">${pend}</span>` : ""}</td>
-    ${ci ? `<td data-rotulo="${prep ? "Custo por unidade" : "Custo"}" class="c2-num">${ci.custo != null ? moeda(ci.custo, prep ? { unidade: unidadeRend(ci.unidade_rendimento, 1) } : {}) : '<span class="c2-dado-sec">indisponível</span>'}</td>
+    ${ci ? `<td data-rotulo="${prep ? "Custo por unidade" : "Custo"}" class="c2-num">${ci.custo != null ? moeda(ci.custo, prep ? { unidade: unidadeRend(ci.unidade_rendimento, 1) } : porPeso(ci)) : '<span class="c2-dado-sec">indisponível</span>'}</td>
     <td data-rotulo="${prep ? "Rendimento" : "Preço"}" class="c2-num">${prep ? `${numero(ci.rendimento, 3)} ${E(unidadeRend(ci.unidade_rendimento, ci.rendimento))}` : c ? `${moeda(c.preco)} <small>${E(CANAL[c.canal] ?? c.canal)}</small>` : '<span class="c2-dado-sec">sem preço</span>'}</td>
     ${prep || !comPreco ? "" : `<td data-rotulo="CMV" class="c2-num ${acimaMeta(c, meta) ? "c2-neg" : ""}">${c?.cmv_pct != null ? pct(c.cmv_pct, 1) : "—"}</td>
     <td data-rotulo="Margem bruta" class="c2-num">${c?.margem_bruta != null ? moeda(c.margem_bruta) : "—"}</td>
