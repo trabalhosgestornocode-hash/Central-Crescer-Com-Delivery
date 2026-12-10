@@ -463,6 +463,8 @@ export function operacoesDaConciliacaoBancaria(b, formacao) {
     return s.sugestoes.length && [NIVEL.COMPROVADA, NIVEL.PROVAVEL, NIVEL.AMBIGUA].includes(s.nivel) ? s : null; // divergente (só o nome confere) é ruído: a marca do grupo aparece em quase toda descrição
   }
 
+  // Candidato "sem correspondência" (nada confere) não é sugestão: a linha continua pedindo a conferência da origem (antes ficava sem ação).
+  const temSugestaoUtil = (s) => Boolean(s?.sugestoes.length) && s.nivel !== NIVEL.SEM_CORRESPONDENCIA;
   function acoesPossiveis(l, sp, st, se) {
     const a = [];
     if (se?.sugestoes.length) a.push({ codigo: "CONFERIR_REEMBOLSO_ENTRE_EMPRESAS", rota: null, efeito: "Há operação entre empresas em aberto compatível com esta linha: conferir em Contas entre Empresas (o reembolso é registrado lá; nada é criado automaticamente, nem receita nem despesa)." });
@@ -472,7 +474,7 @@ export function operacoesDaConciliacaoBancaria(b, formacao) {
       a.push({ codigo: "BAIXAR_AGRUPADO", rota: "obrigacoes/vincular-extrato-agrupado", efeito: "Baixa várias contas com esta saída, só com soma exata e confirmação." });
     }
     if (l.situacao === "PENDENTE_REGISTRO") a.push({ codigo: "REGISTRAR_LINHA", rota: "conciliacao-bancaria/registrar-linha", efeito: "Registra a movimentação como está no extrato, sem receita nem despesa." });
-    if (["REGISTRADA", "PENDENTE_REGISTRO"].includes(l.situacao) && !(st?.sugestoes.length) && !(sp?.sugestoes.length) && !(se?.sugestoes.length)) a.push(l.sentido === "SAIDA"
+    if (["REGISTRADA", "PENDENTE_REGISTRO"].includes(l.situacao) && !temSugestaoUtil(st) && !temSugestaoUtil(sp) && !temSugestaoUtil(se)) a.push(l.sentido === "SAIDA"
       ? { codigo: "PREPARAR_CONTA", rota: null, efeito: "Nenhuma conta existe para esta saída: cadastrar a conta em Contas a Pagar (nada é criado automaticamente)." }
       : (ehTransferenciaDireta(l.historico) || origemDoCredito(l.historico).naoEFaturamento) ? { codigo: "CONFERIR_FINALIDADE_TRANSFERENCIA", rota: null, efeito: "Transferência recebida: não é venda. Conferir a finalidade (reembolso, antecipação, pagamento por outra empresa, repasse) com o comprovante; nada é criado automaticamente." }
       : { codigo: "CONFERIR_RECEBIVEL", rota: null, efeito: "Nenhum recebível em aberto corresponde a este crédito: conferir a origem em Contas a Receber ou classificar a linha (nada é criado automaticamente)." });
