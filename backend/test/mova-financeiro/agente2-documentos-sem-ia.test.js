@@ -83,7 +83,7 @@ t("A2-R4 grupo de duas unidades sem unidade no texto: pergunta a unidade; a resp
   const p = doc(PDF("r4"), { texto: "MOVA, segue o comprovante" });
   await s.enviar(p);
   assert.equal((await s.ultima()).decisao, "PEDIR_INFORMACAO");
-  assert.match((await s.saida()).at(-1).texto, /Loja Alfa ou Loja Beta\?/);
+  assert.match((await s.saida()).at(-1).texto, /à Loja Alfa ou à Loja Beta\?/);
   assert.equal(await s.contar("documento"), 0, "nada registrado antes de saber a unidade");
   await s.enviar(gw({ texto: "beta", respostaA: p.mensagemId }));
   assert.equal((await recebidos(s, BETA)).length, 1);

@@ -158,7 +158,7 @@ for (const [rotulo, leitura, legenda] of [
     await s.enviar(s.privado({ texto: legenda, doc: pdf(rotulo) }));
     const h = await s.ultima();
     assert.deepEqual([h.decisao, h.motivo], ["PEDIR_INFORMACAO", "UNIDADE_NAO_IDENTIFICADA"]);
-    assert.match(await s.resposta(), /Loja Alfa ou Loja Xis\?/);
+    assert.match(await s.resposta(), /à Loja Alfa ou à Loja Xis\?/);
     assert.deepEqual([s.escritas().length, (await s.propostas(ORG, ALFA)).length, (await s.propostas(ORG_X, XIS)).length], [0, 0, 0]);
   });
 }
@@ -870,7 +870,7 @@ t("FZ-2 pergunta de unidade diz DE QUAL documento se trata (valor, favorecido, p
   const s = await multi({ responder: () => PIX({ pagador: "EMPRESA DE FORA SINTETICA LTDA", documentoPagador: null, valorCentavos: 59000, favorecido: "Fornecedora Sintética" }) });
   const doc = s.privado({ texto: "Compras de potes para a loja do centro", doc: pdf("fz2") });
   await s.enviar(doc);
-  assert.match(await s.resposta(), /^Sobre o documento de R\$ 590,00, para Fornecedora Sintética, pago por EMPRESA DE FORA SINTETICA LTDA \(empresa que não é de nenhuma loja cadastrada\), enviado com "Compras de potes para a loja do centro": esse lançamento pertence à Loja Alfa ou Loja Xis\? Responda citando esta mensagem\./);
+  assert.match(await s.resposta(), /^Sobre o documento de R\$ 590,00, para Fornecedora Sintética, pago por EMPRESA DE FORA SINTETICA LTDA \(empresa que não é de nenhuma loja cadastrada\), enviado com "Compras de potes para a loja do centro": essa movimentação pertence à Loja Alfa ou à Loja Xis\? Responda citando esta mensagem\./);
   await s.enviar(s.privado({ texto: "alfa", respostaA: doc.mensagemId }));
   assert.deepEqual([(await s.contas(ORG, ALFA)).length, s.escritas().length], [0, 0], "a resposta não vira lançamento direto");
   assert.match(await s.resposta(), /Não lancei direto/);

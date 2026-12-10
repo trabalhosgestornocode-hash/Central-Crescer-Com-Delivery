@@ -56,7 +56,7 @@ test("só a marca comum às duas lojas: não escolhe; a pergunta oferece só as 
   assert.equal(u.unidade, null);
   assert.deepEqual(nomes(u), ["Sanduba Centro", "Sanduba Norte Shopping"]);
   const pergunta = RESPOSTA.unidadeNaoIdentificada(nomes(u), { texto: "Compra de cambros sanduba" });
-  assert.match(pergunta, /pertence à Sanduba Centro ou Sanduba Norte Shopping\?/);
+  assert.match(pergunta, /pertence à Sanduba Centro ou à Sanduba Norte Shopping\?/);
   assert.doesNotMatch(pergunta, /Gelato/);
 });
 
