@@ -1657,6 +1657,7 @@ form.acao textarea { width: 100%; box-sizing: border-box; }
 .cb-ind .nota { font-size: var(--t-micro, .75rem); }
 .cb-abas { overflow-x: auto; }
 .cb-painel > .card + .card { margin-top: 1rem; }
+.cb-sugestao { display: block; margin-top: .3rem; }
 .cb-origens { list-style: none; margin: 0 0 .5rem; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: .5rem; }
 .cb-origens li { border: 1px solid var(--linha, #e5e1e3); border-radius: var(--raio-sm, 10px); padding: .5rem .7rem; display: flex; flex-direction: column; gap: .1rem; }
 .cb-pares { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .75rem; }

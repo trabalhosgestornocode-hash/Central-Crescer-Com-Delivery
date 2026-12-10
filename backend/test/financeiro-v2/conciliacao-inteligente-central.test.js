@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { CONSULTAS } from "../../src/modules/fv2-integracao/consultas.js";
-import { montarComCadastros, obrigacao } from "./helpers/cenario.js";
+import { ORG_A, ORG_B, UNI_A, UNI_B, ctx, montar, montarComCadastros, obrigacao, saida } from "./helpers/cenario.js";
 import { PERIODO_SETEMBRO, unicredExtrato } from "./helpers/arquivos.js";
 
 const ACEITE = { aceitarPendencias: true, justificativa: "Pendências sintéticas aceitas no teste." };
@@ -96,4 +96,57 @@ test("CBI-4 conta já quitada: a sugestão avisa que só cabe vincular, nunca ba
   const s = await n.sugestoesDoTitulo(c, { tipo: "OBRIGACAO", id: k.energia.id });
   assert.equal(s.quitado, true);
   assert.match(s.aviso, /nunca baixar de novo/);
+});
+
+test("CBI-STALE pagamento já conciliado com outra linha deixa de ser candidato (a correspondência gravada na importação não é a verdade de hoje)", async () => {
+  const m = await montarComCadastros();
+  const { nucleo: n, c, banco } = m;
+  const cp = await n.registrarContraparte(c, { tipo: "FORNECEDOR", nome: "Atacado Sintético" });
+  const conta = (await n.registrarObrigacao(c, obrigacao(cp.id, { valorOriginalCentavos: 5000, competencia: "2026-09", dataEmissao: "2026-09-01", vencimento: "2026-09-18", descricao: "Conta atacado" }))).obrigacoes[0];
+  const mov = (await n.registrarMovimentacao(c, saida(banco.id, 5000, { dataEfetiva: "2026-09-18", descricao: "Pagamento atacado" }))).movimentacao;
+  await n.registrarLiquidacao(c, { movimentacaoId: mov.id, alocacoes: [{ alvoTipo: "OBRIGACAO", alvoId: conta.id, valorCentavos: 5000 }] });
+  const r = await n.receberArquivoParaImportacao(c, { fonte: "UNICRED", tipoRelatorio: "UNICRED_EXTRATO", tipoMime: "text/csv", ...PERIODO_SETEMBRO,
+    conteudo: unicredExtrato({ saldoInicial: 100000, lancamentos: [
+      { data: "18/09/2026", historico: "DEBITO PAGAMENTO PIX ( Doc.: PGTO PIX / ATACADO SINTETICO )", valor: -5000 },
+      { data: "19/09/2026", historico: "DEBITO PAGAMENTO PIX ( Doc.: PGTO PIX / ATACADO SINTETICO )", valor: -5000 },
+    ] }) });
+  const imp = (await n.confirmarImportacao(c, { importacaoId: r.importacao.id, impressaoPrevia: r.importacao.impressaoPrevia, ...(r.previa.totalDivergencias ? ACEITE : {}) })).importacao;
+  await n.gerarPropostas(c, { importacaoId: imp.id, contaBancariaId: banco.id });
+  const antes = (await n.consultarConciliacaoBancaria(c, { contaId: banco.id, ...PER })).linhas;
+  assert.deepEqual(antes.map((l) => [l.situacao, l.candidatos.length]), [["PENDENTE_VINCULO", 1], ["PENDENTE_VINCULO", 1]], "as duas linhas disputam o mesmo pagamento");
+  await n.vincularLinhaAoPagamento(c, { propostaId: antes[0].propostaId, movimentacaoIds: [mov.id], justificativa: "Comprovante sintético confere com a primeira linha." });
+  const depois = (await n.consultarConciliacaoBancaria(c, { contaId: banco.id, ...PER })).linhas;
+  assert.equal(depois[0].situacao, "CONCILIADA");
+  assert.equal(depois[1].candidatos.length, 0, "o pagamento já conciliado não aparece mais como sugestão da outra linha");
+  assert.equal(depois[1].situacao, "PENDENTE_REGISTRO", "sem pagamento a conferir, a linha pede registro (não 'pagamento existente a conferir')");
+});
+
+test("CBI-IC crédito do reembolso entre empresas: a linha sugere a operação em aberto (valor+data = provável, nunca comprovada), só a empresa credora, sem gravar nada", async () => {
+  const m = montar();
+  const n = m.nucleo;
+  const A = ctx(ORG_A, UNI_A); const B = ctx(ORG_B, UNI_B);
+  const fornA = await n.registrarContraparte(A, { tipo: "FORNECEDOR", nome: "Distribuidora Sintética A" });
+  await n.configurarContaFinanceira(A, { tipo: "BANCARIA", nome: "Banco A", instituicao: "Banco Teste" });
+  const bancoB = await n.configurarContaFinanceira(B, { tipo: "BANCARIA", nome: "Banco B", instituicao: "Banco Teste" });
+  const ob = (await n.registrarObrigacao(A, obrigacao(fornA.id, { valorOriginalCentavos: 649560, competencia: "2026-09", dataEmissao: "2026-09-05", vencimento: "2026-09-10", descricao: "Distribuidora (sintético)" }))).obrigacoes[0];
+  await n.registrarPagamentoPorOutraEmpresa(A, B, { obrigacaoId: ob.id, valorCentavos: 649560, dataPagamento: "2026-09-10", descricao: "Distribuidora paga pela outra empresa (sintético)", nomeDevedora: "Açaí Sintético", nomeCredora: "Subway Sintética", chave: "MOVA:ic-central-1" });
+  const r = await n.receberArquivoParaImportacao(B, { fonte: "UNICRED", tipoRelatorio: "UNICRED_EXTRATO", tipoMime: "text/csv", ...PERIODO_SETEMBRO,
+    conteudo: unicredExtrato({ saldoInicial: 0, lancamentos: [
+      { data: "16/09/2026", historico: "TRANSFERENCIA RECEBIDA ( Doc.: 93353 )", valor: 649560 },
+      { data: "17/09/2026", historico: "CREDITO RECEBIMENTO DE PIX ( Doc.: CRED PIX / CLIENTE SINTETICO )", valor: 12000 },
+    ] }) });
+  const imp = (await n.confirmarImportacao(B, { importacaoId: r.importacao.id, impressaoPrevia: r.importacao.impressaoPrevia, ...(r.previa.totalDivergencias ? ACEITE : {}) })).importacao;
+  await n.gerarPropostas(B, { importacaoId: imp.id, contaBancariaId: bancoB.id });
+  const linhas = (await n.consultarConciliacaoBancaria(B, { contaId: bancoB.id, ...PER })).linhas;
+  const reembolso = linhas.find((l) => l.valorCentavos === 649560); const comum = linhas.find((l) => l.valorCentavos === 12000);
+  const antes = (await n.consultarContasEntreEmpresas(B)).itens.map((i) => [i.saldoCentavos, i.situacao]);
+  const d = await n.detalharLinhaDoExtrato(B, { propostaId: reembolso.propostaId });
+  assert.equal(d.inteligencia.entreEmpresas?.nivel, "PROVAVEL", "valor + data sem identidade: provável, nunca comprovada");
+  assert.ok(d.inteligencia.entreEmpresas.sugestoes[0].favoraveis.some((f) => f.codigo === "VALOR_IGUAL"));
+  assert.ok(d.inteligencia.acoes.some((a) => a.codigo === "CONFERIR_REEMBOLSO_ENTRE_EMPRESAS" && a.rota === null), "só orienta: nada é registrado automaticamente");
+  assert.ok(!d.inteligencia.acoes.some((a) => ["CONFERIR_RECEBIVEL", "PREPARAR_CONTA"].includes(a.codigo)), "não manda procurar recebível quando há operação entre empresas compatível");
+  assert.equal((await n.detalharLinhaDoExtrato(B, { propostaId: comum.propostaId })).inteligencia.entreEmpresas, null, "crédito comum não sugere operação entre empresas");
+  assert.deepEqual((await n.consultarContasEntreEmpresas(B)).itens.map((i) => [i.saldoCentavos, i.situacao]), antes, "consulta não grava");
+  // Uma única operação em aberto → uma única sugestão.
+  assert.equal(d.inteligencia.entreEmpresas.sugestoes.length, 1);
 });

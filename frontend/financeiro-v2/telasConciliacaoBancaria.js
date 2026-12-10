@@ -86,13 +86,24 @@ ${r.paresDeEstorno ? `<p class="nota">${esc(String(r.paresDeEstorno))} par(es) d
 </section>`;
 }
 
+/** 10/12: a sugestão principal aparece NA LISTA (quem é o pagamento provável, quanto, quando) — sem abrir a linha. Só para linhas com pagamento a conferir. */
+function sugestaoNaLista(l) {
+  const cs = l.situacao === "PENDENTE_VINCULO" ? (l.candidatos ?? []) : [];
+  if (!cs.length) return "";
+  const c = cs[0];
+  const quem = (c.pagamentos ?? []).map((p) => p.contraparte).filter(Boolean)[0] ?? c.descricao ?? "Pagamento registrado";
+  const dif = c.diferencaCentavos ? ` · diferença ${moeda(Math.abs(c.diferencaCentavos))}` : "";
+  const mais = cs.length > 1 ? ` · +${cs.length - 1} candidato(s)` : "";
+  return `<span class="nota cb-sugestao">→ ${esc(quem)} · ${esc(moeda(c.valorCentavos))} · ${esc(dataBR(c.data))}${esc(dif)}${esc(mais)}</span>`;
+}
+
 function linhaDaTabela(l) {
   const classificacao = l.classificacao ? esc(l.rotuloClassificacao ?? l.classificacao.codigo) : `<span class="nota">sugestão: ${esc(l.rotuloSugestao ?? l.sugestaoClassificacao)}</span>`;
   return `<tr class="cb-linha cb-linha--${esc(l.situacao.toLowerCase())}">
   <td data-rotulo="Data">${esc(dataBR(l.data))}</td>
   <td data-rotulo="Extrato" class="esquerda cb-hist"><strong>${esc(l.favorecido ?? l.historico)}</strong>${l.favorecido ? `<span class="nota">${esc(l.historico)}</span>` : ""}${l.parDeEstorno ? '<span class="selo selo--neutro">estorno pareado</span>' : ""}${l.divergenciaRegistrada ? '<span class="selo selo--erro">divergência registrada</span>' : ""}</td>
   <td data-rotulo="Valor" class="num">${l.sentido === "SAIDA" ? valor(-l.valorCentavos) : valor(l.valorCentavos)}</td>
-  <td class="esquerda" data-rotulo="Situação"><span class="selo selo--${TOM_SITUACAO[l.situacao] ?? "neutro"}">${esc(l.rotuloSituacao)}</span>${l.classe && l.situacao === "PENDENTE_VINCULO" ? ` <span class="selo selo--${TOM_CLASSE[l.classe] ?? "neutro"}">${esc(CLASSE_CURTA[l.classe] ?? l.classe)}</span>` : ""}</td>
+  <td class="esquerda" data-rotulo="Situação"><span class="selo selo--${TOM_SITUACAO[l.situacao] ?? "neutro"}">${esc(l.rotuloSituacao)}</span>${l.classe && l.situacao === "PENDENTE_VINCULO" ? ` <span class="selo selo--${TOM_CLASSE[l.classe] ?? "neutro"}">${esc(CLASSE_CURTA[l.classe] ?? l.classe)}</span>` : ""}${sugestaoNaLista(l)}</td>
   <td class="esquerda" data-rotulo="Classificação">${classificacao}</td>
   <td data-rotulo="Ação"><button type="button" class="botao botao--pequeno" data-detalhe="cb-linha:${esc(l.propostaId)}" aria-label="Abrir a linha de ${esc(dataBR(l.data))}, ${esc(moeda(l.valorCentavos))}">Abrir</button></td>
 </tr>`;
@@ -248,10 +259,11 @@ function inteligencia(d, ctx) {
   if (!ia) return "";
   const l = d.linha;
   const baixa = l.situacao === "REGISTRADA" && l.sentido === "SAIDA" && l.movimentacao && pode(ctx, "vincular_pagamento");
-  const EFEITO = { VINCULAR_PAGAMENTO_EXISTENTE: "Vincular ao pagamento já registrado", BAIXAR_CONTA_ABERTA: "Baixar conta em aberto", BAIXAR_AGRUPADO: "Baixa agrupada", REGISTRAR_LINHA: "Registrar a linha", PREPARAR_CONTA: "Preparar conta a pagar", CONFERIR_RECEBIVEL: "Conferir o recebível", DESFAZER: "Desfazer vínculo" };
+  const EFEITO = { VINCULAR_PAGAMENTO_EXISTENTE: "Vincular ao pagamento já registrado", BAIXAR_CONTA_ABERTA: "Baixar conta em aberto", BAIXAR_AGRUPADO: "Baixa agrupada", REGISTRAR_LINHA: "Registrar a linha", PREPARAR_CONTA: "Preparar conta a pagar", CONFERIR_RECEBIVEL: "Conferir o recebível", CONFERIR_REEMBOLSO_ENTRE_EMPRESAS: "Conferir em Contas entre Empresas", DESFAZER: "Desfazer vínculo" };
   const comb = ia.combinacoes?.combinacoes ?? [];
   return `<div class="cb-ia">
 ${sugestoesExplicadas("Pagamentos já registrados que podem ser esta linha", ia.pagamentos)}
+${sugestoesExplicadas(l.sentido === "SAIDA" ? "Operação entre empresas em aberto que esta saída pode reembolsar" : "Operação entre empresas em aberto que este crédito pode reembolsar", ia.entreEmpresas)}
 ${sugestoesExplicadas(l.sentido === "SAIDA" ? "Contas a pagar em aberto que esta saída pode quitar" : "Recebíveis em aberto que este crédito pode liquidar", ia.titulos, {
     acaoDe: (x) => (baixa && x.candidato.tipo === "OBRIGACAO" ? `<button type="button" class="botao botao--pequeno" data-detalhe="vinculo:${esc(x.id)}|${esc(l.movimentacao.id)}">${x.diferencaCentavos < 0 ? "Prévia da baixa parcial" : "Prévia da baixa"}</button>` : "") })}
 ${comb.length ? `<section class="cb-inteligencia"><h3>Combinações com soma exata</h3><p class="nota">Contas cuja soma é exatamente o valor da linha. Nada é rateado: só soma exata, e a baixa só acontece depois da prévia e da confirmação.</p>

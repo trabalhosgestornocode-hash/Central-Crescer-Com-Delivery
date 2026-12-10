@@ -181,8 +181,10 @@ export function operacoesDaConciliacaoBancaria(b, formacao) {
       } else if (p.estado === E.REJEITADA) {
         situacao = "DESCARTADA";
       } else if (corr && CLASSES_COM_PAGAMENTO.includes(corr.classe) && dec?.tipo !== "NOVA") {
-        situacao = "PENDENTE_VINCULO";
-        candidatos = (corr.movimentacaoIds ?? []).map((id) => movPorId.get(id)).filter(Boolean).map((m) => candidato(m, base, pagamentosDe));
+        // 10/12: a correspondência foi gravada na importação; se o pagamento JÁ foi conciliado com outra linha depois disso, ele não
+        // é mais candidato (antes, 13% das pendências de vínculo de novembro mostravam um pagamento já conciliado como sugestão).
+        candidatos = (corr.movimentacaoIds ?? []).map((id) => movPorId.get(id)).filter(Boolean).filter((m) => (m.situacaoConciliacao ?? "NAO_CONCILIADA") === "NAO_CONCILIADA").map((m) => candidato(m, base, pagamentosDe));
+        situacao = candidatos.length ? "PENDENTE_VINCULO" : "PENDENTE_REGISTRO";
       } else {
         situacao = "PENDENTE_REGISTRO";
       }
@@ -339,15 +341,30 @@ export function operacoesDaConciliacaoBancaria(b, formacao) {
   }
 
   /** Ações possíveis, cada uma mapeada a uma rota JÁ existente (nenhuma operação financeira nova). */
-  function acoesPossiveis(l, sp, st) {
+  /** Operações entre empresas em aberto que esta linha pode reembolsar (mesmo motor de evidências; valor e data sozinhos não comprovam). */
+  async function sugestaoEntreEmpresas(cx, tx, linha, alvo, memoria) {
+    const papel = linha.sentido === "ENTRADA" ? "CREDORA" : "DEVEDORA";
+    const abertas = (await tx.listar(cx, TIPO.INTERCOMPANY)).filter((r) => r.papel === papel && r.situacao !== "LIQUIDADO" && (r.saldoCentavos ?? 0) > 0);
+    if (!abertas.length) return null;
+    const candidatos = abertas.map((r) => ({
+      id: r.id, tipo: linha.sentido === "ENTRADA" ? TIPO_CANDIDATO.RECEBIVEL : TIPO_CANDIDATO.OBRIGACAO, sentido: linha.sentido, valorCentavos: r.valorCentavos, saldoCentavos: r.saldoCentavos,
+      data: r.vencimento ?? r.dataPagamento ?? null, competencia: null, descricao: r.descricao ?? "", contraparteNome: r.contraparteNome ?? null, nomes: [r.contraparteNome].filter(Boolean),
+      documentos: [], documentosFiscais: documentosFiscaisDoTexto(`${r.contraparteNome ?? ""} ${r.descricao ?? ""}`), situacao: r.situacao,
+    }));
+    const s = sugerir(alvo, candidatos, { memoria });
+    return s.sugestoes.length && [NIVEL.COMPROVADA, NIVEL.PROVAVEL, NIVEL.AMBIGUA].includes(s.nivel) ? s : null; // divergente (só o nome confere) é ruído: a marca do grupo aparece em quase toda descrição
+  }
+
+  function acoesPossiveis(l, sp, st, se) {
     const a = [];
+    if (se?.sugestoes.length) a.push({ codigo: "CONFERIR_REEMBOLSO_ENTRE_EMPRESAS", rota: null, efeito: "Há operação entre empresas em aberto compatível com esta linha: conferir em Contas entre Empresas (o reembolso é registrado lá; nada é criado automaticamente, nem receita nem despesa)." });
     if (l.situacao === "PENDENTE_VINCULO" || (l.situacao === "PENDENTE_REGISTRO" && sp?.sugestoes.length)) a.push({ codigo: "VINCULAR_PAGAMENTO_EXISTENTE", rota: "propostas/vincular-pagamento", efeito: "Liga a linha ao pagamento já registrado. Não cria saída, despesa nem baixa." });
     if (l.situacao === "REGISTRADA" && l.sentido === "SAIDA" && st?.sugestoes.length) {
       a.push({ codigo: "BAIXAR_CONTA_ABERTA", rota: "obrigacoes/vincular-extrato", efeito: "Baixa a conta em aberto com esta saída (prévia e confirmação; parcial se o valor for menor)." });
       a.push({ codigo: "BAIXAR_AGRUPADO", rota: "obrigacoes/vincular-extrato-agrupado", efeito: "Baixa várias contas com esta saída, só com soma exata e confirmação." });
     }
     if (l.situacao === "PENDENTE_REGISTRO") a.push({ codigo: "REGISTRAR_LINHA", rota: "conciliacao-bancaria/registrar-linha", efeito: "Registra a movimentação como está no extrato, sem receita nem despesa." });
-    if (["REGISTRADA", "PENDENTE_REGISTRO"].includes(l.situacao) && !(st?.sugestoes.length) && !(sp?.sugestoes.length)) a.push(l.sentido === "SAIDA"
+    if (["REGISTRADA", "PENDENTE_REGISTRO"].includes(l.situacao) && !(st?.sugestoes.length) && !(sp?.sugestoes.length) && !(se?.sugestoes.length)) a.push(l.sentido === "SAIDA"
       ? { codigo: "PREPARAR_CONTA", rota: null, efeito: "Nenhuma conta existe para esta saída: cadastrar a conta em Contas a Pagar (nada é criado automaticamente)." }
       : { codigo: "CONFERIR_RECEBIVEL", rota: null, efeito: "Nenhum recebível em aberto corresponde a este crédito: conferir a origem em Contas a Receber ou classificar a linha (nada é criado automaticamente)." });
     if (["CONCILIADA"].includes(l.situacao)) a.push({ codigo: "DESFAZER", rota: "conciliacao-bancaria/desfazer", efeito: "Desfaz o vínculo com trilha; nada é apagado." });
@@ -396,6 +413,8 @@ export function operacoesDaConciliacaoBancaria(b, formacao) {
           ? (await pagamentosDaConta(tx, cx, d.conta.id)).map((m) => candidatoDeMovimentacao(m, { nomes: m.nomes })) : [];
         const sugestaoPagamentos = pagamentos.length ? sugerir(alvo, pagamentos, { memoria }) : null;
         const sugestaoTitulos = ["REGISTRADA", "PENDENTE_REGISTRO"].includes(linha.situacao) && titulos.length ? sugerir(alvo, titulos, { memoria }) : null;
+        // 10/12: a linha pode ser o reembolso de uma operação entre empresas em aberto (esta empresa credora recebe / devedora paga). Só sugestão.
+        const entreEmpresas = ["REGISTRADA", "PENDENTE_REGISTRO", "PENDENTE_VINCULO"].includes(linha.situacao) ? await sugestaoEntreEmpresas(cx, tx, linha, alvo, memoria) : null;
         const combinacoes = linha.situacao === "REGISTRADA" && linha.sentido === "SAIDA"
           ? combinacoesComSoma(linha.valorCentavos, titulos.filter((t) => sugestaoTitulos?.sugestoes.some((x) => x.id === t.id) || avaliarCandidato(alvo, t, { memoria }).identidade)
             .map((t) => ({ id: t.id, valorCentavos: t.saldoCentavos, descricao: t.descricao, contraparteNome: t.contraparteNome, vencimento: t.data })))
@@ -407,7 +426,7 @@ export function operacoesDaConciliacaoBancaria(b, formacao) {
         const docs = (await tx.listar(cx, TIPO.DOCUMENTO)).filter((x) => x.situacao === "VIGENTE").slice(-60).map((x) => ({ id: x.id, tipo: x.tipo, descricao: x.descricao ?? null }));
         return {
           conta, linha, sugeridos, documentos: docs, classificacoes: CLASSIFICACAO_BANCARIA,
-          inteligencia: { pagamentos: sugestaoPagamentos, titulos: sugestaoTitulos, combinacoes, acoes: acoesPossiveis(linha, sugestaoPagamentos, sugestaoTitulos) },
+          inteligencia: { pagamentos: sugestaoPagamentos, titulos: sugestaoTitulos, combinacoes, entreEmpresas, acoes: acoesPossiveis(linha, sugestaoPagamentos, sugestaoTitulos, entreEmpresas) },
           // 0039: despesa compartilhada entre empresas — explicação da saída integral/antecipação ou sugestão (somente leitura).
           despesaCompartilhada: await blocoDespesaCompartilhadaDaLinha(b, tx, cx, linha),
         };

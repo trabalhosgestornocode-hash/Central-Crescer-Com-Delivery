@@ -88,3 +88,25 @@ test("2.0 painel de fechamento leva direto à lista pendente da conta; CSS sem m
   const app = readFileSync(new URL("../financeiro-v2/app.js", import.meta.url), "utf8");
   assert.ok(app.includes("data-cb-aba") && app.includes("cb.csvDasLinhas(") && app.includes('estado.rota === "conciliacao-bancaria" && consulta'));
 });
+
+test("2.0 lista: a sugestão principal (quem, quanto, quando, diferença e outros candidatos) aparece na linha pendente de vínculo", () => {
+  const d = dados();
+  d.linhas = [{ ...linha({ n: 9, data: "2026-11-19", valorCentavos: 12000, situacao: "PENDENTE_VINCULO", rotuloSituacao: "Pagamento existente a conferir" }), classe: "AMBIGUA",
+    candidatos: [
+      { id: "c1", data: "2026-11-19", valorCentavos: 12000, descricao: "Compra de bebidas", pagamentos: [{ contraparte: "Fornecedor Sintético" }], diferencaCentavos: 0 },
+      { id: "c2", data: "2026-11-19", valorCentavos: 8000, descricao: "Outro", pagamentos: [{ contraparte: "Outro" }], diferencaCentavos: 4000 },
+    ] },
+  { ...linha({ n: 10, valorCentavos: 500 }), situacao: "REGISTRADA", candidatos: [{ id: "x", data: "2026-11-10", valorCentavos: 500, descricao: "não deve aparecer", pagamentos: [] }] }];
+  const html = cb.conciliacaoBancaria(d, { permissoes: TODAS, unidadeNome: "Loja Sintética" });
+  assert.ok(html.includes("→ Fornecedor Sintético") && html.includes("+1 candidato(s)"), "sugestão principal e quantidade de outros candidatos");
+  assert.ok(!html.includes("não deve aparecer"), "só linhas pendentes de vínculo mostram candidato na lista");
+});
+
+test("2.0 detalhe: operação entre empresas em aberto aparece como sugestão explicada, com a ação só de conferência", () => {
+  const sug = { nivel: "PROVAVEL", rotulo: "Provável", motivo: "Só valor e data conferem.", sugestoes: [{ id: "ic1", pontuacao: 37, favoraveis: [{ codigo: "VALOR_IGUAL", texto: "Mesmo valor", peso: 25 }], contrarias: [], restricoes: [], diferencaCentavos: 0, diferencaDias: 4, principal: true,
+    candidato: { id: "ic1", tipo: "RECEBIVEL", contraparteNome: "Empresa Irmã Sintética", descricao: "Distribuidora paga pela outra empresa", valorCentavos: 649560, saldoCentavos: 649560, data: "2026-09-10" } }], aviso: "A pontuação só ordena." };
+  const html = cb.detalheDaLinha({ linha: linha({ n: 7, sentido: "ENTRADA", valorCentavos: 649560 }), conta: { id: "c", nome: "Banco Sintético" }, classificacoes: {}, documentos: [], sugeridos: { obrigacoes: [], recebiveis: [] },
+    inteligencia: { pagamentos: null, titulos: null, combinacoes: null, entreEmpresas: sug, acoes: [{ codigo: "CONFERIR_REEMBOLSO_ENTRE_EMPRESAS", rota: null, efeito: "Conferir em Contas entre Empresas." }] } }, { permissoes: TODAS });
+  assert.ok(html.includes("Operação entre empresas em aberto que este crédito pode reembolsar") && html.includes("Empresa Irmã Sintética"));
+  assert.ok(html.includes("Conferir em Contas entre Empresas"));
+});
