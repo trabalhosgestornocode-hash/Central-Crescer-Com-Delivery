@@ -124,6 +124,8 @@ export const RESPOSTA = Object.freeze({
   falhaLeitura: () => "Não consegui ler este documento. Envie uma foto mais nítida ou o PDF original. Nada foi registrado.",
   // Falhas TÉCNICAS de leitura (não dizem que a foto é ruim): cada causa com sua orientação.
   falhaTecnicaDeLeitura: () => "Recebi o documento, mas a leitura automática teve um problema técnico agora (o documento não está ilegível). Reenvie em alguns minutos ou envie ao Financeiro. Nada foi registrado.",
+  pdfComSenha: () => "Este PDF é protegido por senha e não consegui abrir com o que veio na legenda. Reenvie o PDF com a senha na legenda (ex.: \"senha 12345\") ou o PDF sem senha. Nada foi registrado.",
+  pdfProtegidoIlegivel: () => "Abri o PDF protegido, mas não consegui ler o conteúdo (pode ser uma imagem digitalizada). Envie o PDF sem senha ou uma foto do documento. Nada foi registrado.",
   documentoPesadoParaLeitura: () => "Este arquivo é grande ou complexo demais para a leitura automática. Envie uma foto menor ou o PDF original. Nada foi registrado.",
   documentoNaoIdentificado: () => "Li o arquivo, mas não consegui identificar os dados com segurança. Ele não foi lançado: envie ao Financeiro para conferência. Nada foi registrado.",
   duplicado: (propostaId) => `Este documento já foi recebido antes${propostaId ? ` (proposta ${curto(propostaId)})` : ""}. Não criei nada novo.`,

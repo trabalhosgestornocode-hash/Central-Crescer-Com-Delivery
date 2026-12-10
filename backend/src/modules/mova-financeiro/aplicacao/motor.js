@@ -88,6 +88,8 @@ const CODIGOS_PESADO = ["IA_TETO_ENTRADA_EXCEDIDA", "IA_TETO_MIDIA_INVALIDA"];
 export function respostaDaFalhaDeLeitura(lida, evento) {
   if (lida.codigo === "AUDIO_SEM_TRANSCRICAO") return RESPOSTA.audioSemTranscricao();
   if (!evento.midia) return RESPOSTA.falhaInterpretacao();
+  if (lida.codigo === "PDF_COM_SENHA") return RESPOSTA.pdfComSenha();
+  if (lida.codigo === "PDF_PROTEGIDO_ILEGIVEL") return RESPOSTA.pdfProtegidoIlegivel();
   if (CODIGOS_FORMATO.includes(lida.codigo)) return RESPOSTA_DOCUMENTO.formatoNaoAceito();
   if (CODIGOS_PESADO.includes(lida.codigo)) return RESPOSTA.documentoPesadoParaLeitura();
   if (String(lida.motivo).startsWith("IA_SAIDA_INVALIDA")) return RESPOSTA.documentoNaoIdentificado();
