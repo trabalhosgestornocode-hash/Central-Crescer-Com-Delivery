@@ -123,6 +123,10 @@ const servidorTratador = async (req, res) => {
         if (/\/versoes\/comparar$/.test(c)) return json(res, 200, { data: d.comercial.comparacao });
         if (/\/versoes\/\d+\/restaurar$/.test(c)) return json(res, 200, { data: { versao: 1 } });
         if (/\/versoes$/.test(c)) return json(res, 200, { data: d.comercial.versoes });
+        if (c === "/api/v1/produtos/cmv/quantidades") return json(res, 200, { data: d.comercial.quantidades });
+        if (c === "/api/v1/produtos/cmv/quantidades/previa") return json(res, 200, { data: { linhas: [{ ficha: "BOLO BASE", preparacao: "CREME BASE", de: 1, para: 1000, unidade: "g" }], fichas: [{ id: "bolo", nome: "BOLO BASE", custo_antes: 1, custo_depois: 9 }] } });
+        if (c === "/api/v1/produtos/cmv/quantidades/corrigir") return json(res, 200, { data: { corrigidos: corpo.itens.length } });
+        if (/\/quantidades\/[^/]+\/decisao$/.test(c)) return json(res, 200, { data: {} });
         if (c === "/api/v1/produtos/cmv/precos/empresas") return json(res, 200, { data: { empresas: [{ id: "org", nome: "Loja A", atual: true }, { id: "org2", nome: "Loja B", atual: false }] } });
         if (c === "/api/v1/produtos/cmv/precos/previa") return json(res, 200, { data: corpo.aba ? d.comercial.previa(corpo.empresas) : { abas: ["TESTE"] } });
         if (c === "/api/v1/produtos/cmv/precos/aplicar") return json(res, 200, { data: { precos: 2, faixas_peso: 2, empresas: 2 } });
@@ -795,6 +799,57 @@ describe("Produtos / CMV — gestão comercial (navegador real)", { skip: PULAR,
       await pagina.click('[data-area-ir="revisao"]');
       await pagina.waitForSelector('[data-com="validar"]');
       assert.ok(await semRolagemHorizontal(pagina), "revisão no celular");
+      assert.deepEqual(erros, []);
+    } finally { await contexto.close(); }
+  });
+});
+
+describe("Produtos / CMV — quantidades a conferir (navegador real)", { skip: PULAR, timeout: 600_000 }, () => {
+  before(async () => { if (PULAR) return; servidor = createServer(servidorTratador); await new Promise((r) => servidor.listen(0, "127.0.0.1", r)); base = `http://127.0.0.1:${servidor.address().port}`; browser = await chromium.launch({ headless: true }); });
+  after(async () => { await browser?.close(); if (servidor) await new Promise((r) => servidor.close(r)); });
+  const item = (id, ficha, evidencia, sugestao) => ({ linha_id: id, ficha_id: "bolo", preparacao_id: "cb", ficha, preparacao: "CREME BASE", quantidade: 1, unidade: "g", rendimento: 3000, sugestao, evidencia, adiada: false, motivo: "motivo de teste", custo_atual: 1, custo_sugerido: sugestao ? 9 : null, dependentes: [] });
+  const abrir = async (viewport) => {
+    const comercial = comercialSintetico();
+    comercial.quantidades = { itens: [item("l1", "BOLO BASE", "documento", 1000), item("l2", "COOKIE", "sem_documento", null)], lotes: [] };
+    const d = { ...sintetico(), comercial };
+    d.pend.causas_raiz.push({ chave: "qtd:cb", codigo: "quantidade_unidade_suspeita", criticidade: "alta", alvo: { tipo: "produto", id: "cb" }, nome: "CREME BASE", problema: "x", impacto: "y", correcao: "z", onde: "w", qtd_impactados: 1, qtd_diretos: 1, impactados: ["bolo"], diretos: ["bolo"] });
+    usar(d, "Loja A"); api.papel = "admin";
+    const app = await abrirApp(); await abrirProdutosQualquer(app.pagina);
+    if (viewport) await app.pagina.setViewportSize(viewport);
+    await area(app.pagina, "pendencias");
+    await app.pagina.click('header [data-area-ir="quantidades"]'); await app.pagina.waitForSelector(".c2-qtd");
+    return app;
+  };
+  const esperar = async (pagina, fim) => { for (let n = 0; n < 50 && !api.corpos.some((y) => y.chamada.endsWith(fim)); n++) await pagina.waitForTimeout(100); return api.corpos.findLast((y) => y.chamada.endsWith(fim))?.corpo; };
+
+  test("sugestão só com documento; lote com prévia e aprovação; confirmar exige justificativa", async () => {
+    const { pagina, contexto, erros } = await abrir();
+    try {
+      assert.equal(await pagina.inputValue('[data-linha="l1"] [name="nova"]'), "1000");
+      assert.equal(await pagina.inputValue('[data-linha="l2"] [name="nova"]'), "");
+      assert.equal(await pagina.$('[data-linha="l2"] [name="lote"]'), null, "sem documento não entra no lote");
+      await foto(pagina, "quantidades");
+      await pagina.click('[data-linha="l2"] [data-qtd="confirmar"]');
+      await pagina.waitForTimeout(300);
+      assert.ok(!api.chamadas.some((y) => y.endsWith("/decisao")), "sem justificativa não grava");
+      await pagina.check("#c2-qtd-todas"); await pagina.click('[data-qtd="lote"]');
+      await pagina.waitForSelector(".c2-dialogo[open]"); await foto(pagina, "quantidades-previa", false);
+      await pagina.click('.c2-dialogo button[value="nao"]'); await pagina.waitForTimeout(300);
+      assert.ok(!api.chamadas.some((y) => y.endsWith("/quantidades/corrigir")), "cancelar não grava");
+      await pagina.click('[data-qtd="lote"]'); await pagina.click('.c2-dialogo button[value="sim"]');
+      const corpo = await esperar(pagina, "/quantidades/corrigir");
+      assert.deepEqual(corpo.itens, [{ linha_id: "l1", quantidade_atual: 1, quantidade_nova: 1000 }]);
+      assert.ok(corpo.justificativa);
+      assert.deepEqual(erros, []);
+    } finally { await contexto.close(); }
+  });
+
+  test("celular sem rolagem horizontal e revisar depois", async () => {
+    const { pagina, contexto, erros } = await abrir({ width: 390, height: 844 });
+    try {
+      assert.ok(await semRolagemHorizontal(pagina));
+      await pagina.click('[data-linha="l2"] [data-qtd="adiar"]');
+      assert.equal((await esperar(pagina, "/decisao")).decisao, "adiar");
       assert.deepEqual(erros, []);
     } finally { await contexto.close(); }
   });

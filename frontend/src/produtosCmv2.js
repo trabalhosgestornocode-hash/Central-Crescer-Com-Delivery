@@ -9,6 +9,7 @@ import { state } from "./state.js";
 import { registrarResetDeContexto, geracaoContexto, contextoMudou, doContexto, ehRespostaDeOutroContexto } from "./contextoEscopo.js";
 import * as op from "./fichaOperacionalTela.js";
 import * as com from "./produtosCmv2Comercial.js";
+import * as qtd from "./produtosCmv2Quantidades.js";
 import * as api from "./api.js";
 import { CANAL, categoriaDe, htmlIndicadores, htmlCard, htmlCardGestao, htmlLinhaTabela, cabecalhoTabela, htmlAnalise, htmlBarras, variacaoDe, ilustracao, ORDEM_CATEGORIA } from "./produtosCmv2Catalogo.js";
 import {
@@ -162,7 +163,7 @@ function pintar() {
   const c = el("#c2-conteudo"); if (!c) return;
   if (st.erro) { c.innerHTML = erroHtml(st.erro); return; }
   const fn = { visao: telaVisao, produtos: () => telaLista("final"), preparacoes: () => telaLista("preparacao"), insumos: telaInsumos, pendencias: telaPendencias, precificacao: telaPrecificacaoCompleta,
-    rentabilidade: telaRentabilidade, aprender: telaAprender, importar: com.telaImportar, revisao: com.telaRevisao }[st.area] ?? telaVisao;
+    rentabilidade: telaRentabilidade, aprender: telaAprender, importar: com.telaImportar, revisao: com.telaRevisao, quantidades: qtd.telaQuantidades }[st.area] ?? telaVisao;
   const r = fn();
   if (r instanceof Promise) {
     c.innerHTML = esqueleto(5);
@@ -223,7 +224,7 @@ function telaVisao() {
 const PEND_CURTA = {
   insumo_sem_custo: "Insumo sem custo", rendimento_unidade_suspeita: "Rendimento em unidade suspeita", rendimento_expansao_alta: "Rende mais que os ingredientes",
   preparacao_comprometida: "Usa preparação com pendência", sem_componentes: "Ficha sem componentes", quantidade_invalida: "Quantidade inválida",
-  rendimento_sem_unidade: "Rendimento sem unidade", insumo_inativo: "Insumo inativo", pendencia_carga: "Importação a conferir",
+  rendimento_sem_unidade: "Rendimento sem unidade", insumo_inativo: "Insumo inativo", pendencia_carga: "Importação a conferir", quantidade_unidade_suspeita: "Quantidade a conferir",
 };
 
 /** Visão geral do cardápio: pendências, cobertura de custo/preço, CMV por categoria e quem precisa de revisão. */
@@ -276,6 +277,7 @@ function secaoCardapio(franquia) {
 
 function linhaCausa(c) {
   const acao = c.codigo === "insumo_sem_custo" ? `<button class="c2-btn c2-btn-sec" data-acao="custo-zero" data-id="${E(c.alvo.id)}">Resolver insumo</button>`
+    : c.codigo === "quantidade_unidade_suspeita" ? `<button class="c2-btn c2-btn-sec" data-area-ir="quantidades">Conferir quantidades</button>`
     : c.codigo.startsWith("rendimento") ? `<button class="c2-btn c2-btn-sec" data-acao="rendimentos">Revisar rendimento</button>`
       : `<button class="c2-btn c2-btn-sec" data-acao="abrir-ficha" data-id="${E(c.alvo?.id ?? "")}">Abrir ficha</button>`;
   // Rendimento: a frase concreta (valor cadastrado × massa) diz mais que a descrição genérica.
@@ -561,9 +563,10 @@ function telaPendencias() {
   const codigos = [...new Set(st.pend.causas_raiz.map((c) => c.codigo))];
   const porProduto = st.pend.produtos.filter((p) => p.pendencias.some((x) => !["sem_preco_venda", "preparacao_comprometida"].includes(x.codigo)) && !st.pend.causas_raiz.some((c) => c.diretos?.includes?.(p.id)));
   const temRend = st.pend.causas_raiz.some((c) => c.codigo === "rendimento_unidade_suspeita");
+  const temQtd = st.pend.causas_raiz.some((c) => c.codigo === "quantidade_unidade_suspeita");
   return `<header class="c2-topo"><div><h1 class="c2-h1">Central de pendências</h1>
     <p class="c2-dado-sec">Ordenadas pelo que destrava mais produtos. Cada correção recalcula automaticamente as fichas dependentes.</p></div>
-    ${temRend ? `<button class="c2-btn" data-acao="rendimentos">Revisar rendimentos suspeitos</button>` : ""}</header>
+    ${temRend ? `<button class="c2-btn" data-acao="rendimentos">Revisar rendimentos suspeitos</button>` : ""}${temQtd ? `<button class="c2-btn" data-area-ir="quantidades">Conferir quantidades</button>` : ""}</header>
   <div class="c2-filtros">
     <label class="c2-campo"><span>Criticidade</span><select id="c2-crit"><option value="todas">Todas</option>${["critica", "alta", "media"].map((k) => `<option value="${k}" ${st.filtros.criticidade === k ? "selected" : ""}>${CRITICIDADE_ROTULO[k]}</option>`).join("")}</select></label>
     <label class="c2-campo"><span>Tipo de problema</span><select id="c2-cod"><option value="todos">Todos</option>${codigos.map((k) => `<option value="${k}" ${st.filtros.codigo === k ? "selected" : ""}>${E(st.pend.catalogo[k]?.problema.slice(0, 60) ?? k)}</option>`).join("")}</select></label>
@@ -1005,6 +1008,7 @@ const ctxComercial = {
 };
 
 async function aoClicar(ev) {
+  if (await qtd.aoClicarQuantidades(ev, ctxComercial)) return;
   if (await com.aoClicarComercial(ev, ctxComercial)) return;
   const fx = ev.target.closest('[data-acao="faixa-maturidade"]');
   if (fx) { // abre/fecha sem repintar a tela (o catálogo não pisca nem perde a rolagem)

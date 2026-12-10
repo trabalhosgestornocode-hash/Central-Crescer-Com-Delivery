@@ -712,3 +712,11 @@ button.c2-barras-rot { color: var(--c2-tinta); }
 .c2-vers-fin dt { color: var(--c2-sec); font-size: .78rem; } .c2-vers-fin dd { margin: 2px 0 0; font-weight: 700; }
 .c2-hom-conf { display: flex; flex-wrap: wrap; align-items: end; gap: 12px 20px; margin-bottom: 12px; }
 .c2-dialogo .c2-tabela { width: 100%; font-size: .88rem; }
+
+/* quantidades a conferir */
+.c2-qtds { list-style: none; padding: 0; margin: 0 0 18px; }
+.c2-qtd { border-top: 1px solid var(--c2-linha); padding: 14px 0; }
+.c2-qtd-cab { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.c2-qtd-valores { margin: 6px 0 4px; }
+.c2-qtd-acoes { display: flex; flex-wrap: wrap; align-items: end; gap: 10px 14px; margin-top: 8px; }
+@media (max-width: 860px) { .c2-qtd-acoes .c2-campo, .c2-qtd-acoes .c2-btn { flex: 1 1 100%; } }

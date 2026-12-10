@@ -678,6 +678,11 @@ export const cmv2Disponibilidade = (ids, status) => dd(putJson(`${PC}/disponibil
 export const cmv2PrecoEmpresas = () => dd(getJson(`${PC}/precos/empresas`));
 export const cmv2PrecoPrevia = (corpo) => dd(postJson(`${PC}/precos/previa`, corpo));
 export const cmv2PrecoAplicar = (corpo) => dd(postJson(`${PC}/precos/aplicar`, corpo));
+export const cmv2Quantidades = () => dd(getJson(`${PC}/quantidades`));
+export const cmv2PreviaQuantidades = (itens) => dd(postJson(`${PC}/quantidades/previa`, { itens }));
+export const cmv2CorrigirQuantidades = (itens, justificativa) => dd(postJson(`${PC}/quantidades/corrigir`, { itens, justificativa }));
+export const cmv2DesfazerQuantidades = (lote) => dd(postJson(`${PC}/quantidades/lotes/${encodeURIComponent(lote)}/desfazer`, {}));
+export const cmv2DecidirQuantidade = (linha, decisao, justificativa) => dd(postJson(`${PC}/quantidades/${encodeURIComponent(linha)}/decisao`, { decisao, justificativa }));
 export const cmv2Buffet = () => dd(getJson(`${PC}/buffet`));
 export const cmv2Revisao = () => dd(getJson(`${PC}/revisao-comercial`));
 export const cmv2ValidarCardapio = () => dd(postJson(`${PC}/revisao-comercial/validar`, {}));
