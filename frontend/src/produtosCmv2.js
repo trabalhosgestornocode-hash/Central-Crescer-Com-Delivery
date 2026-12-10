@@ -11,7 +11,7 @@ import * as op from "./fichaOperacionalTela.js";
 import * as com from "./produtosCmv2Comercial.js";
 import * as qtd from "./produtosCmv2Quantidades.js";
 import * as api from "./api.js";
-import { CANAL, categoriaDe, htmlIndicadores, htmlCard, htmlCardGestao, htmlLinhaTabela, cabecalhoTabela, htmlAnalise, htmlBarras, variacaoDe, ilustracao, ORDEM_CATEGORIA } from "./produtosCmv2Catalogo.js";
+import { CANAL, categoriaDe, htmlIndicadores, htmlCard, htmlCardGestao, htmlLinhaTabela, cabecalhoTabela, htmlAnalise, htmlBarras, variacaoDe, ilustracao, ORDEM_CATEGORIA, htmlTarifasBuffet } from "./produtosCmv2Catalogo.js";
 import {
   AREAS, SITUACAO, CRITICIDADE_ROTULO, CONFIANCA_ROTULO, ETAPA_ROTULO, NATUREZA, moeda, numero, pct, unidadeRend,
   segmentosSituacao, fraseSaude, filtrarProdutos, filtrarCausas, ajudaEtapa, progressoEtapas, leituraSimulacao,
@@ -140,9 +140,16 @@ async function carregarBase(forcar = false) {
       // Custos, preços e margens do catálogo: só para quem vê CMV (sem isso o catálogo mostra só situação e pendências).
       pode("cmv.ver") ? cmv2Catalogo().catch(() => null) : null,
       // Modo de preparo por ficha (completude operacional). Falhou: a dimensão fica desconhecida, não zero.
-      cmv2ListaProducao().then((x) => (Array.isArray(x?.itens) ? x.itens : null)).catch(() => null)]);
+      cmv2ListaProducao().then((x) => (Array.isArray(x?.itens) ? x.itens : null)).catch(() => null),
+      // Empresa que vende por quilo: custo/kg por ficha e tarifas, para mostrar a rentabilidade no catálogo.
+      pode("cmv.ver") ? api.cmv2Buffet().catch(() => null) : null]);
     if (contextoMudou(g)) return; // resposta da unidade anterior: descartada
     [st.saude, st.pend, st.rascunhos, st.cat, st.producao] = r;
+    const bf = r[5];
+    if (bf?.faixas?.length && Array.isArray(st.cat?.itens)) {
+      const porId = new Map(bf.itens.map((x) => [x.id, x.custo_kg]));
+      for (const i of st.cat.itens) if (porId.has(i.id)) i.buffet = { custo_kg: porId.get(i.id), faixas: bf.faixas };
+    }
     // Indicadores, gráficos e categorias olham só o cardápio ATIVO; `todos` guarda o catálogo completo para as listas.
     if (Array.isArray(st.cat?.itens)) st.cat = { ...st.cat, todos: st.cat.itens, itens: st.cat.itens.filter((i) => (i.disponibilidade ?? "ativo") === "ativo" || i.tipo === "submontagem" || !i.vendavel) };
     if (st.modo) queueMicrotask(pintarNav); // recarga após uma correção: atualiza o contador de pendências
@@ -642,10 +649,13 @@ async function abrirFicha(id, aba = "composicao") {
     // GET /produtos/:id/historico responde { data: { produto, pendente, alteracoes: [{ created_at, usuario_nome, mudancas[] }] } }.
     const h0 = hist?.data ?? hist;
     const histLista = (Array.isArray(h0) ? h0 : h0?.alteracoes ?? h0?.grupos ?? h0?.itens ?? []).slice(0, 20);
-    const pendencias = rec.etapas.flatMap((e) => e.pendencias);
+    // vendido por peso (buffet): custo e rendimento em kg, e o "sem preço de venda" não se aplica (o preço é a tarifa)
+    const porPeso = !prep && ["g", "kg", "ml", "l"].includes(d.porcionamento.unidade_rendimento);
+    const buffet = porPeso ? (st.cat?.todos ?? st.cat?.itens ?? []).find((x) => x.id === id)?.buffet : null;
+    const pendencias = rec.etapas.flatMap((e) => e.pendencias).filter((x) => !(buffet && x.codigo === "sem_preco_venda"));
     // Em /pendencias, "homologacao" é a ELEGIBILIDADE ({ elegivel, motivos }); o estado da ficha vem em "situacao".
     const homolog = item?.situacao === "homologada" ? "homologada" : null;
-    const rendTxt = prep ? `O lote rende ${numero(d.porcionamento.rendimento, 3)} ${E(unidadeRend(d.porcionamento.unidade_rendimento, d.porcionamento.rendimento))}.` : `O lote rende ${numero(d.porcionamento.rendimento, 3)} ${Number(d.porcionamento.rendimento) === 1 ? "porção" : "porções"}.`;
+    const rendTxt = prep || porPeso ? `O lote rende ${numero(d.porcionamento.rendimento, 3)} ${E(unidadeRend(d.porcionamento.unidade_rendimento, d.porcionamento.rendimento))}.` : `O lote rende ${numero(d.porcionamento.rendimento, 3)} ${Number(d.porcionamento.rendimento) === 1 ? "porção" : "porções"}.`;
     const abas = [["composicao", "Composição"], ["preparo", "Modo de preparo"], ["producao", "Rendimento e produção"], ...(verCustos ? [["custos", "Custos e rentabilidade"]] : []), ["apresentacao", "Apresentação"], ["historico", verCustos ? "Versões e histórico" : "Histórico"]];
     const ci = st.cat?.itens.find((x) => x.id === id) ?? null;
     const variacao = variacaoDe(ci?.tamanho);
@@ -654,7 +664,7 @@ async function abrirFicha(id, aba = "composicao") {
     const principal = canais.find((c) => c.canal === "balcao") ?? canais[0] ?? null;
     const dadosOp = op.dadosOperacionais();
     const foto = dadosOp?.fotos?.oficial ?? null;
-    const unidadeCusto = prep ? unidadeRend(d.porcionamento.unidade_rendimento, 1) : "porção";
+    const unidadeCusto = prep || porPeso ? unidadeRend(d.porcionamento.unidade_rendimento, 1) : "porção";
     const totalAtivo = lote || 0;
     const temBruto = d.ingredientes.some((x) => x.peso_bruto);
     // Análise de rentabilidade: canais que o motor consegue calcular (com ou sem preço cadastrado).
@@ -731,10 +741,11 @@ async function abrirFicha(id, aba = "composicao") {
       ${verCustos ? `<div class="${custoConfiavel ? "c2-num-destaque" : "c2-num-pend"}"><dt>Custo por ${E(unidadeCusto)}</dt><dd>${custoConfiavel ? moeda(rec.custo_unitario) : "Indisponível"}</dd><small>${custoConfiavel ? (homolog === "homologada" ? "homologado" : "calculado, não homologado") : "custo com pendência"}</small></div>
       ${prep ? `<div><dt>Custo do lote</dt><dd>${semCusto ? "Incompleto" : moeda(lote)}</dd><small>${((n) => `${n} componente${n === 1 ? "" : "s"}`)(d.ingredientes.filter((x) => x.ativo !== false).length)}</small></div>`
         : `<div><dt>Preço${principal ? ` · ${E(CANAL[principal.canal] ?? principal.canal)}` : ""}</dt><dd>${principal ? moeda(principal.preco) : "—"}</dd><small>${principal ? (canais.length > 1 ? `+ ${canais.length - 1} canal${canais.length > 2 ? "is" : ""}` : "preço oficial") : "sem preço cadastrado"}</small></div>`}` : ""}
-      ${prep || rendPend || Number(d.porcionamento.rendimento) !== 1 || !verCustos ? `<div class="${rendPend ? "c2-num-pend" : ""}"><dt>Rendimento</dt><dd>${numero(d.porcionamento.rendimento, 3)} <span>${E(prep ? unidadeRend(d.porcionamento.unidade_rendimento, d.porcionamento.rendimento) : Number(d.porcionamento.rendimento) === 1 ? "porção" : "porções")}</span></dd><small>${rendPend ? "confira pesando o lote" : "por lote"}</small></div>` : ""}
+      ${prep || rendPend || Number(d.porcionamento.rendimento) !== 1 || !verCustos ? `<div class="${rendPend ? "c2-num-pend" : ""}"><dt>Rendimento</dt><dd>${numero(d.porcionamento.rendimento, 3)} <span>${E(prep || porPeso ? unidadeRend(d.porcionamento.unidade_rendimento, d.porcionamento.rendimento) : Number(d.porcionamento.rendimento) === 1 ? "porção" : "porções")}</span></dd><small>${rendPend ? "confira pesando o lote" : "por lote"}</small></div>` : ""}
       ${verCustos && !prep ? `<div><dt>CMV${principal ? ` · ${E(CANAL[principal.canal] ?? principal.canal)}` : ""}</dt><dd>${custoConfiavel && principal?.cmv_pct != null ? pct(principal.cmv_pct, 1) : "—"}</dd><small>${!principal ? "sem preço de venda" : !custoConfiavel ? "aguarda custo confiável" : "custo ÷ preço"}</small></div>
       <div><dt>Margem de contribuição</dt><dd class="${principal?.margem_contribuicao < 0 ? "c2-neg" : ""}">${custoConfiavel && principal?.condicao_configurada && principal.margem_contribuicao != null ? moeda(principal.margem_contribuicao) : "—"}</dd><small>${!principal ? "sem preço de venda" : !principal.condicao_configurada ? "taxas do canal não configuradas" : !custoConfiavel ? "aguarda custo confiável" : `${pct(principal.margem_contribuicao_pct, 1)} do preço`}</small></div>` : ""}
     </dl>
+    ${verCustos && custoConfiavel ? htmlTarifasBuffet((st.cat?.todos ?? st.cat?.itens ?? []).find((x) => x.id === id)) : ""}
     ${pendencias.length ? `<section class="c2-falta ${pendencias.some((p) => ["critica", "alta"].includes(p.criticidade)) ? "" : "c2-falta-leve"}" aria-labelledby="c2-falta-t"><h2 id="c2-falta-t" class="c2-h3">O que falta nesta ficha</h2><ul>${pendencias.map((p) => `<li>${crit(p.criticidade)}<div><strong>${E(p.problema)}</strong>${p.textos?.length ? `<ul>${p.textos.map((t) => `<li>${E(t)}</li>`).join("")}</ul>` : ""}<p>${E(p.correcao)}${p.detalhe?.sugestao ? ` Valor provável: <strong>${numero(p.detalhe.sugestao, 0)} ${E(p.detalhe.unidade)}</strong> — confirme pesando o lote.` : ""}</p></div></li>`).join("")}</ul>
       ${podeEditar() && st.saude.perfil.recursos.assistente_receitas ? `<button class="c2-btn" data-acao="recuperar" data-id="${E(id)}">Corrigir agora</button>` : ""}</section>` : ""}
     <nav class="c2-abas" role="tablist" aria-label="Seções da ficha">${abas.map(([k, r]) => `<button role="tab" class="c2-aba" data-aba="${k}" aria-selected="${k === aba}" ${k === aba ? "" : 'tabindex="-1"'}>${r}</button>`).join("")}</nav>
