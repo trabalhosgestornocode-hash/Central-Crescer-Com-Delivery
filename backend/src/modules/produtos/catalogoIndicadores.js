@@ -67,7 +67,7 @@ export function montarCatalogo({ grafo, precos, condicoes, diag }) {
     const pior = tecnicas.reduce((m, x) => Math.max(m, CRIT[CATALOGO_PENDENCIAS[x.codigo]?.criticidade] ?? 0), -1);
     return {
       id: d.id, nome: d.nome, tipo: d.tipo, vendavel: d.vendavel, tamanho: p.tamanho ?? null, imagem_url: p.imagem_url ?? null,
-      disponibilidade: disponibilidadeDe(p), situacao: d.situacao,
+      revenda: p.revenda === true, disponibilidade: disponibilidadeDe(p), situacao: d.situacao,
       // Quatro estados independentes: disponibilidade, situação técnica, homologação e preço comercial.
       ...estadosDaFicha(d, p, grafo, tecnicas), homologavel: !!plano.get(d.id)?.elegivel, preco_validado: canais.some((c) => c.canal === "balcao"), pendencias: tecnicas.length, pior_criticidade: pior < 0 ? null : Object.keys(CRIT).find((k) => CRIT[k] === pior),
       custo_confiavel: dims.custo_confiavel, custo_lote: lote, custo, rendimento: rend, unidade_rendimento: grafo.unidadeRendimentoById?.get(d.id) ?? null,

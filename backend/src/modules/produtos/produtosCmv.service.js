@@ -8,7 +8,7 @@
 import { supabase } from "../../config/supabase.js";
 import { ApiError } from "../../shared/ApiError.js";
 import * as v from "../../shared/validar.js";
-import { carregarGrafo, lerTudo, recalcularCache, produtosAfetadosPorProduto, produtosAfetadosPorInsumo, custoTotalProduto, componentesDiretos, rendimentoDe, carregarMaoDeObra } from "./custo.js";
+import { carregarGrafo, lerTudo, recalcularCache, produtosAfetadosPorProduto, produtosAfetadosPorInsumo, custoTotalProduto, componentesDiretos, rendimentoDe, carregarMaoDeObra, custoDesconhecido } from "./custo.js";
 import { diagnosticarOrganizacao, resumir, elegibilidadeHomologacao, dimensoesDaFicha, CATALOGO_PENDENCIAS } from "./diagnostico.js";
 import { previaRevisaoRendimentos, validarLoteRendimentos } from "./revisaoRendimento.js";
 import { calcularAproveitamento } from "./aproveitamento.js";
@@ -211,11 +211,11 @@ export const ETAPAS_POR_NATUREZA = {
  */
 export function montarRecuperacao(produtoId, grafo, diagItem, precos = []) {
   const p = grafo.produtos.find((x) => x.id === produtoId);
-  const natureza = p.tipo === "submontagem" || p.vendavel === false ? "preparacao" : "produto_final";
+  const natureza = p.revenda ? "revenda" : p.tipo === "submontagem" || p.vendavel === false ? "preparacao" : "produto_final";
   const cods = new Set((diagItem?.pendencias ?? []).map((x) => x.codigo));
   const etapaDe = { sem_componentes: "ingredientes", quantidade_invalida: "ingredientes", insumo_sem_custo: "ingredientes", insumo_inativo: "ingredientes",
     preparacao_comprometida: "ingredientes", ciclo: "ingredientes", rendimento_unidade_suspeita: "porcionamento", rendimento_expansao_alta: "porcionamento",
-    rendimento_sem_unidade: "porcionamento", sem_preco_venda: "precos", pendencia_carga: "ingredientes", quantidade_unidade_suspeita: "ingredientes" };
+    rendimento_sem_unidade: "porcionamento", sem_preco_venda: "precos", pendencia_carga: "ingredientes", quantidade_unidade_suspeita: "ingredientes", custo_aquisicao_desconhecido: "complementares" };
   const pendentes = new Set([...cods].map((c) => etapaDe[c]).filter(Boolean));
   const etapas = ETAPAS_POR_NATUREZA[natureza].map((e) => ({
     etapa: e,
@@ -232,7 +232,8 @@ export function montarRecuperacao(produtoId, grafo, diagItem, precos = []) {
       porcionamento: { rendimento: rendimentoDe(produtoId, grafo), unidade_rendimento: grafo.unidadeRendimentoById.get(produtoId) ?? null },
       precos: precos.map((l) => ({ canal: l.canal, tabela: l.tabela, preco: Number(l.preco), origem: l.origem ?? null })),
     },
-    custo_unitario: custoTotalProduto(produtoId, grafo),
+    custo_unitario: custoDesconhecido(produtoId, grafo) ? null : custoTotalProduto(produtoId, grafo),
+    custo_aquisicao: p.revenda ? p.custo_manual ?? null : undefined,
   };
 }
 
@@ -317,10 +318,12 @@ export async function criarFicha({ organizacaoId, body, usuario }) {
   const unidade = b.unidade_rendimento ?? (preparacao ? null : null);
   if (preparacao && !["g", "kg", "ml", "l", "un"].includes(unidade)) throw ApiError.badRequest("Informe em que unidade a preparação rende (g, kg, ml, l ou un).");
   const { data, error } = await supabase.from("produtos").insert({
-    organizacao_id: organizacaoId, nome, tipo: preparacao ? "submontagem" : "outro", vendavel: !preparacao,
-    rendimento, unidade_rendimento: preparacao ? unidade : null, homologacao: "pendente", ativo: true,
+    organizacao_id: organizacaoId, nome, tipo: preparacao ? "submontagem" : b.categoria === "bebida" ? "bebida" : "outro", vendavel: !preparacao,
+    rendimento, unidade_rendimento: preparacao ? unidade : null, ativo: true,
+    // Revenda não tem receita a aprovar: fica fora da homologação técnica; custo desconhecido até ser informado.
+    ...(b.natureza === "revenda" ? { revenda: true, homologacao: "nao_aplicavel", custo_manual: Number(b.custo) > 0 ? Number(b.custo) : null } : { homologacao: "pendente" }),
   }).select("id, nome").single();
-  if (error) throw ApiError.badRequest(error.message);
+  if (error) throw /revenda/.test(error.message) ? ApiError.badRequest("Cadastro de revenda indisponível neste ambiente (migration 183 não aplicada).") : ApiError.badRequest(error.message);
   if (b.rascunho_id) await supabase.from("produto_rascunhos").update({ produto_id: data.id, atualizado_por: usuario?.nome ?? null, updated_at: new Date().toISOString() })
     .eq("id", v.uuid(b.rascunho_id, "Rascunho")).eq("organizacao_id", organizacaoId);
   return data;

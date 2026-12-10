@@ -54,7 +54,7 @@ export function htmlCard(p, ci, { meta, controles = "" }) {
   return `<li><article class="c2-card c2-est-${ci?.disponibilidade ?? "ativo"} ${pend ? "c2-card-pend" : ""} ${acimaMeta(c, meta) ? "c2-card-meta" : ""}">${controles}
     <div class="c2-card-foto c2-cat-${E(tipo)}">${foto ? `<img src="${E(foto)}" alt="" loading="lazy" />` : ilustracao(tipo)}</div>
     <div class="c2-card-corpo">
-      <p class="c2-card-cat">${E(categoriaDe(tipo))}${variacao ? ` <span>${E(variacao)}</span>` : ""}</p>
+      <p class="c2-card-cat">${E(categoriaDe(tipo))}${variacao ? ` <span>${E(variacao)}</span>` : ""}${ci?.revenda ? " <span>Revenda</span>" : ""}</p>
       <h3 class="c2-card-nome"><button class="c2-card-link" data-acao="abrir-ficha" data-id="${E(p.id)}">${E(p.nome)}</button></h3>
       <p class="c2-card-status">${chip(p.situacao)}${pend ? `<span class="c2-card-npend">${pend} pendência${pend === 1 ? "" : "s"}</span>` : ""}</p>
       ${!valores ? "" : prep ? `
@@ -91,7 +91,7 @@ export function htmlCardGestao(p, ci, { meta, controles = "" }) {
   return `<li><article class="c2-card c2-vitrine c2-est-${ci?.disponibilidade ?? "ativo"} ${pend ? "c2-card-pend" : ""} ${alerta || neg ? "c2-card-meta" : ""}">${controles}
     <div class="c2-card-foto c2-cat-${E(tipo)}">${foto ? `<img src="${E(foto)}" alt="" loading="lazy" />` : ilustracao(tipo)}${selo}</div>
     <div class="c2-card-corpo">
-      <p class="c2-card-cat">${E(categoriaDe(tipo))}${variacao ? ` · <span>${E(variacao)}</span>` : ""}</p>
+      <p class="c2-card-cat">${E(categoriaDe(tipo))}${variacao ? ` · <span>${E(variacao)}</span>` : ""}${ci?.revenda ? " · <span>Revenda</span>" : ""}</p>
       <h3 class="c2-card-nome"><button class="c2-card-link" data-acao="abrir-ficha" data-id="${E(p.id)}">${E(p.nome)}</button></h3>
       <div class="c2-vit-preco">
         <p><strong class="${c ? "" : "c2-card-sem"}">${c ? moeda(c.preco) : "Sem preço"}</strong>${c ? `<small>${E(CANAL[c.canal] ?? c.canal)}</small>` : ""}</p>

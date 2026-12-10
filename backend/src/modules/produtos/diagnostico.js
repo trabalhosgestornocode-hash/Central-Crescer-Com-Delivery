@@ -53,6 +53,12 @@ export const CATALOGO_PENDENCIAS = {
     impacto: "O custo pode estar baseado em um preço que não é mais praticado.",
     correcao: "Substitua pelo insumo vigente ou reative-o.",
   },
+  custo_aquisicao_desconhecido: {
+    criticidade: "alta", onde: "Cadastro do produto de revenda",
+    problema: "Custo de compra não informado.",
+    impacto: "Sem custo, não há CMV nem margem. O preço de venda pode ser cadastrado mesmo assim.",
+    correcao: "Informe o custo de aquisição da unidade vendida.",
+  },
   quantidade_unidade_suspeita: {
     criticidade: "alta", onde: "Quantidades na composição",
     problema: "Preparação usada em quantidade muito pequena: parece valor em kg ou litro lançado como g ou ml.",
@@ -177,8 +183,11 @@ export function diagnosticarOrganizacao(grafo, { precoVendaPorProduto = new Map(
 
   for (const p of grafo.produtos) {
     if (p.ativo === false && !incluirInativos) continue;
-    const linhas = (grafo.fichaByProd.get(p.id) ?? []).filter(ativa);
-    if (!linhas.length) add(p.id, { codigo: "sem_componentes", causa: `prod:${p.id}` });
+    // Revenda não tem receita: só o custo de compra importa para o custo (o preço é conferido abaixo, como os demais).
+    const revenda = p.revenda === true;
+    if (revenda && !(Number(p.custo_manual) > 0)) add(p.id, { codigo: "custo_aquisicao_desconhecido", causa: `prod:${p.id}` });
+    const linhas = revenda ? [] : (grafo.fichaByProd.get(p.id) ?? []).filter(ativa);
+    if (!revenda && !linhas.length) add(p.id, { codigo: "sem_componentes", causa: `prod:${p.id}` });
     if (ciclos.has(p.id)) add(p.id, { codigo: "ciclo", causa: `ciclo:${p.id}` });
     // Pendências PRÓPRIAS da carga (a propagação pelas preparações é feita abaixo, como as demais).
     const carga = pendenciasCarga?.(p.id);
@@ -221,7 +230,7 @@ export function diagnosticarOrganizacao(grafo, { precoVendaPorProduto = new Map(
 
   // Propagação: quem usa (direta ou indiretamente) uma preparação com pendência crítica herda a pendência.
   // (pendência de carga também propaga: a homologação existente já bloqueia quem usa preparação com carga não conferida)
-  const criticosDiretos = new Set([...porProduto].filter(([, l]) => l.some((x) => CATALOGO_PENDENCIAS[x.codigo].criticidade === "critica" || x.codigo === "pendencia_carga" || x.codigo === "quantidade_unidade_suspeita")).map(([id]) => id));
+  const criticosDiretos = new Set([...porProduto].filter(([, l]) => l.some((x) => CATALOGO_PENDENCIAS[x.codigo].criticidade === "critica" || x.codigo === "pendencia_carga" || x.codigo === "quantidade_unidade_suspeita" || x.codigo === "custo_aquisicao_desconhecido")).map(([id]) => id));
   const usadoPor = new Map();
   for (const [pid, linhas] of grafo.fichaByProd) for (const f of linhas) if (ativa(f) && f.subproduto_id) {
     if (!usadoPor.has(f.subproduto_id)) usadoPor.set(f.subproduto_id, new Set());
