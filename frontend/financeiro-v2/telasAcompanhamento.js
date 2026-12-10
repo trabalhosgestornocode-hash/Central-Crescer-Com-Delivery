@@ -47,7 +47,7 @@ ${cards}
 }
 
 // ── Benefícios: VR/VT automático ─────────────────────────────────────────────────────────────────────────────
-export function beneficiosDiarios(d, f = {}, { erro = null, permissoes = [], config = null, obrigacoes = null, erroObrigacoes = null } = {}) {
+export function beneficiosDiarios(d, f = {}, { erro = null, permissoes = [], config = null, obrigacoes = null, erroObrigacoes = null, manuais = null } = {}) {
   if (erro || !d?.linhas) return `<section class="ac"><h3>VR/VT automático</h3><p class="cx-vazio">${esc(erro ?? "Não foi possível calcular agora.")}</p></section>`;
   const podeGerir = permissoes.includes("financeiro_v2.colaboradores_gerir"); const p = d.periodo; const t = d.totais;
   const sel = f.tipo ?? p.tipo;
@@ -63,7 +63,7 @@ ${form}
 <div class="ea-rolagem ac-rol"><table class="ho-tab ac-tab"><thead><tr><th scope="col">Colaborador</th><th scope="col">Dias contemplados</th><th scope="col">VR</th><th scope="col">VT</th><th scope="col">Total</th><th scope="col">Registrado</th><th scope="col">A gerar</th></tr></thead><tbody>${linhas || '<tr><td colspan="7">Sem colaboradores.</td></tr>'}</tbody></table></div>
 ${configuracaoDeBeneficios(config, { podeGerir, sugestao: d.valores?.sugestao, configurado: d.configurado, competencia: d.competencia, pessoas: d.linhas })}
 ${podeGerir ? `<form class="ea-painel" data-ben-aprovar onsubmit="return false"><div class="ea-campos"><label>Justificativa da aprovação<input name="justificativa" maxlength="200" placeholder="ex.: conferido pela gestão em ${esc(dBR(p.fim))}"></label><button type="button" class="botao botao--primario" data-ben-cmd="aprovar"${t.aGerarCentavos ? "" : " disabled"}>Aprovar e registrar benefícios</button></div><p class="ho-aviso">Registra VR/VT no módulo sem duplicar o que já existe. <strong>Aprovar não gera conta a pagar</strong>: as contas são geradas na etapa seguinte (abaixo), por ação expressa.</p><p class="resultado-acao" data-ben-resultado role="status" aria-live="polite"></p></form>` : ""}
-${obrigacoesDeBeneficios(obrigacoes, { erro: erroObrigacoes, permissoes, competencia: d.competencia })}</section>`;
+${manuaisJaLancados(manuais, { permissoes, competencia: d.competencia })}${obrigacoesDeBeneficios(obrigacoes, { erro: erroObrigacoes, permissoes, competencia: d.competencia })}</section>`;
 }
 
 const ROT_CFG = { UNIDADE: "Unidade", COLABORADOR: "Individual" };
@@ -83,6 +83,25 @@ ${linhas ? `<table class="ac-par"><thead><tr><th>Escopo</th><th>Tipo</th><th>Val
 
 const ACAO_OBR = { CRIAR: ["Será criada", "info"], JA_GERADA: ["Já gerada", "ok"] };
 /** Prévia das obrigações (Contas a Pagar), geração por ação expressa e acompanhamento do pagamento/conciliação. */
+const ESTADO_MANUAL = { REGISTRADO_EM_ABERTO: "Em aberto (não pago)", PARCIALMENTE_PAGO: "Parcialmente pago", QUITADO: "Quitado", CANCELADO: "Cancelado" };
+const VINCULO_MANUAL = { CONFIRMADO_POR_NOME: "Nome conferido", CONFIRMADO_PELA_GESTAO: "Confirmado pela gestão", PROVAVEL: "Provável (só um nome)", AMBIGUO: "Ambíguo", SEM_CORRESPONDENCIA: "Sem correspondência" };
+/** VR/VT já lançados à mão no Contas a Pagar: prévia de vinculação. Nada é recriado, alterado ou pago; a gestão só confirma o vínculo. */
+function manuaisJaLancados(m, { permissoes, competencia }) {
+  if (!m?.itens?.length) return "";
+  const pode = permissoes.includes("financeiro_v2.colaboradores_gerir") && permissoes.includes("financeiro_v2.colaboradores_sensivel");
+  const dias = (i) => (i.dias?.length ? i.dias.map((d) => d.slice(8, 10)).join(", ") : "dias não identificados");
+  const linhas = m.itens.map((i) => {
+    const v = i.vinculo ?? {}; const cand = v.colaboradorId ? [{ id: v.colaboradorId, nome: v.nome }] : v.candidatos ?? v.sugestoes ?? [];
+    const confirmavel = pode && i.estado !== "CANCELADO" && v.situacao !== "CONFIRMADO_PELA_GESTAO" && cand.length > 0;
+    const sel = confirmavel ? `<select data-man-pessoa>${cand.map((c) => `<option value="${esc(c.id)}">${esc(c.nome)}</option>`).join("")}</select>${String(i.diasStatus).startsWith("EXATOS") ? "" : `<input data-man-dias placeholder="dias (ex.: 15,16,18)" size="14">`} <button type="button" data-man-confirmar="${esc(i.obrigacaoId)}">Confirmar vínculo</button>` : "";
+    return `<tr><td>${esc(i.nomeNaDescricao ?? v.nome ?? "")}</td><td>${esc(i.tipo)}</td><td>${esc(dias(i))}</td><td>${esc(ESTADO_MANUAL[i.estado] ?? i.estado)}</td><td>${esc(VINCULO_MANUAL[v.situacao] ?? v.situacao ?? "")}</td><td>${sel}</td></tr>`;
+  }).join("");
+  const res = m.resumo ?? {};
+  return `<section class="ea-painel" data-manuais data-comp="${esc(competencia)}"><h4>Já lançados à mão no Contas a Pagar</h4><p class="ho-aviso">${esc(m.aviso ?? "Estes lançamentos já existem e são a origem: nada é recriado, alterado ou pago aqui. Vínculo provável ou ambíguo bloqueia a geração dos dias afetados até a gestão confirmar.")}</p>
+<div class="tabela-rolavel"><table class="ea-tab"><thead><tr><th>Lançamento</th><th>Tipo</th><th>Dias reconhecidos</th><th>Situação</th><th>Vínculo</th><th></th></tr></thead><tbody>${linhas}</tbody></table></div>
+${pode ? `<label>Justificativa<input data-man-just placeholder="Ex.: conferido com o lançamento original"></label>` : ""}<p class="cx-vazio" data-man-resultado></p>${res.pendentes ? `<p class="ho-aviso">${esc(String(res.pendentes))} lançamento(s) aguardam conferência.</p>` : ""}</section>`;
+}
+
 function obrigacoesDeBeneficios(o, { erro, permissoes, competencia }) {
   if (erro || !o?.itens) return `<section class="ea-painel"><h4>Contas a Pagar</h4><p class="cx-vazio">${esc(erro ?? "A prévia das obrigações aparece depois da aprovação do período.")}</p></section>`;
   const podeGerar = permissoes.includes("financeiro_v2.colaboradores_gerir") && permissoes.includes("financeiro_v2.registrar");
@@ -124,6 +143,16 @@ export function ligarAcompanhamento(raiz, api) {
     if (cmd === "aprovar") aprovar();
   });
   raiz.addEventListener("click", async (e) => {
+    const mc = e.target.closest("[data-man-confirmar]");
+    if (mc) {
+      const sec = mc.closest("[data-manuais]"); const lin = mc.closest("tr"); const out = sec.querySelector("[data-man-resultado]"); const just = sec.querySelector("[data-man-just]")?.value.trim();
+      if (!just) { out.textContent = "Informe a justificativa."; return; }
+      const dias = (lin.querySelector("[data-man-dias]")?.value ?? "").split(/[ ,;]+/).filter(Boolean).map((d) => (/^\d{1,2}$/.test(d) ? `${sec.dataset.comp}-${d.padStart(2, "0")}` : d));
+      const item = { obrigacaoId: mc.dataset.manConfirmar, colaboradorId: lin.querySelector("[data-man-pessoa]").value, ...(dias.length ? { dias } : {}) };
+      out.textContent = "Registrando vínculo…"; const r = await api.enviar("/api/fv2/acoes/colaboradores/beneficios-manuais/confirmar", { competencia: sec.dataset.comp, justificativa: just, itens: [item] });
+      if (!r.ok) { out.textContent = r.mensagem ?? r.erro?.mensagem ?? "Não foi possível confirmar. Nada foi gravado."; return; }
+      api.recarregar(); return;
+    }
     const sv = e.target.closest("[data-cfg-salvar]"); const gr = e.target.closest("[data-obr-gerar]");
     if (sv) {
       const f = sv.closest("[data-cfg-form]"); const g = (n) => f.querySelector(`[name="${n}"]`); const out = f.querySelector("[data-cfg-resultado]");

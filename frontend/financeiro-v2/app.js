@@ -1430,7 +1430,7 @@ function filtrarCadastro() {
 }
 document.addEventListener("input", (e) => { if (e.target.matches?.("[data-cad-busca]")) filtrarCadastro(); });
 document.addEventListener("change", (e) => { if (e.target.matches?.("[data-cad-situacao]")) filtrarCadastro(); });
-document.addEventListener("change", (e) => { const t = e.target.closest?.("[data-colab-trocar]"); if (t && t.value) irParaColaboradores(t.dataset.colabTrocar, t.value); });
+document.addEventListener("change", (e) => { const t = e.target.closest?.("[data-colab-trocar]"); if (t && t.value) irParaColaboradores(t.dataset.colabTrocar, t.value, t.selectedOptions?.[0]?.dataset.origem || undefined); });
 document.addEventListener("submit", (e) => {
   e.preventDefault();
   const acao = e.target.closest("[data-acao]");

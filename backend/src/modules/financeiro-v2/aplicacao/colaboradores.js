@@ -294,7 +294,39 @@ export function operacoesDeColaboradores(b, { cifra = null, cofre = null } = {})
     });
   }
 
-  async function dadosDePonto(tx, c, competencia, colaboradorId) {
+  /**
+   * Escala da gestão que alimenta o motor: a da unidade onde a pessoa TRABALHA. Em leitura por lotação (cadastro em outra unidade/empresa) a escala
+   * da origem NUNCA é usada — vale a da unidade que consulta, passada pela camada de integração (`grades`: { colaboradorId → grade }); sem ela, só o ponto.
+   */
+  /**
+   * ESCALA ÚNICA DO MOTOR por pessoa e por DIA: a da unidade onde a pessoa está LOTADA naquele dia.
+   *  - Leitura por lotação (consulta da unidade de lotação): a escala da unidade que consulta (`grades`, passada pela camada de integração); a da origem NUNCA vale.
+   *  - Escopo da empregadora: dia com lotação vigente em OUTRA unidade usa a escala aprovada DESSA unidade (`gradesDeLotacao`: { unidadeId → { colaboradorId → grade } },
+   *    obtida pela camada de integração com a autorização da própria pessoa nas duas unidades — nada é gravado nem copiado). A escala da empregadora NUNCA substitui
+   *    a da lotação: sem a escala da outra unidade, o dia fica sem escala da gestão (fica o ponto) e a ausência é sinalizada (`indisponivelEm`).
+   *  - Dia sem lotação em outra unidade (ou lotada aqui): a escala aprovada desta unidade.
+   * Várias lotações no mesmo dia: vale a principal; sem principal, só se houver uma (senão o dia fica sem escala — pendência, nada é presumido).
+   */
+  const gradeEfetiva = async (tx, c, competencia, colaboradorId, { grades = null, gradesDeLotacao = null, lotacoes = null } = {}) => {
+    if (c.leituraPorLotacaoDe) return { grade: grades?.[colaboradorId] ?? null, indisponivelEm: [] };
+    const propria = (await lista(tx, c, TIPO.ESCALA_GESTAO, { competencia })).find((e) => e.estado === "APROVADA")?.grade?.[colaboradorId] ?? null;
+    const ls = (lotacoes ?? await lista(tx, c, TIPO.LOTACAO_COLABORADOR, { colaboradorId })).filter((l) => l.situacao !== "CANCELADA" && l.unidadeLotacaoId);
+    if (!ls.some((l) => l.unidadeLotacaoId !== c.unidadeId)) return { grade: propria, indisponivelEm: [] };
+    const dias = diasDaCompetencia(competencia);
+    const grade = {}; const faltando = new Map();
+    for (const dia of dias) {
+      const cobre = ls.filter((l) => l.vigenciaInicio <= dia && (l.vigenciaFim == null || l.vigenciaFim >= dia));
+      const escolhida = cobre.length === 1 ? cobre[0] : cobre.find((l) => l.principal) ?? null;
+      if (!cobre.length) { if (propria?.[dia]) grade[dia] = propria[dia]; continue; }
+      if (!escolhida) continue;
+      if (escolhida.unidadeLotacaoId === c.unidadeId) { if (propria?.[dia]) grade[dia] = propria[dia]; continue; }
+      const daUnidade = gradesDeLotacao?.[escolhida.unidadeLotacaoId];
+      if (!daUnidade) { faltando.set(escolhida.unidadeLotacaoId, (faltando.get(escolhida.unidadeLotacaoId) ?? 0) + 1); continue; }
+      const d = daUnidade[colaboradorId]?.[dia]; if (d) grade[dia] = d;
+    }
+    return { grade, indisponivelEm: [...faltando].map(([unidadeLotacaoId, nDias]) => ({ unidadeLotacaoId, dias: nDias })) };
+  };
+  async function dadosDePonto(tx, c, competencia, colaboradorId, opcoes = {}) {
     const [marcacoes, ajustes, jornadas, escalas] = await Promise.all([
       lista(tx, c, TIPO.MARCACAO_PONTO, { colaboradorId }), lista(tx, c, TIPO.AJUSTE_PONTO, { colaboradorId }), lista(tx, c, TIPO.JORNADA_PREVISTA, { colaboradorId }),
       lista(tx, c, TIPO.ESCALA_PONTO, { colaboradorId }),
@@ -302,20 +334,22 @@ export function operacoesDeColaboradores(b, { cifra = null, cofre = null } = {})
     // Inclui o último dia do mês anterior e o primeiro do seguinte: jornada que atravessa a meia-noite é do dia da ENTRADA.
     const [a, m] = competencia.split("-").map(Number);
     const ini = new Date(Date.UTC(a, m - 1, 0)).toISOString().slice(0, 10); const fim = new Date(Date.UTC(a, m, 2)).toISOString().slice(0, 10);
-    const grade = (await lista(tx, c, TIPO.ESCALA_GESTAO, { competencia })).find((e) => e.estado === "APROVADA")?.grade?.[colaboradorId] ?? null; // escala aprovada pela gestão alimenta o motor
-    return { marcacoes: marcacoes.filter((x) => x.momento.slice(0, 10) >= ini && x.momento.slice(0, 10) <= fim), ajustes, jornadas, escalas: escalasDoMotor({ gestao: grade, ponto: escalas.filter((e) => e.data.slice(0, 7) === competencia) }) };
+    const { grade, indisponivelEm } = await gradeEfetiva(tx, c, competencia, colaboradorId, opcoes); // escala aprovada pela gestão (da unidade onde trabalha) alimenta o motor
+    return { marcacoes: marcacoes.filter((x) => x.momento.slice(0, 10) >= ini && x.momento.slice(0, 10) <= fim), ajustes, jornadas, escalas: escalasDoMotor({ gestao: grade, ponto: escalas.filter((e) => e.data.slice(0, 7) === competencia) }), indisponivelEm };
   }
 
   /** Consolida horas da competência (por colaborador) e grava/atualiza CONSOLIDADO_HORAS — sempre recalculável, com versão. */
-  async function consolidarCompetencia(ctx, { competencia }) {
+  async function consolidarCompetencia(ctx, { competencia, gradesDeLotacao = null }) {
     return b.executar(ctx, ACAO.COLABORADORES_CONFERIR, async (c, tx) => {
       exigirCompetencia(competencia);
       const regras = await lista(tx, c, TIPO.REGRA_TRABALHISTA);
       const cols = (await lista(tx, c, TIPO.COLABORADOR)).filter((x) => x.situacao !== "DESLIGADO" || (x.desligamento ?? "") >= `${competencia}-01`);
       const saida = [];
       for (const col of cols) {
-        const d = await dadosDePonto(tx, c, competencia, col.id);
+        const { indisponivelEm, ...d } = await dadosDePonto(tx, c, competencia, col.id, { gradesDeLotacao });
         const cons = consolidarHoras({ competencia, ...d, regras });
+        // Escala da unidade de lotação não disponível a este processamento: a escala da empregadora NÃO a substitui; fica registrado para refazer com a autorização das duas unidades.
+        for (const f of indisponivelEm) cons.inconsistencias = [...(cons.inconsistencias ?? []), { tipo: "ESCALA_DA_LOTACAO_INDISPONIVEL", unidadeLotacaoId: f.unidadeLotacaoId, dias: f.dias }];
         const chave = `consolidado:${competencia}:${col.id}:${ORIGEM_VALOR.MARCACOES}`;
         const atual = await tx.buscarPorChave(c, TIPO.CONSOLIDADO_HORAS, chave);
         const dados = { colaboradorId: col.id, competencia, origem: ORIGEM_VALOR.MARCACOES, totais: cons.totais, detalhe: cons.detalhe, inconsistencias: cons.inconsistencias, completo: cons.completo };
@@ -484,10 +518,12 @@ export function operacoesDeColaboradores(b, { cifra = null, cofre = null } = {})
    * Benefício/adiantamento por colaborador e competência. Se já existe conta a pagar (ex.: VR/VT lançado pelo formulário de sempre),
    * só VINCULA a ela (`obrigacaoId`) — nunca cria outra. Uma linha por tipo+competência+colaborador (+ `parcela` para adiantamentos).
    */
-  async function registrarBeneficio(ctx, e) {
+  async function registrarBeneficio(ctx, e, { lotadosAqui = null } = {}) {
     semCamposDesconhecidos(e, ["colaboradorId", "tipo", "competencia", "valorCentavos", "obrigacaoId", "parcela", "descricao", "justificativa", "dias", "valorDiarioCentavos", "periodoInicio", "periodoFim"], "beneficio");
     return b.executar(ctx, ACAO.COLABORADORES_GERIR, async (c, tx) => {
-      const col = await colaboradorOuFalhar(tx, c, e.colaboradorId);
+      // Lotação operacional: quem trabalha nesta unidade com cadastro em OUTRA (ids lidos pela integração em leitura por lotação, nunca do corpo da requisição).
+      const idBen = String(e.colaboradorId ?? "").toLowerCase();
+      const col = lotadosAqui?.has(idBen) ? ((await tx.obter(c, TIPO.COLABORADOR, idBen)) ?? { id: idBen }) : await colaboradorOuFalhar(tx, c, e.colaboradorId);
       if (!TIPO_BENEFICIO[e.tipo]) falhar(CODIGO.ENTRADA_INVALIDA, "Tipo de benefício inválido.", { campo: "tipo" });
       exigirCompetencia(e.competencia);
       if (!Number.isInteger(e.valorCentavos) || e.valorCentavos <= 0) falhar(CODIGO.ENTRADA_INVALIDA, "Valor em centavos inteiros.", { campo: "valorCentavos" });
@@ -529,6 +565,7 @@ export function operacoesDeColaboradores(b, { cifra = null, cofre = null } = {})
         const consMarc = cons.find((x) => x.colaboradorId === col.id && x.origem === ORIGEM_VALOR.MARCACOES);
         return {
           ...mascararColaborador(col, false), cargo: k?.cargo ?? null, lotacao: lot.principal ? { unidadeLotacaoId: lot.principal.unidadeLotacaoId, unidadeLotacaoNome: lot.principal.unidadeLotacaoNome, centroCusto: lot.principal.centroCusto } : null,
+          vigenciasDeLotacao: lots.filter((l) => l.colaboradorId === col.id && l.situacao !== "CANCELADA" && (!c.leituraPorLotacaoDe || l.unidadeLotacaoId === c.leituraPorLotacaoDe)).map((l) => ({ unidadeLotacaoId: l.unidadeLotacaoId, vigenciaInicio: l.vigenciaInicio, vigenciaFim: l.vigenciaFim ?? null })),
           outrasLotacoes: lot.todas.filter((l) => l !== lot.principal).map((l) => ({ unidadeLotacaoId: l.unidadeLotacaoId, unidadeLotacaoNome: l.unidadeLotacaoNome, percentualRateioBp: l.percentualRateioBp })),
           identificadores: ids.filter((i) => i.colaboradorId === col.id).map((i) => ({ tipo: i.tipo, fonte: i.fonte, valor: i.tipo === "PIS" ? "•••" : i.valor })),
           horas: consMarc?.totais ?? null, inconsistencias: consMarc?.inconsistencias?.length ?? 0,
@@ -564,25 +601,45 @@ export function operacoesDeColaboradores(b, { cifra = null, cofre = null } = {})
     return ler(ctx, async (c, tx) => ({ origens: typeof tx.origensDeLotacao === "function" ? await tx.origensDeLotacao(c) : [] }));
   }
 
-  async function consultarPonto(ctx, { competencia, colaboradorId, exigirLotacaoEm = null }) {
+  /** Para onde as pessoas CADASTRADAS aqui têm lotação em OUTRA unidade na competência (só ids): a camada de integração busca lá a escala aprovada, com a autorização da própria pessoa. */
+  async function consultarDestinosDeLotacao(ctx, { competencia }) {
+    return ler(ctx, async (c, tx) => {
+      const comp = exigirCompetencia(competencia); const dias = diasDaCompetencia(comp);
+      if (c.leituraPorLotacaoDe) falhar(CODIGO.PERMISSAO_INSUFICIENTE, "Consulta só da unidade empregadora.");
+      const lots = (await lista(tx, c, TIPO.LOTACAO_COLABORADOR)).filter((l) => l.situacao !== "CANCELADA" && l.unidadeLotacaoId && l.unidadeLotacaoId !== c.unidadeId && l.vigenciaInicio <= dias.at(-1) && (l.vigenciaFim == null || l.vigenciaFim >= dias[0]));
+      const porUnidade = new Map();
+      for (const l of lots) { if (!porUnidade.has(l.unidadeLotacaoId)) porUnidade.set(l.unidadeLotacaoId, new Set()); porUnidade.get(l.unidadeLotacaoId).add(l.colaboradorId); }
+      return { destinos: [...porUnidade].map(([unidadeLotacaoId, ids]) => ({ unidadeLotacaoId, colaboradorIds: [...ids] })) };
+    }, true);
+  }
+
+  async function consultarPonto(ctx, { competencia, colaboradorId, exigirLotacaoEm = null, grades = null, gradesDeLotacao = null }) {
     return ler(ctx, async (c, tx) => {
       const comp = exigirCompetencia(competencia);
       const col = await colaboradorOuFalhar(tx, c, colaboradorId);
       if (c.leituraPorLotacaoDe) exigirLotacaoEm = c.leituraPorLotacaoDe;
       if (exigirLotacaoEm) { const dias = diasDaCompetencia(comp); if (!lotadoNaUnidadeNoPeriodo(await lista(tx, c, TIPO.LOTACAO_COLABORADOR, { colaboradorId: col.id }), exigirLotacaoEm, dias[0], dias.at(-1))) falhar(CODIGO.NAO_ENCONTRADO, "Colaborador não encontrado.", { tipo: "COLABORADOR" }); }
-      const d = await dadosDePonto(tx, c, comp, col.id);
+      const { indisponivelEm, ...d } = await dadosDePonto(tx, c, comp, col.id, { grades, gradesDeLotacao });
       const efetivas = marcacoesEfetivas(d.marcacoes, d.ajustes);
       const regras = await lista(tx, c, TIPO.REGRA_TRABALHISTA);
       const cons = consolidarHoras({ competencia: comp, ...d, regras });
-      return { competencia: comp, colaborador: mascararColaborador(col, false), marcacoesBrutas: d.marcacoes, ajustes: d.ajustes.filter((a) => a.competencia === comp), efetivas, pares: parearMarcacoes(efetivas).pares, jornadas: reconstruirJornadas(efetivas).jornadas.map(({ pares: _p, ...j }) => j), consolidado: cons };
+      return { competencia: comp, colaborador: mascararColaborador(col, false), marcacoesBrutas: d.marcacoes, ajustes: d.ajustes.filter((a) => a.competencia === comp), efetivas, pares: parearMarcacoes(efetivas).pares, jornadas: reconstruirJornadas(efetivas).jornadas.map(({ pares: _p, ...j }) => j), consolidado: cons, escalaDaLotacaoIndisponivel: indisponivelEm };
     }, true);
   }
 
-  async function consultarAdicionais(ctx, { competencia, unidadeLotacaoId = null }) {
+  async function consultarAdicionais(ctx, { competencia, unidadeLotacaoId = null, grades = null }) {
     return ler(ctx, async (c, tx) => {
       const comp = exigirCompetencia(competencia);
       const [cons0, regras, cols, lotsA] = await Promise.all([lista(tx, c, TIPO.CONSOLIDADO_HORAS, { competencia: comp }), lista(tx, c, TIPO.REGRA_TRABALHISTA), lista(tx, c, TIPO.COLABORADOR), lista(tx, c, TIPO.LOTACAO_COLABORADOR)]);
-      const cons = cons0.filter((x) => presencaNaUnidade(lotsA.filter((l) => l.colaboradorId === x.colaboradorId), c.leituraPorLotacaoDe ?? unidadeLotacaoId ?? c.unidadeId, comp).aparece);
+      let cons = cons0.filter((x) => presencaNaUnidade(lotsA.filter((l) => l.colaboradorId === x.colaboradorId), c.leituraPorLotacaoDe ?? unidadeLotacaoId ?? c.unidadeId, comp).aparece);
+      // Leitura por lotação: o consolidado gravado na origem usou a escala DA ORIGEM. Para quem trabalha na unidade que consulta, recalcula com a escala aprovada DELA
+      // (mesmas regras e mesmo motor; nada é gravado) — sem duplicar: a linha recalculada substitui a gravada da mesma pessoa.
+      if (c.leituraPorLotacaoDe) {
+        const refeitos = [];
+        const alvoLot = c.leituraPorLotacaoDe;
+        for (const colId of cols.filter((x) => presencaNaUnidade(lotsA.filter((l) => l.colaboradorId === x.id), alvoLot, comp).aparece && (x.situacao !== "DESLIGADO" || (x.desligamento ?? "") >= `${comp}-01`)).map((x) => x.id)) { const { indisponivelEm: _i, ...d } = await dadosDePonto(tx, c, comp, colId, { grades }); const cs = consolidarHoras({ competencia: comp, ...d, regras }); refeitos.push({ colaboradorId: colId, origem: ORIGEM_VALOR.MARCACOES, totais: cs.totais, inconsistencias: cs.inconsistencias }); }
+        cons = [...cons.filter((x) => x.origem !== ORIGEM_VALOR.MARCACOES), ...refeitos];
+      }
       const nome = new Map(cols.map((x) => [x.id, x.nome]));
       const linhas = Object.values(agruparPor(cons, (x) => x.colaboradorId)).map((g) => ({
         colaboradorId: g[0].colaboradorId, nome: nome.get(g[0].colaboradorId) ?? "?",
@@ -650,7 +707,7 @@ export function operacoesDeColaboradores(b, { cifra = null, cofre = null } = {})
       }
       let estimativa = null;
       if (competencia) {
-        const d = await dadosDePonto(tx, c, competencia, col.id);
+        const { indisponivelEm: _i, ...d } = await dadosDePonto(tx, c, competencia, col.id);
         const regras = await lista(tx, c, TIPO.REGRA_TRABALHISTA);
         estimativa = estimarVerbas({ consolidado: consolidarHoras({ competencia, ...d, regras }), contratos, regras });
       }
@@ -685,7 +742,7 @@ export function operacoesDeColaboradores(b, { cifra = null, cofre = null } = {})
    * não altera a folha, não paga nem baixa. Quem aparece: pela LOTAÇÃO operacional na competência (inclusive desligados no mês), sem duplicar.
    * Marcações e escalas vêm da janela da competência ± 7 dias (semanas de borda). Valores em reais só com a leitura sensível.
    */
-  async function consultarConferenciaSalarial(ctx, { competencia, unidadeLotacaoId = null, colaboradorId = null, cenarios = null, pacote = null, todasAsLotacoes = false }) {
+  async function consultarConferenciaSalarial(ctx, { competencia, unidadeLotacaoId = null, colaboradorId = null, cenarios = null, pacote = null, todasAsLotacoes = false, grades = null, gradesDeLotacao = null }) {
     return ler(ctx, async (c, tx) => {
       const comp = exigirCompetencia(competencia);
       if (c.leituraPorLotacaoDe) { unidadeLotacaoId = c.leituraPorLotacaoDe; todasAsLotacoes = false; }
@@ -698,7 +755,7 @@ export function operacoesDeColaboradores(b, { cifra = null, cofre = null } = {})
       const folha = await folhaAtual(tx, c, comp);
       const alvo = unidadeLotacaoId ?? c.unidadeId;
       const doMes = cols.filter((x) => (x.situacao !== "DESLIGADO" || (x.desligamento ?? "") >= `${comp}-01`) && (!colaboradorId || x.id === colaboradorId));
-      const gradeAprovada = (await lista(tx, c, TIPO.ESCALA_GESTAO, { competencia: comp })).find((e) => e.estado === "APROVADA")?.grade ?? null;
+      const gradeAprovada = c.leituraPorLotacaoDe ? grades ?? null : (await lista(tx, c, TIPO.ESCALA_GESTAO, { competencia: comp })).find((e) => e.estado === "APROVADA")?.grade ?? null; // por lotação: a da unidade que consulta
       const linhas = []; const vistos = new Set();
       for (const col of doMes) {
         const ls = lots.filter((l) => l.colaboradorId === col.id);
@@ -710,7 +767,7 @@ export function operacoesDeColaboradores(b, { cifra = null, cofre = null } = {})
         const l = conferirColaborador({
           competencia: comp, colaborador: { id: col.id, nome: col.nome, situacao: col.situacao, admissao: col.admissao ?? null, desligamento: col.desligamento ?? null },
           contrato: vigenteEm(conts.filter((x) => x.colaboradorId === col.id), ref), folhaLeitura: (folha?.leitura?.colaboradores ?? folha?.leitura?.linhas ?? []).find((x) => x.colaboradorId === col.id) ?? null,
-          marcacoes: marcacoes.filter((x) => x.momento.slice(0, 10) >= ini && x.momento.slice(0, 10) <= fim), ajustes, escalas: escalasDoMotor({ gestao: gradeAprovada?.[col.id] ?? null, ponto: escalas.filter((e) => e.data >= ini && e.data <= fim) }),
+          marcacoes: marcacoes.filter((x) => x.momento.slice(0, 10) >= ini && x.momento.slice(0, 10) <= fim), ajustes, escalas: escalasDoMotor({ gestao: (c.leituraPorLotacaoDe ? gradeAprovada?.[col.id] ?? null : (await gradeEfetiva(tx, c, comp, col.id, { gradesDeLotacao, lotacoes: ls })).grade), ponto: escalas.filter((e) => e.data >= ini && e.data <= fim) }),
           eventos: evs.filter((x) => x.colaboradorId === col.id), folhaItens: folha ? folha.itens.filter((i) => i.colaboradorId === col.id) : null, pacote: pk, cenarios: ids, podeVerValores: podeSensivel(c), unidadeNome: lot.principal?.unidadeLotacaoNome ?? null,
           marcacoesIntervalo: marcacoes.length ? { primeira: marcacoes.reduce((a, b) => (a < b.momento ? a : b.momento), marcacoes[0].momento), ultima: marcacoes.reduce((a, b) => (a > b.momento ? a : b.momento), marcacoes[0].momento) } : null,
           marcacoesPorMes: marcacoes.reduce((o, m) => { const k = String(m.momento).slice(0, 7); o[k] = (o[k] ?? 0) + 1; return o; }, {}),
@@ -731,7 +788,7 @@ export function operacoesDeColaboradores(b, { cifra = null, cofre = null } = {})
     ...importacaoDeDocumentos,
     ...gestao.publicas, registrarExportacao: gestao.operacoesDeExportacao(cofre), baixarExportacao: gestao.operacoesDeExportacao(cofre).baixar,
     cadastrarColaborador, alterarSituacaoDoColaborador, vincularIdentificador, registrarContrato, registrarLotacao, registrarJornada, registrarRegraTrabalhista,
-    importarMarcacoes, sincronizarPonto, ajustarPonto, consolidarCompetencia, registrarTotaisDoPonto,
+    importarMarcacoes, sincronizarPonto, ajustarPonto, consolidarCompetencia, consultarDestinosDeLotacao, registrarTotaisDoPonto,
     importarFolha, conferirFolha, justificarDivergencia, aprovarFolha, registrarBeneficio,
     consultarColaboradores, consultarOrigensDeLotacao, consultarPonto, consultarAdicionais, consultarFolhas, consultarBeneficios, consultarConferenciaSalarial,
     ...integracaoDoPonto,

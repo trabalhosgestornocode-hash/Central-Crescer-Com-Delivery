@@ -78,6 +78,56 @@ async function pessoaNaOrigem(n, c, extra, origemUnidadeId, fazer) {
   const v = await extra.lerDeOutraUnidade({ organizacaoId: o.organizacaoId, unidadeId: o.unidadeId, chave: chaveLeitura(c, o), finalidade: "LEITURA_LOTACAO" });
   return v.executar(() => fazer(v.nucleo, v.ctx));
 }
+/**
+ * Pessoas com LOTAÇÃO OPERACIONAL nesta unidade cujo cadastro está em outra unidade/empresa (ex.: AF lotada na Subway Saci). Lidas em sessão de
+ * leitura por lotação (só leitura; a origem devolve apenas quem tem lotação aqui, com as vigências DESTA unidade). Sem acesso à origem → vazio.
+ */
+async function pessoasLotadasAqui(n, c, extra, competencia) {
+  if (!extra?.lerDeOutraUnidade) return [];
+  const r = await naOrigem(n, c, extra, (nO, cO) => nO.consultarColaboradores(cO, { competencia, unidadeLotacaoId: c.unidadeId }));
+  const gente = r.origens.flatMap((o) => (o.colaboradores ?? []))  // a origem, em leitura por lotação, já devolve SÓ quem tem lotação nesta unidade
+    .map((x) => ({ id: x.id, nome: x.nome, situacao: x.situacao, admissao: x.admissao ?? null, desligamento: x.desligamento ?? null, vigenciasDeLotacao: x.vigenciasDeLotacao ?? [] }));
+  if (!gente.length) return gente;
+  // VR/VT que a pessoa já recebeu na unidade de origem (mesmo dia não se concede duas vezes). Só leitura; o valor em si não é usado aqui.
+  const bens = await naOrigem(n, c, extra, (nO, cO) => nO.consultarBeneficios(cO, { competencia, unidadeLotacaoId: c.unidadeId })).catch(() => ({ origens: [] }));
+  const por = new Map(); for (const o of bens.origens) for (const bn of o.beneficios ?? []) { const l = por.get(bn.colaboradorId) ?? []; l.push({ tipo: bn.tipo, situacao: bn.situacao, origem: bn.origem, competencia: bn.competencia, dias: bn.dias }); por.set(bn.colaboradorId, l); }
+  return gente.map((x) => ({ ...x, beneficiosOrigem: por.get(x.id) ?? [] }));
+}
+/** Lotados aqui (cadastro em outra unidade) + as marcações de ontem/hoje/amanhã lidas na origem (só leitura), para "Hoje na operação". */
+async function lotadosComMarcacoes(n, c, extra, dia) {
+  const pessoas = await pessoasLotadasAqui(n, c, extra, dia.slice(0, 7)); if (!pessoas.length) return [];
+  const comps = [...new Set([-1, 0, 1].map((k) => new Date(Date.parse(`${dia}T00:00:00Z`) + k * 86400000).toISOString().slice(0, 7)))];
+  const r = await naOrigem(n, c, extra, async (nO, cO) => { const saida = {}; for (const x of pessoas) for (const cp of comps) { try { const q = await nO.consultarPonto(cO, { competencia: cp, colaboradorId: x.id }); (saida[x.id] ??= []).push(...q.marcacoesBrutas.filter((m) => m.situacao !== "DESCARTADA").map((m) => m.momento)); } catch (e) { if (!(e instanceof ErroFinanceiro)) throw e; } } return { marcas: saida }; });
+  const marcas = Object.assign({}, ...r.origens.map((o) => o.marcas));
+  return pessoas.map((x) => ({ ...x, marcacoes: marcas[x.id] ?? [] }));
+}
+/** Grade da escala APROVADA desta unidade, para o motor de quem trabalha aqui com cadastro em outra unidade (a escala da origem nunca vale). */
+const gradesAqui = async (n, c, competencia) => (await n.gradeAprovadaDaCompetencia(c, { competencia })).grade;
+/**
+ * ESCALA DA UNIDADE DE LOTAÇÃO para o processamento da EMPREGADORA (conferência, ponto, consolidado/fechamento): para cada unidade onde pessoas CADASTRADAS aqui estão
+ * lotadas, lê a escala aprovada DELA com a autorização da própria pessoa nas duas unidades (acesso na plataforma, liberação, concessão e 2º fator recente — a mesma
+ * da operação entre empresas), devolvendo SÓ as linhas das pessoas desta empregadora. Nada é gravado nem copiado; sem autorização ali, a unidade fica de fora e o motor
+ * marca "escala da lotação indisponível" (a escala da empregadora nunca a substitui). Nenhuma permissão de leitura por lotação é ampliada (0044 intacta).
+ */
+async function gradesDeLotacaoDe(n, c, extra, competencia) {
+  const autorizar = extra?.lerDeOutraUnidade ?? extra?.vinculada; const empresaDe = extra?.empresaDaUnidade;
+  if (typeof autorizar !== "function" || typeof empresaDe !== "function") return null;
+  const { destinos } = await n.consultarDestinosDeLotacao(c, { competencia });
+  if (!destinos.length) return null;
+  const saida = {};
+  for (const d of destinos) {
+    try {
+      const organizacaoId = await empresaDe(d.unidadeLotacaoId);
+      if (!organizacaoId) continue;
+      const v = await autorizar({ organizacaoId, unidadeId: d.unidadeLotacaoId, chave: `escala-lotacao:${c.unidadeId}:${d.unidadeLotacaoId}:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 8)}`, finalidade: "INTERCOMPANY" });
+      const { grade } = await v.executar(() => v.nucleo.gradeAprovadaDaCompetencia(v.ctx, { competencia }));
+      const meus = new Set(d.colaboradorIds.map((x) => String(x).toLowerCase()));
+      saida[d.unidadeLotacaoId] = Object.fromEntries(Object.entries(grade ?? {}).filter(([id]) => meus.has(String(id).toLowerCase())));
+    } catch (e) { if (!(e instanceof ErroFinanceiro || e?.codigo || e?.motivoGateway || e?.statusGateway)) throw e; }
+  }
+  return saida;
+}
+const competenciaDaEscala = async (n, c, escalaId) => (await n.competenciaDaEscalaGestao(c, { escalaId })).competencia;
 const ORIGEM = (p) => (opc(p.origem) ? String(p.origem).toLowerCase() : null);
 
 
@@ -87,8 +137,10 @@ const ORIGEM = (p) => (opc(p.origem) ? String(p.origem).toLowerCase() : null);
  */
 async function conferenciaCompleta(n, c, p, extra) {
   const opcoes = { competencia: comp(p), ...(opc(p.cenarios) ? { cenarios: String(p.cenarios).split(",").map((x) => x.trim()).slice(0, 8) } : {}), ...(opc(p.pacote) ? { pacote: String(p.pacote).slice(0, 40) } : {}) };
-  const propria = await n.consultarConferenciaSalarial(c, opcoes);
-  const outras = extra?.lerDeOutraUnidade ? await naOrigem(n, c, extra, (nO, cO) => nO.consultarConferenciaSalarial(cO, { ...opcoes, unidadeLotacaoId: c.unidadeId })) : { origens: [], semAcesso: 0 };
+  const gradesDeLotacao = await gradesDeLotacaoDe(n, c, extra, opcoes.competencia);
+  const propria = await n.consultarConferenciaSalarial(c, { ...opcoes, gradesDeLotacao });
+  const grades = extra?.lerDeOutraUnidade ? await gradesAqui(n, c, opcoes.competencia) : null;
+  const outras = extra?.lerDeOutraUnidade ? await naOrigem(n, c, extra, (nO, cO) => nO.consultarConferenciaSalarial(cO, { ...opcoes, unidadeLotacaoId: c.unidadeId, grades })) : { origens: [], semAcesso: 0 };
   const vistos = new Set(propria.linhas.map((l) => l.colaboradorId)); const linhas = [...propria.linhas];
   for (const o of outras.origens) for (const l of o.linhas ?? []) { if (vistos.has(l.colaboradorId)) continue; vistos.add(l.colaboradorId); linhas.push({ ...l, origemUnidadeId: o.origem.unidadeId }); }
   linhas.sort((x, y) => x.nome.localeCompare(y.nome, "pt-BR"));
@@ -138,10 +190,11 @@ export const CONSULTAS_COLABORADORES = Object.freeze({
     if (p.lotacao === "todas" || opc(p.lotacao)) return propria; // visão da empregadora / filtro explícito: só esta empresa
     return semInterno(await comOutrasEmpresas(n, c, extra, propria, { chave: "colaboradores", id: "id", fazer: (nO, cO) => nO.consultarColaboradores(cO, { ...opcs, unidadeLotacaoId: c.unidadeId }) }));
   }),
-  "/colaboradores/ponto": se((n, c, p, extra) => (ORIGEM(p) ? pessoaNaOrigem(n, c, extra, ORIGEM(p), (nO, cO) => nO.consultarPonto(cO, { competencia: comp(p), colaboradorId: id(p.colaborador), exigirLotacaoEm: c.unidadeId })) : n.consultarPonto(c, { competencia: comp(p), colaboradorId: id(p.colaborador) }))),
+  "/colaboradores/ponto": se((n, c, p, extra) => (ORIGEM(p) ? pessoaNaOrigem(n, c, extra, ORIGEM(p), async (nO, cO) => nO.consultarPonto(cO, { competencia: comp(p), colaboradorId: id(p.colaborador), exigirLotacaoEm: c.unidadeId, grades: await gradesAqui(n, c, comp(p)) })) : gradesDeLotacaoDe(n, c, extra, comp(p)).then((gradesDeLotacao) => n.consultarPonto(c, { competencia: comp(p), colaboradorId: id(p.colaborador), gradesDeLotacao })))),
   "/colaboradores/adicionais": se(async (n, c, p, extra) => {
     const propria = await n.consultarAdicionais(c, { competencia: comp(p) });
-    return semInterno(await comOutrasEmpresas(n, c, extra, propria, { chave: "linhas", id: "colaboradorId", fazer: (nO, cO) => nO.consultarAdicionais(cO, { competencia: comp(p), unidadeLotacaoId: c.unidadeId }) }));
+    const grades = extra?.lerDeOutraUnidade ? await gradesAqui(n, c, comp(p)) : null;
+    return semInterno(await comOutrasEmpresas(n, c, extra, propria, { chave: "linhas", id: "colaboradorId", fazer: (nO, cO) => nO.consultarAdicionais(cO, { competencia: comp(p), unidadeLotacaoId: c.unidadeId, grades }) }));
   }),
   "/colaboradores/folha": se(async (n, c, p, extra) => {
     const propria = await n.consultarFolhas(c, { competencia: comp(p) });
@@ -163,17 +216,28 @@ export const CONSULTAS_COLABORADORES = Object.freeze({
     const r = await comOutrasEmpresas(n, c, extra, propria, { chave: "beneficios", id: "id", fazer: (nO, cO) => nO.consultarBeneficios(cO, { competencia: comp(p), unidadeLotacaoId: c.unidadeId }) });
     const porTipo = { ...(propria.porTipo ?? {}) };
     for (const o of r._origens ?? []) for (const [t, v] of Object.entries(o.porTipo ?? {})) porTipo[t] = { quantidade: (porTipo[t]?.quantidade ?? 0) + v.quantidade, vinculadosAConta: (porTipo[t]?.vinculadosAConta ?? 0) + v.vinculadosAConta };
-    return { ...semInterno(r), porTipo };
+    const m = await n.consultarBeneficiosManuais(c, { competencia: comp(p), externas: await pessoasLotadasAqui(n, c, extra, comp(p)) }).catch(() => null);
+    return { ...semInterno(r), porTipo, ...(m ? { beneficiosManuais: { itens: m.itens, sobreposicoes: m.sobreposicoes, pendentes: m.pendentes, conciliacao: m.conciliacao, resumo: m.resumo, pessoas: m.pessoas, aviso: m.aviso } } : {}) };
   }),
   // Colaboradores 3.0 (0045) — escala da gestão
-  "/colaboradores/escalas": se((n, c, p) => n.consultarEscalasGestao(c, { competencia: comp(p), ...(opc(p.escala) ? { escalaId: id(p.escala) } : {}) })),
+  "/colaboradores/escalas": se(async (n, c, p, extra) => n.consultarEscalasGestao(c, { competencia: comp(p), ...(opc(p.escala) ? { escalaId: id(p.escala) } : {}), externas: await pessoasLotadasAqui(n, c, extra, comp(p)) })),
   "/colaboradores/config-beneficios": se((n, c) => n.consultarConfigBeneficios(c)),
-  "/colaboradores/beneficios-diarios/obrigacoes": se((n, c, p) => n.previaObrigacoesBeneficios(c, { competencia: comp(p), periodo: periodoDaConsulta(p) })),
-  "/colaboradores/fluxo-fechamento": se((n, c, p) => n.consultarFluxoDoFechamento(c, { competencia: comp(p) })),
-  "/colaboradores/acompanhamento-financeiro": se((n, c, p) => n.consultarAcompanhamentoFinanceiro(c, { competencia: comp(p) })),
-  "/colaboradores/beneficios-diarios": se((n, c, p) => n.calcularBeneficiosDiarios(c, { competencia: comp(p), periodo: periodoDaConsulta(p), ajustes: ajustesDe(p.ajustes) })),
-  "/colaboradores/operacao-dia": se((n, c, p) => { const agora = new Date().toISOString(); const hojeLocal = new Date(Date.now() - 3 * 3600000).toISOString().slice(0, 10); return n.consultarOperacaoDoDia(c, { dia: /^\d{4}-\d{2}-\d{2}$/.test(String(p.dia ?? "")) ? p.dia : hojeLocal, agora, regras: { ...(opc(p.tolerancia) ? { toleranciaOperacionalMin: Math.max(0, Math.min(180, Number(p.tolerancia) || 0)) } : {}), ...(opc(p.margem) ? { margemEncerramentoMin: Math.max(0, Math.min(360, Number(p.margem) || 60)) } : {}) } }); }),
-  "/colaboradores/escalas/validar": se((n, c, p) => n.validarEscalaGestao(c, { escalaId: id(p.escala), coberturaMinima: Number(p.coberturaMinima) || 1 })),
+  "/colaboradores/beneficios-diarios/obrigacoes": se(async (n, c, p, extra) => n.previaObrigacoesBeneficios(c, { competencia: comp(p), periodo: periodoDaConsulta(p), externas: await pessoasLotadasAqui(n, c, extra, comp(p)) })),
+  // 10/12: VR/VT já lançados à mão no Contas a Pagar — prévia de vinculação (somente leitura; a obrigação original nunca é alterada).
+  "/colaboradores/beneficios-manuais": se(async (n, c, p, extra) => n.consultarBeneficiosManuais(c, { competencia: comp(p), ...(opc(p.colaborador) ? { colaboradorId: id(p.colaborador) } : {}), externas: await pessoasLotadasAqui(n, c, extra, comp(p)) })),
+  "/colaboradores/fluxo-fechamento": se(async (n, c, p, extra) => {
+    const sens = (c.permissoes ?? []).includes("financeiro_v2.colaboradores_sensivel");
+    const completa = sens && extra?.lerDeOutraUnidade ? await conferenciaCompleta(n, c, { competencia: comp(p), cenarios: "BASE" }, extra) : null;
+    return n.consultarFluxoDoFechamento(c, { competencia: comp(p), linhasLotados: (completa?.linhas ?? []).filter((l) => l.origemUnidadeId) });
+  }),
+  "/colaboradores/acompanhamento-financeiro": se(async (n, c, p, extra) => {
+    const sens = (c.permissoes ?? []).includes("financeiro_v2.colaboradores_sensivel");
+    const completa = sens && extra?.lerDeOutraUnidade ? await conferenciaCompleta(n, c, { competencia: comp(p), cenarios: "BASE" }, extra) : null;
+    return n.consultarAcompanhamentoFinanceiro(c, { competencia: comp(p), linhasLotados: (completa?.linhas ?? []).filter((l) => l.origemUnidadeId) });
+  }),
+  "/colaboradores/beneficios-diarios": se(async (n, c, p, extra) => n.calcularBeneficiosDiarios(c, { competencia: comp(p), periodo: periodoDaConsulta(p), ajustes: ajustesDe(p.ajustes), externas: await pessoasLotadasAqui(n, c, extra, comp(p)) })),
+  "/colaboradores/operacao-dia": se(async (n, c, p, extra) => { const agora = new Date().toISOString(); const hojeLocal = new Date(Date.now() - 3 * 3600000).toISOString().slice(0, 10); const dia = /^\d{4}-\d{2}-\d{2}$/.test(String(p.dia ?? "")) ? p.dia : hojeLocal; const externas = await lotadosComMarcacoes(n, c, extra, dia); return n.consultarOperacaoDoDia(c, { dia, agora, externas, regras: { ...(opc(p.tolerancia) ? { toleranciaOperacionalMin: Math.max(0, Math.min(180, Number(p.tolerancia) || 0)) } : {}), ...(opc(p.margem) ? { margemEncerramentoMin: Math.max(0, Math.min(360, Number(p.margem) || 60)) } : {}) } }); }),
+  "/colaboradores/escalas/validar": se(async (n, c, p, extra) => n.validarEscalaGestao(c, { escalaId: id(p.escala), coberturaMinima: Number(p.coberturaMinima) || 1, externas: await pessoasLotadasAqui(n, c, extra, await competenciaDaEscala(n, c, id(p.escala))) })),
   "/colaboradores/escalas/comparar": se((n, c, p) => n.compararEscalaGestao(c, { escalaId: id(p.escala) })),
   "/colaboradores/integracoes": se((n, c) => n.consultarIntegracoesDoPonto(c, { conector: conectorDoPontoParaTela() })),
   // Fase 4 (0042) — AvanteOne
@@ -189,7 +253,12 @@ export const CONSULTAS_COLABORADORES = Object.freeze({
     const r = await comOutrasEmpresas(n, c, extra, propria, { chave: "colaboradores", id: "colaboradorId", fazer: (nO, cO) => nO.consultarGestaoSalarial(cO, { competencia: comp(p), lotacao: c.unidadeId, ...(opc(p.busca) ? { busca: String(p.busca).slice(0, 80) } : {}) }) });
     return { ...semInterno(r), totais: somarTotaisGestao(propria.totais, (r._origens ?? []).map((o) => o.totais)) };
   }),
-  "/colaboradores/perfil": comProvisao((n, c, p, extra) => (ORIGEM(p) ? pessoaNaOrigem(n, c, extra, ORIGEM(p), (nO, cO) => nO.consultarPerfilColaborador(cO, { colaboradorId: id(p.colaborador), competencia: comp(p), exigirLotacaoEm: c.unidadeId })) : n.consultarPerfilColaborador(c, { colaboradorId: id(p.colaborador), competencia: comp(p) }))),
+  "/colaboradores/perfil": comProvisao(async (n, c, p, extra) => {
+    const base = await (((n, c, p, extra) => (ORIGEM(p) ? pessoaNaOrigem(n, c, extra, ORIGEM(p), (nO, cO) => nO.consultarPerfilColaborador(cO, { colaboradorId: id(p.colaborador), competencia: comp(p), exigirLotacaoEm: c.unidadeId })) : n.consultarPerfilColaborador(c, { colaboradorId: id(p.colaborador), competencia: comp(p) })))(n, c, p, extra));
+    // 10/12: VR/VT já lançados à mão que pertencem (ou podem pertencer) a esta pessoa, lidos das obrigações existentes (nada é recriado).
+    const m = await n.consultarBeneficiosManuais(c, { competencia: comp(p), colaboradorId: id(p.colaborador), externas: await pessoasLotadasAqui(n, c, extra, comp(p)) }).catch(() => null);
+    return m ? { ...base, beneficiosManuais: { itens: m.itens, sobreposicoes: m.sobreposicoes, resumo: m.resumo, aviso: m.aviso } } : base;
+  }),
   "/colaboradores/fechamento": comProvisao((n, c, p) => n.montarFechamento(c, { competencia: comp(p), ...escopoDoFechamento(p) })),
   "/colaboradores/painel": comProvisao(async (n, c, p) => n.consultarPainelDeColaboradores(c, { competencia: comp(p), meses: inteiro(p.meses ?? 6), faturamentoCentavos: await faturamentoDa(n, c, comp(p)) })),
   "/colaboradores/calendario-folha": comProvisao((n, c, p) => n.agendaDaFolhaNoCalendario(c, { mes: String(p.mes ?? "") })),
@@ -211,7 +280,7 @@ const confirmacoesDe = (v) => (Array.isArray(v) ? v.slice(0, 500).map((k) => ({ 
 /** Totais esperados digitados pelo usuário (opcional): só inteiros (centavos/segundos). */
 const esperadosDe = (v) => (v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).slice(0, 40).filter(([k, x]) => /^[\w:]{1,40}$/.test(k) && Number.isInteger(x))) : null);
 
-const ligada = (fazer) => (n, c, b) => { exigirLigado(); return fazer(n, c, b); };
+const ligada = (fazer) => (n, c, b, x) => { exigirLigado(); return fazer(n, c, b, x); };
 
 // ── Fase 4 (0042): ponto AvanteOne. Situação para a tela (sem token: só se existe) e execução com o cliente montado no servidor.
 const conectorDoPontoParaTela = () => { const cfg = lerAmbientesAvanteOne(ambienteDoPonto()); return { habilitado: cfg.habilitado, fornecedor: "AVANTEONE", motivo: cfg.motivo, ambientes: cfg.ambientes }; };
@@ -243,16 +312,19 @@ export const ESCRITAS_COLABORADORES = Object.freeze({
   "/colaboradores/integracoes/ponto": { campos: ["conexao", "inicio", "fim", "chave"], fazer: comPonto((n, c, b, conexaoId) => n.sincronizarMarcacoesDoPonto(c, { conexaoId, cliente: clienteDoServidor, ...periodo(b), chave: b.chave })) },
   "/colaboradores/integracoes/escalas": { campos: ["conexao", "inicio", "fim", "chave"], fazer: comPonto((n, c, b, conexaoId) => n.sincronizarEscalasDoPonto(c, { conexaoId, cliente: clienteDoServidor, ...periodo(b), chave: b.chave })) },
   "/colaboradores/integracoes/historico": { campos: ["conexao", "inicio", "fim", "chave"], fazer: comPonto((n, c, b, conexaoId) => n.importarPeriodoHistoricoDoPonto(c, { conexaoId, cliente: clienteDoServidor, ...periodo(b), chave: b.chave })) },
-  "/colaboradores/config-beneficios/salvar": { campos: ["escopo", "colaboradorId", "tipo", "valorCentavos", "elegivel", "aplicaATodos", "deslocamentosPorDia", "vigenciaInicio", "justificativa"], fazer: ligada((n, c, b) => n.configurarBeneficio(c, { escopo: b.escopo === "COLABORADOR" ? "COLABORADOR" : "UNIDADE", ...(opc(b.colaboradorId) ? { colaboradorId: id(b.colaboradorId) } : {}), tipo: String(b.tipo ?? ""), valorCentavos: opc(b.valorCentavos) ? Number(b.valorCentavos) : null, elegivel: b.elegivel !== false && b.elegivel !== "false", aplicaATodos: b.aplicaATodos === true || b.aplicaATodos === "true", ...(opc(b.deslocamentosPorDia) ? { deslocamentosPorDia: Number(b.deslocamentosPorDia) } : {}), vigenciaInicio: String(b.vigenciaInicio ?? ""), justificativa: b.justificativa })) },
-  "/colaboradores/beneficios-diarios/obrigacoes/gerar": { campos: ["competencia", "tipo", "referencia", "quinzena", "inicio", "fim", "vencimento", "justificativa"], fazer: ligada((n, c, b) => n.gerarObrigacoesBeneficios(c, { competencia: b.competencia, periodo: periodoDaConsulta(b), ...(opc(b.vencimento) ? { vencimento: String(b.vencimento) } : {}), justificativa: b.justificativa })) },
-  "/colaboradores/beneficios-diarios/aprovar": { campos: ["competencia", "tipo", "referencia", "quinzena", "inicio", "fim", "ajustes", "justificativa"], fazer: ligada((n, c, b) => n.aprovarBeneficiosDiarios(c, { competencia: b.competencia, periodo: periodoDaConsulta(b), ajustes: ajustesDe(b.ajustes), justificativa: b.justificativa })) },
-  "/colaboradores/escalas/planilha/previa": { campos: ["competencia", "arquivoBase64", "texto", "arquivoNome", "nomeArquivo", "tipoMime", "mapeamentos"], fazer: ligada((n, c, b) => { const bytes = bytesDe(b); return n.previaPlanilhaDeEscala(c, { competencia: b.competencia, abas: abasDaPlanilha(bytes, nomeDe(b) ?? ""), mapeamentos: mapeamentosDe(b.mapeamentos) }); }) },
-  "/colaboradores/escalas/planilha/importar": { campos: ["competencia", "arquivoBase64", "texto", "arquivoNome", "nomeArquivo", "tipoMime", "mapeamentos", "nome"], fazer: ligada((n, c, b) => { const bytes = bytesDe(b); return n.importarPlanilhaDeEscala(c, { competencia: b.competencia, abas: abasDaPlanilha(bytes, nomeDe(b) ?? ""), mapeamentos: mapeamentosDe(b.mapeamentos), ...(opc(b.nome) ? { nome: String(b.nome).slice(0, 120) } : {}) }); }) },
+  "/colaboradores/config-beneficios/salvar": { campos: ["escopo", "colaboradorId", "tipo", "valorCentavos", "elegivel", "aplicaATodos", "deslocamentosPorDia", "vigenciaInicio", "justificativa"], entreEmpresas: true, fazer: ligada(async (n, c, b, x) => n.configurarBeneficio(c, { escopo: b.escopo === "COLABORADOR" ? "COLABORADOR" : "UNIDADE", ...(opc(b.colaboradorId) ? { colaboradorId: id(b.colaboradorId) } : {}), tipo: String(b.tipo ?? ""), valorCentavos: opc(b.valorCentavos) ? Number(b.valorCentavos) : null, elegivel: b.elegivel !== false && b.elegivel !== "false", aplicaATodos: b.aplicaATodos === true || b.aplicaATodos === "true", ...(opc(b.deslocamentosPorDia) ? { deslocamentosPorDia: Number(b.deslocamentosPorDia) } : {}), vigenciaInicio: String(b.vigenciaInicio ?? ""), justificativa: b.justificativa }, { externas: opc(b.colaboradorId) ? await pessoasLotadasAqui(n, c, { lerDeOutraUnidade: x?.vinculada }, String(b.vigenciaInicio ?? "").slice(0, 7)) : [] })) },
+  "/colaboradores/beneficios-diarios/obrigacoes/gerar": { campos: ["competencia", "tipo", "referencia", "quinzena", "inicio", "fim", "vencimento", "justificativa"], entreEmpresas: true, fazer: ligada(async (n, c, b, x) => n.gerarObrigacoesBeneficios(c, { competencia: b.competencia, periodo: periodoDaConsulta(b), externas: await pessoasLotadasAqui(n, c, { lerDeOutraUnidade: x?.vinculada }, b.competencia), ...(opc(b.vencimento) ? { vencimento: String(b.vencimento) } : {}), justificativa: b.justificativa })) },
+  "/colaboradores/beneficios-diarios/aprovar": { campos: ["competencia", "tipo", "referencia", "quinzena", "inicio", "fim", "ajustes", "justificativa"], entreEmpresas: true, fazer: ligada(async (n, c, b, x) => n.aprovarBeneficiosDiarios(c, { competencia: b.competencia, periodo: periodoDaConsulta(b), ajustes: ajustesDe(b.ajustes), externas: await pessoasLotadasAqui(n, c, { lerDeOutraUnidade: x?.vinculada }, b.competencia), justificativa: b.justificativa })) },
+  "/colaboradores/beneficios-manuais/confirmar": { campos: ["competencia", "itens", "justificativa"], entreEmpresas: true, fazer: ligada(async (n, c, b, x) => n.confirmarVinculosBeneficiosManuais(c, { competencia: b.competencia, justificativa: b.justificativa,
+    itens: (Array.isArray(b.itens) ? b.itens.slice(0, 200) : []).map((i) => ({ obrigacaoId: id(i?.obrigacaoId), colaboradorId: id(i?.colaboradorId), ...(Array.isArray(i?.dias) ? { dias: i.dias.slice(0, 31).map((d) => String(d).slice(0, 10)) } : {}) })),
+    externas: await pessoasLotadasAqui(n, c, { lerDeOutraUnidade: x?.vinculada }, b.competencia) })) },
+  "/colaboradores/escalas/planilha/previa": { campos: ["competencia", "arquivoBase64", "texto", "arquivoNome", "nomeArquivo", "tipoMime", "mapeamentos"], entreEmpresas: true, fazer: ligada(async (n, c, b, x) => { const bytes = bytesDe(b); return n.previaPlanilhaDeEscala(c, { competencia: b.competencia, abas: abasDaPlanilha(bytes, nomeDe(b) ?? ""), mapeamentos: mapeamentosDe(b.mapeamentos), externas: await pessoasLotadasAqui(n, c, { lerDeOutraUnidade: x?.vinculada }, b.competencia) }); }) },
+  "/colaboradores/escalas/planilha/importar": { campos: ["competencia", "arquivoBase64", "texto", "arquivoNome", "nomeArquivo", "tipoMime", "mapeamentos", "nome"], entreEmpresas: true, fazer: ligada(async (n, c, b, x) => { const bytes = bytesDe(b); return n.importarPlanilhaDeEscala(c, { competencia: b.competencia, abas: abasDaPlanilha(bytes, nomeDe(b) ?? ""), mapeamentos: mapeamentosDe(b.mapeamentos), externas: await pessoasLotadasAqui(n, c, { lerDeOutraUnidade: x?.vinculada }, b.competencia), ...(opc(b.nome) ? { nome: String(b.nome).slice(0, 120) } : {}) }); }) },
   "/colaboradores/escalas/criar": { campos: ["competencia", "nome", "grade", "chave"], fazer: ligada((n, c, b) => n.criarEscalaGestao(c, { competencia: b.competencia, ...(opc(b.nome) ? { nome: b.nome } : {}), grade: b.grade ?? {}, ...(opc(b.chave) ? { chave: String(b.chave).slice(0, 200) } : {}) })) },
   "/colaboradores/escalas/importar-ponto": { campos: ["competencia", "nome"], fazer: ligada((n, c, b) => n.importarEscalaDoPonto(c, { competencia: b.competencia, ...(opc(b.nome) ? { nome: b.nome } : {}) })) },
   "/colaboradores/escalas/duplicar": { campos: ["escala", "competenciaDestino", "nome"], fazer: ligada((n, c, b) => n.duplicarEscalaGestao(c, { escalaId: id(b.escala), competenciaDestino: b.competenciaDestino, ...(opc(b.nome) ? { nome: b.nome } : {}) })) },
   "/colaboradores/escalas/editar": { campos: ["escala", "acao"], fazer: ligada((n, c, b) => n.editarEscalaGestao(c, { escalaId: id(b.escala), acao: b.acao })) },
-  "/colaboradores/escalas/aprovar": { campos: ["escala", "justificativa", "cienciaTrabalhista"], fazer: ligada((n, c, b) => n.aprovarEscalaGestao(c, { escalaId: id(b.escala), ...(opc(b.cienciaTrabalhista) ? { cienciaTrabalhista: String(b.cienciaTrabalhista).slice(0, 300) } : {}), ...(opc(b.justificativa) ? { justificativa: b.justificativa } : {}) })) },
+  "/colaboradores/escalas/aprovar": { campos: ["escala", "justificativa", "cienciaTrabalhista"], entreEmpresas: true, fazer: ligada(async (n, c, b, x) => n.aprovarEscalaGestao(c, { escalaId: id(b.escala), estrito: true, externas: await pessoasLotadasAqui(n, c, { lerDeOutraUnidade: x?.vinculada }, await competenciaDaEscala(n, c, id(b.escala))), ...(opc(b.cienciaTrabalhista) ? { cienciaTrabalhista: String(b.cienciaTrabalhista).slice(0, 300) } : {}), ...(opc(b.justificativa) ? { justificativa: b.justificativa } : {}) })) },
   "/colaboradores/cadastrar": { campos: ["nome", "nomeSocial", "documento", "admissao", "chave"], fazer: ligada((n, c, b) => n.cadastrarColaborador(c, { nome: b.nome, ...(opc(b.nomeSocial) ? { nomeSocial: b.nomeSocial } : {}), ...(opc(b.documento) ? { documento: b.documento } : {}), ...(opc(b.admissao) ? { admissao: b.admissao } : {}), chave: b.chave })) },
   "/colaboradores/situacao": { campos: ["colaborador", "situacao", "data", "justificativa"], fazer: ligada((n, c, b) => n.alterarSituacaoDoColaborador(c, { colaboradorId: id(b.colaborador), situacao: b.situacao, data: b.data, justificativa: b.justificativa })) },
   "/colaboradores/identificador": { campos: ["colaborador", "tipo", "fonte", "valor"], fazer: ligada((n, c, b) => n.vincularIdentificador(c, { colaboradorId: id(b.colaborador), tipo: b.tipo, fonte: b.fonte, valor: b.valor })) },
@@ -261,7 +333,7 @@ export const ESCRITAS_COLABORADORES = Object.freeze({
   "/colaboradores/lotacao": { campos: ["colaborador", "unidadeLotacao", "unidadeLotacaoNome", "centroCusto", "principal", "percentualRateioBp", "vigenciaInicio", "vigenciaFim", "justificativa"], fazer: ligada((n, c, b) => n.registrarLotacao(c, { colaboradorId: id(b.colaborador), unidadeLotacaoId: id(b.unidadeLotacao), unidadeLotacaoNome: b.unidadeLotacaoNome ?? null, centroCusto: b.centroCusto ?? null, principal: b.principal !== false && b.principal !== "false", ...(Number.isInteger(b.percentualRateioBp) ? { percentualRateioBp: b.percentualRateioBp } : {}), vigenciaInicio: b.vigenciaInicio, ...(opc(b.vigenciaFim) ? { vigenciaFim: b.vigenciaFim } : {}), justificativa: b.justificativa })) },
   "/colaboradores/ajuste-ponto": { campos: ["colaborador", "tipo", "marcacao", "novoMomento", "horario", "dia", "diaSeguinte", "tipoMarcacao", "justificativa", "chave"], fazer: ligada((n, c, b) => n.ajustarPonto(c, { colaboradorId: id(b.colaborador), tipo: b.tipo, ...(opc(b.marcacao) ? { marcacaoId: id(b.marcacao) } : {}), ...(opc(b.novoMomento) ? { novoMomento: b.novoMomento } : opc(b.horario) ? { novoMomento: momentoLocal(b.dia, b.horario, b.diaSeguinte) } : {}), ...(opc(b.tipoMarcacao) ? { tipoMarcacao: b.tipoMarcacao } : {}), justificativa: b.justificativa, chave: b.chave })) },
   "/colaboradores/sincronizar": { campos: ["inicio", "fim", "modo", "chave"], fazer: ligada((n, c, b) => n.sincronizarPonto(c, { conector: conectorDoAmbiente(), inicio: b.inicio, fim: b.fim, modo: b.modo === "INCREMENTAL" ? "INCREMENTAL" : "MANUAL", chave: b.chave })) },
-  "/colaboradores/consolidar": { campos: ["competencia"], fazer: ligada((n, c, b) => n.consolidarCompetencia(c, { competencia: b.competencia })) },
+  "/colaboradores/consolidar": { campos: ["competencia"], entreEmpresas: true, fazer: ligada(async (n, c, b, x) => n.consolidarCompetencia(c, { competencia: b.competencia, gradesDeLotacao: await gradesDeLotacaoDe(n, c, x, b.competencia) })) },
   "/colaboradores/folha/importar": { campos: ["competencia", "origem", "itens", "itensCsv", "arquivoNome", "justificativa"], fazer: ligada((n, c, b) => n.importarFolha(c, { competencia: b.competencia, origem: b.origem, itens: (Array.isArray(b.itens) ? b.itens : itensDoTexto(b.itensCsv)).slice(0, 5000).map((i) => ({ ...i, colaboradorId: id(i?.colaboradorId), valorCentavos: centavos(i?.valorCentavos) })), ...(opc(b.arquivoNome) ? { arquivoNome: b.arquivoNome } : {}), ...(opc(b.justificativa) ? { justificativa: b.justificativa } : {}) })) },
   "/colaboradores/folha/conferir": { campos: ["competencia"], fazer: ligada((n, c, b) => n.conferirFolha(c, { competencia: b.competencia })) },
   "/colaboradores/folha/justificar": { campos: ["folha", "chave", "justificativa"], fazer: ligada((n, c, b) => n.justificarDivergencia(c, { folhaId: id(b.folha), chave: String(b.chave ?? "").slice(0, 300), justificativa: b.justificativa })) },

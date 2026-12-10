@@ -159,7 +159,7 @@ export function operacoesDeGestaoSalarial(b, { folhaAtual }) {
     const ultimo = diasDaCompetencia(competencia).at(-1);
     const totOf = d.oficial ? totaisDaFolha(d.oficial.itens).porColaborador.find((t) => t.colaboradorId === col.id) ?? null : null;
     const p = provisaoDoColaborador({
-      competencia, hoje, colaborador: col, contratos: d.conts.filter((k) => k.colaboradorId === col.id), eventos: d.evs, beneficios: d.bens, consolidados: d.cons, regras: d.regras, folhaOficial: totOf,
+      competencia, hoje, colaborador: col, contratos: d.conts.filter((k) => k.colaboradorId === col.id), eventos: d.evs, beneficios: d.bens.filter((x) => x.origem !== "MANUAL_CONFIRMADO"), consolidados: d.cons, regras: d.regras, folhaOficial: totOf,
     });
     const v = vencimento({ competencia, codigo: col.desligamento && col.desligamento.slice(0, 7) === competencia ? "RESCISAO" : "SALARIO", regras: d.regras, dataDoEvento: col.desligamento ?? null });
     const lot = lotacaoEm(d.lots.filter((l) => l.colaboradorId === col.id), ultimo).principal;
@@ -648,7 +648,7 @@ export function operacoesDeGestaoSalarial(b, { folhaAtual }) {
         const evs = d.evs.filter((x) => x.colaboradorId === col.id && x.situacao !== "CANCELADO" && (x.competencia === comp || (x.inicio && x.inicio.slice(0, 7) === comp)));
         const somaV = (tipo) => evs.filter((x) => x.tipo === tipo).reduce((s, x) => s + (x.valorCentavos ?? 0), 0) || null;
         const diasDe = (tipo) => evs.filter((x) => x.tipo === tipo).reduce((s, x) => s + diasDaCompetencia(comp).filter((dia) => dia >= x.inicio && dia <= (x.fim ?? x.inicio)).length, 0) || null;
-        const bens = d.bens.filter((x) => x.colaboradorId === col.id && x.situacao !== "CANCELADO");
+        const bens = d.bens.filter((x) => x.colaboradorId === col.id && x.situacao !== "CANCELADO" && x.origem !== "MANUAL_CONFIRMADO");
         const matricula = ids.find((i) => i.colaboradorId === col.id && i.tipo === "MATRICULA_DP" && i.situacao !== "INATIVO")?.valor ?? null;
         if (!matricula) pendencias.push({ colaboradorId: col.id, nome: col.nome, motivo: "SEM_MATRICULA" });
         if (!t) pendencias.push({ colaboradorId: col.id, nome: col.nome, motivo: "SEM_PONTO_IMPORTADO" });
