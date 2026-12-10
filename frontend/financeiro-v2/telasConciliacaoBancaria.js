@@ -259,7 +259,7 @@ function inteligencia(d, ctx) {
   if (!ia) return "";
   const l = d.linha;
   const baixa = l.situacao === "REGISTRADA" && l.sentido === "SAIDA" && l.movimentacao && pode(ctx, "vincular_pagamento");
-  const EFEITO = { VINCULAR_PAGAMENTO_EXISTENTE: "Vincular ao pagamento já registrado", BAIXAR_CONTA_ABERTA: "Baixar conta em aberto", BAIXAR_AGRUPADO: "Baixa agrupada", REGISTRAR_LINHA: "Registrar a linha", PREPARAR_CONTA: "Preparar conta a pagar", CONFERIR_RECEBIVEL: "Conferir o recebível", CONFERIR_REEMBOLSO_ENTRE_EMPRESAS: "Conferir em Contas entre Empresas", DESFAZER: "Desfazer vínculo" };
+  const EFEITO = { VINCULAR_PAGAMENTO_EXISTENTE: "Vincular ao pagamento já registrado", BAIXAR_CONTA_ABERTA: "Baixar conta em aberto", BAIXAR_AGRUPADO: "Baixa agrupada", REGISTRAR_LINHA: "Registrar a linha", PREPARAR_CONTA: "Preparar conta a pagar", CONFERIR_RECEBIVEL: "Conferir o recebível", CONFERIR_FINALIDADE_TRANSFERENCIA: "Conferir a finalidade da transferência", CONFERIR_REEMBOLSO_ENTRE_EMPRESAS: "Conferir em Contas entre Empresas", DESFAZER: "Desfazer vínculo" };
   const comb = ia.combinacoes?.combinacoes ?? [];
   const oc = ia.origemCredito;
   const origem = oc ? `<section class="cb-inteligencia"><h3>Origem provável do crédito: ${esc(oc.rotulo)}</h3><p class="nota">${esc(oc.aviso)}${oc.naoEFaturamento ? " Provavelmente não é faturamento novo." : ""}</p><p><strong>Documento que falta para conciliar:</strong> ${esc(oc.documentoNecessario)}</p></section>` : "";

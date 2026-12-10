@@ -278,8 +278,7 @@ export function memoriaDeFavorecidos(vinculos) {
     m.set(chave, lista);
   }
   // Favorecido ligado a muitas contrapartes (intermediário/pagador genérico, ex.: conta que paga por vários) NÃO é memória: não ensina nada.
-  for (const [k, lista] of m) if (lista.length > LIMITE_CONTRAPARTES_NA_MEMORIA) m.delete(k);
-  return m;
+  return new Map([...m].filter(([, lista]) => lista.length <= LIMITE_CONTRAPARTES_NA_MEMORIA));
 }
 export const LIMITE_CONTRAPARTES_NA_MEMORIA = 3;
 

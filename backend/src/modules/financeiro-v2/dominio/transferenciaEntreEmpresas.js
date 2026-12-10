@@ -101,10 +101,10 @@ const SOMA = (xs) => xs.reduce((s, x) => s + x, 0);
  * Só compara números que já estão nesta empresa (entradas por transferência e contas dela). O residual NUNCA é classificado.
  * @param saida linha SAIDA; @param entradas linhas ENTRADA por transferência (±30 dias); @param contas contas desta empresa [{id, valorCentavos, situacao, contraparteNome, descricao, identidade, pagamentos}]
  */
-export function comporSaidaIntegral(saida, entradas = [], contas = [], { maxEntradas = 2, maxResultados = 3, toleranciaResidual = 0.03, parteMinima = 0.02 } = {}) {
+export function comporSaidaIntegral(saida, entradas = [], contas = [], { maxEntradas = 2, maxResultados = 3, divisorResidual = 33, divisorParteMinima = 50 } = {}) {
   const V = Math.abs(saida.valorCentavos);
   // entradas materiais (≥ 2% da saída), as mais próximas da data primeiro: migalhas não compõem nada.
-  const pool = entradas.filter((e) => e.sentido === "ENTRADA" && Math.abs(e.valorCentavos) < V && Math.abs(e.valorCentavos) >= V * parteMinima)
+  const pool = entradas.filter((e) => e.sentido === "ENTRADA" && Math.abs(e.valorCentavos) < V && Math.abs(e.valorCentavos) * divisorParteMinima >= V)
     .sort((x, y) => Math.abs(diasEntre(saida.data, x.data)) - Math.abs(diasEntre(saida.data, y.data)) || Math.abs(y.valorCentavos) - Math.abs(x.valorCentavos)).slice(0, 10);
   const subconjuntos = [[]];
   const gerar = (ini, atual) => { for (let i = ini; i < pool.length; i++) { const n = [...atual, pool[i]]; if (n.length <= maxEntradas && SOMA(n.map((x) => Math.abs(x.valorCentavos))) < V) { subconjuntos.push(n); gerar(i + 1, n); } } };
@@ -117,7 +117,7 @@ export function comporSaidaIntegral(saida, entradas = [], contas = [], { maxEntr
       if (c.valorCentavos > restante || c.valorCentavos <= 0) continue;
       const residual = restante - c.valorCentavos;
       if (!c.identidade) continue; // a parte própria precisa ser conta do MESMO favorecido da saída: soma sozinha é coincidência
-      if (!(residual === 0 || residual <= restante * toleranciaResidual)) continue;
+      if (!(residual === 0 || residual * divisorResidual <= restante)) continue; // residual de até ~3% do que sobra (inteiros, sem ponto flutuante)
       if (!sub.length && residual !== 0) continue; // sem entrada do grupo, só a conta inteira explica a saída
       resultados.push({ integralCentavos: V, partePropria: c, recebidoDeOutrasEmpresas: sub.map((x) => resumo("ENTRADA", x)), recebidoCentavos: recebido, residualCentavos: residual,
         explicacao: residual === 0 ? "Fecha exatamente: saída = parte própria + o que as outras empresas devolveram/anteciparam." : "Sobra um residual sem explicação: nada é classificado sem documentação." });

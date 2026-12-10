@@ -401,6 +401,7 @@ export function operacoesDaConciliacaoBancaria(b, formacao) {
     if (l.situacao === "PENDENTE_REGISTRO") a.push({ codigo: "REGISTRAR_LINHA", rota: "conciliacao-bancaria/registrar-linha", efeito: "Registra a movimentação como está no extrato, sem receita nem despesa." });
     if (["REGISTRADA", "PENDENTE_REGISTRO"].includes(l.situacao) && !(st?.sugestoes.length) && !(sp?.sugestoes.length) && !(se?.sugestoes.length)) a.push(l.sentido === "SAIDA"
       ? { codigo: "PREPARAR_CONTA", rota: null, efeito: "Nenhuma conta existe para esta saída: cadastrar a conta em Contas a Pagar (nada é criado automaticamente)." }
+      : (ehTransferenciaDireta(l.historico) || origemDoCredito(l.historico).naoEFaturamento) ? { codigo: "CONFERIR_FINALIDADE_TRANSFERENCIA", rota: null, efeito: "Transferência recebida: não é venda. Conferir a finalidade (reembolso, antecipação, pagamento por outra empresa, repasse) com o comprovante; nada é criado automaticamente." }
       : { codigo: "CONFERIR_RECEBIVEL", rota: null, efeito: "Nenhum recebível em aberto corresponde a este crédito: conferir a origem em Contas a Receber ou classificar a linha (nada é criado automaticamente)." });
     if (["CONCILIADA"].includes(l.situacao)) a.push({ codigo: "DESFAZER", rota: "conciliacao-bancaria/desfazer", efeito: "Desfaz o vínculo com trilha; nada é apagado." });
     return a;
