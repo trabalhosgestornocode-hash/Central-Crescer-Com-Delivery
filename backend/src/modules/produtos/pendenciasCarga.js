@@ -53,3 +53,21 @@ export function conferirPendenciasCarga(pendencias, { quando, quem }) {
   return (Array.isArray(pendencias) ? pendencias : []).map((p) =>
     CODIGOS_CARGA_BLOQUEANTES.has(p?.codigo) && !p?.conferida_em ? { ...p, conferida_em: quando, conferida_por: quem ?? null } : p);
 }
+
+const DESCRICAO = {
+  linha_sem_quantidade: (item, n) => `Quantidade ausente na planilha: ${item} (linha ${n})`,
+  componente_nao_encontrado: (item, n) => `Ingrediente original não localizado no cadastro: ${item} (linha ${n})`,
+  linha_com_erro_na_planilha: (item, n) => `Erro de fórmula na planilha: ${item} (linha ${n})`,
+  custo_planilha_invalido: () => "O custo total estava com erro na planilha: confira se todos os itens estão na ficha",
+  sem_rendimento: () => "Rendimento ausente na planilha de origem",
+  ciclo_na_receita: () => "A receita usava a si mesma: a linha não foi importada",
+  layout_inesperado: () => "A aba da planilha está fora do modelo: confira a ficha inteira",
+};
+
+/** Frase específica de uma pendência da carga (o texto gravado traz o item entre aspas ou antes de "(linha N)"). */
+export function descreverPendenciaCarga(p) {
+  const d = String(p?.detalhe ?? "");
+  const linha = /linha (\d+)/.exec(d)?.[1] ?? "?";
+  const item = (/^"(.+?)"/.exec(d) ?? /^(.+?) \(linha \d+\)/.exec(d))?.[1]?.trim() ?? "item";
+  return DESCRICAO[p?.codigo]?.(item, linha) ?? "Item da importação a conferir";
+}
