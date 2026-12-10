@@ -8,6 +8,7 @@
 // organizacao_id próprio (herda via produto_id), então SEMPRE a carregamos
 // apenas para os produtos DESTA organização — nunca a ficha global.
 
+import { decisoesPorLinha } from "./quantidades.js";
 import { supabase } from "../../config/supabase.js";
 import { ApiError } from "../../shared/ApiError.js";
 import { cmvPct, margem, statusFicha } from "../insumos/insumos.calc.js";
@@ -70,7 +71,14 @@ export async function carregarGrafo(organizacaoId) {
   const homologadoCustoById = new Map(produtos.map((p) => [p.id, p.homologado_custo]));
   const homologacaoMotivoById = new Map(produtos.map((p) => [p.id, p.homologacao_motivo]));
   const unidadeRendimentoById = new Map(produtos.map((p) => [p.id, p.unidade_rendimento]));
-  return { insumoById, nomeProdById, fichaByProd, produtos, rendimentoById, homologacaoById, homologadoCustoById, homologacaoMotivoById, unidadeRendimentoById };
+  // Conferência de quantidades: rendimento ORIGINAL da planilha (evidência de conversão) e decisões já registradas.
+  // Complementares: se a tabela não existir ou a leitura falhar, o custo continua igual (só não há evidência/decisão).
+  const rendimentoPlanilhaById = new Map();
+  const origens = await lerTudo((de, ate) => supabase.from("catalogo_origem").select("entidade_id, referencia").eq("organizacao_id", organizacaoId).eq("entidade", "produto").order("id").range(de, ate)).catch(() => ({ data: [] }));
+  for (const o of origens.data ?? []) if (o.referencia?.rendimento_planilha != null) rendimentoPlanilhaById.set(o.entidade_id, Number(o.referencia.rendimento_planilha));
+  const decisoes = await lerTudo((de, ate) => supabase.from("catalogo_correcoes").select("id, tipo, entidade_id, antes, created_at").eq("organizacao_id", organizacaoId).order("id").range(de, ate)).catch(() => ({ data: [] }));
+  const decisaoPorLinha = decisoesPorLinha(decisoes.data ?? []);
+  return { insumoById, nomeProdById, fichaByProd, produtos, rendimentoById, homologacaoById, homologadoCustoById, homologacaoMotivoById, unidadeRendimentoById, rendimentoPlanilhaById, decisaoPorLinha };
 }
 
 /**

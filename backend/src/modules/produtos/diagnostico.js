@@ -13,6 +13,7 @@ const DIM = { g: ["massa", 1], kg: ["massa", 1000], ml: ["volume", 1], l: ["volu
 const ativa = (f) => f.ativo !== false;
 
 /** Abaixo disto (rendimento ÷ massa dos componentes) o rendimento é tratado como erro de unidade provável. */
+import { linhasSuspeitas } from "./quantidades.js";
 export const RAZAO_RENDIMENTO_MIN = 0.05;
 /** Acima disto, aviso (expansão improvável sem água/ar declarados — ex.: gelato com overrun deve ser conferido). */
 export const RAZAO_RENDIMENTO_MAX = 3;
@@ -50,6 +51,12 @@ export const CATALOGO_PENDENCIAS = {
     problema: "A ficha usa um insumo desativado.",
     impacto: "O custo pode estar baseado em um preço que não é mais praticado.",
     correcao: "Substitua pelo insumo vigente ou reative-o.",
+  },
+  quantidade_unidade_suspeita: {
+    criticidade: "alta", onde: "Quantidades na composição",
+    problema: "Preparação usada em quantidade muito pequena: parece valor em kg ou litro lançado como g ou ml.",
+    impacto: "O custo desse item pode estar cerca de 1.000 vezes menor que o real.",
+    correcao: "Confira a quantidade e corrija, ou confirme que o valor atual está certo.",
   },
   preparacao_comprometida: {
     criticidade: "alta", onde: "Preparações utilizadas",
@@ -205,9 +212,15 @@ export function diagnosticarOrganizacao(grafo, { precoVendaPorProduto = new Map(
     }
   }
 
+  // Quantidades de preparação que parecem estar em outra unidade (agrupadas pela preparação de origem).
+  for (const s of linhasSuspeitas(grafo)) {
+    raiz(`qtd:${s.preparacao_id}`, { codigo: "quantidade_unidade_suspeita", alvo: { tipo: "produto", id: s.preparacao_id }, nome: grafo.nomeProdById.get(s.preparacao_id) ?? "?" }).diretos.add(s.ficha_id);
+    add(s.ficha_id, { codigo: "quantidade_unidade_suspeita", causa: `qtd:${s.preparacao_id}`, detalhe: { linha_id: s.linha_id, quantidade: s.quantidade, unidade: s.unidade, sugestao: s.sugestao } });
+  }
+
   // Propagação: quem usa (direta ou indiretamente) uma preparação com pendência crítica herda a pendência.
   // (pendência de carga também propaga: a homologação existente já bloqueia quem usa preparação com carga não conferida)
-  const criticosDiretos = new Set([...porProduto].filter(([, l]) => l.some((x) => CATALOGO_PENDENCIAS[x.codigo].criticidade === "critica" || x.codigo === "pendencia_carga")).map(([id]) => id));
+  const criticosDiretos = new Set([...porProduto].filter(([, l]) => l.some((x) => CATALOGO_PENDENCIAS[x.codigo].criticidade === "critica" || x.codigo === "pendencia_carga" || x.codigo === "quantidade_unidade_suspeita")).map(([id]) => id));
   const usadoPor = new Map();
   for (const [pid, linhas] of grafo.fichaByProd) for (const f of linhas) if (ativa(f) && f.subproduto_id) {
     if (!usadoPor.has(f.subproduto_id)) usadoPor.set(f.subproduto_id, new Set());
@@ -248,7 +261,7 @@ export function diagnosticarOrganizacao(grafo, { precoVendaPorProduto = new Map(
 export function situacaoFicha({ produto, pendencias, pior }) {
   const h = produto.homologacao ?? "nao_aplicavel";
   if (pior >= CRITICIDADE.critica) return "inconsistente";
-  if (pendencias.some((x) => ["sem_componentes", "quantidade_invalida", "insumo_inativo", "rendimento_sem_unidade", "preparacao_comprometida", "pendencia_carga"].includes(x.codigo))) return "incompleta";
+  if (pendencias.some((x) => ["sem_componentes", "quantidade_invalida", "insumo_inativo", "rendimento_sem_unidade", "preparacao_comprometida", "pendencia_carga", "quantidade_unidade_suspeita"].includes(x.codigo))) return "incompleta";
   if (h === "nao_aplicavel") return "padronizada";
   if (h === "homologada") return "homologada";
   if (h === "pendente" && produto.homologacao_motivo) return "necessita_revisao";

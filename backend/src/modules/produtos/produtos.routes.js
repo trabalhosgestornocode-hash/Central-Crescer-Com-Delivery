@@ -47,6 +47,12 @@ produtosRouter.get("/cmv/rascunhos/:rid", cmv.obterRascunho);
 produtosRouter.post("/cmv/rascunhos", editarProdutos, cmv.salvarRascunho);
 produtosRouter.put("/cmv/rascunhos/:rid", editarProdutos, cmv.salvarRascunho);
 produtosRouter.delete("/cmv/rascunhos/:rid", editarProdutos, cmv.excluirRascunho);
+// Quantidades suspeitas (182): leitura com custos; confirmar/corrigir é edição de receita.
+produtosRouter.get("/cmv/quantidades", requirePermissao(PERMISSOES.CMV_VER), cmv.quantidades);
+produtosRouter.post("/cmv/quantidades/previa", editarProdutos, cmv.previaQuantidades);
+produtosRouter.post("/cmv/quantidades/corrigir", editarProdutos, cmv.corrigirQuantidades);
+produtosRouter.post("/cmv/quantidades/lotes/:lote/desfazer", editarProdutos, cmv.desfazerQuantidades);
+produtosRouter.post("/cmv/quantidades/:linha/decisao", editarProdutos, cmv.decidirQuantidade);
 produtosRouter.get("/cmv/homologacao/previa", cmv.previaHomologacao);
 produtosRouter.post("/cmv/homologacao/lote", homologarFicha, cmv.homologarSelecionadas);
 produtosRouter.post("/cmv/fichas", editarProdutos, cmv.criarFicha);
