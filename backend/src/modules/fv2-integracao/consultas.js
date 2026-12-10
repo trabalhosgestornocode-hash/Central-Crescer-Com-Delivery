@@ -5,6 +5,7 @@
 // login real, matriz aprovada) estiverem comprovadas.
 
 import { centavos } from "./escritas.js"; // mesma leitura de "1.234,56" da ação de registro (a prévia e o registro não podem divergir)
+import { comRecursos, exigirCentralInteligente } from "./recursosConciliacao.js";
 import { complementarSaipos, resumirFormasSaipos } from "../financeiro-v2/aplicacao/analiseFontes.js";
 import { comAnaliseHorizontal, comEscalaDoGrafico, mesesAte } from "../financeiro-v2/dominio/evolucao.js";
 import { resumoExecutivo } from "../financeiro-v2/dominio/resumoExecutivo.js";
@@ -293,10 +294,10 @@ export const CONSULTAS = Object.freeze({
   "/baixa-agrupada": (n, c, p) => n.previaDaBaixaAgrupada(c, { obrigacaoIds: String(p.obrigacoes ?? "").split(",").filter(Boolean).slice(0, 50).map(uuidOu), ...(p.movimentacao ? { movimentacaoId: uuidOu(p.movimentacao) } : {}) }),
   "/pagamento-agrupado": (n, c, p) => n.consultarPagamentoAgrupado(c, { movimentacaoId: uuidOu(p.movimentacao) }),
   // 04/12 — Central de Conciliação Bancária (só leitura).
-  "/conciliacao-bancaria": (n, c, p) => n.consultarConciliacaoBancaria(c, { ...(p.conta ? { contaId: uuidOu(p.conta) } : {}), inicio: p.inicio, fim: p.fim,
-    ...Object.fromEntries(["situacao", "classe", "sentido", "favorecido", "classificacao"].filter((k) => p[k]).map((k) => [k, String(p[k])])) }),
-  "/conciliacao-bancaria/rejeicoes": (n, c, p) => n.consultarSugestoesRejeitadas(c, { propostaId: uuidOu(p.id) }),
-  "/conciliacao-bancaria/linha": (n, c, p) => n.detalharLinhaDoExtrato(c, { propostaId: uuidOu(p.id) }),
+  "/conciliacao-bancaria": async (n, c, p) => comRecursos(c, await n.consultarConciliacaoBancaria(c, { ...(p.conta ? { contaId: uuidOu(p.conta) } : {}), inicio: p.inicio, fim: p.fim,
+    ...Object.fromEntries(["situacao", "classe", "sentido", "favorecido", "classificacao"].filter((k) => p[k]).map((k) => [k, String(p[k])])) }), ["creditos"]),
+  "/conciliacao-bancaria/rejeicoes": async (n, c, p) => (exigirCentralInteligente(c), n.consultarSugestoesRejeitadas(c, { propostaId: uuidOu(p.id) })),
+  "/conciliacao-bancaria/linha": async (n, c, p) => comRecursos(c, await n.detalharLinhaDoExtrato(c, { propostaId: uuidOu(p.id) }), ["inteligencia"]),
   "/conciliacao-bancaria/previa-comprovadas": (n, c, p) => n.previaDasComprovadas(c, { ...(p.conta ? { contaId: uuidOu(p.conta) } : {}), inicio: p.inicio, fim: p.fim }),
   "/conciliacao-bancaria/titulo": (n, c, p) => n.sugestoesDoTitulo(c, { tipo: p.tipo === "RECEBIVEL" ? "RECEBIVEL" : "OBRIGACAO", id: uuidOu(p.id) }),
   "/vinculo-extrato": async (n, c, p) => {

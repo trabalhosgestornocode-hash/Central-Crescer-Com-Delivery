@@ -8,6 +8,7 @@ import { assinaturaDaSugestao, porqueVoltou, sugerirRespeitandoRejeicoes } from 
 import { alvoDaLinha, TIPO_CANDIDATO } from "../../src/modules/financeiro-v2/dominio/correspondenciaInteligente.js";
 import { ORG_A, ORG_B, UNI_A, UNI_B, ctx, montarComCadastros, saida, rejeita } from "./helpers/cenario.js";
 import { PERIODO_SETEMBRO, unicredExtrato } from "./helpers/arquivos.js";
+process.env.FV2_CONCILIACAO_INTELIGENTE = "1"; process.env.FV2_CONCILIACAO_INTELIGENTE_USUARIOS = "*"; // recurso ligado só neste teste (padrão: desligado)
 import { CODIGO } from "../../src/modules/financeiro-v2/dominio/erros.js";
 
 const PER = { inicio: "2026-09-01", fim: "2026-09-30" };
