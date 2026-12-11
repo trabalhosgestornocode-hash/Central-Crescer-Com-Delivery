@@ -22,6 +22,7 @@
     "worker:comunicacao": "node src/worker-comunicacao/index.js",
     "dev:worker:comunicacao": "node --watch --env-file=.env src/worker-comunicacao/index.js",
     "test": "node scripts/rodarTestes.mjs",
+    "mova:diagnostico": "node scripts/mova/diagnosticarEscopo.mjs",
     "test:seguro": "node testes-seguros/executar.mjs",
     "test:seguro:provas": "node testes-seguros/executar.mjs --provas",
     "test:isolation": "node --env-file-if-exists=.env.test --test test/isolamento-tenant.test.js",

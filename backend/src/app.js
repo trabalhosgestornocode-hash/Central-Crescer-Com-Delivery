@@ -1,4 +1,5 @@
 import express from "express";
+import { estadoGeral } from "./modules/fv2-integracao/movaSaude.js";
 import helmet from "helmet";
 import cors from "cors";
 import morgan from "morgan";
@@ -134,7 +135,7 @@ export function createApp() {
   // Sem segredo nem dado de negócio: só o estado, a categoria e o código da última falha.
   app.get("/health/mova", (_req, res) => {
     const e = estadoMova();
-    res.status(e.estado === "ATIVO" || e.estado === "DESLIGADO" ? 200 : 503).json({ ok: e.estado === "ATIVO", ...e });
+    res.status(e.estado === "ATIVO" || e.estado === "DESLIGADO" ? 200 : 503).json({ ok: e.estado === "ATIVO" && !e.degradado, estadoGeral: estadoGeral(e), ...e });
   });
 
   // Config pública para o frontend inicializar o Supabase Auth (chave anon é pública por design)

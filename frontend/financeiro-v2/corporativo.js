@@ -5,6 +5,7 @@
 import { criarConsultor, definirTransporte, enviar } from "./consulta.js";
 import { credenciaisDaPlataforma, criarTransportePlataforma, estadoDoErro } from "./plataforma.js";
 import { esc } from "./formatar.js";
+import { iniciarSaudeMova } from "./corporativoSaudeMova.js";
 
 definirTransporte(criarTransportePlataforma({ credenciais: credenciaisDaPlataforma }));
 const $ = (s) => document.querySelector(s);
@@ -34,7 +35,8 @@ async function carregar() {
   $("#sec-inicial").hidden = true;
   contexto = r.dados;
   $("#estado").textContent = `${contexto.organizacao.nome ?? "Empresa"} — ${contexto.unidades.length} unidade(s) com banco financeiro preparado.`;
-  for (const s of ["#sec-unidades", "#sec-acessos", "#sec-adm", "#sec-mova"]) $(s).hidden = false;
+  for (const s of ["#sec-unidades", "#sec-acessos", "#sec-adm", "#sec-mova", "#sec-saude"]) $(s).hidden = false;
+  iniciarSaudeMova({ criarConsultor, mensagem });
   $("#lista-unidades").innerHTML = contexto.unidades.map((u) => `<li><label><input type="checkbox" name="unidade" value="${esc(u.id)}"> <strong>${esc(u.nome)}</strong>
     — ${u.liberada ? (u.escrita ? "ativa (consulta e lançamentos)" : "ativa só para consulta") : "desligada"}</label></li>`).join("");
   $("#un-mova").innerHTML = contexto.unidades.map((u) => `<option value="${esc(u.id)}">${esc(u.nome)}</option>`).join("");
