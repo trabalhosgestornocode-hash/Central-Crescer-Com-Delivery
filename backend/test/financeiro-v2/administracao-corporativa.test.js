@@ -15,6 +15,7 @@ import { criarAutoridadeCoLocalizada } from "../../src/modules/fv2-integracao/au
 import { ORG_A, ORG_B, UNI_A, UNI_A2, UNI_B } from "./helpers/cenario.js";
 import { abrirPool, criarBancoDeTeste, motivoParaPular } from "./helpers/postgres.js";
 import { SEGREDO_SINTETICO, tokenSintetico } from "./helpers/tokens.js";
+import { estadoDoAcesso } from "../../src/modules/financeiro-v2/index.js";
 
 const pular = { skip: motivoParaPular(), timeout: 300000 };
 const ADMIN = "eeeeeeee-0000-4000-8000-0000000000c1"; // conta do administrador corporativo (e da empresa)
@@ -96,6 +97,11 @@ async function montar() {
 const token = (conta, o = {}) => tokenSintetico({ agoraMs: Date.now(), conta, ...o });
 async function chamar(prefixo, caminho, { conta, pessoa, unidade = UNI_A, org = ORG_A, metodo = "GET", corpo, t } = {}) {
   const { url } = await montar();
+  // 11/12: o servidor exige a impressão do estado da pessoa; o teste a calcula do banco, como o painel faria ao listar.
+  if (metodo === "POST" && corpo && corpo.estadoEsperado === undefined && corpo.perfil && /\/corporativo\/acessos(-adicionais)?$/.test(caminho)) {
+    const x = (await amb.dono.query("select acoes, situacao from financeiro_v2.fv2_concessao where unidade_id = $1 and usuario_id = $2", [corpo.unidade, corpo.perfil])).rows[0];
+    corpo = { ...corpo, estadoEsperado: estadoDoAcesso(x?.acoes ?? [], x?.situacao === "ATIVA") };
+  }
   const s = sessao({ conta, pessoa, unidade, org });
   const r = await fetch(`${url}/${prefixo}${caminho}`, { method: metodo, headers: { authorization: `Bearer ${t ?? token(conta)}`, "x-teste-sessao": JSON.stringify(s), ...(corpo !== undefined ? { "content-type": "application/json" } : {}) }, ...(corpo !== undefined ? { body: JSON.stringify(corpo) } : {}) });
   return { status: r.status, corpo: await r.json() };
@@ -399,4 +405,77 @@ test("concessão ADITIVA: soma só ações estreitas, preserva o conjunto, idemp
   // revogação segura continua pelo nível NENHUM e vale na operação seguinte
   assert.equal((await dar({ unidade: UNI_A, perfil: PESSOA_OP, nivel: "NENHUM" })).status, 200);
   assert.equal((await somar({ unidade: UNI_A, perfil: PESSOA_OP, acoes: [ESTREITAS[0]] })).corpo.codigo, "SEM_ACESSO_ATIVO", "revogada: não ressuscita pela via aditiva");
+});
+
+test("concessão VERIFICADA (incidente 11/12): estado trocado/ausente é recusado sem gravar; concorrentes não perdem ações; beneficiário e antes/depois devolvidos", pular, async () => {
+  const { dono } = await montar();
+  const adm2 = (c, o = {}) => chamar("corp", c, { conta: ADMIN2, pessoa: PESSOA_ADMIN2, ...o });
+  const ESTREITAS = ["financeiro_v2.registrar_obrigacao", "financeiro_v2.baixar_por_comprovante", "financeiro_v2.registrar_juros"];
+  const gravadas = async (u, p) => (await dono.query("select acoes from financeiro_v2.fv2_concessao where unidade_id = $1 and usuario_id = $2 and situacao = 'ATIVA'", [u, p])).rows[0]?.acoes ?? null;
+  // base conhecida: operadora no nível OPERADOR
+  assert.equal((await adm2("/corporativo/acessos", { metodo: "POST", corpo: { unidade: UNI_A, perfil: PESSOA_OP, nivel: "NENHUM", justificativa: J } })).status, 200);
+  assert.equal((await adm2("/corporativo/acessos", { metodo: "POST", corpo: { unidade: UNI_A, perfil: PESSOA_OP, nivel: "OPERADOR", justificativa: J } })).status, 200);
+  const antes = (await gravadas(UNI_A, PESSOA_OP)).slice().sort();
+  // 1) estado ausente: recusa; estado de OUTRA pessoa (seleção trocada): recusa; nada gravado
+  const ausente = await adm2("/corporativo/acessos-adicionais", { metodo: "POST", corpo: { unidade: UNI_A, perfil: PESSOA_OP, acoes: [ESTREITAS[0]], justificativa: J, estadoEsperado: "" } });
+  assert.equal(ausente.corpo.motivo ?? ausente.corpo.codigo, "ESTADO_ESPERADO_AUSENTE");
+  const deOutra = await adm2("/corporativo/acessos-adicionais", { metodo: "POST", corpo: { unidade: UNI_A, perfil: PESSOA_OP, acoes: [ESTREITAS[0]], justificativa: J, estadoEsperado: estadoDoAcesso(["financeiro_v2.ver"], true) } });
+  assert.equal(deOutra.corpo.motivo, "ESTADO_MUDOU");
+  assert.deepEqual((await gravadas(UNI_A, PESSOA_OP)).slice().sort(), antes, "nada foi gravado");
+  // 2) dois somar SIMULTÂNEOS na mesma pessoa, cada um com o estado que viu: um vence, o outro é recusado (ESTADO_MUDOU) — nunca sobrescreve
+  const e0 = estadoDoAcesso(antes, true);
+  const [a, b] = await Promise.all([
+    adm2("/corporativo/acessos-adicionais", { metodo: "POST", corpo: { unidade: UNI_A, perfil: PESSOA_OP, acoes: [ESTREITAS[0]], justificativa: J, estadoEsperado: e0 } }),
+    adm2("/corporativo/acessos-adicionais", { metodo: "POST", corpo: { unidade: UNI_A, perfil: PESSOA_OP, acoes: [ESTREITAS[1]], justificativa: J, estadoEsperado: e0 } }),
+  ]);
+  const ok = [a, b].filter((x) => x.status === 200); const nao = [a, b].filter((x) => x.status !== 200);
+  assert.equal(ok.length, 1); assert.equal(nao[0].corpo.motivo, "ESTADO_MUDOU");
+  const final = (await gravadas(UNI_A, PESSOA_OP)).slice().sort();
+  assert.equal(final.length, antes.length + 1, "exatamente uma ação somada, as existentes preservadas");
+  for (const x of antes) assert.ok(final.includes(x));
+  // 3) a resposta identifica o beneficiário e traz antes/depois/adicionadas
+  assert.equal(ok[0].corpo.beneficiario.perfilId, PESSOA_OP);
+  assert.ok(Array.isArray(ok[0].corpo.adicionadas) && ok[0].corpo.adicionadas.length === 1);
+  // 4) a listagem devolve a impressão do estado que o painel reenvia
+  const lista = await adm2(`/corporativo/pessoas?unidade=${UNI_A}`);
+  const eu = lista.corpo.pessoas.find((p) => p.perfilId === PESSOA_OP);
+  assert.equal(eu.estado, estadoDoAcesso(final, true));
+});
+
+test("concessão VERIFICADA: revogação × soma concorrentes (um vence, o outro é recusado), alteração entre prévia e confirmação, autoconcessão e outra empresa", pular, async () => {
+  const { dono } = await montar();
+  const adm2 = (c, o = {}) => chamar("corp", c, { conta: ADMIN2, pessoa: PESSOA_ADMIN2, ...o });
+  const gravada = async () => (await dono.query("select acoes, situacao from financeiro_v2.fv2_concessao where unidade_id = $1 and usuario_id = $2", [UNI_A, PESSOA_OP])).rows[0];
+  const estadoAtual = async () => { const x = await gravada(); return estadoDoAcesso(x?.acoes ?? [], x?.situacao === "ATIVA"); };
+  const nivel = (n, extra = {}) => adm2("/corporativo/acessos", { metodo: "POST", corpo: { unidade: UNI_A, perfil: PESSOA_OP, nivel: n, justificativa: J, ...extra } });
+  assert.equal((await nivel("OPERADOR")).status, 200);
+  // revogação × soma, ambas com o MESMO estado visto: exatamente uma vence; nunca "revogada com a ação somada"
+  for (let i = 0; i < 4; i++) {
+    assert.equal((await nivel("OPERADOR")).status, 200); // volta ao estado base (a anterior pode ter revogado)
+    const e = await estadoAtual();
+    const [rev, som] = await Promise.all([
+      nivel("NENHUM", { estadoEsperado: e }),
+      adm2("/corporativo/acessos-adicionais", { metodo: "POST", corpo: { unidade: UNI_A, perfil: PESSOA_OP, acoes: ["financeiro_v2.registrar_juros"], justificativa: J, estadoEsperado: e } }),
+    ]);
+    assert.equal([rev, som].filter((x) => x.status === 200).length, 1, `rodada ${i}: um vence`);
+    const g = await gravada();
+    if (rev.status === 200) { assert.equal(g.situacao, "REVOGADA"); assert.deepEqual(g.acoes, []); } else { assert.equal(g.situacao, "ATIVA"); assert.ok(g.acoes.includes("financeiro_v2.registrar_juros")); }
+  }
+  // alteração ENTRE a prévia e a confirmação: o estado visto na prévia já não confere
+  assert.equal((await nivel("OPERADOR")).status, 200);
+  const previa = await estadoAtual();
+  assert.equal((await nivel("FINANCEIRO", { estadoEsperado: previa })).status, 200); // outra pessoa altera
+  const tarde = await nivel("COMPLETO", { estadoEsperado: previa });
+  assert.equal(tarde.corpo.motivo, "ESTADO_MUDOU");
+  assert.notEqual((await gravada()).acoes.length, 35, "o COMPLETO não foi aplicado");
+  // autoconcessão: recusada nas duas rotas, nada gravado em nome de quem age
+  const eu = (await dono.query("select 1 from financeiro_v2.fv2_concessao where unidade_id = $1 and usuario_id = $2 and jsonb_array_length(acoes) = 35", [UNI_A, PESSOA_ADMIN2])).rowCount;
+  const a1 = await adm2("/corporativo/acessos-adicionais", { metodo: "POST", corpo: { unidade: UNI_A, perfil: PESSOA_ADMIN2, acoes: ["financeiro_v2.registrar_juros"], justificativa: J } });
+  assert.equal(a1.corpo.codigo, "AUTOCONCESSAO");
+  const a2 = await nivel("COMPLETO", { perfil: PESSOA_ADMIN2 });
+  assert.ok(a2.status >= 400);
+  assert.equal((await dono.query("select 1 from financeiro_v2.fv2_concessao where unidade_id = $1 and usuario_id = $2 and jsonb_array_length(acoes) = 35", [UNI_A, PESSOA_ADMIN2])).rowCount, eu);
+  // outra empresa: a unidade não pertence à empresa da sessão
+  const fora = await adm2("/corporativo/acessos", { metodo: "POST", corpo: { unidade: UNI_B, perfil: PESSOA_B, nivel: "OPERADOR", justificativa: J } });
+  assert.equal(fora.corpo.codigo, "UNIDADE_FORA_DA_EMPRESA");
 });
