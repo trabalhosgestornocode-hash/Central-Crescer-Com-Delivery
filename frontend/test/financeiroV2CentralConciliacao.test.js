@@ -100,3 +100,20 @@ test("preferências da Central: só modo e fila, sem dados financeiros", () => {
   assert.equal(lerPreferencia("modo", arm), "guiado"); assert.equal(lerPreferencia("fila", arm), "0");
   assert.equal(lerPreferencia("saldo", arm), null); assert.deepEqual([...m.keys()].sort(), ["fv2.cb.fila", "fv2.cb.modo"]);
 });
+
+import { PENDENTE } from "../financeiro-v2/telasConciliacaoBancaria.js";
+test("nenhuma linha pendente fica fora de todas as categorias de trabalho (cobre cada origem de crédito e cada classe)", () => {
+  const cred = (categoria, origem) => ({ credito: { categoria, origem } });
+  const lns = [
+    linha({ id: "1", classe: "COMPROVADA", candidatos: [{ valorCentavos: 1 }] }), linha({ id: "2" }), linha({ id: "3", classe: "AMBIGUA" }), linha({ id: "4", classe: "DIVERGENTE" }),
+    linha({ id: "5", situacao: "PENDENTE_REGISTRO", classe: "DIVERGENTE" }), linha({ id: "6", situacao: "PENDENTE_REGISTRO", classe: null }),
+    ...[["SEM_ORIGEM", "PIX_SEM_ORIGEM"], ["RECEBIVEL_NAO_CADASTRADO", "99FOOD"], ["ANTECIPACAO", "ANTECIPACAO_CARTAO"], ["CONTA_PROPRIA", "GRUPO"], ["CONTA_PROPRIA", "TRANSFERENCIA"], ["CONTA_PROPRIA", "DEVOLUCAO"]].map(([c, o], i) => linha({ id: `c${i}`, sentido: "ENTRADA", situacao: "REGISTRADA", classe: null, ...cred(c, o) })),
+    linha({ id: "d", sentido: "SAIDA", situacao: "REGISTRADA", classe: null, semClassificacao: true }),
+  ];
+  const fora = lns.filter(PENDENTE).filter((l) => !CATEGORIAS.some((c) => !["visao", "historico", "conciliadas"].includes(c.id) && !c.especial && c.pertence(l)));
+  assert.deepEqual(fora.map((l) => l.propostaId), []);
+});
+test("divergências da fila seguem o critério da tela anterior (classe DIVERGENTE em qualquer situação pendente)", () => {
+  const d = dados([linha({ id: "a", classe: "DIVERGENTE" }), linha({ id: "b", situacao: "PENDENTE_REGISTRO", classe: "DIVERGENTE" }), linha({ id: "c", situacao: "CONCILIADA", classe: "DIVERGENTE" })]);
+  assert.deepEqual(linhasDaCategoria(d, "divergencias", "data").map((l) => l.propostaId).sort(), ["a", "b"]);
+});

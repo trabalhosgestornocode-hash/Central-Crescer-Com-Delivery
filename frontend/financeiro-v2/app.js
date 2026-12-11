@@ -811,7 +811,7 @@ const DETALHES = {
   "documento-cofre": ["documento", (d) => adm.detalheDocumentoCofre(d)],
   documento: ["conferencias/documento", (d) => conf.detalheDocumento(d, ctxPainel())], proposta: ["conferencias/proposta", (d) => conf.detalheProposta(d, ctxPainel())],
   correspondencia: ["conferencias/correspondencia", (d) => conf.detalheCorrespondencia(d, ctxPainel())],
-  "cb-linha": ["conciliacao-bancaria/linha", (d) => cb.detalheDaLinha(d, { ...ctxPainel(), assistente: cc.assistenteDaLinha })],
+  "cb-linha": ["conciliacao-bancaria/linha", (d) => `<div class="${d.recursos?.inteligente && d.recursos?.escritas === false ? "cb-somente-leitura" : "cb-escrita"}">${cb.detalheDaLinha(d, { ...ctxPainel(), assistente: cc.assistenteDaLinha })}</div>`],
 };
 /** 08C — reclassificação: "reclassificacao:<lançamento>[|<categoria da prévia>]" e "reclassificacao-mov:<movimentação>". */
 const DETALHE_RECLASSIFICACAO = (d) => conf.detalheReclassificacao(d);
@@ -828,8 +828,8 @@ function detalheDe(chave) {
   if (tipo === "agrupada") { const [obrigacoes, movimentacao] = id.split("|"); return [`/api/fv2/baixa-agrupada?${qs({ competencia: undefined, obrigacoes, movimentacao })}`, (d) => tes.detalheBaixaAgrupada(d, ctxPainel())]; }
   // 04/12: lote de comprovadas da Central de Conciliação — "cb-lote:<conta>|<início>|<fim>" (prévia revalidada; só a ação grava).
   if (tipo === "cb-lote") { const [conta, inicio, fim] = id.split("|"); return [`/api/fv2/conciliacao-bancaria/previa-comprovadas?${qs({ competencia: undefined, conta, inicio, fim })}`, (d) => cb.loteDeComprovadas(d, { ...ctxPainel(), escritas: estado.cbDados?.recursos?.escritas })]; }
-  if (tipo === "pagamento") return [`/api/fv2/pagamento-agrupado?${qs({ competencia: undefined, movimentacao: id })}`, (d) => tes.detalhePagamentoAgrupado(d, ctxPainel())];
-  if (tipo === "vinculo") { const [obrigacao, movimentacao] = id.split("|"); return [`/api/fv2/vinculo-extrato?${qs({ competencia: undefined, obrigacao, movimentacao })}`, (d) => tes.detalheVinculoExtrato(d, ctxPainel())]; }
+  if (tipo === "pagamento") return [`/api/fv2/pagamento-agrupado?${qs({ competencia: undefined, movimentacao: id })}`, (d) => { const h = tes.detalhePagamentoAgrupado(d, ctxPainel()); return estado.rota === "conciliacao-bancaria" && estado.cbDados?.recursos?.inteligente && estado.cbDados?.recursos?.escritas === false ? `<div class="cb-somente-leitura">${h}</div>` : h; }];
+  if (tipo === "vinculo") { const [obrigacao, movimentacao] = id.split("|"); return [`/api/fv2/vinculo-extrato?${qs({ competencia: undefined, obrigacao, movimentacao })}`, (d) => `<div class="${estado.rota === "conciliacao-bancaria" && estado.cbDados?.recursos?.inteligente && estado.cbDados?.recursos?.escritas === false ? "cb-somente-leitura" : "cb-escrita"}">${tes.detalheVinculoExtrato(d, ctxPainel())}</div>`]; }
   // Fase 05: lançamentos que compõem um card — "card:<canal>|<modalidade>|<bandeira/operadora>|<início>|<fim>".
   if (tipo === "card") { const [canal, modalidade, chave, periodoInicio, periodoFim] = id.split("|"); return [`/api/fv2/vendas/liquido-esperado?${qs({ competencia: undefined, canal, modalidade, chave, periodoInicio, periodoFim })}`, (d) => can.detalheDoCard(d)]; }
   // Fase 11: prévia do demonstrativo oficial do iFood — "demonstrativo:<valores digitados, em query string>" (nada é gravado).
@@ -1029,6 +1029,7 @@ async function executarAcao(form) {
     Object.assign(corpo, { arquivoBase64: await arquivoEmBase64(arquivo), nomeArquivo: arquivo.name, tipoMime: arquivo.type });
   }
   if ("aceitarPendencias" in dados) corpo.aceitarPendencias = true;
+  if (estado.rota === "conciliacao-bancaria" && /\/acoes\/obrigacoes\/(vincular-extrato(-agrupado)?|pagar(-agrupado)?|reverter-baixa-agrupada|estornar-baixa)$/.test(form.dataset.acao)) corpo.origem = "central-conciliacao"; // baixa feita de dentro da Central: o servidor aplica o modo somente leitura
   botao.disabled = true;
   saida.dataset.estado = "enviando";
   saida.textContent = "Enviando…";

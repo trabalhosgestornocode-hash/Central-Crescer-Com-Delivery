@@ -1918,3 +1918,8 @@ html[data-rota="conciliacao-bancaria"] .principal { padding-inline: clamp(12px, 
 .cc-agr__tot { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin: 8px 0; }
 .cc-agr__tot > div { background: var(--superficie); border-radius: 8px; padding: 6px 8px; } .cc-agr__tot dt { font-size: 10.5px; color: var(--suave); } .cc-agr__tot dd { margin: 0; font-weight: 650; font-size: 13px; font-variant-numeric: tabular-nums; }
 .cc-agr__val { font-size: 12px; margin: 0; }
+
+/* Modo somente leitura da Central: nenhum formulário de escrita aparece (o servidor também recusa) */
+.cb-somente-leitura form.cb-acao, .cb-somente-leitura form.acao { display: none !important; }
+
+.cb-somente-leitura details.cancelar-conta { display: none !important; }

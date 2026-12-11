@@ -8,7 +8,7 @@
 // Conceder, revogar, homologar e reabrir exigem prova de segundo fator RECENTE (adaptador + verificador do provedor).
 import { ESCRITAS_DESPESAS_COMPARTILHADAS } from "./despesasCompartilhadasHttp.js";
 import { ESCRITAS_COLABORADORES } from "./colaboradoresHttp.js";
-import { exigirEscritaDaCentral } from "./recursosConciliacao.js";
+import { exigirEscritaDaCentral, exigirCentralEmModoEscrita, ORIGEM_CENTRAL } from "./recursosConciliacao.js";
 import { arquivoDoBase64 } from "./arquivoBase64.js";
 import { ACAO, CODIGO, ErroFinanceiro, tempo } from "../financeiro-v2/index.js";
 import { taxasDoTexto } from "../financeiro-v2/dominio/taxasContratadas.js";
@@ -239,7 +239,15 @@ function corpoDoFechamento(b) {
 }
 
 /** caminho → { campos, sensivel?(corpo) → ACAO|null, fazer(núcleo, contexto, corpo) } */
-export const ESCRITAS = Object.freeze({
+// Rotas usadas SÓ pela Central de Conciliação (mapeado: nenhum outro módulo as chama) e baixas compartilhadas (só quando marcadas com a origem da Central).
+const ROTAS_SO_DA_CENTRAL = ["/conciliacao-bancaria/vincular-comprovadas", "/conciliacao-bancaria/desfazer", "/conciliacao-bancaria/classificar", "/conciliacao-bancaria/divergencia", "/conciliacao-bancaria/comprovante", "/conciliacao-bancaria/registrar-linha", "/propostas/vincular-pagamento", "/propostas/marcar-nova"];
+const ROTAS_COMPARTILHADAS = ["/obrigacoes/vincular-extrato", "/obrigacoes/vincular-extrato-agrupado", "/obrigacoes/pagar", "/obrigacoes/pagar-agrupado", "/obrigacoes/reverter-baixa-agrupada", "/obrigacoes/estornar-baixa"];
+function aplicarBloqueioDaCentral(m) {
+  for (const r of ROTAS_SO_DA_CENTRAL) { const e = m[r]; const f = e.fazer; m[r] = { ...e, fazer: (n, c, b, x) => (exigirCentralEmModoEscrita(c), f(n, c, b, x)) }; }
+  for (const r of ROTAS_COMPARTILHADAS) { const e = m[r]; const f = e.fazer; m[r] = { ...e, campos: [...e.campos, "origem"], fazer: (n, c, b, x) => { if (b.origem === ORIGEM_CENTRAL) exigirCentralEmModoEscrita(c); return f(n, c, b, x); } }; }
+  return m;
+}
+export const ESCRITAS = Object.freeze(aplicarBloqueioDaCentral({
   // doc 37: importação SEM GUARDA do arquivo (o cofre documental segue desligado): o arquivo é lido, conferido e descartado;
   // ficam a impressão digital (SHA-256) e as linhas extraídas. A fonte vem do tipo de relatório (lista fechada).
   "/importacao/receber": { campos: ["tipoRelatorio", "periodoInicio", "periodoFim", "arquivoBase64", "nomeArquivo", "tipoMime", "descricao", "substitui", "lojaIfood"], fazer: async (n, c, b) => {
@@ -553,4 +561,4 @@ export const ESCRITAS = Object.freeze({
   // 06/12 (0039): despesas compartilhadas — configurar/registrar nas duas empresas (autorização vinculada); conciliar na da sessão.
   ...ESCRITAS_DESPESAS_COMPARTILHADAS,
   ...ESCRITAS_COLABORADORES, // 07/12 (0040): Colaboradores — só com FV2_COLABORADORES=1
-});
+}));
