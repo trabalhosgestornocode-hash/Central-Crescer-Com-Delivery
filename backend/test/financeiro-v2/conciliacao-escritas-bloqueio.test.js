@@ -37,3 +37,13 @@ test("ESCRITAS=1: as escritas voltam a passar para quem está no recurso", async
 test("a marca de origem é aceita pelo contrato de campos das baixas compartilhadas", () => {
   for (const r of COMPARTILHADAS) assert.ok(ESCRITAS[r].campos.includes("origem"), r);
 });
+test("limite documentado: a origem é marca do cliente, não autorização — omitida ou alterada, a trava da Central não se aplica e valem só as permissões gerais do núcleo", async () => {
+  await comEnv({ ...LIG, FV2_CONCILIACAO_ESCRITAS: "0" }, async () => {
+    for (const r of COMPARTILHADAS) {
+      for (const origem of [undefined, "", "CENTRAL-CONCILIACAO", "contas-a-pagar"]) {
+        const x = await tentar(r, { usuarioId: "dono" }, { ...corpo, ...(origem === undefined ? {} : { origem }) });
+        assert.equal(x.erro?.message?.includes("somente leitura") ?? false, false, `${r} origem=${origem}`);
+      }
+    }
+  });
+});
