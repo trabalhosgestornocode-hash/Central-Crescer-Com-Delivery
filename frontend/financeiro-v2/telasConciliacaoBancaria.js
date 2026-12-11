@@ -409,12 +409,18 @@ ${blocos.join("\n")}`;
 export function loteDeComprovadas(d, ctx = {}) {
   const itens = d.itens ?? [];
   const aptas = itens.filter((i) => i.apta);
-  return `<div class="painel-cabeca"><h2 id="painel-titulo">Lote de correspondências comprovadas</h2><button type="button" class="botao-fechar" data-fechar-painel aria-label="Fechar detalhe">×</button></div>
+  const fora = itens.filter((i) => !i.apta);
+  const somenteLeitura = ctx.escritas === false;
+  const cartao = (i) => `<li class="cc-lote__item${i.apta ? "" : " cc-lote__item--fora"}">${i.apta ? `<label class="cc-lote__sel"><input type="checkbox" data-cc-lote-sel value="${esc(i.propostaId)}" data-valor="${esc(String(i.valorCentavos))}" checked><span class="visualmente-oculto">Incluir no lote</span></label>` : '<span class="cc-lote__sel cc-lote__sel--fora" aria-hidden="true">—</span>'}
+<div class="cc-lote__corpo"><div class="cc-lote__linha1"><strong>${esc(i.favorecido ?? i.historico)}</strong>${valor(i.valorCentavos)}</div>
+<div class="cc-lote__linha2"><span>${esc(dataBR(i.data))} · extrato</span>${i.apta ? '<span class="selo selo--ok">Entra</span>' : '<span class="selo selo--alerta">Fica fora</span>'}</div>
+<div class="cc-lote__pag nota">${i.pagamento ? pagamentoResumo(i.pagamento) : "sem pagamento correspondente"}</div>
+${i.apta ? "" : `<div class="cc-lote__motivo">${esc(i.motivo)}</div>`}</div></li>`;
+  return `<div class="painel-cabeca"><h2 id="painel-titulo">Revisar lote de comprovadas</h2><button type="button" class="botao-fechar" data-fechar-painel aria-label="Fechar detalhe">×</button></div>
 <p class="nota">Prévia revalidada agora, nada foi gravado. Entram só linhas com favorecido e valor iguais a UM pagamento já registrado. Prováveis, ambíguas, agrupadas e divergentes ficam para a revisão individual.</p>
-<p><strong>${esc(String(aptas.length))}</strong> aptas · ${esc(moeda(d.valorAptoCentavos ?? 0))}${itens.length > aptas.length ? ` · ${esc(String(itens.length - aptas.length))} fora do lote` : ""}</p>
-<div class="tabela-rolavel"><table class="tabela"><thead><tr><th scope="col">Data</th><th scope="col" class="esquerda">Extrato</th><th scope="col" class="esquerda">Pagamento existente</th><th scope="col" class="num">Valor</th><th scope="col" class="esquerda">No lote</th></tr></thead><tbody>
-${itens.map((i) => `<tr><td data-rotulo="Data">${esc(dataBR(i.data))}</td><td class="esquerda" data-rotulo="Extrato">${esc(i.favorecido ?? i.historico)}</td><td class="esquerda" data-rotulo="Pagamento">${i.pagamento ? pagamentoResumo(i.pagamento) : "—"}</td><td data-rotulo="Valor" class="num">${valor(i.valorCentavos)}</td><td class="esquerda" data-rotulo="No lote">${i.apta ? '<span class="selo selo--ok">Entra</span>' : `<span class="selo selo--alerta">Fica fora</span><br><span class="nota">${esc(i.motivo)}</span>`}</td></tr>`).join("")}
-</tbody></table></div>
-${aptas.length && pode(ctx, "conciliar") ? acao({ url: "/api/fv2/acoes/conciliacao-bancaria/vincular-comprovadas", rotulo: `Vincular ${aptas.length} comprovada(s)`, aviso: "Confirmo: revisei a prévia. O sistema revalida cada linha de novo antes de vincular.",
+<div class="cc-lote__resumo"><div><strong data-cc-lote-qtd>${esc(String(aptas.length))}</strong><span>selecionadas</span></div><div><strong data-cc-lote-total>${esc(moeda(d.valorAptoCentavos ?? 0))}</strong><span>valor do lote</span></div><div><strong>${esc(String(fora.length))}</strong><span>fora do lote</span></div></div>
+${aptas.length ? `<p class="nota"><button type="button" class="botao botao--pequeno" data-cc-lote-todas>Marcar/desmarcar todas</button> Desmarque o que não quiser vincular agora.</p>` : '<p class="cc-vazio">Nenhuma correspondência comprovada apta neste período.</p>'}
+<ul class="cc-lote">${aptas.map(cartao).join("")}${fora.length ? `<li class="cc-lote__sep">Ficam fora do lote (${esc(String(fora.length))})</li>${fora.map(cartao).join("")}` : ""}</ul>
+${somenteLeitura ? '<p class="cc-aviso">Modo somente leitura: a revisão está liberada, mas a execução do lote está desativada nesta fase.</p>' : aptas.length && pode(ctx, "conciliar") ? acao({ url: "/api/fv2/acoes/conciliacao-bancaria/vincular-comprovadas", rotulo: `Vincular ${aptas.length} comprovada(s)`, aviso: "Confirmo: revisei a prévia. O sistema revalida cada linha de novo antes de vincular.",
     campos: `${oculto("conta", d.conta.id)}${oculto("inicio", d.periodo.inicio)}${oculto("fim", d.periodo.fim)}${oculto("propostas", aptas.map((i) => i.propostaId).join(","))}` }) : ""}`;
 }

@@ -1724,7 +1724,7 @@ html[data-rota="conciliacao-bancaria"] .principal { padding-inline: clamp(12px, 
 .cc-comp li { display: flex; justify-content: space-between; gap: 12px; padding: 5px 0; border-bottom: 1px dashed var(--linha); font-size: 13px; }
 .cc-comp li .nota { display: block; }
 .cc-corpo { display: grid; grid-template-columns: 272px minmax(0, 1fr); gap: 12px; align-items: start; }
-.cc--sem-fila .cc-corpo { grid-template-columns: minmax(0, 1fr); }
+.cc--sem-fila .cc-corpo { grid-template-columns: minmax(0, 1fr) !important; }
 .cc--sem-fila .cc-col--fila { display: none; }
 .cc-col { min-width: 0; }
 .cc-col--fila { position: sticky; top: 8px; max-height: calc(100vh - 16px); overflow-y: auto; scrollbar-width: thin; }
@@ -1845,3 +1845,76 @@ html[data-rota="conciliacao-bancaria"] .principal { padding-inline: clamp(12px, 
 .cc-row { grid-template-columns: 46px minmax(140px, 1.1fr) 108px minmax(200px, 2fr) minmax(120px, 150px); }
 .cc-row__nivel { min-width: 0; } .cc-row__nivel .selo, .cc-row__nivel [class*="selo"] { white-space: normal; max-width: 100%; text-align: right; }
 .cc-row__sit { overflow-wrap: anywhere; }
+
+/* ═══ Central 3.0 — refinamento: fila em grupos, rolagem independente, cabeçalho compacto, lote, guiado ═══ */
+.cc-fila__visao { list-style: none; margin: 0 0 4px; padding: 0; }
+.cc-grupo { border-top: 1px solid var(--linha); padding-top: 2px; margin-top: 4px; }
+.cc-grupo__cab { width: 100%; display: flex; align-items: center; gap: 6px; border: 0; background: transparent; font: inherit; font-size: 11.5px; font-weight: 650; letter-spacing: .04em; text-transform: uppercase; color: var(--suave); padding: 6px 6px; cursor: pointer; border-radius: 6px; }
+.cc-grupo__cab:hover { background: var(--hover); }
+.cc-grupo__cab:focus-visible { outline: 2px solid var(--foco); outline-offset: -2px; }
+.cc-grupo__seta { width: 12px; }
+.cc-grupo__marca { margin-left: auto; min-width: 18px; text-align: center; font-size: 10.5px; background: var(--neutro-bg); color: var(--texto); border-radius: 99px; padding: 0 6px; letter-spacing: 0; }
+.cc-grupo ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 1px; }
+.cc-cat--vazia .cc-cat__val { visibility: hidden; }
+.cc-cat { padding: 5px 8px; }
+/* cabeçalho compacto: título, período e progresso na mesma linha; ações logo abaixo */
+.cc-topo { padding-top: 4px; gap: 6px 16px; }
+.cc-topo h1 { font-size: 18px; }
+.cc-topo__acoes .botao { padding-block: 5px; font-size: 13px; }
+.cc-tile { padding: 6px 12px; } .cc-tile__val { font-size: 16px; } .cc-tile__nota { font-size: 10.5px; }
+.cc-guia { padding: 8px 12px; margin-bottom: 8px; }
+.cc-guia__item { padding: 2px 0; }
+/* rolagem independente em telas com espaço: cabeçalho e resumo ficam, fila e lista rolam cada uma no seu eixo */
+@media (min-width: 1100px) and (min-height: 700px) {
+  html[data-rota="conciliacao-bancaria"] .cc { height: calc(100dvh - 156px); min-height: 520px; grid-template-rows: auto auto auto minmax(0, 1fr) auto; }
+  html[data-rota="conciliacao-bancaria"] .cc-corpo { min-height: 0; overflow: hidden; align-items: stretch; }
+  html[data-rota="conciliacao-bancaria"] .cc-col { min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; padding-right: 2px; }
+  html[data-rota="conciliacao-bancaria"] .cc-col--fila { position: static; max-height: none; }
+  html[data-rota="conciliacao-bancaria"] .cc--sem-fila .cc-col--fila { display: none; }
+  html[data-rota="conciliacao-bancaria"] .cc-rodape { display: none; }
+  .cc-lista__topo { position: sticky; top: 0; background: var(--card); z-index: 2; border-radius: 10px 10px 0 0; }
+}
+/* lote */
+.cc-lote__resumo { display: flex; gap: 10px; margin: 8px 0; }
+.cc-lote__resumo > div { background: var(--superficie); border-radius: 8px; padding: 6px 12px; display: grid; }
+.cc-lote__resumo strong { font-size: 16px; font-variant-numeric: tabular-nums; } .cc-lote__resumo span { font-size: 11px; color: var(--suave); }
+.cc-lote { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 6px; }
+.cc-lote__item { display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 8px; border: 1px solid var(--linha); border-radius: 8px; padding: 8px 10px; }
+.cc-lote__item--fora { background: var(--superficie); }
+.cc-lote__sel { display: grid; place-items: start center; padding-top: 2px; color: var(--neutro); }
+.cc-lote__linha1, .cc-lote__linha2 { display: flex; justify-content: space-between; gap: 8px; align-items: center; }
+.cc-lote__linha1 strong { font-size: 13px; overflow-wrap: anywhere; } .cc-lote__linha2 { font-size: 11.5px; color: var(--suave); }
+.cc-lote__pag { margin-top: 2px; font-size: 11.5px; overflow-wrap: anywhere; }
+.cc-lote__motivo { margin-top: 4px; font-size: 12px; color: var(--alerta); }
+.cc-lote__sep { font-size: 11.5px; text-transform: uppercase; letter-spacing: .04em; color: var(--suave); padding: 8px 2px 0; }
+.cc-sessao__ro { align-self: center; }
+.cc-hist { margin: 8px 0; font-size: 12.5px; } .cc-hist summary { cursor: pointer; font-weight: 600; } .cc-hist p { margin: 6px 0 0; color: var(--suave); overflow-wrap: anywhere; }
+.visualmente-oculto { position: absolute !important; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+@media (min-width: 1100px) { .cc-corpo { grid-template-columns: clamp(272px, 17vw, 340px) minmax(0, 1fr); } }
+.cc--sem-fila .cc-corpo { grid-template-columns: minmax(0, 1fr) !important; }
+.cc-grupo__cab { text-align: left; justify-content: flex-start; }
+.cc-cat--vazia { grid-template-areas: "rot qtd"; padding-block: 4px; } .cc-cat--vazia .cc-cat__val { display: none; }
+.cc-guia { display: grid; gap: 6px; border-left-width: 4px; }
+.cc-guia--ok { border-left-color: var(--ok); } .cc-guia--erro { border-left-color: var(--erro); } .cc-guia--alerta { border-left-color: #d39300; }
+.cc-guia__prox { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 12px; align-items: center; }
+.cc-guia__rot { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; font-weight: 650; color: var(--suave); white-space: nowrap; }
+.cc-guia__txt { font-size: 13.5px; font-weight: 600; }
+.cc-guia__outras { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.cc-chip { border: 1px solid var(--linha-forte); background: var(--card); border-radius: 99px; padding: 2px 10px; font: inherit; font-size: 12px; cursor: pointer; color: var(--texto); }
+.cc-chip:hover { background: var(--hover); } .cc-chip--erro { border-color: #e4a5ab; } .cc-chip--alerta { border-color: #e6c36a; } .cc-chip--info { border-color: #a9c5ee; } .cc-chip--ok { border-color: #8cc9a6; }
+@media (max-width: 760px) { .cc-guia__prox { grid-template-columns: 1fr; } }
+@media (min-width: 1100px) and (min-height: 700px) {
+  html[data-rota="conciliacao-bancaria"] .cc { display: flex; flex-direction: column; grid-template-rows: none; }
+  html[data-rota="conciliacao-bancaria"] .cc > * { flex: 0 0 auto; }
+  html[data-rota="conciliacao-bancaria"] .cc > .cc-corpo { flex: 1 1 0; }
+}
+@media (min-width: 1100px) and (max-width: 1499px) { html[data-rota="conciliacao-bancaria"] .painel { width: min(460px, 44vw); } }
+.cc-vazio-grande { background: var(--card); border: 1px dashed var(--linha-forte); border-radius: 10px; padding: 40px 24px; text-align: center; color: var(--suave); }
+.cc-vazio-grande h2 { font-size: 16px; color: var(--texto); margin-bottom: 6px; }
+.cc-tile--dif:has(.cc-tile__val:empty) { background: var(--card); }
+.cc-agr h3 { margin: 0 0 6px; font-size: 13px; }
+.cc-agr__itens { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; font-size: 12.5px; }
+.cc-agr__itens li { display: flex; justify-content: space-between; gap: 10px; padding: 4px 0; border-bottom: 1px dashed var(--linha); }
+.cc-agr__tot { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin: 8px 0; }
+.cc-agr__tot > div { background: var(--superficie); border-radius: 8px; padding: 6px 8px; } .cc-agr__tot dt { font-size: 10.5px; color: var(--suave); } .cc-agr__tot dd { margin: 0; font-weight: 650; font-size: 13px; font-variant-numeric: tabular-nums; }
+.cc-agr__val { font-size: 12px; margin: 0; }

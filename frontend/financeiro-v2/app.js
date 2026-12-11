@@ -9,7 +9,7 @@ import * as ded from "./telasDeducoes.js";
 import * as fdia from "./telasFaturamentoDiario.js";
 import * as tes from "./telasTesouraria.js";
 import * as fm from "./telasFechamentoMes.js";
-import * as cb from "./telasConciliacaoBancaria.js"; import * as cc from "./telasCentralConciliacao.js";
+import * as cb from "./telasConciliacaoBancaria.js"; import * as cc from "./telasCentralConciliacao.js"; import { guardarPreferencia, lerPreferencia } from "./preferenciasCentral.js";
 import * as dc from "./telasDespesasCompartilhadas.js";
 import * as colab from "./telasColaboradores.js";
 import { ligarEscalas } from "./telasEscalas.js";
@@ -804,7 +804,7 @@ async function abrirNoPainel(url, desenhar, origem) {
   painel.querySelector("[data-fechar-painel]")?.focus();
 }
 const abrirPainel = (codigo, origem) => abrirNoPainel(`/api/fv2/composicao?${qs({ codigo })}`, (d) => telas.composicao(d, { unidadeNome: nomeUnidade() }), origem);
-const ctxPainel = () => ({ permissoes: permissoesDaUnidade(), competencia: estado.competencia }); const appCentral = { estado, contexto: () => ({ permissoes: permissoesDaUnidade(), unidadeNome: nomeUnidade() }), rerender: () => { const c = $("#conteudo"); if (c && estado.cbDados && estado.rota === "conciliacao-bancaria") c.innerHTML = cc.desenharPagina(estado.cbDados, estado.filtros["conciliacao-bancaria"] ?? {}, appCentral); }, recarregar: () => { invalidarCache(); carregar(); }, guardar: (k, v) => { try { window.localStorage.setItem(`fv2.cb.${k}`, v); } catch { /* sem armazenamento: a preferência vale só nesta aba */ } }, preferencia: (k) => { try { return window.localStorage.getItem(`fv2.cb.${k}`); } catch { return null; } } };
+const ctxPainel = () => ({ permissoes: permissoesDaUnidade(), competencia: estado.competencia }); const appCentral = { estado, contexto: () => ({ permissoes: permissoesDaUnidade(), unidadeNome: nomeUnidade() }), rerender: () => { const c = $("#conteudo"); if (c && estado.cbDados && estado.rota === "conciliacao-bancaria") c.innerHTML = cc.desenharPagina(estado.cbDados, estado.filtros["conciliacao-bancaria"] ?? {}, appCentral); }, recarregar: () => { invalidarCache(); carregar(); }, guardar: guardarPreferencia, preferencia: lerPreferencia };
 const DETALHES = {
   pagar: ["conta-a-pagar", (d) => tes.detalheAPagar(d, ctxPainel())], receber: ["conta-a-receber", (d) => tes.detalheAReceber(d)],
   venda: ["venda", (d) => ven.detalheDaVenda(d)], recebimento: ["recebimento", (d) => ven.detalheDoRecebimento(d)],
@@ -827,7 +827,7 @@ function detalheDe(chave) {
   // Baixa agrupada: "agrupada:<conta,conta,...>[|<saída>]" (prévia; só a ação confirma) e "pagamento:<saída>" (composição e reversão).
   if (tipo === "agrupada") { const [obrigacoes, movimentacao] = id.split("|"); return [`/api/fv2/baixa-agrupada?${qs({ competencia: undefined, obrigacoes, movimentacao })}`, (d) => tes.detalheBaixaAgrupada(d, ctxPainel())]; }
   // 04/12: lote de comprovadas da Central de Conciliação — "cb-lote:<conta>|<início>|<fim>" (prévia revalidada; só a ação grava).
-  if (tipo === "cb-lote") { const [conta, inicio, fim] = id.split("|"); return [`/api/fv2/conciliacao-bancaria/previa-comprovadas?${qs({ competencia: undefined, conta, inicio, fim })}`, (d) => cb.loteDeComprovadas(d, ctxPainel())]; }
+  if (tipo === "cb-lote") { const [conta, inicio, fim] = id.split("|"); return [`/api/fv2/conciliacao-bancaria/previa-comprovadas?${qs({ competencia: undefined, conta, inicio, fim })}`, (d) => cb.loteDeComprovadas(d, { ...ctxPainel(), escritas: estado.cbDados?.recursos?.escritas })]; }
   if (tipo === "pagamento") return [`/api/fv2/pagamento-agrupado?${qs({ competencia: undefined, movimentacao: id })}`, (d) => tes.detalhePagamentoAgrupado(d, ctxPainel())];
   if (tipo === "vinculo") { const [obrigacao, movimentacao] = id.split("|"); return [`/api/fv2/vinculo-extrato?${qs({ competencia: undefined, obrigacao, movimentacao })}`, (d) => tes.detalheVinculoExtrato(d, ctxPainel())]; }
   // Fase 05: lançamentos que compõem um card — "card:<canal>|<modalidade>|<bandeira/operadora>|<início>|<fim>".

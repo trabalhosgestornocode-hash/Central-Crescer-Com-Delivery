@@ -157,7 +157,7 @@ function faixaResumo(d, ctx) {
 ${t("Saldo inicial do extrato", s.inicialOficialCentavos === null ? "—" : valor(s.inicialOficialCentavos), `sistema: ${moeda(s.inicialRegistradoCentavos)}`)}
 ${t(`Saldo final do extrato${s.dataFinalOficial ? ` · ${dataBR(s.dataFinalOficial)}` : ""}`, s.finalOficialCentavos === null ? "—" : valor(s.finalOficialCentavos), "o que o banco mostra")}
 ${t("Saldo registrado no sistema", valor(s.finalRegistradoCentavos), s.origemDoSaldoRegistrado === "SALDO_INFORMADO_MAIS_MOVIMENTACOES" ? "saldo informado + movimentações" : "só movimentações")}
-<button type="button" class="cc-tile cc-tile--dif cc-tile--${dif === 0 ? "ok" : "alerta"}" data-cc-diff aria-expanded="${ctx.compAberta ? "true" : "false"}"><span class="cc-tile__rot">Diferença a regularizar</span><span class="cc-tile__val">${dif === null ? "—" : valor(dif)}</span><span class="cc-tile__nota">${dif === 0 ? "o sistema reproduz o extrato" : "ver a composição"}</span></button>
+<button type="button" class="cc-tile cc-tile--dif cc-tile--${dif === 0 ? "ok" : dif === null ? "neutro" : "alerta"}" data-cc-diff aria-expanded="${ctx.compAberta ? "true" : "false"}"><span class="cc-tile__rot">Diferença a regularizar</span><span class="cc-tile__val">${dif === null ? "—" : valor(dif)}</span><span class="cc-tile__nota">${dif === 0 ? "o sistema reproduz o extrato" : "ver a composição"}</span></button>
 ${t("Linhas", `<strong>${esc(String(total))}</strong>`, i ? `${i.conciliadas.quantidade} conciliadas · ${i.pendentes.quantidade} pendentes` : "")}
 </section>${ctx.compAberta ? composicao(d) : ""}`;
 }
@@ -173,18 +173,35 @@ ${lin("Restante ainda não explicado", c.restante, "saldo inicial, outras contas
 <p class="nota">Nada é ajustado para fechar o saldo.</p></section>`;
 }
 
+/** Grupos da fila (nenhum soma categorias: cada linha mostra a própria quantidade e o próprio valor reais). */
+export const GRUPOS = [
+  { id: "resolver", rotulo: "Resolver agora", cats: ["prontas", "provaveis", "agrupadas", "parciais"] },
+  { id: "investigar", rotulo: "Investigar", cats: ["ambiguas", "divergencias", "duplicidades", "aRegistrar"] },
+  { id: "fluxos", rotulo: "Recebimentos e transferências", cats: ["recebiveis", "semOrigem", "debitosSemClass", "transferencias", "entreEmpresas"] },
+  { id: "concluidas", rotulo: "Concluídas e histórico", cats: ["conciliadas", "historico"] },
+];
+export function grupoAberto(ctx, g, fila) {
+  const x = ctx.grupos?.[g.id]; if (typeof x === "boolean") return x;
+  return g.id !== "concluidas" && g.cats.some((c) => fila[c]?.quantidade) || g.cats.includes(ctx.cat);
+}
 export function filaCentral(d, ctx) {
   const fila = resumoDaFila(d);
   const algumaSobrepoe = Object.values(fila).some((x) => x.sobrepoe);
   const item = (c) => {
     const x = fila[c.id];
-    const vazia = !x.quantidade && c.id !== "visao";
+    const vazia = !x.quantidade;
     return `<li><button type="button" class="cc-cat cc-cat--${c.tom}${ctx.cat === c.id ? " cc-cat--ativa" : ""}${vazia ? " cc-cat--vazia" : ""}" data-cc-cat="${c.id}" aria-pressed="${ctx.cat === c.id}" title="${esc(c.ajuda)}">
 <span class="cc-cat__rot">${esc(c.rotulo)}${x.sobrepoe ? ' <span class="cc-cat__sob" title="Algumas linhas também aparecem em outra categoria">∩</span>' : ""}</span>
 <span class="cc-cat__qtd">${esc(String(x.quantidade))}</span><span class="cc-cat__val">${esc(moeda(x.valorCentavos))}</span>${c.prioridade && x.quantidade ? `<span class="cc-cat__prio cc-cat__prio--${c.prioridade.toLowerCase()}">${esc(c.prioridade)}</span>` : ""}</button></li>`;
   };
+  const grupo = (g) => {
+    const aberto = grupoAberto(ctx, g, fila);
+    const comItens = g.cats.filter((id) => fila[id]?.quantidade).length;
+    return `<section class="cc-grupo" data-grupo="${g.id}"><button type="button" class="cc-grupo__cab" data-cc-grupo="${g.id}" aria-expanded="${aberto}"><span class="cc-grupo__seta" aria-hidden="true">${aberto ? "▾" : "▸"}</span><span>${esc(g.rotulo)}</span>${comItens ? `<span class="cc-grupo__marca" title="${comItens} categoria(s) com itens">${comItens}</span>` : ""}</button>${aberto ? `<ul>${g.cats.map((id) => item(categoriaPorId(id))).join("")}</ul>` : ""}</section>`;
+  };
   return `<nav class="cc-fila" aria-label="Fila inteligente"><div class="cc-fila__topo"><h2>Fila inteligente</h2><button type="button" class="cc-fila__fechar" data-cc-fila aria-label="Recolher a fila">‹</button></div>
-<ul>${CATEGORIAS.map(item).join("")}</ul>
+<ul class="cc-fila__visao">${item(categoriaPorId("visao"))}</ul>
+${GRUPOS.map(grupo).join("")}
 ${algumaSobrepoe ? '<p class="cc-fila__nota"><span class="cc-cat__sob">∩</span> uma linha pode estar em mais de uma categoria: os totais não se somam.</p>' : ""}</nav>`;
 }
 
@@ -192,9 +209,10 @@ function assistentePriorizacao(d, fila, ctx) {
   const o = orientacoes(d, fila, ctx);
   if (!o.length) return `<section class="cc-guia cc-guia--vazio"><strong>Nada urgente.</strong> Não há correspondências comprovadas, prováveis, duplicidades ou divergências aguardando.</section>`;
   const [primeiro, ...resto] = o;
-  const btn = (x) => (x.acao ? `<button type="button" class="botao botao--pequeno botao--primario" data-detalhe="${esc(x.acao.detalhe)}">${esc(x.acao.rotulo)}</button>` : `<button type="button" class="botao botao--pequeno" data-cc-cat="${x.cat}">Ver</button>`);
-  return `<section class="cc-guia" aria-label="Por onde começar"><div class="cc-guia__topo"><strong>Comece por aqui</strong><span class="nota">calculado agora, com os dados desta conta</span></div>
-<ul class="cc-guia__lista"><li class="cc-guia__item cc-guia__item--destaque cc-guia__item--${primeiro.tom}"><span>${esc(primeiro.texto)}</span>${btn(primeiro)}</li>${resto.map((x) => `<li class="cc-guia__item cc-guia__item--${x.tom}"><span>${esc(x.texto)}</span>${btn(x)}</li>`).join("")}</ul></section>`;
+  const curto = { prontas: "comprovada(s)", provaveis: "provável(is)", duplicidades: "duplicidade(s)", agrupadas: "agrupada(s)", divergencias: "divergência(s)", recebiveis: "recebível(is) sem cadastro" };
+  const btn = (x) => (x.acao ? `<button type="button" class="botao botao--pequeno botao--primario" data-detalhe="${esc(x.acao.detalhe)}">${esc(x.acao.rotulo)}</button>` : `<button type="button" class="botao botao--pequeno botao--primario" data-cc-cat="${x.cat}">Ver</button>`);
+  return `<section class="cc-guia cc-guia--${primeiro.tom}" aria-label="Próxima ação recomendada"><div class="cc-guia__prox"><span class="cc-guia__rot">Próxima ação recomendada</span><span class="cc-guia__txt">${esc(primeiro.texto)}</span>${btn(primeiro)}</div>
+${resto.length ? `<div class="cc-guia__outras"><span class="nota">Depois:</span>${resto.map((x) => `<button type="button" class="cc-chip cc-chip--${x.tom}" data-cc-cat="${x.cat}" title="${esc(x.texto)}"><strong>${esc(String(fila[x.cat].quantidade))}</strong> ${esc(curto[x.cat] ?? x.cat)}</button>`).join("")}</div>` : ""}</section>`;
 }
 
 function linhaDaLista(l, ctx) {
@@ -249,11 +267,15 @@ function painelGuiado(d, ctx) {
   const valorAgora = (i?.conciliadas.valorCentavos ?? 0) - inicio.valorCentavos;
   const cont = (rot, n) => `<div class="cc-sessao__c"><strong>${esc(String(n))}</strong><span>${esc(rot)}</span></div>`;
   const escritas = d.recursos?.escritas === false;
-  return `<section class="cc-guiado" aria-label="Conciliação guiada"><div class="cc-sessao">${cont("analisadas", g.vistas.length)}${cont("conciliadas", Math.max(0, conciliadasAgora))}${cont("puladas", g.puladas.length)}${cont("restantes", pend.length)}<div class="cc-sessao__c"><strong>${esc(moeda(Math.max(0, valorAgora)))}</strong><span>valor conciliado</span></div></div>
-${escritas ? '<p class="cc-aviso">Fase de revisão: as novas escritas da Central estão desligadas. Você pode navegar e revisar as sugestões; rejeitar sugestão e confirmar transferência não estão disponíveis.</p>' : ""}
+  return `<section class="cc-guiado" aria-label="Conciliação guiada"><div class="cc-sessao">${cont("revisadas", g.vistas.length)}${cont("puladas", g.puladas.length)}${cont("restantes", pend.length)}${escritas ? "" : `${cont("conciliadas", Math.max(0, conciliadasAgora))}<div class="cc-sessao__c"><strong>${esc(moeda(Math.max(0, valorAgora)))}</strong><span>valor conciliado</span></div>`}${escritas ? '<span class="selo selo--neutro cc-sessao__ro">Somente leitura</span>' : ""}</div>
+${escritas ? '<p class="cc-aviso"><strong>Modo somente leitura.</strong> Você pode navegar e revisar as sugestões; nenhuma ação financeira é executada por esta sessão.</p>' : ""}
 ${atual ? `<div class="cc-foco"><p class="nota">Pendência ${esc(String(pend.indexOf(atual) + 1))} de ${esc(String(pend.length))}</p><ul class="cc-linhas">${linhaDaLista(atual, { ...ctx, selecionada: atual.propostaId })}</ul>
-<div class="cc-foco__acoes"><button type="button" class="botao botao--primario" data-cc-guia-abrir="${esc(atual.propostaId)}" data-detalhe="cb-linha:${esc(atual.propostaId)}">Revisar esta pendência</button><button type="button" class="botao" data-cc-guia-pular="${esc(atual.propostaId)}">Pular</button><button type="button" class="botao" data-cc-guia-encerrar>Encerrar sessão</button></div></div>`
+<div class="cc-foco__acoes"><button type="button" class="botao" data-cc-guia-voltar ${g.pilha?.length ? "" : "disabled"}>‹ Voltar</button><button type="button" class="botao botao--primario" data-cc-guia-abrir="${esc(atual.propostaId)}" data-detalhe="cb-linha:${esc(atual.propostaId)}">Revisar esta pendência</button><button type="button" class="botao" data-cc-guia-proxima="${esc(atual.propostaId)}">Próxima ›</button><button type="button" class="botao" data-cc-guia-pular="${esc(atual.propostaId)}">Pular</button><button type="button" class="botao" data-cc-guia-encerrar>Encerrar sessão</button></div></div>`
     : '<p class="cc-vazio">Não há pendências neste conjunto. Sessão concluída.</p>'}</section>`;
+}
+
+function semExtratoHtml(d) {
+  return `<section class="cc-vazio-grande" role="status"><h2>Sem movimentações de extrato neste período</h2><p>A conta <strong>${esc(d.conta.nome)}</strong> não tem linhas de extrato entre ${esc(dataBR(d.periodo.inicio))} e ${esc(dataBR(d.periodo.fim))}. Escolha outro período acima ou importe o extrato desta conta.</p><p><a class="botao botao--pequeno" href="#/caixa-e-bancos">Ir para Extratos Bancários</a></p></section>`;
 }
 
 /** Tela principal (modos inteligente e guiado). O modo extrato continua sendo a tela tabular de sempre. */
@@ -262,12 +284,13 @@ export function centralInteligente(d, ctx = {}) {
   const fila = resumoDaFila(d);
   const c = { ...ctx, cat: ctx.cat ?? "visao", modo: ctx.modo ?? "inteligente" };
   const guiado = c.modo === "guiado";
+  const semExtrato = (d.linhas ?? []).length === 0 && !(d.duplicados ?? []).length;
   return `<div class="cc cc--${esc(c.modo)}${ctx.filaRecolhida ? " cc--sem-fila" : ""}">
 ${cabecalho(d, c)}
 ${faixaResumo(d, c)}
 <div class="cc-corpo">
 <aside class="cc-col cc-col--fila">${filaCentral(d, c)}</aside>
-<main class="cc-col cc-col--centro" data-cc-centro>${guiado ? painelGuiado(d, c) : `${assistentePriorizacao(d, fila, c)}${listaCentral(d, c)}`}</main>
+<main class="cc-col cc-col--centro" data-cc-centro>${semExtrato ? semExtratoHtml(d) : guiado ? painelGuiado(d, c) : `${assistentePriorizacao(d, fila, c)}${listaCentral(d, c)}`}</main>
 </div>
 <button type="button" class="cc-fila-reabrir" data-cc-fila aria-label="Abrir a fila inteligente">Fila ›</button>
 <p class="nota cc-rodape">${esc(d.aviso ?? "")}</p></div>`;
@@ -281,6 +304,10 @@ const docDoHistorico = (h) => /Doc\.?:\s*([^/)]+?)\s*(?:\/|\))/i.exec(String(h ?
 /** Candidato que o assistente compara: pagamento existente (vínculo) ou, na falta dele, a melhor conta em aberto do motor. */
 export function melhorCandidato(d) {
   const l = d.linha;
+  if (l.classe === "AGRUPADA" && l.candidatos?.length > 1) {
+    const cs = l.candidatos; const datas = new Set(cs.map((c) => c.data)); const nomes = [...new Set(cs.map((c) => c.pagamentos?.[0]?.contraparte).filter(Boolean))];
+    return { tipo: "AGRUPADO", valorCentavos: cs.reduce((t, c) => t + c.valorCentavos, 0), data: datas.size === 1 ? cs[0].data : null, favorecido: nomes.length === 1 ? nomes[0] : null, descricao: `${cs.length} pagamentos somados`, competencia: cs[0].pagamentos?.[0]?.competencia ?? null, categoria: null, situacao: "Registrados, não conciliados", documento: null, vencimento: null, fonte: cs[0].fonte };
+  }
   if (l.candidatos?.length) { const c = l.candidatos[0]; const p = c.pagamentos?.[0]; return { tipo: "PAGAMENTO", valorCentavos: c.valorCentavos, data: c.data, favorecido: p?.contraparte ?? null, descricao: c.descricao, competencia: p?.competencia ?? null, categoria: p?.categoria ?? null, situacao: c.situacaoConciliacao === "NAO_CONCILIADA" ? "Registrado, não conciliado" : String(c.situacaoConciliacao ?? "").toLowerCase(), documento: null, vencimento: null, fonte: c.fonte }; }
   const s = d.inteligencia?.titulos?.sugestoes?.[0];
   if (s) { const c = s.candidato; return { tipo: "OBRIGACAO", valorCentavos: c.saldoCentavos ?? c.valorCentavos, valorOriginalCentavos: c.valorCentavos ?? null, data: c.vencimento ?? c.data ?? null, favorecido: c.contraparteNome ?? c.favorecido ?? null, descricao: c.descricao ?? null, competencia: c.competencia ?? null, categoria: c.categoria ?? null, situacao: "Em aberto", documento: null, vencimento: c.vencimento ?? null, nivel: s.nivel }; }
@@ -311,6 +338,23 @@ ${campo("Situação", esc(l.rotuloSituacao ?? ""), esc(c.situacao ?? ""), null)}
 </tbody></table>
 ${difValor === null || difValor === 0 ? "" : `<p class="cc-cmp__dif">Diferença de valor: <strong>${esc(moeda(Math.abs(difValor)))}</strong> ${difValor < 0 ? "(o banco pagou menos que o registrado: possível pagamento parcial)" : "(o banco pagou mais que o registrado)"}</p>`}
 <p class="cc-cmp__leg"><span class="cc-lg cc-lg--igual">✓ igual</span><span class="cc-lg cc-lg--diferente">≠ diferente</span><span class="cc-lg cc-lg--desconhecido">? desconhecido</span></p></section>`;
+}
+
+/** Composição do pagamento (agrupado ou parcial): só os valores que o motor já trouxe; a diferença é conta simples banco − soma. */
+export function composicaoDoPagamento(d) {
+  const l = d.linha; const cs = l.candidatos ?? [];
+  if (!cs.length || !["AGRUPADA", "DIVERGENTE"].includes(l.classe)) return "";
+  const soma = cs.reduce((t, c) => t + c.valorCentavos, 0);
+  const itens = l.classe === "AGRUPADA" ? cs : cs.slice(0, 1);
+  const somaItens = itens.reduce((t, c) => t + c.valorCentavos, 0);
+  const dif = l.valorCentavos - somaItens;
+  const entrada = l.sentido === "ENTRADA";
+  const titulo = l.classe === "AGRUPADA" ? (entrada ? "Recebimento agrupado" : "Pagamento agrupado") : "Pagamento parcial ou com diferença";
+  const linhas = itens.map((c) => `<li><span>${esc(c.pagamentos?.[0]?.contraparte ?? c.descricao ?? "registro")}<span class="nota"> · ${esc(dataBR(c.data))}</span></span>${valor(c.valorCentavos)}</li>`).join("");
+  const valida = dif === 0 ? '<span class="selo selo--ok">Soma exata</span>' : `<span class="selo selo--${l.classe === "DIVERGENTE" && dif > 0 ? "alerta" : "erro"}">${dif > 0 ? "Banco maior que o registrado" : "Banco menor que o registrado"}</span>`;
+  return `<section class="cc-agr" aria-label="Composição do pagamento"><h3>${esc(titulo)}</h3><ul class="cc-agr__itens">${linhas}</ul>
+<dl class="cc-agr__tot"><div><dt>Valor no banco</dt><dd>${valor(assinado(l))}</dd></div><div><dt>Soma dos registros</dt><dd>${valor(l.sentido === "SAIDA" ? -somaItens : somaItens)}</dd></div><div><dt>${dif === 0 ? "Diferença" : "Diferença (residual)"}</dt><dd>${valor(dif)}</dd></div></dl>
+<p class="cc-agr__val">${valida}${l.classe === "AGRUPADA" ? ' <span class="nota">A composição vem do motor; montar outra combinação livremente ainda não é suportado nesta tela.</span>' : ' <span class="nota">O residual só é baixado pelo fluxo oficial de pagamento parcial, com confirmação.</span>'}</p></section>`;
 }
 
 /** Evidências a favor e pontos de atenção da melhor sugestão (textos do motor; a pontuação não é exibida como probabilidade). */
@@ -345,7 +389,7 @@ ${escritasOff ? '<p class="cc-aviso">Fase de revisão: rejeitar sugestão, desfa
 export function assistenteDaLinha(d, ctx = {}) {
   const l = d.linha; const s = sugestaoDaLinha(l);
   return `<section class="cc-ass"><div class="cc-ass__sug"><span class="cc-ass__rot">Melhor sugestão do sistema</span><p class="cc-ass__txt">${esc(s.texto)}</p><p>${selo(s.nivel[0], s.nivel[1])}${s.acao ? ` <span class="nota">${esc(s.acao)}</span>` : ""}</p></div>
-${comparacao(d)}${evidencias(d)}${acoesDisponiveis(d, ctx)}</section><h3 class="cc-ass__todas">Todas as sugestões e ações oficiais</h3>`;
+${comparacao(d)}${composicaoDoPagamento(d)}${evidencias(d)}<details class="cc-hist"><summary>Histórico bancário completo</summary><p>${esc(l.historico ?? "")}</p></details>${acoesDisponiveis(d, ctx)}</section><h3 class="cc-ass__todas">Todas as sugestões e ações oficiais</h3>`;
 }
 
 // ───────────────────── Eventos (delegação) ─────────────────────
@@ -368,23 +412,42 @@ export function tratarClique(e, app) {
   if (q("[data-cc-mais]")) { st.cbLimite = (st.cbLimite ?? 150) + 150; app.rerender(); return true; }
   if (q("[data-cc-fila]")) { st.cbFilaRecolhida = !st.cbFilaRecolhida; app.guardar("fila", st.cbFilaRecolhida ? "0" : "1"); app.rerender(); return true; }
   if (q("[data-cc-recarregar]")) { app.recarregar(); return true; }
+  const gr = q("[data-cc-grupo]");
+  if (gr) { const id = gr.dataset.ccGrupo; const g = GRUPOS.find((x) => x.id === id); st.cbGrupos = { ...(st.cbGrupos ?? {}), [id]: !grupoAberto({ grupos: st.cbGrupos, cat: st.cbCat }, g, resumoDaFila(st.cbDados)) }; app.rerender(); return true; }
+  const ant = q("[data-cc-guia-voltar]");
+  if (ant) { const g = st.cbGuia ?? iniciarGuia(st); const volta = g.pilha.pop(); if (volta) { g.puladas = g.puladas.filter((x) => x !== volta); g.vistas = g.vistas.filter((x) => x !== volta); g.atual = volta; } app.rerender(); return true; }
+  const prox = q("[data-cc-guia-proxima]");
+  if (prox) { const g = st.cbGuia ?? iniciarGuia(st); const id = prox.dataset.ccGuiaProxima; g.pilha.push(id); if (!g.vistas.includes(id)) g.vistas.push(id); g.atual = null; app.rerender(); return true; }
+  const lsel = q("[data-cc-lote-sel]"), ltodas = q("[data-cc-lote-todas]");
+  if (lsel || ltodas) { const painel = t.closest("#painel") ?? document; if (ltodas) { const cx = [...painel.querySelectorAll("[data-cc-lote-sel]")]; const tudo = cx.every((c) => c.checked); for (const c of cx) c.checked = !tudo; } atualizarLote(painel); return false; }
   const pular = q("[data-cc-guia-pular]");
-  if (pular) { const g = st.cbGuia ?? iniciarGuia(st); if (!g.puladas.includes(pular.dataset.ccGuiaPular)) g.puladas.push(pular.dataset.ccGuiaPular); g.atual = null; app.rerender(); return true; }
+  if (pular) { const g = st.cbGuia ?? iniciarGuia(st); if (!g.puladas.includes(pular.dataset.ccGuiaPular)) g.puladas.push(pular.dataset.ccGuiaPular); g.pilha.push(pular.dataset.ccGuiaPular); g.atual = null; app.rerender(); return true; }
   if (q("[data-cc-guia-encerrar]")) { st.cbModo = "inteligente"; app.guardar("modo", "inteligente"); app.rerender(); return true; }
   return false;
 }
+/** Revisão de lote: recalcula quantidade, total e o campo que o formulário oficial envia, conforme as marcações. */
+export function atualizarLote(raiz) {
+  const marcadas = [...raiz.querySelectorAll("[data-cc-lote-sel]")].filter((c) => c.checked);
+  const total = marcadas.reduce((t, c) => t + Number(c.dataset.valor || 0), 0);
+  const q = raiz.querySelector("[data-cc-lote-qtd]"); if (q) q.textContent = String(marcadas.length);
+  const v = raiz.querySelector("[data-cc-lote-total]"); if (v) v.textContent = moeda(total);
+  const campo = raiz.querySelector('form [name="propostas"]'); if (campo) campo.value = marcadas.map((c) => c.value).join(",");
+  const b = raiz.querySelector("form.cb-acao button[type=submit]"); if (b) { b.textContent = `Vincular ${marcadas.length} comprovada(s)`; b.disabled = marcadas.length === 0; }
+}
 export function iniciarGuia(st) {
   const i = st.cbDados?.indicadores;
-  if (!st.cbGuia) st.cbGuia = { vistas: [], puladas: [], atual: null, inicio: { conciliadas: i?.conciliadas.quantidade ?? 0, valorCentavos: i?.conciliadas.valorCentavos ?? 0 } };
+  if (!st.cbGuia) st.cbGuia = { chave: st.cbDados?.conta ? `${st.cbDados.conta.id}|${st.cbDados.periodo.inicio}|${st.cbDados.periodo.fim}|${st.unidade ?? ""}` : null, vistas: [], puladas: [], pilha: [], atual: null, inicio: { conciliadas: i?.conciliadas.quantidade ?? 0, valorCentavos: i?.conciliadas.valorCentavos ?? 0 } };
   return st.cbGuia;
 }
 /** Contexto de desenho a partir do estado da página (modo, categoria, busca, sessão guiada e preferências do usuário). */
 export function contextoDaPagina(app, f = {}) {
   const st = app.estado;
   st.cbModo ??= ["inteligente", "guiado", "extrato"].includes(app.preferencia?.("modo")) ? app.preferencia("modo") : "inteligente";
+  const chave = st.cbDados?.conta ? `${st.cbDados.conta.id}|${st.cbDados.periodo.inicio}|${st.cbDados.periodo.fim}|${st.unidade ?? ""}` : null;
+  if (st.cbGuia && st.cbGuia.chave !== chave) { st.cbGuia = null; st.cbSel = null; } // a sessão só vale para o mesmo conjunto (conta, período e unidade)
   if (st.cbModo === "guiado" && !st.cbGuia) iniciarGuia(st);
   st.cbFilaRecolhida ??= app.preferencia?.("fila") === "0";
-  return { ...app.contexto(), modo: st.cbModo, cat: st.cbCat ?? "visao", limite: st.cbLimite ?? 150, busca: st.cbBusca ?? "", compAberta: Boolean(st.cbCompAberta), filaRecolhida: st.cbFilaRecolhida, guia: st.cbGuia, selecionada: st.cbSel, ordem: f.ordem, aba: f.aba };
+  return { ...app.contexto(), modo: st.cbModo, cat: st.cbCat ?? "visao", limite: st.cbLimite ?? 150, busca: st.cbBusca ?? "", compAberta: Boolean(st.cbCompAberta), filaRecolhida: st.cbFilaRecolhida, grupos: st.cbGrupos, guia: st.cbGuia, selecionada: st.cbSel, ordem: f.ordem, aba: f.aba };
 }
 let ligado = false;
 /** Página da Central: no modo extrato, a tela tabular de sempre (com o seletor de modo); nos outros, a estação de trabalho. */
