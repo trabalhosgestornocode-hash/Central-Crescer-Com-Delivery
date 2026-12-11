@@ -27,6 +27,23 @@ const ILUSTRA = {
 export const ilustracao = (tipo) => `<svg viewBox="0 0 56 56" aria-hidden="true" ${TRACO}>${ILUSTRA[tipo] ?? ILUSTRA[{ chips: "adicional", confeitaria: "sobremesa", gelateria: "sobremesa", hamburgueria: "sanduiche" }[tipo] ?? "outro"]}</svg>`;
 
 const chip = (situacao) => { const s = SITUACAO[situacao] ?? SITUACAO.rascunho; return `<span class="c2-chip c2-${s.tom}">${E(s.rotulo)}</span>`; };
+// produto final custeado por peso/volume: o custo é por kg (ou l), não por unidade
+const porPeso = (ci) => (["g", "kg", "ml", "l"].includes(ci?.unidade_rendimento) ? { unidade: unidadeRend(ci.unidade_rendimento, 1) } : {});
+/** Rentabilidade por quilo em cada tarifa do buffet. Só para ficha vendida por peso (sem preço unitário) com custo confiável. */
+export function tarifasBuffet(ci) {
+  const b = ci?.buffet;
+  if (!b || ci.principal || b.custo_kg == null || !(Number(b.custo_kg) >= 0)) return [];
+  return b.faixas.filter((f) => f.preco_kg > 0).map((f) => ({ rotulo: f.rotulo, preco_kg: f.preco_kg, cmv_pct: (b.custo_kg / f.preco_kg) * 100, margem_kg: f.preco_kg - b.custo_kg, margem_pct: (1 - b.custo_kg / f.preco_kg) * 100 }));
+}
+export function htmlTarifasBuffet(ci) {
+  const l = tarifasBuffet(ci);
+  if (!l.length) return "";
+  const kg = ci.buffet.custo_kg;
+  return `<table class="c2-bf-mini"><caption>Buffet · custo ${moeda(kg)}/kg · ${moeda(kg / 1000)}/g</caption>
+    <thead><tr><th scope="col">Tarifa por kg</th><th scope="col">CMV</th><th scope="col">Margem/kg</th><th scope="col">Margem</th></tr></thead>
+    <tbody>${l.map((t) => `<tr><th scope="row">${E(t.rotulo)} <small>${moeda(t.preco_kg)}</small></th><td>${pct(t.cmv_pct, 1)}</td><td class="${t.margem_kg < 0 ? "c2-neg" : ""}">${moeda(t.margem_kg)}</td><td>${pct(t.margem_pct, 1)}</td></tr>`).join("")}</tbody></table>`;
+}
+
 const acimaMeta = (c, meta) => meta != null && c?.cmv_pct != null && c.cmv_pct > meta;
 
 /** Indicadores do topo do catálogo (só valores calculáveis; média simples identificada como tal). */
@@ -43,7 +60,7 @@ export function htmlIndicadores(ind, { meta, acima }) {
 }
 
 /** Card de um produto (stretched link: o nome é o botão; o card inteiro é clicável). */
-export function htmlCard(p, ci, { meta }) {
+export function htmlCard(p, ci, { meta, controles = "" }) {
   const tipo = ci?.tipo ?? p.tipo; const prep = tipo === "submontagem";
   const variacao = variacaoDe(ci?.tamanho);
   const c = ci?.principal ?? null;
@@ -51,10 +68,10 @@ export function htmlCard(p, ci, { meta }) {
   const foto = ci?.imagem_url;
   const pend = ci ? ci.pendencias : p.pendencias.filter((x) => x.codigo !== "sem_preco_venda").length;
   const valores = !!ci;
-  return `<li><article class="c2-card ${pend ? "c2-card-pend" : ""} ${acimaMeta(c, meta) ? "c2-card-meta" : ""}">
+  return `<li><article class="c2-card c2-est-${ci?.disponibilidade ?? "ativo"} ${pend ? "c2-card-pend" : ""} ${acimaMeta(c, meta) ? "c2-card-meta" : ""}">${controles}
     <div class="c2-card-foto c2-cat-${E(tipo)}">${foto ? `<img src="${E(foto)}" alt="" loading="lazy" />` : ilustracao(tipo)}</div>
     <div class="c2-card-corpo">
-      <p class="c2-card-cat">${E(categoriaDe(tipo))}${variacao ? ` <span>${E(variacao)}</span>` : ""}</p>
+      <p class="c2-card-cat">${E(categoriaDe(tipo))}${variacao ? ` <span>${E(variacao)}</span>` : ""}${ci?.revenda ? " <span>Revenda</span>" : ""}</p>
       <h3 class="c2-card-nome"><button class="c2-card-link" data-acao="abrir-ficha" data-id="${E(p.id)}">${E(p.nome)}</button></h3>
       <p class="c2-card-status">${chip(p.situacao)}${pend ? `<span class="c2-card-npend">${pend} pendência${pend === 1 ? "" : "s"}</span>` : ""}</p>
       ${!valores ? "" : prep ? `
@@ -74,44 +91,48 @@ export function htmlCard(p, ci, { meta }) {
  * Card da vitrine do Modo Gestão: a foto e o preço vêm primeiro; CMV em destaque ao lado do preço; custo, margem bruta e
  * contribuição numa linha secundária. Selo de homologação sobre a foto. Valor desconhecido = "—", nunca zero.
  */
-export function htmlCardGestao(p, ci, { meta }) {
+export function htmlCardGestao(p, ci, { meta, controles = "" }) {
   const tipo = ci?.tipo ?? p.tipo; const variacao = variacaoDe(ci?.tamanho);
   const c = ci?.principal ?? null; const cust = ci?.custo; const foto = ci?.imagem_url;
   const pend = ci ? ci.pendencias : p.pendencias.filter((x) => x.codigo !== "sem_preco_venda").length;
   const alerta = acimaMeta(c, meta); const neg = c?.margem_contribuicao != null && c.margem_contribuicao < 0;
   const s = SITUACAO[p.situacao] ?? SITUACAO.rascunho;
   // Pendência vem antes do selo: uma ficha homologada que perdeu um custo nunca aparece só como "Homologada".
-  const selo = pend ? `<span class="c2-selo ${p.situacao === "inconsistente" ? "c2-selo-bad" : "c2-selo-pend"}">${pend} pendência${pend === 1 ? "" : "s"}</span>`
-    : p.situacao === "homologada" ? `<span class="c2-selo c2-selo-ok" title="Custo oficial aprovado pela empresa"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7"/></svg>Homologada</span>`
+  // Homologação é um estado à parte da situação técnica: ficha homologada com custo pendente mostra os dois.
+  const homologada = ci?.homologacao === "homologada";
+  const check = `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7"/></svg>`;
+  const selo = pend && homologada ? `<span class="c2-selo c2-selo-ok" title="Receita homologada">${check}Homologada · ${pend} pendência${pend === 1 ? "" : "s"}</span>`
+    : pend ? `<span class="c2-selo ${p.situacao === "inconsistente" ? "c2-selo-bad" : "c2-selo-pend"}">${pend} pendência${pend === 1 ? "" : "s"}</span>`
+    : homologada || p.situacao === "homologada" ? `<span class="c2-selo c2-selo-ok" title="Custo oficial aprovado pela empresa"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7"/></svg>Homologada</span>`
       : `<span class="c2-selo c2-selo-${s.tom}">${E(s.rotulo)}</span>`;
-  return `<li><article class="c2-card c2-vitrine ${pend ? "c2-card-pend" : ""} ${alerta || neg ? "c2-card-meta" : ""}">
+  return `<li><article class="c2-card c2-vitrine c2-est-${ci?.disponibilidade ?? "ativo"} ${pend ? "c2-card-pend" : ""} ${alerta || neg ? "c2-card-meta" : ""}">${controles}
     <div class="c2-card-foto c2-cat-${E(tipo)}">${foto ? `<img src="${E(foto)}" alt="" loading="lazy" />` : ilustracao(tipo)}${selo}</div>
     <div class="c2-card-corpo">
-      <p class="c2-card-cat">${E(categoriaDe(tipo))}${variacao ? ` · <span>${E(variacao)}</span>` : ""}</p>
+      <p class="c2-card-cat">${E(categoriaDe(tipo))}${variacao ? ` · <span>${E(variacao)}</span>` : ""}${ci?.revenda ? " · <span>Revenda</span>" : ""}</p>
       <h3 class="c2-card-nome"><button class="c2-card-link" data-acao="abrir-ficha" data-id="${E(p.id)}">${E(p.nome)}</button></h3>
-      <div class="c2-vit-preco">
+      ${tarifasBuffet(ci).length ? htmlTarifasBuffet(ci) : `<div class="c2-vit-preco">
         <p><strong class="${c ? "" : "c2-card-sem"}">${c ? moeda(c.preco) : "Sem preço"}</strong>${c ? `<small>${E(CANAL[c.canal] ?? c.canal)}</small>` : ""}</p>
         <span class="c2-vit-cmv ${alerta ? "c2-vit-cmv-alerta" : ""}" title="CMV: custo ÷ preço"><small>CMV</small>${c?.cmv_pct != null ? pct(c.cmv_pct, 1) : "—"}</span>
       </div>
       <dl class="c2-vit-num">
-        <div><dt>Custo</dt><dd>${cust != null ? moeda(cust) : "—"}</dd></div>
+        <div><dt>Custo</dt><dd>${cust != null ? moeda(cust, porPeso(ci)) : "—"}</dd></div>
         <div><dt>M. bruta</dt><dd>${c?.margem_bruta != null ? moeda(c.margem_bruta) : "—"}</dd></div>
         <div class="${neg ? "c2-num-alerta" : ""}"><dt>Contribuição</dt><dd>${c?.margem_contribuicao != null ? moeda(c.margem_contribuicao) : "—"}</dd></div>
-      </dl>
+      </dl>`}
     </div></article></li>`;
 }
 
 /** Linha da lista (tabela) — mesmas informações do card, em colunas. */
-export function htmlLinhaTabela(p, ci, { meta, comPreco = true }) {
+export function htmlLinhaTabela(p, ci, { meta, comPreco = true, controles = "" }) {
   const tipo = ci?.tipo ?? p.tipo; const prep = tipo === "submontagem"; const c = ci?.principal ?? null;
   const pend = ci ? ci.pendencias : p.pendencias.filter((x) => x.codigo !== "sem_preco_venda").length;
   const variacao = variacaoDe(ci?.tamanho);
-  return `<tr><th scope="row"><span class="c2-lin"><span class="c2-lin-foto c2-cat-${E(tipo)}">${ci?.imagem_url ? `<img src="${E(ci.imagem_url)}" alt="" loading="lazy" />` : ilustracao(tipo)}</span>
-      <span class="c2-lin-txt"><button class="c2-link c2-lin-nome" data-acao="abrir-ficha" data-id="${E(p.id)}">${E(p.nome)}</button><small>${E(categoriaDe(tipo))}${variacao ? ` · ${E(variacao)}` : ""}</small></span></span></th>
+  return `<tr class="c2-est-${ci?.disponibilidade ?? "ativo"}"><th scope="row"><span class="c2-lin"><span class="c2-lin-foto c2-cat-${E(tipo)}">${ci?.imagem_url ? `<img src="${E(ci.imagem_url)}" alt="" loading="lazy" />` : ilustracao(tipo)}</span>
+      <span class="c2-lin-txt"><button class="c2-link c2-lin-nome" data-acao="abrir-ficha" data-id="${E(p.id)}">${E(p.nome)}</button><small>${E(categoriaDe(tipo))}${variacao ? ` · ${E(variacao)}` : ""}</small></span>${controles ? `<span class="c2-lin-ctl">${controles}</span>` : ""}</span></th>
     <td data-rotulo="Situação">${chip(p.situacao)}${pend ? ` <span class="c2-card-npend">${pend}</span>` : ""}</td>
-    ${ci ? `<td data-rotulo="${prep ? "Custo por unidade" : "Custo"}" class="c2-num">${ci.custo != null ? moeda(ci.custo, prep ? { unidade: unidadeRend(ci.unidade_rendimento, 1) } : {}) : '<span class="c2-dado-sec">indisponível</span>'}</td>
+    ${ci ? `<td data-rotulo="${prep ? "Custo por unidade" : "Custo"}" class="c2-num">${ci.custo != null ? moeda(ci.custo, prep ? { unidade: unidadeRend(ci.unidade_rendimento, 1) } : porPeso(ci)) : '<span class="c2-dado-sec">indisponível</span>'}</td>
     <td data-rotulo="${prep ? "Rendimento" : "Preço"}" class="c2-num">${prep ? `${numero(ci.rendimento, 3)} ${E(unidadeRend(ci.unidade_rendimento, ci.rendimento))}` : c ? `${moeda(c.preco)} <small>${E(CANAL[c.canal] ?? c.canal)}</small>` : '<span class="c2-dado-sec">sem preço</span>'}</td>
-    ${prep || !comPreco ? "" : `<td data-rotulo="CMV" class="c2-num ${acimaMeta(c, meta) ? "c2-neg" : ""}">${c?.cmv_pct != null ? pct(c.cmv_pct, 1) : "—"}</td>
+    ${!prep && comPreco && tarifasBuffet(ci).length ? `<td data-rotulo="Buffet" colspan="3" class="c2-bf-cel">${htmlTarifasBuffet(ci)}</td>` : prep || !comPreco ? "" : `<td data-rotulo="CMV" class="c2-num ${acimaMeta(c, meta) ? "c2-neg" : ""}">${c?.cmv_pct != null ? pct(c.cmv_pct, 1) : "—"}</td>
     <td data-rotulo="Margem bruta" class="c2-num">${c?.margem_bruta != null ? moeda(c.margem_bruta) : "—"}</td>
     <td data-rotulo="Contribuição" class="c2-num ${c?.margem_contribuicao < 0 ? "c2-neg" : ""}">${c?.margem_contribuicao != null ? moeda(c.margem_contribuicao) : "—"}</td>`}` : ""}</tr>`;
 }

@@ -246,6 +246,15 @@ export const requisitosCompletos = (unidade) => unidade?.fontes?.situacao === SI
  */
 export const TIPOS_SEM_DEPENDENCIA_DE_FONTES = Object.freeze(["DESPESA_PAGA", "NOVA_OBRIGACAO", "BAIXA_DE_OBRIGACAO", "VINCULO_DE_DOCUMENTO", "SOLICITACAO_DE_REVISAO", "CONTA_RELATADA", "INTERCOMPANY"]);
 export const requisitosParaOperacao = (unidade, tipo) => TIPOS_SEM_DEPENDENCIA_DE_FONTES.includes(tipo) || requisitosCompletos(unidade);
+/**
+ * 10/12: o bloqueio de APLICAÇÃO de uma proposta pendente é calculado NA LEITURA, com o cadastro e as regras de hoje (a aprovação
+ * já revalida assim). Antes, o valor gravado na criação ficava congelado: propostas de conta a pagar criadas antes de 26/11 seguiam
+ * "bloqueadas pelo cadastro" para sempre, embora conta a pagar não dependa das fontes. Proposta já decidida mantém o que tinha.
+ */
+export function bloqueioDeAplicacaoAtual(cfg, { unidadeId, tipo, estado, bloqueioGravado = null }) {
+  if (estado !== "AGUARDANDO_REVISAO") return bloqueioGravado ?? null;
+  return requisitosParaOperacao(unidadePorId(cfg, unidadeId), tipo) ? null : "REQUISITOS_FINANCEIROS_INCOMPLETOS";
+}
 
 /** Mascara um JID de grupo/participante para log: só os 4 últimos dígitos. */
 export function mascarar(jid) {

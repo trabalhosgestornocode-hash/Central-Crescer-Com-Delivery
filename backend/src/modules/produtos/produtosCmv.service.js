@@ -8,17 +8,20 @@
 import { supabase } from "../../config/supabase.js";
 import { ApiError } from "../../shared/ApiError.js";
 import * as v from "../../shared/validar.js";
-import { carregarGrafo, lerTudo, recalcularCache, produtosAfetadosPorProduto, produtosAfetadosPorInsumo, custoTotalProduto, componentesDiretos, rendimentoDe } from "./custo.js";
-import { diagnosticarOrganizacao, elegibilidadeHomologacao, dimensoesDaFicha, CATALOGO_PENDENCIAS } from "./diagnostico.js";
+import { carregarGrafo, lerTudo, recalcularCache, produtosAfetadosPorProduto, produtosAfetadosPorInsumo, custoTotalProduto, componentesDiretos, rendimentoDe, carregarMaoDeObra, custoDesconhecido } from "./custo.js";
+import { diagnosticarOrganizacao, resumir, elegibilidadeHomologacao, dimensoesDaFicha, CATALOGO_PENDENCIAS } from "./diagnostico.js";
 import { previaRevisaoRendimentos, validarLoteRendimentos } from "./revisaoRendimento.js";
 import { calcularAproveitamento } from "./aproveitamento.js";
 import { simularPreco } from "./precificacao.js";
 import { condicoesComerciais } from "../cmv/cmv.condicoes.js";
-import { definirHomologacao } from "./produtos.service.js";
+import { homologarFichas } from "./produtos.service.js";
 import { naturezaCusto } from "../insumos/insumos.calc.js";
 import { pendenciasCargaAbertas, CODIGOS_CARGA_BLOQUEANTES } from "./pendenciasCarga.js";
 import { homologadasComInconsistencia } from "./integridade.js";
 import { montarCatalogo } from "./catalogoIndicadores.js";
+import { planejarHomologacao } from "./homologacao.js";
+import { montarRetrato, compararRetratos, variacaoFinanceira, temPreparo } from "./versoes.js";
+import { disponibilidadeDe } from "./disponibilidade.js";
 
 const tabelaAusente = (e) => e && /does not exist|schema cache|could not find|column/i.test(e.message ?? "");
 
@@ -45,22 +48,24 @@ async function origensDaOrganizacao(organizacaoId) {
 }
 
 /** Contexto completo de UMA leitura (um grafo, sem N+1). */
-async function contexto(organizacaoId) {
+async function contexto(organizacaoId, { incluirInativos = false } = {}) {
   const grafo = await carregarGrafo(organizacaoId);
   const [precos, condicoes, cargas] = await Promise.all([
     precosDaOrganizacao(grafo),
     condicoesComerciais({ organizacaoId }).catch(() => ({ configurado: false, canais: [] })),
-    lerTudo((de, ate) => supabase.from("catalogo_origem").select("entidade_id, pendencias").eq("organizacao_id", organizacaoId).eq("entidade", "produto").order("id").range(de, ate)),
+    lerTudo((de, ate) => supabase.from("catalogo_origem").select("entidade_id, referencia, pendencias").eq("organizacao_id", organizacaoId).eq("entidade", "produto").order("id").range(de, ate)),
   ]);
+  const categorias = new Map((cargas.data ?? []).map((o) => [o.entidade_id, o.referencia?.fontes?.[0]?.categoria ?? null]));
   const cargaPorProduto = new Map();
   for (const o of cargas.data ?? []) cargaPorProduto.set(o.entidade_id, [...(cargaPorProduto.get(o.entidade_id) ?? []), ...(o.pendencias ?? [])]);
   const precoVigente = new Map([...precos].map(([id, ls]) => [id, Math.max(0, ...ls.map((l) => Number(l.preco) || 0)) || null]));
   // Mapa sempre "presente": a falta de preço é exibida como pendência (dimensão comercial, não técnica).
   const diag = diagnosticarOrganizacao(grafo, {
+    incluirInativos,
     precoVendaPorProduto: precoVigente.size ? precoVigente : new Map([["__sem_tabela__", null]]),
     pendenciasCarga: (pid) => pendenciasCargaAbertas(cargaPorProduto.get(pid) ?? []).filter((x) => CODIGOS_CARGA_BLOQUEANTES.has(x.codigo)),
   });
-  return { grafo, precos, precoVigente, condicoes, diag };
+  return { grafo, precos, precoVigente, condicoes, diag, categorias };
 }
 
 /** Modelo de operação inferido dos DADOS (nunca do nome/ID): orienta quais etapas e textos o front mostra. */
@@ -80,17 +85,22 @@ export function perfilOperacao(grafo) {
 
 export async function saude({ organizacaoId }) {
   const { grafo, precos, precoVigente, condicoes, diag } = await contexto(organizacaoId);
-  const vendaveis = diag.produtos.filter((p) => p.vendavel && p.tipo !== "submontagem");
+  // Indicadores do CARDÁPIO ATIVO: produto final pausado aparece à parte (inativo já fica fora do diagnóstico).
+  // Preparações continuam inteiras no diagnóstico, usadas ou não por produto pausado.
+  const pausados = new Set(grafo.produtos.filter((p) => disponibilidadeDe(p) === "pausado" && p.tipo !== "submontagem").map((p) => p.id));
+  const emCardapio = diag.produtos.filter((p) => !pausados.has(p.id));
+  const vendaveis = emCardapio.filter((p) => p.vendavel && p.tipo !== "submontagem");
   const comPreco = vendaveis.filter((p) => precoVigente.get(p.id) > 0).length;
   const temCond = !!condicoes.configurado;
-  const dims = diag.produtos.map((p) => dimensoesDaFicha(p, { temPreco: precoVigente.get(p.id) > 0, temCondicoesCanal: temCond }));
+  const dims = emCardapio.map((p) => dimensoesDaFicha(p, { temPreco: precoVigente.get(p.id) > 0, temCondicoesCanal: temCond }));
   const { data: corr, error: eCorr } = await supabase.from("catalogo_correcoes").select("tipo, created_at").eq("organizacao_id", organizacaoId).order("created_at", { ascending: false }).limit(500);
   const evolucao = {};
   for (const c of tabelaAusente(eCorr) ? [] : corr ?? []) { const m = String(c.created_at).slice(0, 7); evolucao[m] = (evolucao[m] ?? 0) + 1; }
   const ultimaAtualizacaoCusto = [...grafo.insumoById.values()].map((i) => i.preco_atualizado_em).filter(Boolean).sort().at(-1) ?? null;
   return {
     perfil: perfilOperacao(grafo),
-    resumo: diag.resumo,
+    resumo: pausados.size ? resumir(emCardapio, grafo, diag.causasRaiz) : diag.resumo,
+    pausados: pausados.size,
     dimensoes: {
       receita_completa: dims.filter((d) => d.receita_completa).length,
       custo_confiavel: dims.filter((d) => d.custo_confiavel).length,
@@ -122,7 +132,7 @@ export async function pendencias({ organizacaoId }) {
 
 /** Catálogo visual (cards/lista) com custo, preço oficial, CMV e margens por produto. Somente leitura. */
 export async function catalogo({ organizacaoId }) {
-  return montarCatalogo(await contexto(organizacaoId));
+  return montarCatalogo(await contexto(organizacaoId, { incluirInativos: true }));
 }
 
 // ------------------------------------------------------------------ D1: custo zero declarado
@@ -201,11 +211,11 @@ export const ETAPAS_POR_NATUREZA = {
  */
 export function montarRecuperacao(produtoId, grafo, diagItem, precos = []) {
   const p = grafo.produtos.find((x) => x.id === produtoId);
-  const natureza = p.tipo === "submontagem" || p.vendavel === false ? "preparacao" : "produto_final";
+  const natureza = p.revenda ? "revenda" : p.tipo === "submontagem" || p.vendavel === false ? "preparacao" : "produto_final";
   const cods = new Set((diagItem?.pendencias ?? []).map((x) => x.codigo));
   const etapaDe = { sem_componentes: "ingredientes", quantidade_invalida: "ingredientes", insumo_sem_custo: "ingredientes", insumo_inativo: "ingredientes",
     preparacao_comprometida: "ingredientes", ciclo: "ingredientes", rendimento_unidade_suspeita: "porcionamento", rendimento_expansao_alta: "porcionamento",
-    rendimento_sem_unidade: "porcionamento", sem_preco_venda: "precos" };
+    rendimento_sem_unidade: "porcionamento", sem_preco_venda: "precos", pendencia_carga: "ingredientes", quantidade_unidade_suspeita: "ingredientes", custo_aquisicao_desconhecido: "complementares" };
   const pendentes = new Set([...cods].map((c) => etapaDe[c]).filter(Boolean));
   const etapas = ETAPAS_POR_NATUREZA[natureza].map((e) => ({
     etapa: e,
@@ -222,13 +232,14 @@ export function montarRecuperacao(produtoId, grafo, diagItem, precos = []) {
       porcionamento: { rendimento: rendimentoDe(produtoId, grafo), unidade_rendimento: grafo.unidadeRendimentoById.get(produtoId) ?? null },
       precos: precos.map((l) => ({ canal: l.canal, tabela: l.tabela, preco: Number(l.preco), origem: l.origem ?? null })),
     },
-    custo_unitario: custoTotalProduto(produtoId, grafo),
+    custo_unitario: custoDesconhecido(produtoId, grafo) ? null : custoTotalProduto(produtoId, grafo),
+    custo_aquisicao: p.revenda ? p.custo_manual ?? null : undefined,
   };
 }
 
 export async function recuperarFicha({ organizacaoId, produtoId }) {
   const id = v.uuid(produtoId, "Produto");
-  const { grafo, precos, diag } = await contexto(organizacaoId);
+  const { grafo, precos, diag } = await contexto(organizacaoId, { incluirInativos: true });
   if (!grafo.produtos.some((p) => p.id === id)) throw ApiError.notFound("Produto não encontrado nesta unidade.");
   const rec = montarRecuperacao(id, grafo, diag.produtos.find((p) => p.id === id), precos.get(id) ?? []);
   const { data: rasc } = await supabase.from("produto_rascunhos").select("*").eq("organizacao_id", organizacaoId).eq("produto_id", id).maybeSingle();
@@ -307,10 +318,12 @@ export async function criarFicha({ organizacaoId, body, usuario }) {
   const unidade = b.unidade_rendimento ?? (preparacao ? null : null);
   if (preparacao && !["g", "kg", "ml", "l", "un"].includes(unidade)) throw ApiError.badRequest("Informe em que unidade a preparação rende (g, kg, ml, l ou un).");
   const { data, error } = await supabase.from("produtos").insert({
-    organizacao_id: organizacaoId, nome, tipo: preparacao ? "submontagem" : "outro", vendavel: !preparacao,
-    rendimento, unidade_rendimento: preparacao ? unidade : null, homologacao: "pendente", ativo: true,
+    organizacao_id: organizacaoId, nome, tipo: preparacao ? "submontagem" : b.categoria === "bebida" ? "bebida" : "outro", vendavel: !preparacao,
+    rendimento, unidade_rendimento: preparacao ? unidade : null, ativo: true,
+    // Revenda não tem receita a aprovar: fica fora da homologação técnica; custo desconhecido até ser informado.
+    ...(b.natureza === "revenda" ? { revenda: true, homologacao: "nao_aplicavel", custo_manual: Number(b.custo) > 0 ? Number(b.custo) : null } : { homologacao: "pendente" }),
   }).select("id, nome").single();
-  if (error) throw ApiError.badRequest(error.message);
+  if (error) throw /revenda/.test(error.message) ? ApiError.badRequest("Cadastro de revenda indisponível neste ambiente (migration 183 não aplicada).") : ApiError.badRequest(error.message);
   if (b.rascunho_id) await supabase.from("produto_rascunhos").update({ produto_id: data.id, atualizado_por: usuario?.nome ?? null, updated_at: new Date().toISOString() })
     .eq("id", v.uuid(b.rascunho_id, "Rascunho")).eq("organizacao_id", organizacaoId);
   return data;
@@ -319,7 +332,7 @@ export async function criarFicha({ organizacaoId, body, usuario }) {
 // ------------------------------------------------------------------ precificação
 export async function simular({ organizacaoId, produtoId, canal, preco, metaCmv, margemContribuicaoAlvo }) {
   const id = v.uuid(produtoId, "Produto");
-  const { grafo, precos, condicoes, diag } = await contexto(organizacaoId);
+  const { grafo, precos, condicoes, diag } = await contexto(organizacaoId, { incluirInativos: true });
   const item = diag.produtos.find((p) => p.id === id);
   if (!item) throw ApiError.notFound("Produto não encontrado nesta unidade.");
   const dims = dimensoesDaFicha(item, { temPreco: true, temCondicoesCanal: true });
@@ -340,8 +353,15 @@ export async function simular({ organizacaoId, produtoId, canal, preco, metaCmv,
 
 // ------------------------------------------------------------------ homologação revisada
 export async function previaHomologacao({ organizacaoId }) {
-  const { diag } = await contexto(organizacaoId);
-  const itens = diag.produtos.map((p) => ({ id: p.id, nome: p.nome, tipo: p.tipo, situacao: p.situacao, homologacao: p.homologacao, ...elegibilidadeHomologacao(p) }));
+  const { diag, grafo, categorias } = await contexto(organizacaoId);
+  const plano = planejarHomologacao(diag.produtos, grafo);
+  const ops = await supabase.from("ficha_operacional").select("produto_id, etapas, padrao_montagem").eq("organizacao_id", organizacaoId);
+  const comPreparo = new Set((ops.data ?? []).filter(temPreparo).map((o) => o.produto_id));
+  const itens = diag.produtos.map((p) => {
+    const r = plano.get(p.id);
+    return { id: p.id, nome: p.nome, tipo: p.tipo, situacao: p.situacao, homologacao: p.homologacao, natureza: p.tipo === "submontagem" ? "preparacao" : "produto_final",
+      categoria: categorias.get(p.id) ?? null, sem_preparo: !comPreparo.has(p.id), elegivel: r.elegivel, motivos: r.motivos, ordem: r.ordem, depende_de: r.depende_de.map((id) => ({ id, nome: grafo.nomeProdById.get(id) })) };
+  }).sort((a, b) => a.ordem - b.ordem || a.nome.localeCompare(b.nome, "pt-BR"));
   return {
     elegiveis: itens.filter((i) => i.elegivel),
     bloqueadas: itens.filter((i) => !i.elegivel && i.situacao !== "homologada" && i.homologacao !== "nao_aplicavel"),
@@ -352,20 +372,81 @@ export async function previaHomologacao({ organizacaoId }) {
   };
 }
 
-/** Homologa SÓ o que a prévia atual considera elegível; o resto volta com o motivo. Cada um passa pela regra existente. */
-export async function homologarSelecionadas({ organizacaoId, ids, usuario }) {
+/** Homologa SÓ o que a prévia atual considera elegível; o resto volta com o motivo. Gravação única e revalidada. */
+export async function homologarSelecionadas({ organizacaoId, ids, observacao, usuario }) {
   if (!Array.isArray(ids) || !ids.length) throw ApiError.badRequest("Selecione ao menos uma ficha.");
   if (ids.length > 500) throw ApiError.badRequest("No máximo 500 fichas por vez.");
   const previa = await previaHomologacao({ organizacaoId });
-  const elegivel = new Map(previa.elegiveis.map((i) => [i.id, i]));
+  const elegivel = new Set(previa.elegiveis.map((i) => i.id));
   const bloqueio = new Map(previa.bloqueadas.map((i) => [i.id, i]));
-  const resultado = { homologadas: [], recusadas: [] };
-  for (const id of [...new Set(ids)]) {
-    if (!elegivel.has(id)) { resultado.recusadas.push({ id, motivo: bloqueio.get(id)?.motivos.join("; ") || "Não elegível nesta unidade." }); continue; }
-    try { const r = await definirHomologacao({ organizacaoId, produtoId: id, acao: "homologar", usuario }); if (r.alterado) resultado.homologadas.push(id); }
-    catch (e) { resultado.recusadas.push({ id, motivo: e.message }); }
+  const unicos = [...new Set(ids)];
+  const recusadas = unicos.filter((id) => !elegivel.has(id)).map((id) => ({ id, motivo: bloqueio.get(id)?.motivos.join("; ") || "Não elegível nesta unidade." }));
+  const aptos = unicos.filter((id) => elegivel.has(id));
+  const r = aptos.length ? await homologarFichas({ organizacaoId, ids: aptos, usuario, observacao }) : { homologadas: [], erros: [] };
+  return { homologadas: r.homologadas, recusadas: [...recusadas, ...r.erros.map((x) => ({ id: x.id, motivo: x.erro.message }))] };
+}
+
+// ------------------------------------------------------------------ versões da ficha
+const lerVersoes = async (organizacaoId, produtoId) => {
+  const { data, error } = await supabase.from("ficha_versoes").select("numero, retrato, custo_unitario, observacao, homologado_por_nome, created_at")
+    .eq("organizacao_id", organizacaoId).eq("produto_id", produtoId).order("numero", { ascending: false });
+  if (error) { if (tabelaAusente(error)) return []; throw ApiError.internal(error.message); }
+  return [...(data ?? [])].sort((a, b) => b.numero - a.numero);
+};
+
+async function retratoAtual(organizacaoId, produtoId) {
+  const { grafo, precos, categorias, diag } = await contexto(organizacaoId, { incluirInativos: true });
+  if (!grafo.produtos.some((p) => p.id === produtoId)) throw ApiError.notFound("Produto não encontrado nesta unidade.");
+  const [mao, op] = await Promise.all([
+    carregarMaoDeObra(organizacaoId).catch(() => new Map()),
+    supabase.from("ficha_operacional").select("*").eq("organizacao_id", organizacaoId).eq("produto_id", produtoId).maybeSingle(),
+  ]);
+  const retrato = montarRetrato(produtoId, { grafo, operacional: op.data ?? null, maoDeObra: mao.get(produtoId) ?? [], categoria: categorias.get(produtoId) ?? null });
+  const balcao = (precos.get(produtoId) ?? []).find((l) => l.canal === "balcao" && l.tabela == null);
+  return { retrato, preco: balcao ? Number(balcao.preco) : null, homologacao: diag.produtos.find((p) => p.id === produtoId)?.homologacao ?? "nao_aplicavel" };
+}
+
+/** Ficha atual, versões homologadas e a comparação financeira de cada uma com o custo de hoje. */
+export async function versoes({ organizacaoId, produtoId }) {
+  const id = v.uuid(produtoId, "Produto");
+  const [atual, lista] = await Promise.all([retratoAtual(organizacaoId, id), lerVersoes(organizacaoId, id)]);
+  const custo = atual.retrato.custos.unitario;
+  return {
+    atual: { ...atual.retrato, homologacao: atual.homologacao, sem_preparo: !atual.retrato.preparo },
+    versoes: lista.map((x) => ({
+      numero: x.numero, homologado_em: x.created_at, homologado_por: x.homologado_por_nome, observacao: x.observacao, sem_preparo: !x.retrato?.preparo, retrato: x.retrato,
+      financeiro: variacaoFinanceira({ custoHomologado: x.custo_unitario, custo, preco: atual.preco }),
+      diferencas: compararRetratos(x.retrato, atual.retrato), // da versão para a ficha de hoje
+    })),
+  };
+}
+
+export async function compararVersoes({ organizacaoId, produtoId, de, para }) {
+  const id = v.uuid(produtoId, "Produto");
+  const lista = await lerVersoes(organizacaoId, id);
+  const pegar = async (n) => {
+    if (n === "atual") return (await retratoAtual(organizacaoId, id)).retrato;
+    const x = lista.find((y) => y.numero === Number(n));
+    if (!x) throw ApiError.notFound("Versão não encontrada.");
+    return x.retrato;
+  };
+  const [a, b] = [await pegar(de), await pegar(para)];
+  return { de, para, ...compararRetratos(a, b), custo: variacaoFinanceira({ custoHomologado: a.custos.unitario, custo: b.custos.unitario }) };
+}
+
+export async function restaurarVersao({ organizacaoId, produtoId, numero, usuario }) {
+  const id = v.uuid(produtoId, "Produto");
+  const n = Number(numero);
+  if (!Number.isInteger(n) || n < 1) throw ApiError.badRequest("Versão inválida.");
+  const { data, error } = await supabase.rpc("fn_restaurar_versao", { p_org: organizacaoId, p_produto: id, p_numero: n, p_usuario_nome: usuario?.nome ?? null, p_usuario_email: usuario?.email ?? null });
+  if (error) {
+    if (tabelaAusente(error)) throw ApiError.badRequest("Versões indisponíveis (migration 181 não aplicada).");
+    const falta = /COMPONENTE_INDISPONIVEL (.*)/.exec(error.message)?.[1];
+    throw falta ? new ApiError(409, `Não dá para recuperar: "${falta}" está inativo ou não existe mais.`) : ApiError.badRequest(error.message);
   }
-  return resultado;
+  const grafo = await carregarGrafo(organizacaoId);
+  await recalcularCache({ organizacaoId, produtoIds: produtosAfetadosPorProduto(id, grafo), grafo });
+  return data;
 }
 
 // ------------------------------------------------------------------ preço oficial (D4)

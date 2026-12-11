@@ -49,6 +49,8 @@ const MOTIVOS = {
   custo_manual_alterado: "O custo manual foi alterado depois da homologação.",
   custo_alterado: "O custo mudou mais de 0,5% desde a homologação (por exemplo, por reajuste de preço de insumo).",
   reaberta_manualmente: "A homologação foi reaberta por um administrador.",
+  aproveitamento_alterado: "O fator de correção ou o aproveitamento de um insumo mudou depois da homologação.",
+  preparo_alterado: "O padrão de preparo foi alterado depois da homologação.",
 };
 export const rotuloMotivo = (m) => (m ? (MOTIVOS[m] ?? m) : "");
 

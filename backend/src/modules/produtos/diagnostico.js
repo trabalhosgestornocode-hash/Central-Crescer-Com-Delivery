@@ -13,6 +13,8 @@ const DIM = { g: ["massa", 1], kg: ["massa", 1000], ml: ["volume", 1], l: ["volu
 const ativa = (f) => f.ativo !== false;
 
 /** Abaixo disto (rendimento ÷ massa dos componentes) o rendimento é tratado como erro de unidade provável. */
+import { descreverPendenciaCarga } from "./pendenciasCarga.js";
+import { linhasSuspeitas } from "./quantidades.js";
 export const RAZAO_RENDIMENTO_MIN = 0.05;
 /** Acima disto, aviso (expansão improvável sem água/ar declarados — ex.: gelato com overrun deve ser conferido). */
 export const RAZAO_RENDIMENTO_MAX = 3;
@@ -51,6 +53,18 @@ export const CATALOGO_PENDENCIAS = {
     impacto: "O custo pode estar baseado em um preço que não é mais praticado.",
     correcao: "Substitua pelo insumo vigente ou reative-o.",
   },
+  custo_aquisicao_desconhecido: {
+    criticidade: "alta", onde: "Cadastro do produto de revenda",
+    problema: "Custo de compra não informado.",
+    impacto: "Sem custo, não há CMV nem margem. O preço de venda pode ser cadastrado mesmo assim.",
+    correcao: "Informe o custo de aquisição da unidade vendida.",
+  },
+  quantidade_unidade_suspeita: {
+    criticidade: "alta", onde: "Quantidades na composição",
+    problema: "Preparação usada em quantidade muito pequena: parece valor em kg ou litro lançado como g ou ml.",
+    impacto: "O custo desse item pode estar cerca de 1.000 vezes menor que o real.",
+    correcao: "Confira a quantidade e corrija, ou confirme que o valor atual está certo.",
+  },
   preparacao_comprometida: {
     criticidade: "alta", onde: "Preparações utilizadas",
     problema: "Uma preparação usada nesta ficha tem pendência crítica.",
@@ -76,8 +90,8 @@ export const CATALOGO_PENDENCIAS = {
     correcao: "Informe a quantidade usada ou remova a linha.",
   },
   pendencia_carga: {
-    criticidade: "alta", onde: "Origem (planilha importada)",
-    problema: "A importação registrou um item que precisa de conferência (linha descartada, nome sem correspondência ou custo inválido na planilha).",
+    criticidade: "alta", onde: "Itens da planilha a conferir",
+    problema: "Um item da planilha original não entrou corretamente na ficha.",
     impacto: "A ficha pode estar sem um componente que existia na planilha original.",
     correcao: "Compare a ficha com a planilha, ajuste o que faltar e marque as pendências da carga como conferidas.",
   },
@@ -160,7 +174,7 @@ export function produtosEmCiclo(grafo) {
  * @param {object} grafo de carregarGrafo()
  * @param {{precoVendaPorProduto?: Map<string, number|null>}} [opcoes] preço vigente (qualquer canal) por produto
  */
-export function diagnosticarOrganizacao(grafo, { precoVendaPorProduto = new Map(), pendenciasCarga = null } = {}) {
+export function diagnosticarOrganizacao(grafo, { precoVendaPorProduto = new Map(), pendenciasCarga = null, incluirInativos = false } = {}) {
   const ciclos = produtosEmCiclo(grafo);
   const porProduto = new Map(); // id -> [{codigo, detalhe, causa}]
   const raizes = new Map(); // chave da causa -> {codigo, alvo, nome, detalhe, sugestao, diretos:Set}
@@ -168,13 +182,16 @@ export function diagnosticarOrganizacao(grafo, { precoVendaPorProduto = new Map(
   const raiz = (chave, base) => { if (!raizes.has(chave)) raizes.set(chave, { ...base, chave, diretos: new Set() }); return raizes.get(chave); };
 
   for (const p of grafo.produtos) {
-    if (p.ativo === false) continue;
-    const linhas = (grafo.fichaByProd.get(p.id) ?? []).filter(ativa);
-    if (!linhas.length) add(p.id, { codigo: "sem_componentes", causa: `prod:${p.id}` });
+    if (p.ativo === false && !incluirInativos) continue;
+    // Revenda não tem receita: só o custo de compra importa para o custo (o preço é conferido abaixo, como os demais).
+    const revenda = p.revenda === true;
+    if (revenda && !(Number(p.custo_manual) > 0)) add(p.id, { codigo: "custo_aquisicao_desconhecido", causa: `prod:${p.id}` });
+    const linhas = revenda ? [] : (grafo.fichaByProd.get(p.id) ?? []).filter(ativa);
+    if (!revenda && !linhas.length) add(p.id, { codigo: "sem_componentes", causa: `prod:${p.id}` });
     if (ciclos.has(p.id)) add(p.id, { codigo: "ciclo", causa: `ciclo:${p.id}` });
     // Pendências PRÓPRIAS da carga (a propagação pelas preparações é feita abaixo, como as demais).
     const carga = pendenciasCarga?.(p.id);
-    if (carga?.length) add(p.id, { codigo: "pendencia_carga", causa: `prod:${p.id}`, detalhe: [...new Set(carga.map((x) => x.codigo))] });
+    if (carga?.length) add(p.id, { codigo: "pendencia_carga", causa: `prod:${p.id}`, detalhe: [...new Set(carga.map((x) => x.codigo))], textos: [...new Set(carga.map(descreverPendenciaCarga))] });
     for (const f of linhas) {
       const q = Number(f.quantidade);
       if (!Number.isFinite(q) || q <= 0) add(p.id, { codigo: "quantidade_invalida", causa: `prod:${p.id}`, detalhe: f.id });
@@ -205,9 +222,15 @@ export function diagnosticarOrganizacao(grafo, { precoVendaPorProduto = new Map(
     }
   }
 
+  // Quantidades de preparação que parecem estar em outra unidade (agrupadas pela preparação de origem).
+  for (const s of linhasSuspeitas(grafo)) {
+    raiz(`qtd:${s.preparacao_id}`, { codigo: "quantidade_unidade_suspeita", alvo: { tipo: "produto", id: s.preparacao_id }, nome: grafo.nomeProdById.get(s.preparacao_id) ?? "?" }).diretos.add(s.ficha_id);
+    add(s.ficha_id, { codigo: "quantidade_unidade_suspeita", causa: `qtd:${s.preparacao_id}`, detalhe: { linha_id: s.linha_id, quantidade: s.quantidade, unidade: s.unidade, sugestao: s.sugestao } });
+  }
+
   // Propagação: quem usa (direta ou indiretamente) uma preparação com pendência crítica herda a pendência.
   // (pendência de carga também propaga: a homologação existente já bloqueia quem usa preparação com carga não conferida)
-  const criticosDiretos = new Set([...porProduto].filter(([, l]) => l.some((x) => CATALOGO_PENDENCIAS[x.codigo].criticidade === "critica" || x.codigo === "pendencia_carga")).map(([id]) => id));
+  const criticosDiretos = new Set([...porProduto].filter(([, l]) => l.some((x) => CATALOGO_PENDENCIAS[x.codigo].criticidade === "critica" || x.codigo === "pendencia_carga" || x.codigo === "quantidade_unidade_suspeita" || x.codigo === "custo_aquisicao_desconhecido")).map(([id]) => id));
   const usadoPor = new Map();
   for (const [pid, linhas] of grafo.fichaByProd) for (const f of linhas) if (ativa(f) && f.subproduto_id) {
     if (!usadoPor.has(f.subproduto_id)) usadoPor.set(f.subproduto_id, new Set());
@@ -232,7 +255,7 @@ export function diagnosticarOrganizacao(grafo, { precoVendaPorProduto = new Map(
       criticidade: CATALOGO_PENDENCIAS[r.codigo].criticidade, ...CATALOGO_PENDENCIAS[r.codigo] };
   }).sort((a, b) => CRITICIDADE[b.criticidade] - CRITICIDADE[a.criticidade] || b.qtd_impactados - a.qtd_impactados);
 
-  const produtos = grafo.produtos.filter((p) => p.ativo !== false).map((p) => {
+  const produtos = grafo.produtos.filter((p) => incluirInativos || p.ativo !== false).map((p) => {
     const pend = porProduto.get(p.id) ?? [];
     const pior = pend.reduce((m, x) => Math.max(m, CRITICIDADE[CATALOGO_PENDENCIAS[x.codigo].criticidade]), -1);
     const situacao = situacaoFicha({ produto: p, pendencias: pend, pior });
@@ -248,7 +271,7 @@ export function diagnosticarOrganizacao(grafo, { precoVendaPorProduto = new Map(
 export function situacaoFicha({ produto, pendencias, pior }) {
   const h = produto.homologacao ?? "nao_aplicavel";
   if (pior >= CRITICIDADE.critica) return "inconsistente";
-  if (pendencias.some((x) => ["sem_componentes", "quantidade_invalida", "insumo_inativo", "rendimento_sem_unidade", "preparacao_comprometida", "pendencia_carga"].includes(x.codigo))) return "incompleta";
+  if (pendencias.some((x) => ["sem_componentes", "quantidade_invalida", "insumo_inativo", "rendimento_sem_unidade", "preparacao_comprometida", "pendencia_carga", "quantidade_unidade_suspeita"].includes(x.codigo))) return "incompleta";
   if (h === "nao_aplicavel") return "padronizada";
   if (h === "homologada") return "homologada";
   if (h === "pendente" && produto.homologacao_motivo) return "necessita_revisao";
@@ -287,7 +310,7 @@ export function dimensoesDaFicha(item, { temPreco, temCondicoesCanal }) {
 
 const semPendenciaTecnica = (p) => !p.pendencias.some((x) => x.codigo !== "sem_preco_venda");
 
-function resumir(produtos, grafo, causasRaiz) {
+export function resumir(produtos, grafo, causasRaiz) {
   const conta = (f) => produtos.filter(f).length;
   const insumosAtivos = [...grafo.insumoById.values()].filter((i) => i.ativo !== false);
   const insumosSemCusto = insumosAtivos.filter((i) => i.custo_zero_declarado !== true && !(Number(i.preco_unitario) > 0)).length;
@@ -298,7 +321,8 @@ function resumir(produtos, grafo, causasRaiz) {
     insumos: grafo.insumoById.size,
     insumos_sem_custo: insumosSemCusto,
     insumos_custo_zero_declarado: insumosAtivos.filter((i) => i.custo_zero_declarado === true).length,
-    homologadas: conta((p) => p.situacao === "homologada"),
+    // Homologação é um estado próprio: conta a ficha homologada mesmo que hoje tenha uma pendência (ex.: custo perdido).
+    homologadas: conta((p) => p.homologacao === "homologada"),
     elegiveis_homologacao: conta((p) => elegibilidadeHomologacao(p).elegivel),
     rendimentos_suspeitos: causasRaiz.filter((c) => c.codigo === "rendimento_unidade_suspeita").length,
     sem_preco_venda: conta((p) => p.pendencias.some((x) => x.codigo === "sem_preco_venda")),

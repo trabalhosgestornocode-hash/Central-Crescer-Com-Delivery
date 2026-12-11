@@ -37,6 +37,10 @@ const caixa = { itens: [
 ], aguardandoUnidade: [
   ITEM(7, 30, "Compras para a loja do centro", "Pessoa Teste A", { dadosExtraidos: { tipoDocumento: "COMPROVANTE_PAGAMENTO", valorCentavos: 34000, favorecido: "Fornecedora Teste", confianca: "ALTA" }, proposta: null,
     decisoes: [{ decisao: "PEDIR_INFORMACAO", motivo: "UNIDADE_NAO_IDENTIFICADA", em: iso(29) }] }),
+  // 10/12: boleto que ficou só como pendência (sem proposta), com valor e vencimento lidos ⇒ "Registrar no calendário"
+  ITEM(8, 31, "Agendar pagamento do boleto dia 15/12", "Pessoa Teste B", { tipo: "DOCUMENTO", documento: { sha256: "c".repeat(64), mime: "application/pdf", nomeArquivo: "guia.pdf" },
+    dadosExtraidos: { tipoDocumento: "BOLETO", intencao: "REGISTRAR_CONTA", valorCentavos: 4370, vencimento: "2026-12-15", favorecido: "Fornecedora Teste", identificadorDocumento: "700123", fonte: "PENDENCIA" }, proposta: null,
+    decisoes: [{ decisao: "PEDIR_INFORMACAO", motivo: "UNIDADE_NAO_IDENTIFICADA", em: iso(30) }] }),
 ] };
 const API = {
   "/api/fv2/sessao": { modo: "DEMONSTRACAO", escritaHabilitada: true, dataBase: "2026-11-28", unidades: [{ id: "u-1", nome: "Loja Teste Centro", permissoes: ["financeiro_v2.ver", "financeiro_v2.aprovar", "financeiro_v2.aplicar", "financeiro_v2.registrar", "financeiro_v2.configurar", "financeiro_v2.cancelar", "financeiro_v2.documentos"] }] },
@@ -158,7 +162,7 @@ test("MV-2 caixa de entrada: filtro, gaveta de detalhe; aprovar exige a conta do
   const { pagina, erros } = await abrir("#/mova/entrada");
   assert.equal(await pagina.locator("tr[data-mova-linha]").count(), 3, "Para revisar: 3");
   await pagina.locator("[data-filtro=todas]").click();
-  assert.equal(await pagina.locator("tr[data-mova-linha]").count(), 7);
+  assert.equal(await pagina.locator("tr[data-mova-linha]").count(), 8);
   await pagina.locator("[data-filtro=revisar]").click();
   await pagina.locator("tr[data-mova-linha]").first().click();
   await pagina.waitForSelector(".mova-gaveta.aberta");
@@ -276,6 +280,32 @@ test("MV-7 Envio e limites e Identidade fiscal (PR #254): números da API, docum
   await pagina.waitForSelector(".mova-toast--ok");
   assert.deepEqual(posts.at(-1), { caminho: "/api/fv2/acoes/mova/limite-envio", corpo: { escopo: "UNIDADE", chave: "u-1", campo: "proativasPorPrivadoDia", valor: 80, justificativa: "Ajuste de teste do limite por conversa" } });
   await capturar(pagina, "mova-envio-limites");
+  assert.deepEqual(erros, []);
+  await pagina.close();
+});
+
+test("MV-8 boleto só pendente (sem proposta) com valor e vencimento: 'Registrar no calendário' leva a Contas a Pagar pela sessão da aba, nada é enviado", { skip: PULAR }, async () => {
+  posts.length = 0;
+  const { pagina, erros } = await abrir("#/mova/entrada");
+  await pagina.locator("[data-filtro=todas]").click();
+  await pagina.locator("tr[data-mova-linha]", { hasText: "Agendar pagamento do boleto" }).click();
+  await pagina.waitForSelector(".mova-gaveta.aberta [data-mova-calendario]");
+  assert.match(await pagina.locator(".mova-gaveta [data-mova-calendario]").innerText(), /R\$\s43,70 com vencimento 15\/12\/2026/);
+  // comprovante (já pago) sem proposta não oferece o calendário
+  await pagina.locator(".mova-gaveta [data-mova=fechar-gaveta]").click();
+  await pagina.locator("tr[data-mova-linha]", { hasText: "Compras para a loja do centro" }).click();
+  await pagina.waitForSelector(".mova-gaveta.aberta");
+  assert.equal(await pagina.locator(".mova-gaveta [data-mova-calendario]").count(), 0);
+  await pagina.locator(".mova-gaveta [data-mova=fechar-gaveta]").click();
+  await pagina.locator("tr[data-mova-linha]", { hasText: "Agendar pagamento do boleto" }).click();
+  await pagina.locator(".mova-gaveta [data-mova=registrar-calendario]").click();
+  await pagina.waitForFunction(() => location.hash.startsWith("#/contas-a-pagar"));
+  assert.equal(await pagina.evaluate(() => location.hash), "#/contas-a-pagar?daMensagem=1", "nada da conta vai na URL");
+  const guardada = JSON.parse(await pagina.evaluate(() => sessionStorage.getItem("fv2:conta-da-mensagem")));
+  assert.deepEqual([guardada.valorCentavos, guardada.vencimento, guardada.identificador, guardada.competencia], [4370, "2026-12-15", "700123", "2026-12"]);
+  await pagina.waitForTimeout(500);
+  assert.ok(leituras.some((x) => x.startsWith("/api/fv2/contas-a-pagar?") && x.includes("vencimentoDe=2026-12-10") && x.includes("vencimentoAte=2026-12-20")), "lista nos vencimentos a até 5 dias");
+  assert.equal(posts.length, 0, "nada é gravado sem o formulário oficial");
   assert.deepEqual(erros, []);
   await pagina.close();
 });

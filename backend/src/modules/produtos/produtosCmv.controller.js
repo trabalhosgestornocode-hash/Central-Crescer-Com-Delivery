@@ -2,6 +2,7 @@ import { asyncHandler } from "../../shared/asyncHandler.js";
 import { identidadeOperacional } from "../../shared/identidade.js";
 import * as s from "./produtosCmv.service.js";
 import * as op from "./fichaOperacional.service.js";
+import * as qtd from "./quantidades.service.js";
 import { PERMISSOES } from "../../shared/permissoes.js";
 
 // A organização vem SEMPRE do contexto autenticado (req.tenant), nunca do corpo ou da query.
@@ -22,7 +23,10 @@ export const obterRascunho = h((req) => s.obterRascunho({ organizacaoId: org(req
 export const salvarRascunho = h((req) => s.salvarRascunho({ organizacaoId: org(req), id: req.params.rid, body: req.body, usuario: identidadeOperacional(req) }));
 export const excluirRascunho = h((req) => s.excluirRascunho({ organizacaoId: org(req), id: req.params.rid }));
 export const previaHomologacao = h((req) => s.previaHomologacao({ organizacaoId: org(req) }));
-export const homologarSelecionadas = h((req) => s.homologarSelecionadas({ organizacaoId: org(req), ids: req.body?.ids, usuario: identidadeOperacional(req) }));
+export const homologarSelecionadas = h((req) => s.homologarSelecionadas({ organizacaoId: org(req), ids: req.body?.ids, observacao: req.body?.observacao, usuario: identidadeOperacional(req) }));
+export const versoes = h((req) => s.versoes({ organizacaoId: org(req), produtoId: req.params.id }));
+export const compararVersoes = h((req) => s.compararVersoes({ organizacaoId: org(req), produtoId: req.params.id, de: req.query.de, para: req.query.para }));
+export const restaurarVersao = h((req) => s.restaurarVersao({ organizacaoId: org(req), produtoId: req.params.id, numero: req.params.numero, usuario: identidadeOperacional(req) }));
 export const recuperarFicha = h((req) => s.recuperarFicha({ organizacaoId: org(req), produtoId: req.params.id }));
 export const simular = h((req) => s.simular({ organizacaoId: org(req), produtoId: req.params.id, canal: req.body?.canal, preco: req.body?.preco, metaCmv: req.body?.meta_cmv, margemContribuicaoAlvo: req.body?.margem_contribuicao_alvo }));
 // Ficha OPERACIONAL (2.1). Custos só para quem tem cmv.ver; a visão de produção nunca tem custo.
@@ -35,3 +39,8 @@ export const producao = h((req) => op.producao({ organizacaoId: org(req), produt
 export const escalar = h((req) => op.escalar({ organizacaoId: org(req), produtoId: req.params.id, alvo: req.body }));
 export const criarFicha = h((req) => s.criarFicha({ organizacaoId: org(req), body: req.body, usuario: identidadeOperacional(req) }));
 export const definirPreco = h((req) => s.definirPrecoOficial({ organizacaoId: org(req), produtoId: req.params.id, body: req.body, usuario: identidadeOperacional(req) }));
+export const quantidades = h((req) => qtd.listar({ organizacaoId: org(req) }));
+export const previaQuantidades = h((req) => qtd.previa({ organizacaoId: org(req), itens: req.body?.itens }));
+export const corrigirQuantidades = h((req) => qtd.corrigir({ organizacaoId: org(req), itens: req.body?.itens, justificativa: req.body?.justificativa, usuario: identidadeOperacional(req) }));
+export const desfazerQuantidades = h((req) => qtd.reverter({ organizacaoId: org(req), loteId: req.params.lote, usuario: identidadeOperacional(req) }));
+export const decidirQuantidade = h((req) => qtd.decidir({ organizacaoId: org(req), linhaId: req.params.linha, decisao: req.body?.decisao, justificativa: req.body?.justificativa, usuario: identidadeOperacional(req) }));

@@ -1,6 +1,7 @@
 import { Router } from "express";
 import * as controller from "./produtos.controller.js";
 import * as cmv from "./produtosCmv.controller.js";
+import * as com from "./comercial.controller.js";
 import { requirePermissao, requireAlgumaPermissao, requireModulo } from "../../middlewares/auth.js";
 import { MODULOS } from "../../shared/modulos.js";
 import { PERMISSOES } from "../../shared/permissoes.js";
@@ -24,6 +25,14 @@ produtosRouter.use("/cmv", requireModulo(MODULOS.PRODUTOS_CMV_2)); // piloto: s�
 // rotas da ficha abaixo (lista de middlewares/perfilCozinha.js); as demais rotas desta área carregam custos.
 produtosRouter.get("/cmv/producao", cmv.listarProducao);
 produtosRouter.get("/cmv/saude", cmv.saude);
+// Gestão comercial (179): disponibilidade, importação de preços de balcão, buffet por kg e revisão do cardápio.
+produtosRouter.put("/cmv/disponibilidade", editarProdutos, com.disponibilidade);
+produtosRouter.get("/cmv/precos/empresas", editarProdutos, com.destinos);
+produtosRouter.post("/cmv/precos/previa", editarProdutos, com.previa);
+produtosRouter.post("/cmv/precos/aplicar", editarProdutos, com.aplicar);
+produtosRouter.get("/cmv/buffet", requirePermissao(PERMISSOES.CMV_VER), com.buffet);
+produtosRouter.get("/cmv/revisao-comercial", requirePermissao(PERMISSOES.CMV_VER), com.revisao);
+produtosRouter.post("/cmv/revisao-comercial/validar", editarProdutos, com.validar);
 produtosRouter.get("/cmv/pendencias", cmv.pendencias);
 produtosRouter.get("/cmv/mentoria", cmv.mentoria);
 // Catálogo com custos, preços e margens: só quem vê CMV (cozinha e perfis sem cmv.ver não recebem valores).
@@ -38,9 +47,19 @@ produtosRouter.get("/cmv/rascunhos/:rid", cmv.obterRascunho);
 produtosRouter.post("/cmv/rascunhos", editarProdutos, cmv.salvarRascunho);
 produtosRouter.put("/cmv/rascunhos/:rid", editarProdutos, cmv.salvarRascunho);
 produtosRouter.delete("/cmv/rascunhos/:rid", editarProdutos, cmv.excluirRascunho);
+// Quantidades suspeitas (182): leitura com custos; confirmar/corrigir é edição de receita.
+produtosRouter.get("/cmv/quantidades", requirePermissao(PERMISSOES.CMV_VER), cmv.quantidades);
+produtosRouter.post("/cmv/quantidades/previa", editarProdutos, cmv.previaQuantidades);
+produtosRouter.post("/cmv/quantidades/corrigir", editarProdutos, cmv.corrigirQuantidades);
+produtosRouter.post("/cmv/quantidades/lotes/:lote/desfazer", editarProdutos, cmv.desfazerQuantidades);
+produtosRouter.post("/cmv/quantidades/:linha/decisao", editarProdutos, cmv.decidirQuantidade);
 produtosRouter.get("/cmv/homologacao/previa", cmv.previaHomologacao);
 produtosRouter.post("/cmv/homologacao/lote", homologarFicha, cmv.homologarSelecionadas);
 produtosRouter.post("/cmv/fichas", editarProdutos, cmv.criarFicha);
+// Versões homologadas (181): custos junto, por isso exigem cmv.ver. Recuperar uma versão é edição de receita.
+produtosRouter.get("/cmv/fichas/:id/versoes", requirePermissao(PERMISSOES.CMV_VER), cmv.versoes);
+produtosRouter.get("/cmv/fichas/:id/versoes/comparar", requirePermissao(PERMISSOES.CMV_VER), cmv.compararVersoes);
+produtosRouter.post("/cmv/fichas/:id/versoes/:numero/restaurar", editarProdutos, cmv.restaurarVersao);
 produtosRouter.get("/cmv/fichas/:id/recuperacao", cmv.recuperarFicha);
 // Ficha operacional (2.1): leitura com o módulo; escrita com produtos.editar. Foto em base64 (limite de corpo em app.js).
 produtosRouter.get("/cmv/fichas/:id/operacional", cmv.obterOperacional);

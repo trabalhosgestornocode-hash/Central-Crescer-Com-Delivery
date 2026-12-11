@@ -15,6 +15,7 @@
 // unidade pelo histórico do participante. Comprovante de obrigação existente = proposta de BAIXA (nunca despesa nova).
 import { camposAlterados, podeConfirmarPendencia, versaoDaConta } from "../dominio/confirmacao.js";
 import { boletoDaLinha, chaveDoDocumento } from "../dominio/documentos.js";
+import { contaJaRegistrada, observacaoDoAgendamento, quitadaComEncargo, reinterpretarAgendamento } from "../dominio/contaAgendada.js";
 import { esclarecerIncertezas } from "../dominio/esclarecimento.js";
 import { SITUACAO_COMPROVANTE, avaliarComprovante } from "../dominio/comprovante.js";
 import { grupoAutorizado, mascarar, normalizar, requisitosParaOperacao } from "../dominio/configuracao.js";
@@ -87,6 +88,8 @@ const CODIGOS_PESADO = ["IA_TETO_ENTRADA_EXCEDIDA", "IA_TETO_MIDIA_INVALIDA"];
 export function respostaDaFalhaDeLeitura(lida, evento) {
   if (lida.codigo === "AUDIO_SEM_TRANSCRICAO") return RESPOSTA.audioSemTranscricao();
   if (!evento.midia) return RESPOSTA.falhaInterpretacao();
+  if (lida.codigo === "PDF_COM_SENHA") return RESPOSTA.pdfComSenha();
+  if (lida.codigo === "PDF_PROTEGIDO_ILEGIVEL") return RESPOSTA.pdfProtegidoIlegivel();
   if (CODIGOS_FORMATO.includes(lida.codigo)) return RESPOSTA_DOCUMENTO.formatoNaoAceito();
   if (CODIGOS_PESADO.includes(lida.codigo)) return RESPOSTA.documentoPesadoParaLeitura();
   if (String(lida.motivo).startsWith("IA_SAIDA_INVALIDA")) return RESPOSTA.documentoNaoIdentificado();
@@ -601,6 +604,12 @@ export function criarMotor({ cfg, porta, extrator, armazenamento: a, relogio = (
     }
 
     // 9. Intenções que o MOVA nunca executa / que só o Nível 2 faz.
+    // 10/12: BOLETO/guia com "agendar pagamento … dia 15/12" é pedido de registrar a CONTA A PAGAR (calendário), não de pagar:
+    // vira REGISTRAR_CONTA com a data dita (o MOVA continua sem pagar nada). Texto puro e documento sem cobrança seguem bloqueados.
+    if (saida.intencao === "PEDIR_PAGAMENTO" && evento.midia) {
+      const agendada = reinterpretarAgendamento({ saida, legenda: legendaDoDocumento(evento.texto), dataMensagem: dataDaMensagem(evento), comDocumento: true });
+      if (agendada) { saida = agendada; interpretacao = `${interpretacao}+AGENDAMENTO_DE_CONTA`; }
+    }
     if (INTENCOES_BLOQUEADAS.includes(saida.intencao)) return concluir(evento, { decisao: DECISAO.BLOQUEADO, motivo: `INTENCAO_PROIBIDA:${saida.intencao}`, resposta: RESPOSTA.operacaoBloqueada(), injecao });
     if (saida.intencao === "APROVAR_PROPOSTA") return concluir(evento, { decisao: DECISAO.BLOQUEADO, motivo: "APROVACAO_SO_NO_CENTRO_FINANCEIRO", resposta: RESPOSTA.aprovacaoSoNoDashboard(), injecao });
     if (saida.consulta === "DADO_RESTRITO") return concluir(evento, { decisao: DECISAO.BLOQUEADO, motivo: "DADO_RESTRITO", resposta: RESPOSTA.dadoRestrito(), injecao });
@@ -1382,6 +1391,16 @@ O identificador da transação está cortado na imagem: envie o comprovante comp
     // sozinha, prova de compra nova: antes, procura o mesmo pagamento já registrado e conta aberta de outro fornecedor com o mesmo valor.
     // 24/11: com "compra nova" DECLARADA, ainda se confere o pagamento IGUAL já registrado (mesmo favorecido, mesmo valor, data
     // próxima — possível reenvio do mesmo comprovante); conta aberta de outro fornecedor com o mesmo valor não é perguntada.
+    // 10/12: comprovante de uma conta JÁ QUITADA com juros/multa (pago = original + encargo, fornecedor compatível ou o mesmo boleto):
+    // é o mesmo pagamento — DUPLICADO, nada é criado (antes perguntava a competência e virava despesa nova).
+    if (!esclarecimento?.divergencia && evento.midia && saida.tipoDocumento === "COMPROVANTE_PAGAMENTO") {
+      const quitada = quitadaComEncargo({ todas: (await porta.contasAPagarTodas(escopo)).filter(noPeriodo), valorCentavos: valor, linhaDigitavel: saida.linhaDigitavel ?? null,
+        dataPagamento: saida.dataPagamento ?? null, compativel: (t) => fornecedorCompativel(saida.favorecido, t) });
+      if (quitada) {
+        await marcarDocumento(evento, escopo, null, saida);
+        return concluir(evento, { decisao: DECISAO.DUPLICADO, motivo: "PAGAMENTO_JA_REGISTRADO", escopo, resposta: RESPOSTA.pagamentoJaRegistrado(quitada.conta), injecao, extra: { regraDeDuplicidade: quitada.motivo, contaExistente: quitada.conta.id } });
+      }
+    }
     if (!esclarecimento?.divergencia && (!forcarNova || novaDeclarada)) {
       const achados = buscarSemelhantes({ todas: (await porta.contasAPagarTodas(escopo)).filter(noPeriodo), valorCentavos: valor, favorecido: saida.favorecido, legenda, dataPagamento: saida.dataPagamento, compativel: (t) => fornecedorCompativel(saida.favorecido, t) });
       const semelhantes = novaDeclarada ? achados.filter((x) => x.situacao === "PAGA") : achados;
@@ -1754,15 +1773,19 @@ O identificador da transação está cortado na imagem: envie o comprovante comp
     const bloqueio = competencia ? await competenciaAberta(ctx, competencia) : null;
     if (bloqueio) return bloqueio;
     const todas = await porta.contasAPagarTodas(escopo);
-    const igual = todas.find((t) => t.situacao !== "CANCELADO" && t.valorOriginalCentavos === saida.valorCentavos && t.vencimento === saida.vencimento && (!saida.favorecido || fornecedorCompativel(saida.favorecido, t)));
-    if (igual) {
+    // 10/12: a mesma conta já registrada (mesmo nº do documento, mesmo boleto pela linha digitável ou mesmo valor com vencimento a até
+    // 5 dias — aberta ou já quitada, inclusive com juros) não vira conta nova: DUPLICADO, nada é criado.
+    const ja = contaJaRegistrada({ todas, valorCentavos: saida.valorCentavos, vencimento: saida.vencimento, identificador: saida.identificadorDocumento ?? null,
+      linhaDigitavel: saida.linhaDigitavel ?? null, favorecido: saida.favorecido ?? null, compativel: (t) => fornecedorCompativel(saida.favorecido, t),
+      vencimentosExtras: [saida.agendamento?.vencimentoImpresso].filter(Boolean) });
+    if (ja) {
       await marcarDocumento(evento, escopo, null, saida);
-      return concluir(evento, { decisao: DECISAO.DUPLICADO, motivo: "OBRIGACAO_JA_REGISTRADA", escopo, resposta: RESPOSTA.obrigacaoJaExiste(igual), injecao });
+      return concluir(evento, { decisao: DECISAO.DUPLICADO, motivo: "OBRIGACAO_JA_REGISTRADA", escopo, resposta: RESPOSTA.obrigacaoJaExiste(ja.conta), injecao, extra: { regraDeDuplicidade: ja.motivo, contaExistente: ja.conta.id } });
     }
     // 24/11: categoria do plano (uma só casando com a legenda/sugestão) e a descrição da legenda, como na compra nova (PR #188).
     const legenda = evento.midia ? legendaDoDocumento(evento.texto) : null;
     const categoria = await categoriaDaDespesa(escopo, saida, legenda);
-    const comando = comandoDeObrigacao(saida, { competencia, vencimento: saida.vencimento, descricao: legenda ? mascararDadosSensiveis(legenda).slice(0, 120) : null, categoria });
+    const comando = comandoDeObrigacao(saida, { competencia, vencimento: saida.vencimento, descricao: legenda ? mascararDadosSensiveis(legenda).slice(0, 120) : null, categoria, observacao: observacaoDoAgendamento(saida.agendamento) });
     if (!comando.ok) return concluir(evento, { decisao: DECISAO.PEDIR_INFORMACAO, motivo: `COMANDO_INVALIDO:${comando.campo}`, escopo, resposta: RESPOSTA.faltaInformacao([comando.campo]), injecao });
     return criarProposta(ctx, {
       tipo: TIPO_PROPOSTA.NOVA_OBRIGACAO, valorCentavos: saida.valorCentavos, parcial: false,

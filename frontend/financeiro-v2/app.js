@@ -17,6 +17,7 @@ import { ligarAcompanhamento } from "./telasAcompanhamento.js";
 import * as cimp from "./telasCentroUnificado.js";
 import { definirFontesDaUnidade, esc, sistemaDeLoja } from "./formatar.js";
 import { iniciarMenuRecolhivel } from "./menu.js";
+import { esquecerContaDaMensagem, filtroDeVizinhas, lerContaDaMensagem } from "./contaDaMensagem.js";
 
 // Módulos das telas pesadas: baixados SOB DEMANDA (só o da tela aberta entra no caminho da primeira pintura) e aquecidos logo depois
 // da primeira tela útil. Os nomes abaixo são os mesmos usados no resto do arquivo (adm, conf, ven, can, calCanais, impCanais, ent).
@@ -439,7 +440,7 @@ function desenhar(dados) {
     }
     case "centro-de-importacoes": return cimp.casca(dados);
     case "documentos": return adm.documentos(dados, f);
-    case "contas-a-pagar": return tes.contasAPagar(dados, f, { permissoes: permissoesDaUnidade() });
+    case "contas-a-pagar": return tes.contasAPagar(dados, f, { permissoes: permissoesDaUnidade(), contaDaMensagem: estado.contaDaMensagem ?? null });
     case "contas-a-receber": return tes.contasAReceber(dados, f, { permissoes: permissoesDaUnidade(), competencia: estado.competencia });
     case "lancamentos": return tes.lancamentos(dados, f, { permissoes: permissoesDaUnidade() });
     case "caixa-fisico": estado.caixaFisico = dados; return cf.caixaFisico(dados, { selecionado: estado.cfDia?.startsWith(estado.competencia) ? estado.cfDia : null, permissoes: permissoesDaUnidade(), visao: f.visao });
@@ -1036,6 +1037,11 @@ async function executarAcao(form) {
   saida.innerHTML = conf.resultadoDaAcao(r);
   saida.dataset.estado = r.ok ? "ok" : "erro";
   if (!r.ok) { botao.disabled = false; return; }
+  // 10/12: conta da mensagem do MOVA registrada ⇒ o formulário não volta preenchido (nunca um segundo registro igual sem querer).
+  if (estado.contaDaMensagem && form.dataset.acao === "/api/fv2/acoes/obrigacoes/registrar") {
+    estado.contaDaMensagem = null; esquecerContaDaMensagem(globalThis.sessionStorage);
+    history.replaceState(null, "", "#/contas-a-pagar");
+  }
   // Fase 3: arquivo gerado no servidor (relatório de eventos) vem em base64 — baixa aqui, sem outra ida ao servidor.
   if (form.hasAttribute("data-baixar-resultado") && r.dados?.arquivoBase64) {
     const bin = atob(r.dados.arquivoBase64); const bytes = new Uint8Array(bin.length);
@@ -1149,6 +1155,13 @@ function aplicarFiltrosDaUrl({ comRevisao = false } = {}) {
   // MOVA: #/mova, #/mova/<seção>, #/mova/<seção>?filtro=…
   if (pedida === "mova" || pedida.startsWith("mova/")) { estado.rota = "mova"; estado.movaSecao = pedida.split("/")[1] || "visao"; estado.movaBusca = consulta; return; }
   estado.rota = ROTAS.includes(pedida) ? pedida : "visao-geral";
+  // 10/12: "Registrar no calendário" (MOVA) → Contas a Pagar com o formulário preenchido e a lista nos vencimentos a até 5 dias.
+  const contaDaMensagem = estado.rota === "contas-a-pagar" && new URLSearchParams(consulta).get("daMensagem") === "1" ? lerContaDaMensagem(globalThis.sessionStorage) : null;
+  if (contaDaMensagem) {
+    estado.filtros["contas-a-pagar"] = filtroDeVizinhas(contaDaMensagem);
+    estado.pagina["contas-a-pagar"] = 1;
+  } else esquecerContaDaMensagem(globalThis.sessionStorage);
+  estado.contaDaMensagem = contaDaMensagem;
   // 04/12: o menu abre o Caixa Físico no mês (#/caixa-fisico) ou na lista de envelopes e cofre (#/caixa-fisico?visao=lista).
   if (estado.rota === "caixa-fisico") (estado.filtros["caixa-fisico"] ??= {}).visao = new URLSearchParams(consulta).get("visao") === "lista" ? "lista" : "mes";
   if (estado.rota === "vendas-e-recebimentos" && consulta) {
