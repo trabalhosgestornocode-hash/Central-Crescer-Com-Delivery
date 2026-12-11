@@ -361,6 +361,7 @@ test("agendador só aceita a identidade técnica exclusiva", () => {
   assert.equal(lerConfiguracaoDoAgendador({ ...env, FV2_ENTREGADORES_UNIDADES: `${ORG_A}:${UNI_A}:${ORG_A}` }).motivo, "UNIDADES_INVALIDAS");
   assert.equal(lerConfiguracaoDoAgendador({ ...env, FV2_ENTREGADORES_UNIDADES: `${ORG_A}:${UNI_A}:${IDENTIDADE_DE_AUTOMACAO}` }).habilitado, true);
 });
+const LIQUIDACAO_COM_SAIDA = "insert into fv2_liquidacao (id, movimentacao_id) values (gen_random_uuid(), gen_random_uuid())";
 test("banco: a identidade técnica não movimenta dinheiro nem altera permissões", { skip: !EM_POSTGRES }, async () => {
   const m = await preparado();
   const interno = await m.repositorio.interno();
@@ -368,9 +369,12 @@ test("banco: a identidade técnica não movimenta dinheiro nem altera permissõe
   await dono.query(`begin; ${sqlConcessaoDeAutomacao(ORG_A, UNI_A)} commit;`);
   const escopo = { organizacaoId: ORG_A, unidadeId: UNI_A };
   const token = await interno.sessoes.emitir({ ...escopo, usuarioId: IDENTIDADE_DE_AUTOMACAO, permissoes: ["financeiro_v2.ver", "financeiro_v2.registrar"] });
-  for (const t of ["fv2_movimentacao", "fv2_liquidacao", "fv2_ajuste", "fv2_concessao"]) {
+  for (const t of ["fv2_movimentacao", "fv2_ajuste", "fv2_concessao"]) {
     await assert.rejects(comoAplicacao(interno, escopo, (cl) => cl.query(`insert into ${t} (id) values (gen_random_uuid())`), { token }), /identidade técnica|permission denied/, t);
   }
+  // Os gatilhos BEFORE disparam em ordem alfabética: fv2_liquidacao_por_comprovante (0029) vem antes de _sem_automacao e
+  // recusaria a linha vazia por outro motivo. Com uma saída informada a regra do comprovante deixa passar, e quem recusa é o bloqueio da identidade.
+  await assert.rejects(comoAplicacao(interno, escopo, (cl) => cl.query(LIQUIDACAO_COM_SAIDA), { token }), /identidade técnica/, "fv2_liquidacao");
 });
 test("banco: o instalador sem acesso às sessões cria a concessão técnica, e a identidade segue bloqueada", { skip: !EM_POSTGRES }, async () => {
   const m = await preparado();
@@ -389,7 +393,7 @@ test("banco: o instalador sem acesso às sessões cria a concessão técnica, e 
   assert.deepEqual(rows.map((r) => r.acoes), [["financeiro_v2.registrar", "financeiro_v2.ver"]]);
   const escopo = { organizacaoId: ORG_A, unidadeId: UNI_A };
   const token = await interno.sessoes.emitir({ ...escopo, usuarioId: IDENTIDADE_DE_AUTOMACAO, permissoes: ["financeiro_v2.ver", "financeiro_v2.registrar"] });
-  await assert.rejects(comoAplicacao(interno, escopo, (cl) => cl.query("insert into fv2_liquidacao (id) values (gen_random_uuid())"), { token }), /identidade técnica/);
+  await assert.rejects(comoAplicacao(interno, escopo, (cl) => cl.query(LIQUIDACAO_COM_SAIDA), { token }), /identidade técnica/);
 });
 test("ativação: semana 09 a 15/11 vence em 18/11 e o agendador não recria o histórico já reconciliado", async () => {
   assert.equal(semanaDe("2026-11-09").vencimento, "2026-11-18");
