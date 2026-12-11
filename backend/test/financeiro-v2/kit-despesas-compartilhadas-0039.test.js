@@ -5,6 +5,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { ACOES_0039, reversaoDa0039 } from "../../scripts/fv2/reversao0039.mjs";
+import { reversaoDa0040 } from "../../scripts/fv2/reversao0040.mjs";
+import { reversaoDa0041 } from "../../scripts/fv2/reversao0041.mjs";
+import { reversaoDa0042 } from "../../scripts/fv2/reversao0042.mjs";
+import { reversaoDa0043 } from "../../scripts/fv2/reversao0043.mjs";
+import { reversaoDa0044 } from "../../scripts/fv2/reversao0044.mjs";
+import { reversaoDa0045 } from "../../scripts/fv2/reversao0045.mjs";
+import { reversaoDa0046 } from "../../scripts/fv2/reversao0046.mjs";
 import { atualizar, BASE_INSTALADA } from "../../scripts/fv2/pacoteProducao.mjs";
 import { motivoParaPular, repositorioPostgresDeTeste } from "./helpers/postgres.js";
 import { ESCOPOS_PADRAO } from "./helpers/cenario.js";
@@ -18,9 +25,12 @@ test("KIT-0039 o kit de produção é o gerado agora (nada editado à mão); con
   assert.ok(!Object.values(kit).some((c) => /update\s+(financeiro_v2\.)?fv2_concessao\s+set|insert into (financeiro_v2\.)?fv2_concessao/i.test(c)), "o kit não concede ação por SQL");
 });
 
-test("KIT-0039 pacote: base instalada 0038; o atualizar.sql aplica SÓ a 0039; a reversão só toca a 0039", () => {
-  assert.equal(BASE_INSTALADA, "0038");
-  const sql = atualizar();
+test("KIT-0039 pacote: a partir da base 0038, o atualizar.sql aplica SÓ a 0039; a reversão só toca a 0039", () => {
+  // 08/12: a 0039 já está em produção (base instalada agora é 0039); o kit da 0039 continua reproduzível a partir da 0038
+  assert.equal(BASE_INSTALADA, "0044"); // base instalada em produção (conferida em 10/12): o kit atual aplica só 0045+
+  const novo = atualizar();
+  assert.doesNotMatch(novo, /values \('0039_/, "o pacote atual não reaplica a 0039");
+  const sql = atualizar("0038", "0039");
   assert.match(sql, /0039_despesas_compartilhadas\.sql/);
   assert.doesNotMatch(sql, /values \('0038_/);
   const r = reversaoDa0039();
@@ -42,6 +52,15 @@ test("KIT-0039 ensaio: reversão exata para a 0038, ida e volta idêntica, recus
       (select json_agg(tgname order by tgname) from pg_trigger t join pg_class c on c.oid = t.tgrelid where c.relnamespace = 'financeiro_v2'::regnamespace and not t.tgisinternal) gatilhos,
       (select json_agg(conname || ':' || pg_get_constraintdef(oid) order by conname) from pg_constraint where connamespace = 'financeiro_v2'::regnamespace) restricoes,
       (select json_agg(relname order by relname) from pg_class where relnamespace = 'financeiro_v2'::regnamespace and relkind = 'r') tabelas`)).rows[0];
+  await comoMigrador(`begin;
+${reversaoDa0046()}
+${reversaoDa0045()}
+${reversaoDa0044()}
+${reversaoDa0043()}
+${reversaoDa0042()}
+${reversaoDa0041()}
+${reversaoDa0040()}
+commit;`); // 0040 (Colaboradores) por cima: revertida primeiro
   const com39 = await retrato();
   assert.ok(com39.tabelas.includes("fv2_cobranca_compartilhada"));
   const kit = gerarKit({ data: "20990101" });
@@ -54,7 +73,7 @@ test("KIT-0039 ensaio: reversão exata para a 0038, ida e volta idêntica, recus
   assert.equal(com38.n, com39.n - 1);
   assert.ok(!com38.tabelas.some((t) => /compartilhada/.test(t)));
   assert.ok(!/_despesa_compartilhada|DESPESA_COMPARTILHADA/.test(JSON.stringify(com38.politicas) + JSON.stringify(com38.restricoes)), "nada da 0039 em políticas e restrições");
-  await comoMigrador(atualizar("0038"));
+  await comoMigrador(atualizar("0038", "0039")); // só a 0039 (a 0040 volta no fim)
   assert.deepEqual(await retrato(), com39, "reaplicar a 0039 depois da reversão devolve exatamente o mesmo banco");
   const c = (await q(kit["03-conferencia.sql"])).rows[0];
   assert.deepEqual([c.hash_confere, Number(c.tabelas_com_rls), c.acoes_no_catalogo, c.finalidade_aceita, Number(c.funcoes_novas), Number(c.concessoes_com_as_acoes)], [true, 2, true, true, 3, 0]);
@@ -68,4 +87,5 @@ test("KIT-0039 ensaio: reversão exata para a 0038, ida e volta idêntica, recus
     await assert.rejects(comoMigrador(`begin;\n${reversaoDa0039()}\ncommit;`), /nada foi feito/);
     assert.deepEqual((await retrato()).tabelas, com39.tabelas, "recusa: nada removido");
   }
+  await comoMigrador(atualizar("0039")); // devolve a 0040 (banco de teste fica como estava)
 });

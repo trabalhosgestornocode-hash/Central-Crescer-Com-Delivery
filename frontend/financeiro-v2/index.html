@@ -15,6 +15,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="fv2.css">
   <link rel="stylesheet" href="mova.css">
+  <link rel="stylesheet" href="colaboradores.css">
   <!-- Pré-carga PLANA só dos módulos da primeira tela (as demais telas são baixadas sob demanda e aquecidas em tempo ocioso): sem isso o navegador só descobre cada nível depois de baixar o anterior (cascata de 6 viagens). -->
   <link rel="modulepreload" href="app.js">
   <link rel="modulepreload" href="consulta.js">
@@ -23,6 +24,7 @@
   <link rel="modulepreload" href="formatar.js">
   <link rel="modulepreload" href="telas.js">
   <link rel="modulepreload" href="telasTesouraria.js">
+  <link rel="modulepreload" href="contaDaMensagem.js">
   <link rel="modulepreload" href="telasAbertura.js">
 </head>
 <body>
@@ -71,6 +73,7 @@
               <li><a href="#/contas-entre-empresas" data-rota="contas-entre-empresas">Contas entre Empresas</a></li>
               <li><a href="#/despesas-compartilhadas" data-rota="despesas-compartilhadas">Despesas compartilhadas</a></li>
             </ul></details></li>
+          <li data-exige="financeiro_v2.colaboradores_ver"><a href="#/colaboradores" data-rota="colaboradores">Colaboradores</a></li>
         </ul>
       </div>
       <!-- 28/11: o MOVA (agente financeiro do WhatsApp) é uma seção do Financeiro, com a mesma sessão e unidade. -->

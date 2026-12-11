@@ -51,7 +51,7 @@ const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
  * @param {boolean} [o.carregar] 08B: false = NÃO carrega o cenário (os dados já estão no banco da homologação)
  * @param {(chave:string) => object|null} [o.sessaoDoPedido] 08B: sessão AUTENTICADA (gateway) no lugar do perfil de demonstração
  */
-export async function criarDemo({ relogio = () => new Date("2026-11-12T15:00:00Z"), repositorio: repositorioExterno = null, cofre: cofreExterno = null, carregar = true, sessaoDoPedido = null, preparar = null, sal: salExterno = null } = {}) {
+export async function criarDemo({ relogio = () => new Date("2026-11-12T15:00:00Z"), repositorio: repositorioExterno = null, cofre: cofreExterno = null, carregar = true, sessaoDoPedido = null, preparar = null, sal: salExterno = null, cifraDeDadosPessoais = null } = {}) {
   const escopos = UNIDADES.map((u) => ({ organizacaoId: ORG, unidadeId: u.id }));
   const sal = salExterno ?? randomUUID(); // 05/12: o mesmo sal num "reinício" simulado mantém as referências já emitidas
   const repositorio = repositorioExterno ?? m.criarRepositorioMemoria();
@@ -142,7 +142,7 @@ export async function criarDemo({ relogio = () => new Date("2026-11-12T15:00:00Z
   const chaveAutoridade = randomBytes(32);
   const atestar = (ato) => createHmac("sha256", chaveAutoridade).update(JSON.stringify([ato.organizacaoId, ato.unidadeId, ato.usuarioId, [...ato.acoes].sort()])).digest("hex");
   const autoridade = { verificar: async (ato) => ({ ok: ato.organizacaoId === ORG && ato.atestado === atestar(ato), autoridadeId: AUTORIDADE_DEMO, nivelAutenticacao: "aal2" }) };
-  nucleo = m.criarNucleoFinanceiro({ repositorio, escoposAutorizados: escopos, relogio, cofre, exigirConcessaoPersistida: true, autoridadeDeProvisionamento: autoridade });
+  nucleo = m.criarNucleoFinanceiro({ repositorio, escoposAutorizados: escopos, relogio, cofre, cifraDeDadosPessoais, exigirConcessaoPersistida: true, autoridadeDeProvisionamento: autoridade });
   const tudoMenosNada = Object.values(m.ACAO);
   for (const u of UNIDADES) {
     const ato = { organizacaoId: ORG, unidadeId: u.id, usuarioId: USUARIOS.administrador, acoes: tudoMenosNada, justificativa: "Administrador financeiro da unidade de demonstração.", evidencia: "Ato sintético da demonstração local" };
@@ -155,7 +155,7 @@ export async function criarDemo({ relogio = () => new Date("2026-11-12T15:00:00Z
   await nucleo.concederAcesso(adm(UNIDADES[1].id), { usuarioId: USUARIOS.operador, acoes: [m.ACAO.VER], justificativa: "Consulta." });
   }
   // 08B: sem carga, o núcleo que ATENDE já nasce exigindo a concessão gravada (os dados vêm do banco da homologação).
-  if (!carregar) nucleo = m.criarNucleoFinanceiro({ repositorio, escoposAutorizados: escopos, relogio, cofre, exigirConcessaoPersistida: true });
+  if (!carregar) nucleo = m.criarNucleoFinanceiro({ repositorio, escoposAutorizados: escopos, relogio, cofre, cifraDeDadosPessoais, exigirConcessaoPersistida: true });
   const concessoes = m.criarConcessoesDoRepositorio({ repositorio, escopos });
   const sessoes = m.criarAdaptadorDeSessao({ concessoes, relogio });
   const PERFIS = { gestor: USUARIOS.gestor, operador: USUARIOS.operador, administrador: USUARIOS.administrador, "sem-acesso": USUARIOS.leitor, expirada: USUARIOS.gestor };
@@ -192,9 +192,12 @@ export async function criarDemo({ relogio = () => new Date("2026-11-12T15:00:00Z
     return [k, v.startsWith("ref-") ? reverso.get(v) ?? v : v];
   }));
   const NENHUM = "00000000-0000-4000-8000-000000000000";
+  const deRef = (v) => (typeof v === "string" ? (v.startsWith("ref-") ? reverso.get(v) ?? NENHUM : v) : Array.isArray(v) ? v.map(deRef) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, deRef(x)])) : v);
   const FILTRO_VENDAS = ["competencia", "inicio", "fim", "canal", "forma", "processador", "situacao", "valorMinimoCentavos", "valorMaximoCentavos", "identificador", "pagina", "tamanho"];
   const NUMEROS_VENDAS = ["pagina", "tamanho", "valorMinimoCentavos", "valorMaximoCentavos"];
   const TESOURARIA = {
+    // 08/12 (Colaboradores fase 2): as MESMAS consultas da plataforma (só com FV2_COLABORADORES=1); referências opacas → ids.
+    ...Object.fromEntries(Object.keys(CONSULTAS).filter((k) => k.startsWith("/colaboradores")).map((k) => [`/api/fv2${k}`, (ctx, p) => CONSULTAS[k](nucleo, ctx, deRef(p))])),
     // Fases 04–06 (docs 42–44): as MESMAS consultas da plataforma (área SAIPOS, fechamento manual, operadoras, cards).
     // 04/12: Central de Conciliação Bancária — referências opacas voltam a ser ids antes de chegar à rota real.
     ...Object.fromEntries(["/conciliacao-bancaria", "/conciliacao-bancaria/linha", "/conciliacao-bancaria/previa-comprovadas"].map((k) => [`/api/fv2${k}`, (ctx, p) => CONSULTAS[k](nucleo, ctx, Object.fromEntries(Object.entries(p).map(([c, v]) => [c, typeof v === "string" && v.startsWith("ref-") ? reverso.get(v) ?? NENHUM : v])))])),
@@ -209,12 +212,16 @@ export async function criarDemo({ relogio = () => new Date("2026-11-12T15:00:00Z
       // 08D: opções do formulário "Registrar conta a pagar": categorias lançáveis que não são receita (inclui "a classificar") e fornecedores.
       const cats = (await nucleo.consultarRegistros(ctx, { tipo: "CATEGORIA" })).filter((c) => c.aceitaLancamento && c.ativa !== false && c.natureza !== "RECEITA").map((c) => ({ codigo: c.codigo, nome: c.nome })).sort((a, b2) => a.nome.localeCompare(b2.nome, "pt-BR"));
       const fornecedores = (await nucleo.consultarRegistros(ctx, { tipo: "CONTRAPARTE" })).map((c) => ({ id: c.id, nome: c.nome })).sort((a, b2) => a.nome.localeCompare(b2.nome, "pt-BR"));
-      return { ...r, opcoesDeRegistro: { categorias: cats, fornecedores } };
+      // 08/12 (Colaboradores fase 3): conta salarial identificada pelo nome só para quem tem acesso (o mesmo enriquecimento da plataforma).
+      const nomes = r.itens?.some((t) => t.colaboradorId) && typeof nucleo.nomesDosColaboradores === "function" ? await nucleo.nomesDosColaboradores(ctx).catch(() => ({})) : {};
+      const itens = Object.keys(nomes).length ? r.itens.map((t) => (t.colaboradorId && nomes[t.colaboradorId] ? { ...t, colaborador: { id: t.colaboradorId, nome: nomes[t.colaboradorId] } } : t)) : r.itens;
+      return { ...r, itens, opcoesDeRegistro: { categorias: cats, fornecedores } };
     },
     "/api/fv2/contas-a-receber": (ctx, p) => nucleo.consultarContasAReceber(ctx, filtro(p, ["competencia", "previstoDe", "previstoAte", "processador", "canal", "tipo", "situacao", "pagina", "tamanho"], ["pagina", "tamanho"])),
     "/api/fv2/caixa-e-bancos": (ctx, p) => nucleo.consultarCaixaEBancos(ctx, filtro(p, ["inicio", "fim", "contaId", "pagina", "tamanho"], ["pagina", "tamanho"])),
     "/api/fv2/fluxo-de-caixa": (ctx, p) => nucleo.consultarFluxoDeCaixa(ctx, filtro(p, ["inicio", "fim", "granularidade"])),
-    "/api/fv2/calendario": (ctx, p) => nucleo.consultarCalendarioFinanceiro(ctx, filtro(p, ["mes"])),
+    // 08/12 (Colaboradores fase 3): a MESMA consulta da plataforma (inclui o bloco da folha quando a provisão está ligada).
+    "/api/fv2/calendario": (ctx, p) => CONSULTAS["/calendario"](nucleo, ctx, filtro(p, ["mes"])),
     // 08D: o detalhe leva as contas ativas (para o formulário de pagamento) — só nome e referência opaca.
     "/api/fv2/conta-a-pagar": async (ctx, p) => ({
       ...(await nucleo.detalharContaAPagar(ctx, { id: reverso.get(p.id) ?? NENHUM })),
@@ -305,6 +312,8 @@ export async function criarDemo({ relogio = () => new Date("2026-11-12T15:00:00Z
   const centavos = (v) => { const t = String(v ?? "").trim().replace(/\./g, ""); const m = /^(\d{1,9})(?:,(\d{1,2}))?$/.exec(t); return m ? Number(m[1]) * 100 + Number((m[2] ?? "0").padEnd(2, "0")) : t; };
   /** Ações LOCAIS da demonstração: cada uma chama a operação REAL do núcleo (permissão, transação, idempotência, histórico). */
   const ACOES = {
+    // 08/12 (Colaboradores fase 2): as MESMAS ações da plataforma, inclusive os importadores com prévia e confirmação explícita.
+    ...Object.fromEntries(Object.keys(ESCRITAS).filter((k) => k.startsWith("/colaboradores")).map((k) => [`/api/fv2/acoes${k}`, { campos: ESCRITAS[k].campos, fazer: (ctx, b) => ESCRITAS[k].fazer(nucleo, ctx, deRef(b)) }])),
     // 04/12: Central de Conciliação Bancária (mesmas rotas da plataforma; referências opacas → ids).
     ...Object.fromEntries(["/conciliacao-bancaria/vincular-comprovadas", "/conciliacao-bancaria/desfazer", "/conciliacao-bancaria/classificar", "/conciliacao-bancaria/divergencia", "/conciliacao-bancaria/comprovante", "/conciliacao-bancaria/registrar-linha", "/propostas/vincular-pagamento", "/propostas/marcar-nova"]
       .map((k) => [`/api/fv2/acoes${k}`, { campos: ESCRITAS[k].campos, fazer: (ctx, b) => ESCRITAS[k].fazer(nucleo, ctx, Object.fromEntries(Object.entries(b).map(([c, v]) => [c, typeof v !== "string" ? v : ["propostas", "movimentacoes"].includes(c) ? v.split(",").filter(Boolean).map((x) => reverso.get(x.trim()) ?? NENHUM).join(",") : v.startsWith("ref-") ? reverso.get(v) ?? NENHUM : v]))) }])),

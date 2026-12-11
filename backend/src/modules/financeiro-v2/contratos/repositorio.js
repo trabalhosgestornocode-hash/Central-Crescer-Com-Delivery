@@ -31,6 +31,7 @@
 //                                                consulta = { onde, desde: {campo: v}, ate: {campo: v}, em: {campo: [v…]},
 //                                                ordem: [{ campo, desc }], limite 1–500, deslocamento ≥ 0 } → { itens, total }.
 //                                                `desde`/`ate` são inclusivos. Sem predicado em JavaScript: o total é exato.
+//   origensDeLotacao(escopo)                     (0044) de quais unidades vêm pessoas LOTADAS nesta unidade: só ids; leitura.
 //   agregar(escopo, tipo, consulta)              TOTAIS no banco, independentes da página: mesmos filtros +
 //                                                { agruparPor?: campo, somar?: campo de centavos } → [{ grupo, quantidade, somaCentavos }]
 //
@@ -44,7 +45,7 @@ import { CODIGO, falhar } from "../dominio/erros.js";
  */
 export const ORDEM_DE_GRAVACAO = Symbol.for("financeiro-v2.ordemDeGravacao");
 
-export const METODOS_DA_TRANSACAO = Object.freeze(["inserir", "atualizar", "obter", "listar", "buscarPorChave", "buscarPorChaves", "inserirVarios", "travar", "anexarHistorico", "anexarHistoricos", "listarHistorico", "paginar", "agregar"]);
+export const METODOS_DA_TRANSACAO = Object.freeze(["inserir", "atualizar", "obter", "listar", "origensDeLotacao", "buscarPorChave", "buscarPorChaves", "inserirVarios", "travar", "anexarHistorico", "anexarHistoricos", "listarHistorico", "paginar", "agregar"]);
 export const LIMITE_DA_PAGINA = 500;
 /**
  * Valores aceitos numa lista `em`. No PostgreSQL a lista vai como UM parâmetro de array (`= any($1)`), então o tamanho não

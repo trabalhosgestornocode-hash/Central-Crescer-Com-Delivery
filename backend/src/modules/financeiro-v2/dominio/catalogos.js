@@ -15,6 +15,17 @@ export const TIPO = enumerar(
   "ENVELOPE_CAIXA", "MOVIMENTO_COFRE", "SANGRIA_CAIXA",
   // Financeiro 3.0 (0039): despesa compartilhada entre empresas do grupo — regra (versão com vigência) e cobrança dividida.
   "RELACAO_COMPARTILHADA", "COBRANCA_COMPARTILHADA",
+  // Financeiro 3.0 (0040): COLABORADORES — vínculo estável, contratos/salários com vigência, lotação, ponto, regras, folha e conferência.
+  "COLABORADOR", "IDENTIFICADOR_EXTERNO", "CONTRATO_COLABORADOR", "LOTACAO_COLABORADOR", "JORNADA_PREVISTA", "MARCACAO_PONTO",
+  "AJUSTE_PONTO", "CONSOLIDADO_HORAS", "REGRA_TRABALHISTA", "RUBRICA_FOLHA", "FOLHA_COMPETENCIA", "AJUSTE_RETROATIVO",
+  "BENEFICIO_COLABORADOR", "SINCRONIZACAO_PONTO", "CONSULTA_SENSIVEL",
+  // Financeiro 3.0 (0041): COLABORADORES fase 3 — empresa empregadora por fonte, eventos, provisão salarial e exportações.
+  "VINCULO_EMPREGATICIO", "EVENTO_COLABORADOR", "PROVISAO_SALARIAL", "EXPORTACAO_EVENTOS",
+  // Colaboradores 3.0 (0045): escala aprovada pela gestão (referência operacional; a do AvanteOne é só comparação).
+  "ESCALA_GESTAO",
+  "CONFIG_BENEFICIO",
+  // Financeiro 3.0 (0042): COLABORADORES fase 4 — conexão com o ponto (AvanteOne) por unidade e escala diária recebida.
+  "CONEXAO_PONTO", "ESCALA_PONTO",
 );
 
 /** Conta financeira = onde o dinheiro DA EMPRESA está. Processadores (Stone, iFood, vales) NÃO são contas: geram recebíveis. */

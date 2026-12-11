@@ -11,9 +11,13 @@ import * as tes from "./telasTesouraria.js";
 import * as fm from "./telasFechamentoMes.js";
 import * as cb from "./telasConciliacaoBancaria.js";
 import * as dc from "./telasDespesasCompartilhadas.js";
+import * as colab from "./telasColaboradores.js";
+import { ligarEscalas } from "./telasEscalas.js";
+import { ligarAcompanhamento } from "./telasAcompanhamento.js";
 import * as cimp from "./telasCentroUnificado.js";
 import { definirFontesDaUnidade, esc, sistemaDeLoja } from "./formatar.js";
 import { iniciarMenuRecolhivel } from "./menu.js";
+import { esquecerContaDaMensagem, filtroDeVizinhas, lerContaDaMensagem } from "./contaDaMensagem.js";
 
 // Módulos das telas pesadas: baixados SOB DEMANDA (só o da tela aberta entra no caminho da primeira pintura) e aquecidos logo depois
 // da primeira tela útil. Os nomes abaixo são os mesmos usados no resto do arquivo (adm, conf, ven, can, calCanais, impCanais, ent).
@@ -77,6 +81,9 @@ const consultorEvolucao = criarConsultor(); // rodada final: evolução mensal (
 const consultorCadastro = criarConsultor();
 const consultorOficiais = criarConsultor();
 const consultorNotificacoes = criarConsultor();
+// 09/12 (Colaboradores 2.0): UM consultor por consulta complementar da visão (saem juntas, em paralelo com a principal).
+const consultoresColab = new Map();
+const consultorColab = (nome) => { if (!consultoresColab.has(nome)) consultoresColab.set(nome, criarConsultor()); return consultoresColab.get(nome); };
 // Consulta da tela adiantada na plataforma (sai junto com a da sessão): consultor próprio, para uma não abortar a outra.
 const consultorAdiantado = criarConsultor();
 // Fontes de faturamento da unidade (decidem menu e canais): consultor próprio, para sair junto com a sessão sem abortar nada.
@@ -104,7 +111,7 @@ function filtrosIniciais() {
 let focoAntesDoPainel = null;
 let recarregarAoFechar = false;
 let revisarAoCarregar = null;
-const ROTAS = ["mova", "centro-de-importacoes", "visao-geral", "dre", "fechamento-do-mes", "saipos", "swf", "ifood", "noventa-e-nove-food", "operadoras-taxas", "lancamentos", "contas-a-pagar", "calendario", "contas-entre-empresas", "despesas-compartilhadas", "contas-a-receber", "caixa-e-bancos", "caixa-fisico", "fluxo-de-caixa", "tesouraria", "conciliacao-bancaria", "vendas-e-recebimentos", "entregadores-proprios", "conferencias", "configuracoes", "documentos"];
+const ROTAS = ["mova", "centro-de-importacoes", "visao-geral", "dre", "fechamento-do-mes", "saipos", "swf", "ifood", "noventa-e-nove-food", "operadoras-taxas", "lancamentos", "contas-a-pagar", "calendario", "contas-entre-empresas", "despesas-compartilhadas", "colaboradores", "contas-a-receber", "caixa-e-bancos", "caixa-fisico", "fluxo-de-caixa", "tesouraria", "conciliacao-bancaria", "vendas-e-recebimentos", "entregadores-proprios", "conferencias", "configuracoes", "documentos"];
 /** Filtros aceitos na URL da Central (ligações de outras telas). `revisar` abre o painel da pendência indicada. */
 const FILTROS_URL_CONFERENCIAS = ["secao", "grupo", "situacao", "estado"];
 const ENDPOINT_DA_SECAO = { resumo: "conferencias", pendencias: "conferencias/pendencias", documentos: "conferencias/documentos", propostas: "conferencias/propostas", conciliacoes: "conferencias/correspondencias", fechamento: "conferencias/fechamento" };
@@ -329,6 +336,11 @@ function consultaDaRota() {
     case "calendario": return `/api/fv2/calendario?${qs({ competencia: undefined, mes: estado.competencia })}`;
     case "contas-entre-empresas": return `/api/fv2/contas-entre-empresas?${qs({ competencia: undefined })}`;
     case "despesas-compartilhadas": return `/api/fv2/despesas-compartilhadas?${qs({ competencia: undefined })}`;
+    case "colaboradores": {
+      // 2.0 (09/12): consulta PRINCIPAL da visão; as complementares saem em paralelo (consultasDeColaboradores).
+      const [endpoint, params] = colab.consultaPrincipalDeColaboradores(f);
+      return `/api/fv2/${endpoint}?${qs(params)}`;
+    }
     case "conferencias": {
       const secao = ENDPOINT_DA_SECAO[f.secao] ? f.secao : "resumo";
       const extra = { pendencias: { grupo: f.grupo, situacao: f.situacao, pagina, tamanho: 20 }, documentos: { estado: f.estado, pagina, tamanho: 20 }, propostas: { estado: f.estado, pagina, tamanho: 20 }, conciliacoes: { situacao: f.situacao, pagina, tamanho: 20 } }[secao] ?? {};
@@ -352,13 +364,67 @@ function consultaDaRota() {
   }
 }
 
+/** Contexto das telas de Colaboradores (lista de pessoas da UNIDADE da sessão, complementares e o "hoje" do servidor). */
+function ctxColab() {
+  return { unidadeNome: nomeUnidade(), permissoes: permissoesDaUnidade(), competencia: estado.competencia, listaBase: estado.colaboradoresBase ?? [], extras: estado.colabExtras ?? {}, hoje: estado.dataBase ?? null };
+}
+/** Complementares da visão de Colaboradores: [[nome, url]] (a lista de pessoas entra quando ainda não há uma desta unidade). */
+function consultasDeColaboradores() {
+  if (estado.rota !== "colaboradores") return null;
+  const extras = colab.consultasComplementaresDeColaboradores(estado.filtros.colaboradores ?? {}, estado.competencia);
+  if (!estado.colaboradoresBase && !extras.resumo) extras.lista = ["colaboradores", {}];
+  const itens = Object.entries(extras).map(([nome, [ep, params]]) => [nome, `/api/fv2/${ep}?${qs(params)}`]);
+  return itens.length ? itens : null;
+}
+
+/** 2.0: troca a visão (e a pessoa) de Colaboradores; o endereço guarda a visão para recarregar ou compartilhar o link. */
+function irParaColaboradores(secao, colaborador, origem = null) {
+  document.body.classList.remove("cg-aberta");
+  const s = colab.normalizarSecao(secao);
+  // `origem` = unidade onde a pessoa está cadastrada (empregada por outra empresa); sem ela, a pessoa é desta unidade.
+  const { origem: _o, ...resto } = estado.filtros.colaboradores ?? {};
+  estado.filtros.colaboradores = { ...resto, secao: s, ...(colaborador ? { colaborador } : {}), ...(colaborador && origem ? { origem } : {}) };
+  const f = estado.filtros.colaboradores;
+  history.replaceState(null, "", `#/colaboradores?${new URLSearchParams({ secao: s, ...(f.colaborador && ["perfil", "calendario"].includes(s) ? { colaborador: f.colaborador, ...(f.origem ? { origem: f.origem } : {}) } : {}) })}`);
+  carregar().then(() => (document.querySelector(`.cx-visoes [data-secao-colab="${s}"]`) ?? document.querySelector(`.cx-areas [aria-current="page"]`))?.focus());
+}
+/** Consulta SOB DEMANDA de um bloco (ex.: relatório mensal do fornecedor): só leitura; desenha no alvo indicado. */
+/** Conferência salarial: o servidor gera o arquivo (mesmos números da tela) e a tela só baixa. Nada é gravado. */
+async function exportarConferenciaSalarial(botao) {
+  const saida = document.querySelector("[data-exportar-saida]");
+  botao.disabled = true; if (saida) saida.textContent = "Gerando o arquivo…";
+  const r = await criarConsultor().consultar(`/api/fv2/colaboradores/conferencia-salarial/exportar?${qs({ formato: botao.dataset.exportarConferencia, escopo: botao.dataset.escopo, colaborador: botao.dataset.colaboradorId })}`, cabecalhos());
+  botao.disabled = false;
+  if (r === null) return;
+  if (!r.ok || !r.dados?.arquivoBase64) { if (saida) saida.textContent = r.mensagem || "Não foi possível gerar o arquivo."; return; }
+  const bin = atob(r.dados.arquivoBase64); const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+  const url = URL.createObjectURL(new Blob([bytes], { type: r.dados.tipoMime || "application/octet-stream" }));
+  const a = Object.assign(document.createElement("a"), { href: url, download: r.dados.nomeArquivo || "conferencia-salarial" });
+  document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  if (saida) saida.textContent = `${r.dados.nomeArquivo} · ${r.dados.colaboradores} colaborador(es)${r.dados.valoresVisiveis ? "" : " · sem valores em reais (permissão sensível)"} · baixado.`;
+}
+
+async function carregarBlocoDeColaboradores(botao) {
+  const alvo = document.getElementById(botao.dataset.colabAlvo);
+  const desenhar2 = colab.BLOCOS_COLABORADORES[botao.dataset.colabBloco];
+  if (!alvo || !desenhar2) return;
+  const caminho = botao.dataset.colabConsulta;
+  if (!/^colaboradores\/[a-z/-]+(\?[\w=&%.-]*)?$/.test(caminho)) return; // só consultas do próprio módulo
+  botao.disabled = true; alvo.innerHTML = '<p class="nota">Consultando…</p>';
+  const r = await criarConsultor().consultar(`/api/fv2/${caminho}${caminho.includes("?") ? "&" : "?"}${qs({})}`, cabecalhos());
+  botao.disabled = false;
+  if (r === null) return;
+  alvo.innerHTML = r.ok ? desenhar2(r.dados) : `<p class="cx-vazio">${esc(r.mensagem || "Não foi possível consultar.")}</p>`;
+}
+
 function desenhar(dados) {
   const f = estado.filtros[estado.rota] ?? {};
   switch (estado.rota) {
     case "dre": return telas.dre(dados, { unidadeNome: nomeUnidade(), aba: estado.filtros.dre?.aba });
     case "tesouraria": return tes.tesouraria(dados, { unidadeNome: nomeUnidade() });
     case "fechamento-do-mes": return fm.fechamentoDoMes(dados, { unidadeNome: nomeUnidade() });
-    case "conciliacao-bancaria": return cb.conciliacaoBancaria(dados, { permissoes: permissoesDaUnidade() });
+    case "conciliacao-bancaria": estado.cbDados = dados; return cb.conciliacaoBancaria(dados, { permissoes: permissoesDaUnidade(), unidadeNome: nomeUnidade(), aba: f.aba, ordem: f.ordem });
     case "entregadores-proprios": return ent.entregadoresProprios(dados, f, { permissoes: permissoesDaUnidade(), unidadeNome: nomeUnidade(), cadastro: estado.cadEnt });
     case "saipos": estado.dadosDaFonte = dados; return can.saipos(dados, estado.filtros.saipos ?? {}, { competencia: estado.competencia, movimentos: estado.filtros.saipos?.aba === "sangrias" ? dados : null, permissoes: permissoesDaUnidade(), ...contextoDoCalendario(), ...contextoDasImportacoes(), abrirProvisorio: estado.filtros.saipos?.foco === "provisorio" });
     case "operadoras-taxas": return can.operadorasTaxas(dados, { permissoes: permissoesDaUnidade(), filtro: estado.filtros["operadoras-taxas"] ?? {} });
@@ -374,13 +440,15 @@ function desenhar(dados) {
     }
     case "centro-de-importacoes": return cimp.casca(dados);
     case "documentos": return adm.documentos(dados, f);
-    case "contas-a-pagar": return tes.contasAPagar(dados, f, { permissoes: permissoesDaUnidade() });
+    case "contas-a-pagar": return tes.contasAPagar(dados, f, { permissoes: permissoesDaUnidade(), contaDaMensagem: estado.contaDaMensagem ?? null });
     case "contas-a-receber": return tes.contasAReceber(dados, f, { permissoes: permissoesDaUnidade(), competencia: estado.competencia });
     case "lancamentos": return tes.lancamentos(dados, f, { permissoes: permissoesDaUnidade() });
     case "caixa-fisico": estado.caixaFisico = dados; return cf.caixaFisico(dados, { selecionado: estado.cfDia?.startsWith(estado.competencia) ? estado.cfDia : null, permissoes: permissoesDaUnidade(), visao: f.visao });
     case "caixa-e-bancos": if (!f.contaId) f.contas = dados.contas.map((c) => ({ id: c.id, nome: c.nome })); return tes.caixaEBancos(dados, f, { permissoes: permissoesDaUnidade() });
     case "calendario": estado.calendario = dados; return tes.calendario(dados, { selecionado: estado.diaSelecionado?.startsWith(dados.mes) ? estado.diaSelecionado : null, ctx: ctxPainel() });
     case "contas-entre-empresas": return tes.contasEntreEmpresas(dados, { unidadeNome: nomeUnidade() });
+    case "colaboradores": if (Array.isArray(dados?.colaboradores) && dados.colaboradores[0]?.id) estado.colaboradoresBase = dados.colaboradores;
+      return colab.colaboradores(dados, f, ctxColab());
     case "despesas-compartilhadas": return dc.despesasCompartilhadas(dados, { unidadeNome: nomeUnidade(), permissoes: permissoesDaUnidade(), competencia: estado.competencia });
     case "fluxo-de-caixa": return tes.fluxoDeCaixa(dados, f);
     case "vendas-e-recebimentos": return ven.vendasERecebimentos(dados, f);
@@ -453,6 +521,8 @@ async function carregar() {
   const daCobertura = urlDaCobertura ? consultorCobertura.consultar(urlDaCobertura, cabecalhos()) : null;
   const urlsDoCadastro = consultasDoCadastro();
   const doCadastro = urlsDoCadastro ? Promise.all([consultorCadastro.consultar(urlsDoCadastro[0], cabecalhos()), consultorOficiais.consultar(urlsDoCadastro[1], cabecalhos()), consultorNotificacoes.consultar(urlsDoCadastro[2], cabecalhos())]) : null;
+  const urlsColab = consultasDeColaboradores();
+  const doColab = urlsColab ? Promise.all(urlsColab.map(([n, u]) => consultorColab(n).consultar(u, cabecalhos()).then((x) => [n, x]))) : null;
   const urlDaRota = consultaDaRota();
   const modulosDaTela = garantir(...(MODULOS_DA_ROTA[estado.rota] ?? [])); // em paralelo com a consulta
   let r;
@@ -477,6 +547,12 @@ async function carregar() {
       if (doCalendario) { const rc = await doCalendario; if (rc === null) return; estado.calCanal = rc.ok ? { dados: rc.dados } : { erro: rc.mensagem || "Não foi possível carregar o calendário deste canal." }; }
       if (meuCarregamento !== numeroDoCarregamento) return;
       conteudo.innerHTML = can.cascaDaFonte(estado.rota, ctxDaFonte(true), mensagemDeErro(r, { compacto: true }));
+      return;
+    }
+    if (estado.rota === "colaboradores") {
+      // 2.0: a casca (áreas e visões) fica de pé; só o corpo explica a falha — a navegação nunca some.
+      conteudo.innerHTML = colab.colaboradoresComErro(estado.filtros.colaboradores ?? {}, ctxColab(), mensagemDeErro(r, { compacto: true }));
+      colab.ligarColaboradores(conteudo);
       return;
     }
     conteudo.innerHTML = mensagemDeErro(r);
@@ -515,8 +591,31 @@ async function carregar() {
     conteudo.innerHTML = telas.estado("rede", "Não foi possível baixar esta tela. Confira a conexão e tente de novo; nada foi alterado.");
     return;
   }
+  estado.colabExtras = {};
+  if (doColab) {
+    const rs = await doColab;
+    if (rs.some(([, x]) => x === null)) return; // outra navegação mais nova já começou
+    estado.colabExtras = Object.fromEntries(rs.map(([n, x]) => [n, x.ok ? { dados: x.dados } : { erro: x.mensagem || "não foi possível carregar" }]));
+    const lista = estado.colabExtras.lista?.dados?.colaboradores ?? estado.colabExtras.resumo?.dados?.colaboradores;
+    if (Array.isArray(lista)) estado.colaboradoresBase = lista;
+  }
   if (meuCarregamento !== numeroDoCarregamento) return;
   conteudo.innerHTML = desenhar(r.dados);
+  if (estado.rota === "colaboradores") {
+    colab.ligarColaboradores(conteudo);
+    const apiColab = {
+      enviar: (url, corpo) => enviar(url, { ...corpo, confirmar: true, unidade: estado.unidade }, { ...cabecalhos(), "x-fv2-csrf": estado.csrf ?? "" }),
+      recarregar: () => { invalidarCache(); carregar(); },
+      filtrar: (secao, obj) => { estado.filtros.colaboradores = { ...(estado.filtros.colaboradores ?? {}), secao, ...obj }; invalidarCache(); carregar(); },
+    };
+    ligarAcompanhamento(conteudo, apiColab);
+    ligarEscalas(conteudo, {
+      arquivoEmBase64,
+      enviar: (url, corpo) => enviar(url, { ...corpo, confirmar: true, unidade: estado.unidade }, { ...cabecalhos(), "x-fv2-csrf": estado.csrf ?? "" }),
+      recarregar: () => { invalidarCache(); carregar(); },
+      mudarFiltro: (chave, valor) => { estado.filtros.colaboradores = { ...(estado.filtros.colaboradores ?? {}), secao: "escalas", [chave]: valor }; history.replaceState(null, "", `#/colaboradores?${new URLSearchParams({ secao: "escalas", ...(valor ? { [chave]: valor } : {}) })}`); invalidarCache(); carregar(); },
+    });
+  }
   aquecerModulos();
   definirDados("disponivel");
   definirBoot(BOOT.PRONTO);
@@ -744,6 +843,11 @@ function detalheDe(chave) {
   return [`/api/fv2/${rota}?${qs({ competencia: undefined, id })}`, desenho];
 }
 async function abrirDetalhe(chave, origem) {
+  // Linha aberta na Central: lembrada com a chave do conjunto (conta + período) e a posição, para a "Próxima pendência".
+  if (chave.startsWith("cb-linha:") && estado.cbDados) {
+    const id = chave.slice("cb-linha:".length);
+    estado.cbAtual = { id, chave: cb.chaveDoConjunto(estado.cbDados), indice: cb.indiceNaLista(estado.cbDados, estado.filtros[estado.rota]?.ordem, id) };
+  }
   // Pendência: a lista de pessoas com acesso (para escolher responsável) vem do servidor, uma vez por unidade.
   if (chave.startsWith("pendencia:") && estado.pessoas === null) {
     const r = await consultorPainel.consultar(`/api/fv2/pessoas?${qs({ competencia: undefined })}`, cabecalhos());
@@ -899,6 +1003,10 @@ async function executarAcao(form) {
   const dados = Object.fromEntries(entradas.filter(([k]) => !daGrade(k) && !daCompetencia(k)));
   const competencias = entradas.filter(([k, v]) => daCompetencia(k) && v).map(([k, v]) => `${k.slice(5)}=${v}`).join(";");
   if (competencias) dados.competencias = competencias;
+  // Colaboradores (fase 2): "corr|<chave>" marcados viram as confirmações de correspondência pessoa do documento → cadastro.
+  const corr = entradas.filter(([k, v]) => k.startsWith("corr|") && v).map(([k, v]) => ({ chave: k.slice(5), colaboradorId: v }));
+  for (const k of Object.keys(dados)) if (k.startsWith("corr|")) delete dados[k];
+  if (corr.length) dados.confirmacoes = corr;
   // Caixas de marcar com o mesmo nome (data-multiplo): todos os valores marcados, separados por vírgula.
   for (const nome of new Set([...form.querySelectorAll("[data-multiplo]")].map((x) => x.name))) dados[nome] = new FormData(form).getAll(nome).join(",");
   if (!form.querySelector('[name="confirmar"]')?.checked) { saida.textContent = "Marque a confirmação para continuar."; return; }
@@ -909,7 +1017,12 @@ async function executarAcao(form) {
     dados.taxas = g.texto;
   }
   const corpo = { ...dados, confirmar: true, unidade: estado.unidade };
-  if (form.hasAttribute("data-envio-evidencia")) {
+  if (form.hasAttribute("data-reusar-arquivo")) { // confirmação da prévia: o MESMO arquivo (ou texto colado) que gerou a prévia
+    if (!estado.arquivoDaPrevia) { saida.textContent = "Gere a prévia de novo: o arquivo não está mais na tela."; return; }
+    Object.assign(corpo, estado.arquivoDaPrevia);
+  } else if (form.hasAttribute("data-envio-evidencia") && form.hasAttribute("data-arquivo-opcional") && String(dados.texto ?? "").trim() && !form.querySelector('input[type="file"]')?.files?.[0]) {
+    // tabela colada no lugar do arquivo
+  } else if (form.hasAttribute("data-envio-evidencia")) {
     const arquivo = form.querySelector('input[type="file"]')?.files?.[0];
     if (!arquivo) { saida.textContent = "Escolha um arquivo."; form.querySelector('input[type="file"]')?.focus(); return; }
     if (arquivo.size > LIMITE_DE_EVIDENCIA) { saida.textContent = "Arquivo maior que 10 MiB: nada foi enviado."; return; }
@@ -924,6 +1037,30 @@ async function executarAcao(form) {
   saida.innerHTML = conf.resultadoDaAcao(r);
   saida.dataset.estado = r.ok ? "ok" : "erro";
   if (!r.ok) { botao.disabled = false; return; }
+  // 10/12: conta da mensagem do MOVA registrada ⇒ o formulário não volta preenchido (nunca um segundo registro igual sem querer).
+  if (estado.contaDaMensagem && form.dataset.acao === "/api/fv2/acoes/obrigacoes/registrar") {
+    estado.contaDaMensagem = null; esquecerContaDaMensagem(globalThis.sessionStorage);
+    history.replaceState(null, "", "#/contas-a-pagar");
+  }
+  // Fase 3: arquivo gerado no servidor (relatório de eventos) vem em base64 — baixa aqui, sem outra ida ao servidor.
+  if (form.hasAttribute("data-baixar-resultado") && r.dados?.arquivoBase64) {
+    const bin = atob(r.dados.arquivoBase64); const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+    const url = URL.createObjectURL(new Blob([bytes], { type: r.dados.tipoMime || "application/octet-stream" }));
+    const a = Object.assign(document.createElement("a"), { href: url, download: r.dados.nomeArquivo || "relatorio" });
+    document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    saida.textContent = `Versão ${r.dados.versao}${r.dados.repetida ? " (mesmo arquivo da versão já registrada)" : ""} · ${r.dados.linhas} linha(s)${r.dados.pendencias ? ` · ${r.dados.pendencias} pendência(s)` : ""} · baixado.`;
+    botao.disabled = false;
+    return;
+  }
+  if (form.dataset.renderizar && colab.PREVIAS[form.dataset.renderizar]) { // prévia de importação/distribuição: desenha abaixo, nada recarrega
+    if (corpo.arquivoBase64 || corpo.texto) estado.arquivoDaPrevia = Object.fromEntries(Object.entries({ arquivoBase64: corpo.arquivoBase64, nomeArquivo: corpo.nomeArquivo, texto: corpo.texto }).filter(([, v]) => v));
+    const alvo = form.parentElement.querySelector("[data-previa]");
+    if (alvo) { alvo.innerHTML = colab.PREVIAS[form.dataset.renderizar](r.dados, { permissoes: permissoesDaUnidade() }); alvo.querySelector("h4")?.setAttribute("tabindex", "-1"); alvo.querySelector("h4")?.focus(); }
+    saida.textContent = "Prévia pronta logo abaixo.";
+    botao.disabled = false;
+    return;
+  }
   recarregarAoFechar = true;
   if (r.dados?.leituraDaNota) mostrarQuadroDaConferencia(r.dados);
   const proximo = form.dataset.recarregar ?? "";
@@ -1018,6 +1155,13 @@ function aplicarFiltrosDaUrl({ comRevisao = false } = {}) {
   // MOVA: #/mova, #/mova/<seção>, #/mova/<seção>?filtro=…
   if (pedida === "mova" || pedida.startsWith("mova/")) { estado.rota = "mova"; estado.movaSecao = pedida.split("/")[1] || "visao"; estado.movaBusca = consulta; return; }
   estado.rota = ROTAS.includes(pedida) ? pedida : "visao-geral";
+  // 10/12: "Registrar no calendário" (MOVA) → Contas a Pagar com o formulário preenchido e a lista nos vencimentos a até 5 dias.
+  const contaDaMensagem = estado.rota === "contas-a-pagar" && new URLSearchParams(consulta).get("daMensagem") === "1" ? lerContaDaMensagem(globalThis.sessionStorage) : null;
+  if (contaDaMensagem) {
+    estado.filtros["contas-a-pagar"] = filtroDeVizinhas(contaDaMensagem);
+    estado.pagina["contas-a-pagar"] = 1;
+  } else esquecerContaDaMensagem(globalThis.sessionStorage);
+  estado.contaDaMensagem = contaDaMensagem;
   // 04/12: o menu abre o Caixa Físico no mês (#/caixa-fisico) ou na lista de envelopes e cofre (#/caixa-fisico?visao=lista).
   if (estado.rota === "caixa-fisico") (estado.filtros["caixa-fisico"] ??= {}).visao = new URLSearchParams(consulta).get("visao") === "lista" ? "lista" : "mes";
   if (estado.rota === "vendas-e-recebimentos" && consulta) {
@@ -1030,6 +1174,21 @@ function aplicarFiltrosDaUrl({ comRevisao = false } = {}) {
   if (["saipos", "swf", "ifood", "noventa-e-nove-food"].includes(estado.rota) && consulta) {
     const aba = new URLSearchParams(consulta).get("aba");
     if (/^[a-z]{3,20}$/.test(aba ?? "")) estado.filtros[estado.rota] = { ...(estado.filtros[estado.rota] ?? {}), aba };
+  }
+  if (estado.rota === "colaboradores" && consulta) {
+    // 2.0: #/colaboradores?secao=<visão>&colaborador=<id> — só a visão e a pessoa; o resto é ignorado.
+    const p = new URLSearchParams(consulta);
+    const col = p.get("colaborador");
+    estado.filtros.colaboradores = { secao: colab.normalizarSecao(p.get("secao") ?? ""), ...(/^[\w-]{1,64}$/.test(col ?? "") ? { colaborador: col } : {}), ...(/^[\w-]{1,64}$/.test(col ?? "") && /^[0-9a-f-]{36}$/i.test(p.get("origem") ?? "") ? { origem: p.get("origem") } : {}), ...(p.get("lotacao") === "todas" ? { lotacao: "todas" } : {}), ...(/^[0-9a-f-]{36}$/i.test(p.get("escala") ?? "") ? { escala: p.get("escala") } : {}) };
+  }
+  // 06/12: ligação do painel de fechamento (ou de outra tela) para uma lista da Central de Conciliação: só filtros conhecidos.
+  if (estado.rota === "conciliacao-bancaria" && consulta) {
+    const p = new URLSearchParams(consulta);
+    const ok = (k, re) => (re.test(p.get(k) ?? "") ? [[k, p.get(k)]] : []);
+    estado.filtros[estado.rota] = Object.fromEntries([
+      ...ok("conta", /^[0-9a-f-]{36}$/i), ...ok("inicio", /^\d{4}-\d{2}-\d{2}$/), ...ok("fim", /^\d{4}-\d{2}-\d{2}$/),
+      ...ok("situacao", /^[A-Z_]{3,30}$/), ...ok("classe", /^[A-Z_]{3,30}$/), ...ok("sentido", /^(ENTRADA|SAIDA)$/), ...ok("aba", /^[a-z-]{3,20}$/),
+    ]);
   }
   if (estado.rota === "conferencias" && consulta) {
     const p = new URLSearchParams(consulta);
@@ -1065,6 +1224,7 @@ function aplicarFiltroLocal(form) {
   const anterior = estado.filtros[rota] ?? {};
   if (rota === "entregadores-proprios" && dados.semanaLivre) { dados.semana = dados.semanaLivre; delete dados.semanaLivre; }
   estado.filtros[rota] = { ...dados, soCompetencia: form.querySelector('[name="soCompetencia"]')?.checked ?? false };
+  if (rota === "colaboradores") estado.filtros[rota].secao = anterior.secao; // filtrar não troca a seção
   if (rota === "saipos") estado.filtros.saipos.competenciaBase = estado.competencia; // período escolhido vale para a competência atual
   if (rota === "operadoras-taxas") estado.filtros[rota].competenciaBase = estado.competencia;
   if (rota === "vendas-e-recebimentos") {
@@ -1160,6 +1320,16 @@ document.addEventListener("click", (e) => {
   if (ver) { arquivoDoDocumento(ver.dataset.documentoVer, "visualizar", ver); return; }
   const baixar = e.target.closest("[data-documento-baixar]");
   if (baixar) { arquivoDoDocumento(baixar.dataset.documentoBaixar, "baixar", baixar); return; }
+  const secaoColab = e.target.closest("[data-secao-colab]");
+  if (secaoColab) {
+    // Fase 3: a linha da tabela abre o PERFIL daquele colaborador (o filtro de colaborador vai junto).
+    irParaColaboradores(secaoColab.dataset.secaoColab, secaoColab.dataset.colaborador, secaoColab.dataset.origem || (estado.filtros.colaboradores?.origem && secaoColab.dataset.colaborador === estado.filtros.colaboradores.colaborador ? estado.filtros.colaboradores.origem : null));
+    return;
+  }
+  const exportarCs = e.target.closest("[data-exportar-conferencia]");
+  if (exportarCs) { exportarConferenciaSalarial(exportarCs); return; }
+  const consultaColab = e.target.closest("[data-colab-consulta]");
+  if (consultaColab) { carregarBlocoDeColaboradores(consultaColab); return; }
   const secao = e.target.closest("[data-secao]");
   if (secao) {
     estado.filtros.conferencias = { secao: secao.dataset.secao };
@@ -1287,6 +1457,7 @@ function filtrarCadastro() {
 }
 document.addEventListener("input", (e) => { if (e.target.matches?.("[data-cad-busca]")) filtrarCadastro(); });
 document.addEventListener("change", (e) => { if (e.target.matches?.("[data-cad-situacao]")) filtrarCadastro(); });
+document.addEventListener("change", (e) => { const t = e.target.closest?.("[data-colab-trocar]"); if (t && t.value) irParaColaboradores(t.dataset.colabTrocar, t.value, t.selectedOptions?.[0]?.dataset.origem || undefined); });
 document.addEventListener("submit", (e) => {
   e.preventDefault();
   const acao = e.target.closest("[data-acao]");
@@ -1323,6 +1494,32 @@ document.addEventListener("click", (e) => {
     carregar();
     return;
   }
+  // 06/12: abas internas da Central (os painéis já vieram; troca no navegador e a escolha fica para a próxima visita).
+  const abaCb = e.target.closest?.("button[data-cb-aba]");
+  if (abaCb) {
+    const k = abaCb.dataset.cbAba;
+    estado.filtros["conciliacao-bancaria"] = { ...(estado.filtros["conciliacao-bancaria"] ?? {}), aba: k };
+    for (const b of document.querySelectorAll("[data-cb-aba]")) { const sel = b.dataset.cbAba === k; b.setAttribute("aria-selected", String(sel)); if (sel) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current"); }
+    for (const p of document.querySelectorAll("[data-cb-painel]")) p.hidden = p.dataset.cbPainel !== k;
+    return;
+  }
+  // Próxima pendência: a seguinte à linha aberta, no conjunto que a tela mostra (filtros, ordenação, empresa e competência).
+  const prox = e.target.closest?.("[data-cb-proxima]");
+  if (prox && estado.cbDados) {
+    const ordem = estado.filtros[estado.rota]?.ordem;
+    const r = cb.proximaPendencia(estado.cbDados, ordem, estado.cbAtual);
+    const msg = document.querySelector("[data-cb-proxima-msg]");
+    if (r.linha) { if (msg) msg.textContent = `${r.restantes} pendência(s) neste conjunto.`; abrirDetalhe(`cb-linha:${r.linha.propostaId}`, prox); }
+    else if (msg) { msg.textContent = r.mensagem; }
+    return;
+  }
+  // Exportar as linhas que estão na tela (com os filtros aplicados) em CSV, gerado no navegador.
+  if (e.target.closest?.("[data-cb-exportar]") && estado.cbDados) {
+    const url = URL.createObjectURL(new Blob(["\ufeff", cb.csvDasLinhas(estado.cbDados)], { type: "text/csv;charset=utf-8" }));
+    const a = Object.assign(document.createElement("a"), { href: url, download: `conciliacao-${estado.cbDados.periodo?.inicio ?? ""}-${estado.cbDados.periodo?.fim ?? ""}.csv` });
+    document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+    return;
+  }
   const agrupada = e.target.closest?.("[data-cb-previa-agrupada]");
   if (agrupada) {
     const ids = [...agrupada.closest("form").querySelectorAll("[data-cb-agrupar]:checked")].map((x) => x.value);
@@ -1333,7 +1530,7 @@ document.addEventListener("keydown", (e) => { if (e.key === "Escape") fecharPain
 document.addEventListener("keydown", (e) => { const dia = e.target.closest?.("[data-cal-dia]"); if (dia) navegarNoCalendario(e, dia); });
 window.addEventListener("hashchange", rotear);
 $("#filtro-competencia").addEventListener("change", (e) => { estado.competencia = e.target.value; estado.pagina = {}; estado.diaSelecionado = null; estado.calDia = null; carregar(); });
-const reiniciarFiltros = () => { estado.filtros = filtrosIniciais(); estado.pagina = {}; estado.diaSelecionado = null; estado.calDia = null; estado.calCanal = null; estado.pessoas = null; estado.configuracoes = null; aplicarFiltrosDaUrl(); };
+const reiniciarFiltros = () => { estado.colaboradoresBase = null; estado.colabExtras = {}; estado.filtros = filtrosIniciais(); estado.pagina = {}; estado.diaSelecionado = null; estado.calDia = null; estado.calCanal = null; estado.pessoas = null; estado.configuracoes = null; aplicarFiltrosDaUrl(); };
 $("#filtro-unidade").addEventListener("change", (e) => { contadorDoMovaDa = null; estado.unidade = e.target.value; estado.fontesDaUnidade = null; reiniciarFiltros(); invalidarCache(); const nome = $("#topo-unidade"); if (nome) nome.textContent = nomeUnidade(); carregar(); });
 $("#filtro-sessao").addEventListener("change", (e) => { invalidarCache(); estado.sessao = e.target.value; estado.unidade = null; estado.unidades = []; estado.fontesDaUnidade = null; reiniciarFiltros(); carregar(); });
 iniciarMenuRecolhivel();

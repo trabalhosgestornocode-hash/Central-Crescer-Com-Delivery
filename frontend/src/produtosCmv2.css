@@ -655,3 +655,76 @@ button.c2-barras-rot { color: var(--c2-tinta); }
   .c2-mat-compacta li { border-right: 0; border-bottom: 1px solid var(--c2-linha); }
   .c2-mat-compacta li:nth-child(odd) { border-right: 1px solid var(--c2-linha); }
 }
+
+/* ---------------- gestão comercial do cardápio: disponibilidade, lote, menu, importação, buffet */
+.c2-disp-barra { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px 18px; margin: 0 0 12px; }
+.c2-disp-filtros { display: flex; flex-wrap: wrap; gap: 6px; }
+.c2-disp-f { font: inherit; font-size: .88rem; font-weight: 600; cursor: pointer; padding: 6px 12px; min-height: 34px; border-radius: 999px; border: 1px solid var(--c2-linha); background: var(--c2-papel); color: var(--c2-sec); }
+.c2-disp-f[aria-pressed="true"] { color: var(--c2-tinta); border-color: var(--c2-tinta); }
+.c2-disp-acoes { display: flex; flex-wrap: wrap; gap: 16px; font-size: .9rem; }
+.c2-lote { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; padding: 10px 14px; margin: 0 0 14px; border: 1px solid var(--c2-linha); border-radius: 12px; background: var(--c2-fundo); position: sticky; top: 76px; z-index: 6; }
+.c2-lote-acoes { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }
+.c2-disp-ponto { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; flex: none; }
+.c2-disp-ativo { background: #2fa36b; } .c2-disp-pausado { background: #d9a21b; } .c2-disp-inativo { background: #9aa0a8; }
+.c2-menu-btn { position: absolute; top: 8px; right: 8px; z-index: 3; width: 32px; height: 32px; display: grid; place-items: center; cursor: pointer; border: 1px solid var(--c2-linha); border-radius: 9px; background: rgba(255,255,255,.94); color: var(--c2-tinta); padding: 0; }
+.c2-menu-btn svg { width: 16px; height: 16px; fill: currentColor; }
+.c2-disp-selo { position: absolute; top: 14px; right: 48px; z-index: 2; display: inline-flex; align-items: center; font-size: .74rem; font-weight: 700; pointer-events: none; }
+.c2-disp-selo .c2-disp-ponto { margin: 0; width: 10px; height: 10px; box-shadow: 0 0 0 2px #fff; }
+.c2-disp-selo-pausado, .c2-disp-selo-inativo { top: 12px; padding: 3px 9px; border-radius: 999px; background: #fff; color: var(--c2-warn); }
+.c2-disp-selo-inativo { color: var(--c2-muted); }
+.c2-disp-selo-pausado .c2-disp-ponto, .c2-disp-selo-inativo .c2-disp-ponto { margin-right: 6px; width: 8px; height: 8px; box-shadow: none; }
+.c2-disp-check { position: absolute; top: 8px; left: 8px; z-index: 3; width: 32px; height: 32px; display: grid; place-items: center; background: #fff; border: 1px solid var(--c2-linha); border-radius: 9px; cursor: pointer; }
+.c2-disp-check input { width: 18px; height: 18px; }
+.c2-card.c2-est-inativo .c2-card-foto, .c2-card.c2-est-inativo .c2-card-corpo, tr.c2-est-inativo td, tr.c2-est-inativo .c2-lin-foto, tr.c2-est-inativo .c2-lin-txt { opacity: .6; }
+.c2-lin-ctl { position: relative; display: inline-flex; align-items: center; gap: 8px; margin-left: auto; }
+.c2-lin-ctl .c2-menu-btn, .c2-lin-ctl .c2-disp-check, .c2-lin-ctl .c2-disp-selo { position: static; }
+.c2-menu { position: fixed; z-index: 60; min-width: 208px; padding: 6px; background: #fff; border: 1px solid var(--c2-linha); border-radius: 12px; box-shadow: 0 12px 32px rgba(20,22,28,.16); }
+.c2-menu button { display: flex; align-items: center; width: 100%; font: inherit; font-size: .92rem; text-align: left; background: none; border: 0; border-radius: 8px; padding: 9px 10px; cursor: pointer; color: var(--c2-tinta); }
+.c2-menu button:hover:not(:disabled), .c2-menu button:focus-visible { background: var(--c2-fundo); }
+.c2-menu button:disabled { cursor: default; font-weight: 700; }
+.c2-menu-atual { margin-left: auto; }
+.c2-menu hr { border: 0; border-top: 1px solid var(--c2-linha); margin: 4px 0; }
+.c2-dialogo { width: min(520px, calc(100vw - 32px)); max-height: min(80vh, 640px); overflow: auto; border: 1px solid var(--c2-linha); border-radius: 16px; padding: 22px 24px; color: var(--c2-tinta); }
+.c2-dialogo::backdrop { background: rgba(20,22,28,.45); }
+.c2-dialogo-rodape { display: flex; justify-content: flex-end; gap: 10px; margin-top: 18px; flex-wrap: wrap; }
+.c2-hist { list-style: none; padding: 0; margin: 0; }
+.c2-hist li { padding: 10px 0; border-top: 1px solid var(--c2-linha); } .c2-hist p { margin: 4px 0 0; } .c2-hist small { color: var(--c2-sec); }
+.c2-imp-empresas { display: flex; flex-wrap: wrap; gap: 8px 22px; }
+.c2-tabela-imp th small, .c2-tabela-imp td small { display: block; color: var(--c2-sec); font-weight: 400; font-size: .78rem; max-width: 34ch; }
+.c2-tabela-imp select { width: 100%; min-width: 180px; max-width: 280px; font: inherit; font-size: .86rem; padding: 6px 8px; border-radius: 8px; border: 1px solid #cfd3da; background: #fff; }
+.c2-imp-rodape { position: sticky; bottom: 0; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; padding: 14px 0; background: var(--c2-papel); border-top: 1px solid var(--c2-linha); }
+.c2-buffet-faixas { list-style: none; display: flex; flex-wrap: wrap; gap: 10px; padding: 0; margin: 12px 0; }
+.c2-buffet-faixas li { display: grid; padding: 10px 14px; border: 1px solid var(--c2-linha); border-radius: 12px; }
+.c2-buffet-faixas small { color: var(--c2-sec); }
+@media (max-width: 860px) { .c2-lote { position: static; } .c2-lote-acoes { margin-left: 0; width: 100%; } .c2-lote-acoes .c2-btn { flex: 1; } }
+
+#c2-hom-form li[hidden] { display: none; }
+/* disponibilidade abaixo do menu (não disputa espaço com o selo de homologação) e título da faixa sem corte */
+.c2-card > .c2-disp-selo { top: 46px; right: 10px; }
+.c2-card > .c2-disp-selo-ativo { right: 19px; }
+.c2-faixa-txt strong { flex: none; }
+
+/* versões da ficha */
+.c2-vers { border: 1px solid var(--c2-linha); border-radius: 12px; padding: 14px 16px; margin: 12px 0; }
+.c2-vers-atual { background: var(--c2-fundo); }
+.c2-vers-topo { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.c2-vers-fin { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; margin: 10px 0 0; }
+.c2-vers-fin dt { color: var(--c2-sec); font-size: .78rem; } .c2-vers-fin dd { margin: 2px 0 0; font-weight: 700; }
+.c2-hom-conf { display: flex; flex-wrap: wrap; align-items: end; gap: 12px 20px; margin-bottom: 12px; }
+.c2-dialogo .c2-tabela { width: 100%; font-size: .88rem; }
+
+/* quantidades a conferir */
+.c2-qtds { list-style: none; padding: 0; margin: 0 0 18px; }
+.c2-qtd { border-top: 1px solid var(--c2-linha); padding: 14px 0; }
+.c2-qtd-cab { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.c2-qtd-valores { margin: 6px 0 4px; }
+.c2-qtd-acoes { display: flex; flex-wrap: wrap; align-items: end; gap: 10px 14px; margin-top: 8px; }
+@media (max-width: 860px) { .c2-qtd-acoes .c2-campo, .c2-qtd-acoes .c2-btn { flex: 1 1 100%; } }
+
+/* rentabilidade por quilo (buffet) */
+.c2-bf-mini { width: 100%; border-collapse: collapse; font-size: .74rem; font-variant-numeric: tabular-nums; margin-top: 8px; }
+.c2-bf-mini caption { text-align: left; font-weight: 700; padding-bottom: 4px; }
+.c2-bf-mini th, .c2-bf-mini td { padding: 2px 3px; text-align: right; font-weight: 500; }
+.c2-bf-mini th:first-child { text-align: left; }
+.c2-bf-mini thead th { color: var(--c2-sec); font-weight: 600; }
+.c2-bf-mini tbody th small { display: block; color: var(--c2-sec); }

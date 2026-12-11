@@ -23,6 +23,9 @@ import { criarFonteEntregadores } from "./fonteEntregadores.js";
 import { criarCofreNotasSupabase } from "./cofreNotasSupabase.js";
 import { criarArmazenamentoDuravelDeImportacoes } from "./cofreImportacoes.js";
 import { criarAgendadorEntregadores, executarCiclo, lerConfiguracaoDoAgendador } from "./agendadorEntregadores.js";
+import { INTERVALO_PROVISAO_MS, executarCicloDaProvisao, lerConfiguracaoDaProvisao } from "./agendadorProvisao.js";
+import { INTERVALO_PONTO_MS, executarCicloDoPonto, lerConfiguracaoDoAgendadorDoPonto } from "./agendadorPonto.js";
+import { clienteDaConexao, umaPorConexao } from "./pontoAvanteOne.js";
 import { lerConfiguracaoMova, movaDaPlataforma, registrarDependenciasFv2 } from "./mova.js";
 import { despesasCompartilhadasLigadas } from "./chaveDespesasCompartilhadas.js";
 export { iniciarMovaEmbutido, pararMovaEmbutido } from "./mova.js";
@@ -136,9 +139,48 @@ export async function iniciarEntregadoresEmbutido({ env = process.env, log = () 
   agendadorEntregadores = criarAgendadorEntregadores({ executar: () => executarCiclo({
     unidades: cfg.unidades, registrar: (e) => log("info", "fv2.entregadores_ciclo", e), comAutomacao: (fn) => automacao.run(true, fn),
     unidadeLiberada: async (u) => (await obter().liberacoes.consultar(u)).escrita === true,
-    criarNucleo: (u) => criarNucleoFinanceiro({ despesasCompartilhadas: despesasCompartilhadasLigadas(), repositorio: obter().repositorio, exigirConcessaoPersistida: true, entregadores: obter().entregadores, escoposAutorizados: [{ organizacaoId: u.organizacaoId, unidadeId: u.unidadeId }] }),
+    criarNucleo: (u) => criarNucleoFinanceiro({ despesasCompartilhadas: despesasCompartilhadasLigadas(), conciliacaoExperimental: process.env.FV2_CONCILIACAO_EXPERIMENTAL === "1", repositorio: obter().repositorio, exigirConcessaoPersistida: true, entregadores: obter().entregadores, escoposAutorizados: [{ organizacaoId: u.organizacaoId, unidadeId: u.unidadeId }] }),
   }) });
   agendadorEntregadores.iniciar();
   return { habilitado: true };
 }
 export const pararEntregadoresEmbutido = () => agendadorEntregadores?.parar() ?? Promise.resolve();
+
+let agendadorProvisao = null;
+/** 08/12 (0041): rotina da provisão salarial. Desligada por padrão; nunca rejeita e nunca derruba o backend. */
+export async function iniciarProvisaoEmbutida({ env = process.env, log = () => {}, efeitosPermitidos = false } = {}) {
+  const cfg = lerConfiguracaoDaProvisao(env);
+  if (!cfg.habilitado) return { habilitado: false, motivo: cfg.motivo };
+  if (!efeitosPermitidos) return { habilitado: false, motivo: "EFEITOS_EXTERNOS_BLOQUEADOS" };
+  if (!dependenciasDaPlataforma) return { habilitado: false, motivo: "ROTAS_NAO_MONTADAS" };
+  if (agendadorProvisao) return { habilitado: true };
+  const obter = dependenciasDaPlataforma;
+  agendadorProvisao = criarAgendadorEntregadores({ intervaloMs: INTERVALO_PROVISAO_MS, executar: () => executarCicloDaProvisao({
+    unidades: cfg.unidades, registrar: (e) => log("info", "fv2.colaboradores_provisao_ciclo", e), comAutomacao: (fn) => automacao.run({ referencia: "automacao:colaboradores-provisao" }, fn),
+    unidadeLiberada: async (u) => (await obter().liberacoes.consultar(u)).escrita === true,
+    criarNucleo: (u) => criarNucleoFinanceiro({ despesasCompartilhadas: despesasCompartilhadasLigadas(), repositorio: obter().repositorio, exigirConcessaoPersistida: true, escoposAutorizados: [{ organizacaoId: u.organizacaoId, unidadeId: u.unidadeId }] }),
+  }) });
+  agendadorProvisao.iniciar();
+  return { habilitado: true };
+}
+export const pararProvisaoEmbutida = () => agendadorProvisao?.parar() ?? Promise.resolve();
+
+let agendadorPonto = null;
+/** 08/12 (0042): sincronização horária do ponto AvanteOne. Desligada por padrão; nunca rejeita e nunca derruba o backend. */
+export async function iniciarPontoEmbutido({ env = process.env, log = () => {}, efeitosPermitidos = false } = {}) {
+  const cfg = lerConfiguracaoDoAgendadorDoPonto(env);
+  if (!cfg.habilitado) return { habilitado: false, motivo: cfg.motivo };
+  if (!efeitosPermitidos) return { habilitado: false, motivo: "EFEITOS_EXTERNOS_BLOQUEADOS" };
+  if (!dependenciasDaPlataforma) return { habilitado: false, motivo: "ROTAS_NAO_MONTADAS" };
+  if (agendadorPonto) return { habilitado: true };
+  const obter = dependenciasDaPlataforma;
+  agendadorPonto = criarAgendadorEntregadores({ intervaloMs: INTERVALO_PONTO_MS, executar: () => executarCicloDoPonto({
+    unidades: cfg.unidades, registrar: (e) => log("info", "fv2.colaboradores_ponto_ciclo", e), comAutomacao: (fn) => automacao.run({ referencia: "automacao:colaboradores-ponto" }, fn),
+    unidadeLiberada: async (u) => (await obter().liberacoes.consultar(u)).escrita === true,
+    cliente: (conexao) => clienteDaConexao(conexao, { env }), umaPorConexao,
+    criarNucleo: (u) => criarNucleoFinanceiro({ despesasCompartilhadas: despesasCompartilhadasLigadas(), repositorio: obter().repositorio, exigirConcessaoPersistida: true, escoposAutorizados: [{ organizacaoId: u.organizacaoId, unidadeId: u.unidadeId }] }),
+  }) });
+  agendadorPonto.iniciar();
+  return { habilitado: true };
+}
+export const pararPontoEmbutido = () => agendadorPonto?.parar() ?? Promise.resolve();

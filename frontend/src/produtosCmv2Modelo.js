@@ -158,3 +158,6 @@ export function leituraSimulacao(s) {
     ? `Cada venda neste canal deixa ${mc}: o preço não cobre custo e deduções variáveis.`
     : `Cada venda contribui com ${mc} para pagar as despesas fixas (isso ainda não é lucro).`;
 }
+
+/** Fichas com pendência técnica (o botão "Pendências"). Preço ausente não é pendência técnica. */
+export const fichasComPendencia = (saude) => { const s = saude?.resumo?.por_situacao ?? {}; return (s.inconsistente ?? 0) + (s.incompleta ?? 0) + (s.necessita_revisao ?? 0); };

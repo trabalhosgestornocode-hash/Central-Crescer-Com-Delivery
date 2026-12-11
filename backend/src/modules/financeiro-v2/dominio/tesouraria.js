@@ -190,6 +190,9 @@ export function tituloAPagar(p, o, hoje) {
     parcela: o.parcela, recorrencia: o.recorrencia ?? null,
     valorOriginalCentavos: o.valorBaseCentavos, ajustesCentavos: o.ajustesCentavos, pagoCentavos: o.liquidadoCentavos, saldoCentavos: o.saldoCentavos,
     situacao, vencido: emAberto && o.vencimento < hoje, pendencias, documentos, pagamentos,
+    // 08/12 (0041): conta gerada pela folha de Colaboradores — dado SALARIAL (quem integra, como o MOVA, filtra sem autorização própria).
+    ...(String(o.fonte?.idExterno ?? "").startsWith("colaboradores:folha:") ? { restricao: "SALARIAL", ...(String(o.fonte.idExterno).split(":")[3] === "LIQUIDO" ? { colaboradorId: String(o.fonte.idExterno).split(":")[4] } : {}) } : {}),
+    ...(o.consolidadoSalarial ? { restricao: "SALARIAL", consolidadoSalarial: o.consolidadoSalarial } : {}),
     ...dimensoesDoPagamento(o, pagamentos),
     origem: o.fonte?.sistema ?? "MANUAL",
     // 27/11: o que a pessoa disse ao relatar a conta (ex.: composição do empréstimo) e a forma de pagamento informada
@@ -708,7 +711,8 @@ export function calendarioFinanceiro(d, hoje, { mes }) {
   const pagamentos = titulos.flatMap((t) => t.pagamentos.filter((g) => g.data >= inicio && g.data <= fim).map((g) => ({ data: g.data, valorCentavos: g.valorCentavos, conta: g.conta, movimentacaoId: g.movimentacaoId ?? null, tituloId: t.id, fornecedor: t.fornecedor?.nome ?? null, descricao: t.descricao })));
   const porPagamento = agrupar(pagamentos, (g) => g.data);
   const porRecorrencia = agrupar(recorrencias(p, hoje, fim).previstas.filter((r) => r.data >= inicio), (r) => r.data);
-  const resumo = (t) => ({ id: t.id, fornecedor: t.fornecedor?.nome ?? null, descricao: t.descricao, categoria: t.categoria?.nome ?? null, parcela: t.parcela, vencimento: t.vencimento, valorOriginalCentavos: t.valorOriginalCentavos, pagoCentavos: t.pagoCentavos, saldoCentavos: t.saldoCentavos, situacao: t.situacao, recorrente: Boolean(t.recorrencia) });
+  const resumo = (t) => ({ id: t.id, fornecedor: t.fornecedor?.nome ?? null, descricao: t.descricao, categoria: t.categoria?.nome ?? null, parcela: t.parcela, vencimento: t.vencimento, valorOriginalCentavos: t.valorOriginalCentavos, pagoCentavos: t.pagoCentavos, saldoCentavos: t.saldoCentavos, situacao: t.situacao, recorrente: Boolean(t.recorrencia),
+    ...(t.restricao ? { restricao: t.restricao } : {}), ...(t.colaboradorId ? { colaboradorId: t.colaboradorId } : {}), ...(t.consolidadoSalarial ? { consolidadoSalarial: t.consolidadoSalarial } : {}) });
   const dias = [];
   for (let dia = inicio; dia <= fim; dia = somarDias(dia, 1)) {
     const doDia = porVencimento.get(dia) ?? [];

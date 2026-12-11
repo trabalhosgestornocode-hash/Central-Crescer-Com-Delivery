@@ -48,16 +48,20 @@ export function documentoUtil(t) {
 }
 
 /**
- * Valida a lista de pagadores de UMA unidade (cadastro). Cada item: { nome?: string, documento?: string } (ao menos um).
- * @returns {Readonly<{nomes:readonly string[], documentos:readonly string[]}>}
+ * Valida a lista de pagadores de UMA unidade (cadastro). Cada item: { nome?: string, documento?: string, exclusivoDaLoja?: true } (nome ou documento).
+ * `exclusivoDaLoja` (só com documento): o CPF/CNPJ é usado SÓ por esta loja (confirmado pelo dono); identifica a LOJA mesmo quando a
+ * empresa tem outras lojas no cadastro.
+ * @returns {Readonly<{nomes:readonly string[], documentos:readonly string[], documentosExclusivos:readonly string[]}>}
  */
 export function validarPagadores(lista, { exigir, campo }) {
   exigir(lista === undefined || lista === null || Array.isArray(lista), campo);
   const nomes = new Set();
   const documentos = new Set();
+  const exclusivos = new Set();
   for (const [i, p] of (lista ?? []).entries()) {
     exigir(p && typeof p === "object" && !Array.isArray(p), `${campo}[${i}]`);
-    for (const k of Object.keys(p)) exigir(["nome", "documento"].includes(k), `${campo}[${i}].${k}`);
+    for (const k of Object.keys(p)) exigir(["nome", "documento", "exclusivoDaLoja"].includes(k), `${campo}[${i}].${k}`);
+    exigir(p.exclusivoDaLoja === undefined || (p.exclusivoDaLoja === true && p.documento != null), `${campo}[${i}].exclusivoDaLoja`);
     const nome = p.nome == null ? "" : nomeDoPagador(p.nome);
     const doc = p.documento == null ? "" : documentoUtil(String(p.documento));
     exigir(p.nome == null || (typeof p.nome === "string" && p.nome.length <= 120 && nome.length >= 2), `${campo}[${i}].nome`);
@@ -65,8 +69,9 @@ export function validarPagadores(lista, { exigir, campo }) {
     exigir(nome || doc, `${campo}[${i}]`);
     if (nome) nomes.add(nome);
     if (doc) documentos.add(doc);
+    if (doc && p.exclusivoDaLoja === true) exclusivos.add(doc);
   }
-  return Object.freeze({ nomes: Object.freeze([...nomes]), documentos: Object.freeze([...documentos]) });
+  return Object.freeze({ nomes: Object.freeze([...nomes]), documentos: Object.freeze([...documentos]), documentosExclusivos: Object.freeze([...exclusivos]) });
 }
 
 export const RESULTADO_PAGADOR = Object.freeze({

@@ -7,6 +7,9 @@
 //   - homologar: além do segundo fator, exige FV2_HOMOLOGACAO_HABILITADA=1 (matriz 24a ainda não aprovada).
 // Conceder, revogar, homologar e reabrir exigem prova de segundo fator RECENTE (adaptador + verificador do provedor).
 import { ESCRITAS_DESPESAS_COMPARTILHADAS } from "./despesasCompartilhadasHttp.js";
+import { ESCRITAS_COLABORADORES } from "./colaboradoresHttp.js";
+import { exigirEscritaDaCentral } from "./recursosConciliacao.js";
+import { arquivoDoBase64 } from "./arquivoBase64.js";
 import { ACAO, CODIGO, ErroFinanceiro, tempo } from "../financeiro-v2/index.js";
 import { taxasDoTexto } from "../financeiro-v2/dominio/taxasContratadas.js";
 
@@ -79,13 +82,6 @@ export const FONTE_DO_RELATORIO = Object.freeze({
   SWF_CANAIS: "OUTRO", SWF_ANALISE_FATURAMENTO: "OUTRO", SWF_PAGAMENTOS: "OUTRO", SWF_SANGRIAS: "OUTRO",
 });
 const MIME_DA_EXTENSAO = Object.freeze({ zip: "application/zip", pdf: "application/pdf", xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", csv: "text/csv", ofx: "application/x-ofx" });
-/** Base64 estrito → bytes (até 5 MiB). */
-function arquivoDoBase64(texto) {
-  if (typeof texto !== "string" || !texto || texto.length > 7 * 1024 * 1024 || !/^[A-Za-z0-9+/]+={0,2}$/.test(texto)) throw erroDeEntrada("Arquivo ausente, inválido ou maior que 5 MiB.", CODIGO.ENTRADA_INVALIDA, "arquivoBase64");
-  const bytes = new Uint8Array(Buffer.from(texto, "base64"));
-  if (!bytes.byteLength || bytes.byteLength > 5 * 1024 * 1024) throw erroDeEntrada("Arquivo vazio ou maior que 5 MiB.", CODIGO.ENTRADA_INVALIDA, "arquivoBase64");
-  return bytes;
-}
 const indisponivel = (mensagem) => () => { throw Object.assign(new Error(mensagem), { codigoHttp: 503, codigo: "COFRE_INDISPONIVEL" }); };
 
 const erroDeEntrada = (mensagem, codigo = CODIGO.ENTRADA_INVALIDA, campo = null) => new ErroFinanceiro(codigo, mensagem, campo ? { campo } : {});
@@ -321,6 +317,9 @@ export const ESCRITAS = Object.freeze({
   "/conciliacao-bancaria/vincular-comprovadas": { campos: ["conta", "inicio", "fim", "propostas"], fazer: (n, c, b) => n.vincularComprovadasEmLote(c, { contaId: id(b.conta), inicio: b.inicio, fim: b.fim, propostaIds: String(b.propostas ?? "").split(",").filter(Boolean).slice(0, 200).map(id) }) },
   "/conciliacao-bancaria/desfazer": { campos: ["proposta", "justificativa"], fazer: (n, c, b) => n.desfazerVinculoDaLinha(c, { propostaId: id(b.proposta), justificativa: b.justificativa }) },
   "/conciliacao-bancaria/classificar": { campos: ["proposta", "classificacao", "observacao"], fazer: (n, c, b) => n.classificarLinhaDoExtrato(c, { propostaId: id(b.proposta), classificacao: b.classificacao, ...(b.observacao ? { observacao: b.observacao } : {}) }) },
+  "/conciliacao-bancaria/rejeitar-sugestao": { campos: ["proposta", "candidato", "candidatoTipo", "motivo"], fazer: (n, c, b) => (exigirEscritaDaCentral(c), n.rejeitarSugestaoDaLinha(c, { propostaId: id(b.proposta), candidatoId: id(b.candidato), candidatoTipo: b.candidatoTipo, ...(b.motivo ? { motivo: b.motivo } : {}) })) },
+  "/conciliacao-bancaria/desfazer-rejeicao": { campos: ["proposta", "rejeicao", "justificativa"], fazer: (n, c, b) => (exigirEscritaDaCentral(c), n.desfazerRejeicaoDeSugestao(c, { propostaId: id(b.proposta), rejeicaoId: id(b.rejeicao), ...(b.justificativa ? { justificativa: b.justificativa } : {}) })) },
+  "/conciliacao-bancaria/confirmar-transferencia": { campos: ["proposta", "etapa", "finalidade", "observacao"], fazer: (n, c, b) => (exigirEscritaDaCentral(c), n.confirmarTransferenciaDaLinha(c, { propostaId: id(b.proposta), etapa: b.etapa, ...(b.finalidade ? { finalidade: b.finalidade } : {}), ...(b.observacao ? { observacao: b.observacao } : {}) })) },
   "/conciliacao-bancaria/divergencia": { campos: ["proposta", "motivo", "documentoFaltante"], fazer: (n, c, b) => n.registrarDivergenciaDaLinha(c, { propostaId: id(b.proposta), motivo: b.motivo, ...(b.documentoFaltante ? { documentoFaltante: b.documentoFaltante } : {}) }) },
   "/conciliacao-bancaria/comprovante": { campos: ["proposta", "documento"], fazer: (n, c, b) => n.associarComprovanteDaLinha(c, { propostaId: id(b.proposta), documentoId: id(b.documento) }) },
   "/conciliacao-bancaria/registrar-linha": { campos: ["proposta", "justificativa"], fazer: (n, c, b) => n.registrarLinhaDoExtrato(c, { propostaId: id(b.proposta), justificativa: b.justificativa }) },
@@ -553,4 +552,5 @@ export const ESCRITAS = Object.freeze({
   ...escritasDaAbertura(),
   // 06/12 (0039): despesas compartilhadas — configurar/registrar nas duas empresas (autorização vinculada); conciliar na da sessão.
   ...ESCRITAS_DESPESAS_COMPARTILHADAS,
+  ...ESCRITAS_COLABORADORES, // 07/12 (0040): Colaboradores — só com FV2_COLABORADORES=1
 });

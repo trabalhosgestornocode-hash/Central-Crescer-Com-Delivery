@@ -10,6 +10,13 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { reversaoDa0038 } from "../../scripts/fv2/reversao0038.mjs";
 import { reversaoDa0039 } from "../../scripts/fv2/reversao0039.mjs";
+import { reversaoDa0040 } from "../../scripts/fv2/reversao0040.mjs";
+import { reversaoDa0041 } from "../../scripts/fv2/reversao0041.mjs";
+import { reversaoDa0042 } from "../../scripts/fv2/reversao0042.mjs";
+import { reversaoDa0043 } from "../../scripts/fv2/reversao0043.mjs";
+import { reversaoDa0044 } from "../../scripts/fv2/reversao0044.mjs";
+import { reversaoDa0045 } from "../../scripts/fv2/reversao0045.mjs";
+import { reversaoDa0046 } from "../../scripts/fv2/reversao0046.mjs";
 import { motivoParaPular, repositorioPostgresDeTeste } from "./helpers/postgres.js";
 import { ESCOPOS_PADRAO } from "./helpers/cenario.js";
 import { ACOES_0037, gerarKit, hashDa0037, PRODUCAO } from "../../scripts/fv2/kitOperacoes0037.mjs";
@@ -56,6 +63,13 @@ test("KIT-0037 ensaio completo: backup, reversão exata para a 0036, ida e volta
 
     // 0038 (caixa físico) por cima: revertida primeiro, pela reversão gerada dela
     await comoMigrador(`begin;
+${reversaoDa0046()}
+${reversaoDa0045()}
+${reversaoDa0044()}
+${reversaoDa0043()}
+${reversaoDa0042()}
+${reversaoDa0041()}
+${reversaoDa0040()}
 ${reversaoDa0039()}
 commit;`); // 0039 (despesas compartilhadas) por cima: revertida primeiro
     await comoMigrador(reversaoDa0038());

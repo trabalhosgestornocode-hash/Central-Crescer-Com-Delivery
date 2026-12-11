@@ -21,6 +21,7 @@ import { ACOES_PESADAS, CONSULTAS_PESADAS, criarLimiteDePesados } from "./limite
 import { lerPayloadSemConfiar } from "./mfaPeloProvedor.js";
 import { ACOES_MOVA, CONSULTAS_MOVA, executarAcaoMova } from "./movaRotas.js";
 import { despesasCompartilhadasLigadas } from "./chaveDespesasCompartilhadas.js";
+import { cifraDoAmbiente } from "./chaveColaboradores.js";
 
 const STATUS_POR_CODIGO = Object.freeze({
   [CODIGO.SESSAO_AUSENTE]: 401, [CODIGO.SESSAO_INVALIDA]: 401, [CODIGO.ESCOPO_NAO_AUTORIZADO]: 403, [CODIGO.PERMISSAO_INSUFICIENTE]: 403,
@@ -47,6 +48,8 @@ function responderErro(res, e, registrar) {
   const status = STATUS_POR_CODIGO[e?.codigo];
   if (status) return res.status(status).json(corpo(e.codigo, e.message, e?.detalhes?.motivo ?? null));
   registrar({ tipo: "FALHA_INESPERADA", codigo: e?.codigo ?? null, sqlstate: e?.detalhes?.sqlstate ?? e?.code ?? null });
+  // 09/12: diagnóstico mínimo no log do servidor (só o TIPO do erro e onde ocorreu — nenhum dado, valor ou mensagem do usuário).
+  try { console.error(JSON.stringify({ evento: "fv2.falha_inesperada", tipo: e?.name ?? typeof e, codigo: e?.codigo ?? null, sqlstate: e?.detalhes?.sqlstate ?? e?.code ?? null, onde: String(e?.stack ?? "").split("\n").slice(1, 4).map((l) => l.trim().replace(/\(.*[\\/](src[\\/].*)\)/, "($1)")) })); } catch { /* nunca derruba a resposta */ }
   return res.status(500).json(corpo("FALHA_DA_CONSULTA", "Não foi possível concluir agora. Nada foi alterado sem confirmação."));
 }
 
@@ -62,13 +65,14 @@ function responderErro(res, e, registrar) {
 export function criarAutorizacaoVinculada({ obter, cofre = () => undefined, registrar = () => {} }) {
   return (sessao, token, c) => async ({ organizacaoId, unidadeId, chave, propostaId, finalidade = "INTERCOMPANY" }) => {
     const { adaptador, repositorio, relogio, entregadores } = obter();
-    if (typeof adaptador.contextoDaContraparte !== "function") throw Object.assign(new Error("Sem autorização vinculada neste ambiente."), { codigo: CODIGO.PERMISSAO_INSUFICIENTE, detalhes: { motivo: "SEM_AUTORIZACAO_VINCULADA" } });
+    const leitura = finalidade === "LEITURA_LOTACAO";
+    if (typeof (leitura ? adaptador.contextoDeLeituraPorLotacao : adaptador.contextoDaContraparte) !== "function") throw Object.assign(new Error("Sem autorização vinculada neste ambiente."), { codigo: CODIGO.PERMISSAO_INSUFICIENTE, detalhes: { motivo: "SEM_AUTORIZACAO_VINCULADA" } });
     const identidade = identidadeDaRequisicao();
     const min = (x) => String(x ?? "").toLowerCase();
     // 07/12 (hotfix): o vínculo da operação existe ANTES da verificação da contraparte, para que a leitura das concessões de lá
     // use a sessão VINCULADA (empresa + unidade da contraparte, presa a esta chave e finalidade), e não a da unidade ativa.
-    const vinculo = Object.freeze({ organizacaoId: min(organizacaoId), unidadeId: min(unidadeId), chave: String(chave ?? ""), propostaId: propostaId ?? null, finalidade: finalidade === "DESPESA_COMPARTILHADA" ? "DESPESA_COMPARTILHADA" : "INTERCOMPANY" });
-    const cC = await comIdentidadeDaRequisicao({ ...identidade, vinculo }, () => adaptador.contextoDaContraparte(sessao, { organizacaoId, unidadeId, tokenDeAcesso: token }));
+    const vinculo = Object.freeze({ organizacaoId: min(organizacaoId), unidadeId: min(unidadeId), chave: String(chave ?? ""), propostaId: propostaId ?? null, finalidade: finalidade === "DESPESA_COMPARTILHADA" ? "DESPESA_COMPARTILHADA" : finalidade === "LEITURA_LOTACAO" ? "LEITURA_LOTACAO" : "INTERCOMPANY" });
+    const cC = await comIdentidadeDaRequisicao({ ...identidade, vinculo }, () => (leitura ? adaptador.contextoDeLeituraPorLotacao(sessao, { organizacaoId, unidadeId }) : adaptador.contextoDaContraparte(sessao, { organizacaoId, unidadeId, tokenDeAcesso: token })));
     if (cC.contexto.organizacaoId !== vinculo.organizacaoId || cC.contexto.unidadeId !== vinculo.unidadeId || cC.contexto.usuarioId !== c.contexto.usuarioId) {
       throw Object.assign(new Error("Contraparte divergente da operação autorizada."), { codigo: CODIGO.PERMISSAO_INSUFICIENTE, detalhes: { motivo: "CONTRAPARTE_DIVERGENTE" } });
     }
@@ -135,7 +139,7 @@ export function criarRotasFinanceiroV2({ habilitado, escritaHabilitada = false, 
   async function preparar(sessao, opcoes = {}) {
     const { adaptador, repositorio, relogio, entregadores } = obter();
     const c = await adaptador.contexto(sessao, opcoes);
-    const nucleo = criarNucleoFinanceiro({ despesasCompartilhadas: despesasCompartilhadasLigadas(),
+    const nucleo = criarNucleoFinanceiro({ despesasCompartilhadas: despesasCompartilhadasLigadas(), cifraDeDadosPessoais: cifraDoAmbiente(),
       repositorio, ...(relogio ? { relogio } : {}), exigirConcessaoPersistida: true, cofre: cofre(), entregadores,
       escoposAutorizados: [{ organizacaoId: c.contexto.organizacaoId, unidadeId: c.contexto.unidadeId }],
     });
@@ -144,6 +148,12 @@ export function criarRotasFinanceiroV2({ habilitado, escritaHabilitada = false, 
 
   /** Autorização vinculada à operação entre empresas (ver criarAutorizacaoVinculada). */
   const autorizacaoVinculada = criarAutorizacaoVinculada({ obter: () => obter(), cofre: () => cofre(), registrar });
+
+  /** Empresa de uma unidade ONDE A PRÓPRIA PESSOA tem acesso na plataforma (nunca de uma unidade que ela não alcança). */
+  const empresaDaUnidadeDe = (c) => async (unidadeId) => {
+    const { vinculos } = obter();
+    return typeof vinculos?.empresaDaUnidadeDoPerfil === "function" ? (await vinculos.empresaDaUnidadeDoPerfil({ perfilId: c.contexto.usuarioId, unidadeId })) ?? null : null;
+  };
 
   r.get("/status", async (req, res) => {
     try {
@@ -191,7 +201,9 @@ export function criarRotasFinanceiroV2({ habilitado, escritaHabilitada = false, 
         const corpo = await comIdentidade(req, async (sessao) => {
           const { c, nucleo } = await preparar(sessao);
           // A fila vem DEPOIS da autorização: pedido sem acesso nunca ocupa a vez.
-          return comLimite(CONSULTAS_PESADAS.includes(caminho) ? "consulta" : null, res, () => consulta(nucleo, c.contexto, req.query));
+          // 09/12 (0044): `extra.lerDeOutraUnidade` abre a leitura por lotação (só leitura, sem 2º fator) quando a consulta a pede.
+          const extra = { lerDeOutraUnidade: autorizacaoVinculada(sessao, tokenDe(req), c), empresaDaUnidade: empresaDaUnidadeDe(c) };
+          return comLimite(CONSULTAS_PESADAS.includes(caminho) ? "consulta" : null, res, () => consulta(nucleo, c.contexto, req.query, extra));
         });
         res.set("cache-control", "no-store");
         return res.json(corpo);
@@ -205,7 +217,7 @@ export function criarRotasFinanceiroV2({ habilitado, escritaHabilitada = false, 
   // doc 37: só o recebimento de arquivo para importação aceita corpo maior (arquivo em base64, até 5 MiB decodificado).
   const corpoDeArquivo = json({ limit: "8mb", strict: true });
   for (const [caminho, escrita] of Object.entries(ESCRITAS)) {
-    r.post(`/acoes${caminho}`, ["/importacao/receber", "/importacao/identificar", "/entregadores/documento"].includes(caminho) ? corpoDeArquivo : corpoJson, async (req, res) => {
+    r.post(`/acoes${caminho}`, ["/importacao/receber", "/importacao/identificar", "/entregadores/documento", "/colaboradores/folha/fortes/previa", "/colaboradores/folha/fortes/confirmar", "/colaboradores/eventos/previa", "/colaboradores/eventos/confirmar"].includes(caminho) ? corpoDeArquivo : corpoJson, async (req, res) => {
       try {
         // Ações só por JSON (formulário/navegador sem script não dispara) e sem campos fora da lista.
         if (!req.is("application/json")) throw recusa(415, "TIPO_DE_CONTEUDO", "Envie a ação como JSON.");
@@ -221,7 +233,7 @@ export function criarRotasFinanceiroV2({ habilitado, escritaHabilitada = false, 
           const { c, nucleo } = await preparar(sessao, acaoSensivel ? { acao: acaoSensivel, tokenDeAcesso: token } : {});
           // Liberação operacional INDIVIDUAL: a chave geral não basta; a unidade precisa estar com a escrita ligada.
           if (c.escritaDaUnidade !== true) throw recusa(403, "ESCRITA_DA_UNIDADE_DESLIGADA", "Esta unidade ainda não foi liberada para lançamentos. Peça ao administrador financeiro da empresa.");
-          const resultado = await comLimite(ACOES_PESADAS[caminho] ?? null, res, () => escrita.fazer(nucleo, c.contexto, b, escrita.entreEmpresas ? { vinculada: autorizacaoVinculada(sessao, token, c) } : undefined));
+          const resultado = await comLimite(ACOES_PESADAS[caminho] ?? null, res, () => escrita.fazer(nucleo, c.contexto, b, escrita.entreEmpresas ? { vinculada: autorizacaoVinculada(sessao, token, c), empresaDaUnidade: empresaDaUnidadeDe(c) } : undefined));
           registrar({ tipo: "ACAO_FINANCEIRA", acao: caminho, unidadeId: c.contexto.unidadeId, pessoa: c.contexto.usuarioId, segundoFator: Boolean(acaoSensivel) });
           return resultado ?? { ok: true };
         }, finalidade);

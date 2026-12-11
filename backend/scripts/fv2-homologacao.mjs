@@ -24,6 +24,7 @@ import { homedir } from "node:os";
 import { dirname, join, normalize, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as m from "../src/modules/financeiro-v2/index.js";
+import { cifraDoAmbiente } from "../src/modules/fv2-integracao/chaveColaboradores.js";
 import { abrirPoolSeguro, fixarSearchPathDoBanco, lerAmbiente, urlDoBanco } from "./fv2/ambiente.mjs";
 import { ORG, UNIDADES, USUARIOS, criarDemo, pdfSintetico } from "./fv2/demoInterface.mjs";
 
@@ -129,7 +130,7 @@ async function iniciar() {
   };
   const repositorio = m.criarRepositorioPostgres({ pool: await abrirPoolSeguro(cfg.urlApp, cfg.marcador, { max: 8 }), sessoes, reusoDoTokenMs: 60000 });
   const demo = await criarDemo({
-    repositorio, cofre: m.criarCofreDisco({ raiz: cfg.cofre }), carregar: false, relogio: RELOGIO,
+    repositorio, cofre: m.criarCofreDisco({ raiz: cfg.cofre }), cifraDeDadosPessoais: cifraDoAmbiente(), carregar: false, relogio: RELOGIO,
     sessaoDoPedido: (sid) => {
       const s = sessoesDoServidor.get(sid);
       return viva(s) ? { user: { id: s.usuarioId, ativo: true }, tenant: { organizacaoId: s.organizacaoId, unidadeId: null }, acesso: { sessionId: sid, expiraEm: "2099-01-01T00:00:00.000Z", impersonando: false } } : null;
@@ -141,6 +142,8 @@ async function iniciar() {
   const sidDe = (req) => /(?:^|;\s*)fv2_sid=([A-Za-z0-9_-]{30,80})/.exec(req.headers.cookie ?? "")?.[1] ?? null;
   // 08D: só a rota de envio de evidência aceita corpo maior (arquivo em base64, até 10 MiB); as demais seguem com 8 KiB.
   const ROTA_DE_ENVIO = "/api/fv2/acoes/documentos/enviar";
+  // 08/12 (Colaboradores fase 2): importadores da folha (PDF do Fortes) e dos eventos do DP — o mesmo limite da plataforma.
+  const ROTAS_DA_FOLHA = new Set(["folha/fortes/previa", "folha/fortes/confirmar", "eventos/previa", "eventos/confirmar"].map((r) => `/api/fv2/acoes/colaboradores/${r}`));
   const lerCorpo = async (req, limite = 8192) => { let b = ""; for await (const p of req) { b += p; if (b.length > limite) throw Object.assign(new Error("grande"), { status: 413 }); } return JSON.parse(b || "{}"); };
 
   createServer(async (req, res) => {
@@ -170,7 +173,7 @@ async function iniciar() {
       if (url.pathname.startsWith("/api/fv2/acoes/")) {
         if (req.method !== "POST") return res.writeHead(405, base).end();
         let corpo;
-        try { corpo = await lerCorpo(req, url.pathname === ROTA_DE_ENVIO ? 15 * 1024 * 1024 : 8192); } catch (e) { return json(e?.status ?? 400, { erro: e?.status === 413 ? "TAMANHO" : "JSON", mensagem: e?.status === 413 ? "Corpo grande demais." : "JSON inválido." }); }
+        try { corpo = await lerCorpo(req, url.pathname === ROTA_DE_ENVIO ? 15 * 1024 * 1024 : ROTAS_DA_FOLHA.has(url.pathname) ? 12 * 1024 * 1024 : 8192); } catch (e) { return json(e?.status ?? 400, { erro: e?.status === 413 ? "TAMANHO" : "JSON", mensagem: e?.status === 413 ? "Corpo grande demais." : "JSON inválido." }); }
         const r = await demo.agir(url.pathname, corpo, sidDe(req), { csrf: req.headers["x-fv2-csrf"] });
         return json(r.status, r.corpo);
       }

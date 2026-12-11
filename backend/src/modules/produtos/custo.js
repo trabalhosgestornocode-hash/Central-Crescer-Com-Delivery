@@ -8,6 +8,7 @@
 // organizacao_id próprio (herda via produto_id), então SEMPRE a carregamos
 // apenas para os produtos DESTA organização — nunca a ficha global.
 
+import { decisoesPorLinha } from "./quantidades.js";
 import { supabase } from "../../config/supabase.js";
 import { ApiError } from "../../shared/ApiError.js";
 import { cmvPct, margem, statusFicha } from "../insumos/insumos.calc.js";
@@ -70,7 +71,16 @@ export async function carregarGrafo(organizacaoId) {
   const homologadoCustoById = new Map(produtos.map((p) => [p.id, p.homologado_custo]));
   const homologacaoMotivoById = new Map(produtos.map((p) => [p.id, p.homologacao_motivo]));
   const unidadeRendimentoById = new Map(produtos.map((p) => [p.id, p.unidade_rendimento]));
-  return { insumoById, nomeProdById, fichaByProd, produtos, rendimentoById, homologacaoById, homologadoCustoById, homologacaoMotivoById, unidadeRendimentoById };
+  // Conferência de quantidades: rendimento ORIGINAL da planilha (evidência de conversão) e decisões já registradas.
+  // Complementares: se a tabela não existir ou a leitura falhar, o custo continua igual (só não há evidência/decisão).
+  const rendimentoPlanilhaById = new Map();
+  const origens = await lerTudo((de, ate) => supabase.from("catalogo_origem").select("entidade_id, referencia").eq("organizacao_id", organizacaoId).eq("entidade", "produto").order("id").range(de, ate)).catch(() => ({ data: [] }));
+  for (const o of origens.data ?? []) if (o.referencia?.rendimento_planilha != null) rendimentoPlanilhaById.set(o.entidade_id, Number(o.referencia.rendimento_planilha));
+  const decisoes = await lerTudo((de, ate) => supabase.from("catalogo_correcoes").select("id, tipo, entidade_id, antes, created_at").eq("organizacao_id", organizacaoId).order("id").range(de, ate)).catch(() => ({ data: [] }));
+  const decisaoPorLinha = decisoesPorLinha(decisoes.data ?? []);
+  return { insumoById, nomeProdById, fichaByProd, produtos, rendimentoById, homologacaoById, homologadoCustoById, homologacaoMotivoById, unidadeRendimentoById, rendimentoPlanilhaById, decisaoPorLinha,
+    // Revenda: o custo é o de aquisição informado (null = desconhecido), não o de uma receita.
+    revendaById: new Map(produtos.filter((p) => p.revenda === true).map((p) => [p.id, p.custo_manual ?? null])) };
 }
 
 /**
@@ -91,8 +101,21 @@ const linhaAtiva = (f) => f.ativo !== false;
  * quantidade(base) × preço_unitário. Espelha exatamente fn_custo_produto.
  * @param {string} produtoId @param {object} grafo @returns {number}
  */
+/**
+ * Há revenda sem custo informado nesta ficha (em qualquer nível)? Então o custo é DESCONHECIDO: o total calculado não
+ * pode ser mostrado nem gravado, porque contaria essa parte como zero.
+ */
+export function custoDesconhecido(produtoId, grafo, vistos = new Set()) {
+  if (!grafo.revendaById?.size) return false;
+  if (grafo.revendaById.has(produtoId)) return !(Number(grafo.revendaById.get(produtoId)) > 0);
+  if (vistos.has(produtoId)) return false;
+  vistos.add(produtoId);
+  return (grafo.fichaByProd.get(produtoId) ?? []).some((f) => linhaAtiva(f) && f.subproduto_id && custoDesconhecido(f.subproduto_id, grafo, vistos));
+}
+
 export function custoTotalProduto(produtoId, grafo, prof = 0) {
   if (prof > PROF_MAX) return 0;
+  if (grafo.revendaById?.has(produtoId)) return Number(grafo.revendaById.get(produtoId) ?? 0);
   let total = 0;
   for (const f of grafo.fichaByProd.get(produtoId) ?? []) {
     if (!linhaAtiva(f)) continue;
@@ -109,14 +132,14 @@ export function custoTotalProduto(produtoId, grafo, prof = 0) {
   return total / rendimentoDe(produtoId, grafo);
 }
 
-/** Variação relativa do custo, desde a homologação, que a invalida (mudança de preço de insumo, p.ex.). */
+/** Variação de custo, desde a homologação, a partir da qual a tela avisa (não invalida). */
 export const HOMOLOGACAO_TOLERANCIA_CUSTO = 0.005;
 
 /**
- * Homologação EFETIVA: o estado gravado, a menos que o custo atual tenha se afastado do custo homologado
- * além da tolerância — aí vale 'pendente' com motivo 'custo_alterado' (composição e rendimento já são
- * invalidados no banco por gatilho, migration 158). Produtos sem controle ('nao_aplicavel') nunca mudam.
- * @returns {{estado: string, motivo: string|null}}
+ * Homologação TÉCNICA: o estado gravado. Quem devolve a ficha para revisão é o banco (gatilhos 158/180), quando muda a
+ * receita, o rendimento, o aproveitamento ou o padrão de preparo. Mudança de CUSTO não invalida a receita aprovada:
+ * volta em `custo_variacao` (fração) quando passa da tolerância, para virar aviso financeiro à parte.
+ * @returns {{estado: string, motivo: string|null, custo_variacao?: number}}
  */
 export function homologacaoEfetiva(produtoId, grafo) {
   const estado = grafo.homologacaoById?.get(produtoId) ?? "nao_aplicavel";
@@ -124,8 +147,8 @@ export function homologacaoEfetiva(produtoId, grafo) {
   if (estado !== "homologada") return { estado, motivo: estado === "pendente" ? motivo : null };
   const base = Number(grafo.homologadoCustoById?.get(produtoId));
   if (Number.isFinite(base) && base > 0) {
-    const atual = custoTotalProduto(produtoId, grafo);
-    if (Math.abs(atual - base) / base > HOMOLOGACAO_TOLERANCIA_CUSTO) return { estado: "pendente", motivo: "custo_alterado" };
+    const variacao = (custoTotalProduto(produtoId, grafo) - base) / base;
+    if (Math.abs(variacao) > HOMOLOGACAO_TOLERANCIA_CUSTO) return { estado, motivo: null, custo_variacao: variacao };
   }
   return { estado, motivo: null };
 }
@@ -233,7 +256,7 @@ export function componentesDiretos(produtoId, grafo) {
       };
     }
     // Submontagem / combo (produto dentro de produto)
-    const custoSub = custoTotalProduto(f.subproduto_id, grafo);
+    const custoSub = custoDesconhecido(f.subproduto_id, grafo) ? null : custoTotalProduto(f.subproduto_id, grafo);
     return {
       ficha_id: f.id,
       tipo: "submontagem",
@@ -247,7 +270,7 @@ export function componentesDiretos(produtoId, grafo) {
       quantidade_base: Number(f.quantidade),
       unidade_base: grafo.unidadeRendimentoById?.get(f.subproduto_id) ?? "un",
       custo_unitario_base: custoSub,
-      custo_aplicado: Number(f.quantidade) * custoSub,
+      custo_aplicado: custoSub == null ? null : Number(f.quantidade) * custoSub,
       observacao: f.observacao ?? null,
       ativo: linhaAtiva(f),
     };
@@ -295,16 +318,17 @@ export function ingredientesExplodidos(produtoId, grafo) {
  */
 export function resumoProduto({ produtoId, grafo, precoVenda = null, custoManual = null }) {
   const componentes = componentesDiretos(produtoId, grafo);
-  const custoCalculado = custoTotalProduto(produtoId, grafo);
+  const custoCalculado = custoDesconhecido(produtoId, grafo) ? null : custoTotalProduto(produtoId, grafo);
   const custo = custoManual != null ? Number(custoManual) : custoCalculado;
   const temPreco = precoVenda != null && Number(precoVenda) > 0;
   const status = statusFicha({
     componentes: componentes.map((c) => ({ custoUnitarioBase: c.custo_unitario_base, insumoAtivo: c.insumo_ativo, custoZeroDeclarado: c.custo_zero_declarado })),
     temPreco,
   });
-  const m = margem(custo, precoVenda);
+  // custo desconhecido não vira zero: sem margem e sem CMV
+  const m = custo == null ? { reais: null, pct: null } : margem(custo, precoVenda);
   // Só apresenta CMV quando a ficha está íntegra — nunca um CMV "falso".
-  const cmv = status.chave === "insumo_sem_custo" ? null : cmvPct(custo, precoVenda);
+  const cmv = custo == null || status.chave === "insumo_sem_custo" ? null : cmvPct(custo, precoVenda);
 
   // CMV HOMOLOGADO: só existe com ficha íntegra E sem homologação pendente. Nunca um número "provisório" disfarçado.
   const { estado: homologacao, motivo: homologacaoMotivo } = homologacaoEfetiva(produtoId, grafo);
@@ -435,7 +459,8 @@ export async function recalcularCache({ organizacaoId, produtoIds, grafo }) {
   let ok = 0;
   for (const pid of produtoIds) {
     const manual = manualById.get(pid);
-    const custo = manual != null ? Number(manual) : custoTotalProduto(pid, g);
+    // custo desconhecido grava NULO (nunca zero)
+    const custo = manual != null ? Number(manual) : custoDesconhecido(pid, g) ? null : custoTotalProduto(pid, g);
     const { error } = await supabase
       .from("produtos").update({ custo_cache: custo }).eq("id", pid).eq("organizacao_id", organizacaoId);
     if (!error) ok += 1;

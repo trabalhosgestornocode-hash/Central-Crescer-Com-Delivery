@@ -2,10 +2,11 @@
 // guarda de competência, idempotência por origem externa e classificação pelo plano de contas.
 import { CODIGO, falhar } from "../dominio/erros.js";
 import { ESTADO_COMPETENCIA, EVENTO_HISTORICO, SITUACAO_LANCAMENTO, SITUACAO_TITULO, TIPO } from "../dominio/catalogos.js";
-import { ACAO, autorizar, exigirContexto } from "../dominio/contexto.js";
+import { ACAO, autorizar, comHeranca, exigirContexto } from "../dominio/contexto.js";
 import { aceitaEscrita, exigeCorrecaoAuditada } from "../dominio/fechamento.js";
 import { cadeiaDoSistema, exigirLancavel, naturezaDaCategoria } from "../dominio/planoDeContas.js";
 import { hojeEm } from "../dominio/tempo.js";
+import { protegerTransacao } from "../dominio/privacidadeSalarial.js";
 
 const BLOCO_DE_CRIACAO = 1000;
 
@@ -31,7 +32,7 @@ export function baseNaTransacao(b, tx, escopoDaTransacao) {
   };
 }
 
-export function criarBase({ repositorio, politica, relogio, gerarId, fuso, exigirConcessaoPersistida = false, despesasCompartilhadas = false }) {
+export function criarBase({ repositorio, politica, relogio, gerarId, fuso, exigirConcessaoPersistida = false, despesasCompartilhadas = false, conciliacaoExperimental = false }) {
   const agora = () => relogio().toISOString();
   const hoje = () => hojeEm(relogio(), fuso);
   /** Competências em fechamento com pendências já marcadas nesta transação (uma marca por transação). */
@@ -52,8 +53,15 @@ export function criarBase({ repositorio, politica, relogio, gerarId, fuso, exigi
    */
   async function exigirConcessaoVigente(tx, ctx, acao) {
     if (!exigirConcessaoPersistida) return;
+    // 09/12 (0044): leitura por lotação — a autorização é a da UNIDADE QUE CONSULTA (conferida ao abrir a sessão); na origem não há
+    // concessão da pessoa. Só LEITURA de Colaboradores; qualquer outra ação continua exigindo concessão (e falha). O banco ainda restringe.
+    if (ctx.leituraPorLotacaoDe) {
+      if (acao === ACAO.VER || acao === ACAO.COLABORADORES_VER) return;
+      falhar(CODIGO.PERMISSAO_INSUFICIENTE, "A leitura por lotação só consulta colaboradores.", { acao });
+    }
     const c = await tx.buscarPorChave(ctx, TIPO.CONCESSAO, `concessao:${ctx.usuarioId}`);
-    if (!c || c.situacao !== "ATIVA" || !c.acoes.includes(acao)) {
+    // 08/12 (0043): as ações de Colaboradores são HERDADAS das financeiras gravadas (mesma regra de exigirContexto e fv2_tem_acao)
+    if (!c || c.situacao !== "ATIVA" || !comHeranca(c.acoes).includes(acao)) {
       falhar(CODIGO.PERMISSAO_INSUFICIENTE, "Permissão financeira revogada ou inexistente para esta operação.", { acao });
     }
   }
@@ -63,7 +71,7 @@ export function criarBase({ repositorio, politica, relogio, gerarId, fuso, exigi
     const ctx = autorizarContexto(ctxBruto, acao);
     return repositorio.transacao(async (tx) => {
       await exigirConcessaoVigente(tx, ctx, acao);
-      return fn(ctx, tx);
+      return fn(ctx, protegerTransacao(tx, ctx, { leitura: false })); // 0041: conta salarial individual inacessível sem colaboradores_sensivel
     }, { escopo: ctx, ...(opcoes.lote ? { lote: true } : {}) });
   }
 
@@ -121,7 +129,8 @@ export function criarBase({ repositorio, politica, relogio, gerarId, fuso, exigi
     autorizar(ctx, ACAO.VER);
     return repositorio.leitura(async (tx) => {
       await exigirConcessaoVigente(tx, ctx, ACAO.VER);
-      return fn(ctx, tx);
+      // 0041: sem colaboradores_sensivel, os salários individuais viram totais consolidados (privacidadeSalarial.js).
+      return fn(ctx, protegerTransacao(tx, ctx, { leitura: true }));
     }, { escopo: ctx });
   }
 
@@ -318,6 +327,7 @@ export function criarBase({ repositorio, politica, relogio, gerarId, fuso, exigi
   }
 
   return {
+    conciliacaoExperimental: conciliacaoExperimental === true, // composição aritmética da Central: DESLIGADA por padrão
     despesasCompartilhadas: despesasCompartilhadas === true, // 0039: leitura das tabelas novas fora das telas próprias
     gerarId, agora, hoje, executar, executarEmLote, executarEntreEscopos, consultar, provisionar, autorizarContexto, exigirConcessaoVigente, historico, criar, criarVarios, alterar, obterOuFalhar, competenciaAtual, exigirCompetenciaEditavel, exigirCompetenciasDoVinculo,
     chaveDe, jaRegistrado, exigirNaoFutura, categoriaPorCodigo, categoriaLancavel, categoriaDoSistema, lancar, cancelarLancamento, exigirDocumentos,

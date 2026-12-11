@@ -75,6 +75,12 @@ export const ACAO = Object.freeze({
   // evidências) e registrar/conciliar a cobrança dividida. Nenhuma concessão anterior as recebe.
   CONFIGURAR_DESPESA_COMPARTILHADA: "financeiro_v2.configurar_despesa_compartilhada",
   REGISTRAR_DESPESA_COMPARTILHADA: "financeiro_v2.registrar_despesa_compartilhada",
+  // Financeiro 3.0 (0040) — COLABORADORES. Separadas entre si e de tudo o que já existe; nenhuma concessão anterior as recebe.
+  COLABORADORES_VER: "financeiro_v2.colaboradores_ver",                 // telas do módulo com dados sensíveis MASCARADOS
+  COLABORADORES_SENSIVEL: "financeiro_v2.colaboradores_sensivel",       // revelar salário, CPF, dados bancários (cada consulta é auditada)
+  COLABORADORES_GERIR: "financeiro_v2.colaboradores_gerir",             // cadastro, contrato, lotação, jornada, benefícios, ajustes de ponto
+  COLABORADORES_CONFERIR: "financeiro_v2.colaboradores_conferir",       // importar/sincronizar ponto e folha, conferir divergências
+  COLABORADORES_APROVAR_FOLHA: "financeiro_v2.colaboradores_aprovar_folha", // aprovar folha, regras trabalhistas e prévia de obrigações
 });
 const ACOES = Object.freeze(Object.values(ACAO));
 
@@ -82,17 +88,40 @@ const ACOES = Object.freeze(Object.values(ACAO));
  * @typedef {{organizacaoId:string, unidadeId:string, usuarioId:string, permissoes:readonly string[]}} ContextoFinanceiro
  */
 
+/**
+ * 08/12 (decisão do proprietário) — COLABORADORES É EXTENSÃO DO FINANCEIRO: as ações do módulo são HERDADAS das ações financeiras
+ * da MESMA concessão (organização + unidade). Não há concessão complementar: conceder ou revogar o Financeiro da unidade reflete
+ * no módulo na operação seguinte. Leitura × alteração continuam distintas. Espelho exato no banco: fv2_acoes_herdadas (0043).
+ * CPF e dados bancários seguem mascarados em todas as telas; revelá-los (auditado, com motivo) exige também a gestão.
+ */
+export const HERANCA_DE_ACOES = Object.freeze({
+  "financeiro_v2.ver": Object.freeze(["financeiro_v2.colaboradores_ver", "financeiro_v2.colaboradores_sensivel"]),
+  "financeiro_v2.registrar": Object.freeze(["financeiro_v2.colaboradores_gerir", "financeiro_v2.colaboradores_conferir"]),
+  "financeiro_v2.importar": Object.freeze(["financeiro_v2.colaboradores_conferir"]),
+  "financeiro_v2.aprovar": Object.freeze(["financeiro_v2.colaboradores_aprovar_folha"]),
+});
+/** Ações efetivas: as concedidas + as herdadas delas. */
+export function comHeranca(permissoes) {
+  const s = new Set(permissoes);
+  for (const p of permissoes) for (const h of HERANCA_DE_ACOES[p] ?? []) s.add(h);
+  return [...s];
+}
+
 /** @returns {Readonly<ContextoFinanceiro>} */
 export function exigirContexto(ctx) {
   if (!ctx || typeof ctx !== "object" || !ehUuid(ctx.organizacaoId) || !ehUuid(ctx.unidadeId) || !ehUuid(ctx.usuarioId)) {
     falhar(CODIGO.CONTEXTO_INVALIDO, "Contexto financeiro ausente ou inválido.");
   }
-  const permissoes = Array.isArray(ctx.permissoes) ? ctx.permissoes.filter((p) => ACOES.includes(p)) : [];
+  const concedidas = Array.isArray(ctx.permissoes) ? ctx.permissoes.filter((p) => ACOES.includes(p)) : [];
+  // `semHerancaDeColaboradores` só RETIRA (nunca amplia): contexto que não deve receber o módulo por herança (ex.: testes de mascaramento).
+  const permissoes = ctx.semHerancaDeColaboradores === true ? concedidas : comHeranca(concedidas);
   return Object.freeze({
     organizacaoId: ctx.organizacaoId.toLowerCase(),
     unidadeId: ctx.unidadeId.toLowerCase(),
     usuarioId: ctx.usuarioId.toLowerCase(),
     permissoes: Object.freeze([...new Set(permissoes)]),
+    // 09/12 (0044): contexto de LEITURA POR LOTAÇÃO na unidade de origem (a autorização é a da unidade `leituraPorLotacaoDe`, que consulta).
+    ...(ehUuid(ctx.leituraPorLotacaoDe) ? { leituraPorLotacaoDe: ctx.leituraPorLotacaoDe.toLowerCase() } : {}),
   });
 }
 
