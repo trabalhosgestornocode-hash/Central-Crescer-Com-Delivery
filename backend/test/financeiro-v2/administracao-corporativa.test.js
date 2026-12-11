@@ -350,3 +350,53 @@ test("24/11 — identidade OPERACIONAL do MOVA pelo administrador corporativo au
   const aud = (await dono.query("select ator, operacao from financeiro_v2.fv2_auditoria_concessao where usuario_alvo = $1 order by seq", [OPERADOR_MOVA])).rows;
   assert.deepEqual(aud.map((a) => [a.ator, a.operacao]), [[pessoa, "CONCESSAO"], [pessoa, "CONCESSAO"], [pessoa, "REVOGACAO"]]);
 });
+
+test("concessão ADITIVA: soma só ações estreitas, preserva o conjunto, idempotente, sem autoconcessão nem escalada; auditoria antes/depois", pular, async () => {
+  const { dono } = await montar();
+  // o primeiro administrador foi desativado por ADMIN2 em teste anterior (ordem do arquivo): quem age aqui é ADMIN2
+  const adm = (c, o = {}) => chamar("corp", c, { conta: ADMIN2, pessoa: PESSOA_ADMIN2, ...o });
+  const dar = (corpo, o = {}) => adm("/corporativo/acessos", { metodo: "POST", corpo: { justificativa: J, ...corpo }, ...o });
+  const somar = (corpo, o = {}) => adm("/corporativo/acessos-adicionais", { metodo: "POST", corpo: { justificativa: J, ...corpo }, ...o });
+  const ESTREITAS = ["financeiro_v2.registrar_obrigacao", "financeiro_v2.baixar_por_comprovante", "financeiro_v2.registrar_juros", "financeiro_v2.enviar_documento", "financeiro_v2.registrar_intercompany"];
+  const gravadas = async (u, p) => (await dono.query("select acoes, versao from financeiro_v2.fv2_concessao where unidade_id = $1 and usuario_id = $2 and situacao = 'ATIVA'", [u, p])).rows[0];
+  // sem acesso ativo: não cria acesso novo
+  assert.equal((await dar({ unidade: UNI_A, perfil: PESSOA_OP, nivel: "NENHUM" })).status, 200, "estado limpo (testes anteriores compartilham o banco)");
+  { const x = await somar({ unidade: UNI_A, perfil: PESSOA_OP, acoes: [ESTREITAS[0]] }); assert.equal(x.corpo.codigo, "SEM_ACESSO_ATIVO", JSON.stringify(x.corpo)); }
+  assert.equal((await dar({ unidade: UNI_A, perfil: PESSOA_OP, nivel: "FINANCEIRO" })).status, 200);
+  const antes = await gravadas(UNI_A, PESSOA_OP);
+  // recusas: ação fora da lista (conceder/revogar/homologar/reabrir/despesa compartilhada), autoconcessão, vínculo, empresa, conta compartilhada, campo extra
+  for (const proibida of ["financeiro_v2.conceder", "financeiro_v2.revogar", "financeiro_v2.homologar", "financeiro_v2.reabrir", "financeiro_v2.configurar_despesa_compartilhada", "financeiro_v2.registrar_despesa_compartilhada", "financeiro_v2.ver", "invalida"]) {
+    const r = await somar({ unidade: UNI_A, perfil: PESSOA_OP, acoes: [ESTREITAS[0], proibida] });
+    assert.equal(r.status, 400, proibida); assert.equal(r.corpo.codigo, "ACAO_NAO_PERMITIDA");
+  }
+  assert.equal((await somar({ unidade: UNI_A, perfil: PESSOA_OP, acoes: [] })).status, 400);
+  assert.equal((await somar({ unidade: UNI_A, perfil: PESSOA_ADMIN2, acoes: [ESTREITAS[0]] })).corpo.codigo, "AUTOCONCESSAO");
+  assert.equal((await somar({ unidade: UNI_A, perfil: PESSOA_COMP, acoes: [ESTREITAS[0]] })).corpo.codigo, "CONTA_COMPARTILHADA");
+  assert.equal((await somar({ unidade: UNI_A, perfil: PESSOA_SO_NORTH, acoes: [ESTREITAS[0]] })).corpo.codigo, "PESSOA_SEM_VINCULO");
+  assert.equal((await somar({ unidade: UNI_B, perfil: PESSOA_B, acoes: [ESTREITAS[0]] })).corpo.codigo, "UNIDADE_FORA_DA_EMPRESA");
+  assert.equal((await somar({ unidade: UNI_A, perfil: PESSOA_OP, acoes: [ESTREITAS[0]], extra: 1 })).corpo.codigo, "CAMPO_DESCONHECIDO");
+  assert.equal((await somar({ unidade: UNI_A, perfil: PESSOA_OP, acoes: [ESTREITAS[0]], justificativa: "curta" })).corpo.codigo, "JUSTIFICATIVA_INSUFICIENTE");
+  assert.equal(motivo(await op("/corporativo/acessos-adicionais", { metodo: "POST", corpo: { unidade: UNI_A, perfil: PESSOA_OP, acoes: [ESTREITAS[0]], justificativa: J } })), "SEM_AUTORIDADE_ADMINISTRATIVA", "quem opera não concede");
+  assert.deepEqual(await gravadas(UNI_A, PESSOA_OP), antes, "nenhuma recusa alterou a concessão");
+  // soma: preserva o conjunto anterior, só acrescenta, sobe uma versão
+  const r1 = await somar({ unidade: UNI_A, perfil: PESSOA_OP, acoes: ESTREITAS });
+  assert.equal(r1.status, 200, JSON.stringify(r1.corpo));
+  assert.equal(r1.corpo.semMudanca, false);
+  const depois = await gravadas(UNI_A, PESSOA_OP);
+  assert.equal(depois.versao, antes.versao + 1);
+  for (const a of antes.acoes) assert.ok(depois.acoes.includes(a), `preservada: ${a}`);
+  for (const a of ESTREITAS) assert.ok(depois.acoes.includes(a), `somada: ${a}`);
+  for (const a of ["financeiro_v2.conceder", "financeiro_v2.revogar", "financeiro_v2.homologar", "financeiro_v2.reabrir", "financeiro_v2.configurar_despesa_compartilhada"]) assert.equal(depois.acoes.includes(a), false, `não concedida: ${a}`);
+  // idempotente: repetir não muda nada nem gera versão
+  const r2 = await somar({ unidade: UNI_A, perfil: PESSOA_OP, acoes: ESTREITAS.slice(0, 2) });
+  assert.equal(r2.status, 200); assert.equal(r2.corpo.semMudanca, true);
+  assert.deepEqual(await gravadas(UNI_A, PESSOA_OP), depois);
+  // auditoria: ator = administrador real, finalidade da administração corporativa, antes/depois e justificativa
+  const aud = (await dono.query("select ator, finalidade, operacao, acoes_antes, acoes_depois, justificativa from financeiro_v2.fv2_auditoria_concessao where usuario_alvo = $1 and unidade_id = $2 order by seq desc limit 1", [PESSOA_OP, UNI_A])).rows[0];
+  assert.equal(aud.ator, PESSOA_ADMIN2); assert.equal(aud.finalidade, "ADMINISTRACAO_CORPORATIVA");
+  assert.deepEqual([...aud.acoes_antes].sort(), [...antes.acoes].sort()); assert.deepEqual([...aud.acoes_depois].sort(), [...depois.acoes].sort());
+  assert.equal(aud.justificativa, J);
+  // revogação segura continua pelo nível NENHUM e vale na operação seguinte
+  assert.equal((await dar({ unidade: UNI_A, perfil: PESSOA_OP, nivel: "NENHUM" })).status, 200);
+  assert.equal((await somar({ unidade: UNI_A, perfil: PESSOA_OP, acoes: [ESTREITAS[0]] })).corpo.codigo, "SEM_ACESSO_ATIVO", "revogada: não ressuscita pela via aditiva");
+});
