@@ -2,6 +2,8 @@
 //   FV2_CONCILIACAO_INTELIGENTE=1            liga o recurso (sugestões explicadas, créditos por situação, rejeição, confirmação de transferência);
 //   FV2_CONCILIACAO_INTELIGENTE_USUARIOS=a,b lista de usuários (ids) com acesso; "*" libera todos os usuários da unidade (só depois da homologação em produção).
 //                                            Ligada sem lista = NINGUÉM (a lista é obrigatória: acesso restrito por padrão).
+//   FV2_CONCILIACAO_ESCRITAS=1               libera as 3 escritas novas (rejeitar sugestão, desfazer rejeição, confirmar transferência) para os usuários acima.
+//                                            Desligada = a Central é SOMENTE LEITURA, bloqueada no servidor (não depende de esconder botão).
 //   FV2_CONCILIACAO_EXPERIMENTAL=1           composição aritmética de despesa dividida (hipótese); só vale com o recurso ligado.
 // A leitura continua somente leitura; as 3 escritas novas (rejeitar/desfazer rejeição/confirmar transferência) exigem o recurso ligado PARA A PESSOA.
 import { CODIGO, ErroFinanceiro } from "../financeiro-v2/index.js";
@@ -10,10 +12,14 @@ export function recursosDaCentral(usuarioId, env = process.env) {
   const ligado = env.FV2_CONCILIACAO_INTELIGENTE === "1";
   const lista = String(env.FV2_CONCILIACAO_INTELIGENTE_USUARIOS ?? "").split(",").map((x) => x.trim().toLowerCase()).filter(Boolean);
   const permitido = ligado && (lista.includes("*") || (Boolean(usuarioId) && lista.includes(String(usuarioId).toLowerCase())));
-  return Object.freeze({ inteligente: permitido, experimental: permitido && env.FV2_CONCILIACAO_EXPERIMENTAL === "1" });
+  return Object.freeze({ inteligente: permitido, escritas: permitido && env.FV2_CONCILIACAO_ESCRITAS === "1", experimental: permitido && env.FV2_CONCILIACAO_EXPERIMENTAL === "1" });
 }
 export function exigirCentralInteligente(c) {
   if (!recursosDaCentral(c?.usuarioId).inteligente) throw new ErroFinanceiro(CODIGO.OPERACAO_INVALIDA, "A Central de Conciliação Inteligente ainda não está liberada para este usuário.", { motivo: "RECURSO_DESLIGADO" });
+}
+export function exigirEscritaDaCentral(c) {
+  exigirCentralInteligente(c);
+  if (!recursosDaCentral(c?.usuarioId).escritas) throw new ErroFinanceiro(CODIGO.OPERACAO_INVALIDA, "As novas operações de escrita da Central estão desligadas (fase somente leitura).", { motivo: "ESCRITA_DESLIGADA" });
 }
 /** Aplica a chave ao que a consulta devolve: desligado = sem o conteúdo novo (a tela some com ele). */
 export function comRecursos(c, resposta, campos) {

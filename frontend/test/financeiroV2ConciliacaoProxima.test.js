@@ -35,3 +35,14 @@ test("painel da linha mostra 'Não é este' e as rejeições com 'Desfazer'", ()
   assert.match(html, /rejeitar-sugestao/); assert.match(html, /Voltou a ser sugerida/); assert.match(html, /desfazer-rejeicao/);
   assert.doesNotMatch(detalheDaLinha({ conta: { nome: "Conta" }, linha, inteligencia: { titulos: { nivel: "PROVAVEL", rotulo: "P", motivo: "m", aviso: "a", sugestoes: [sug] } } }, { permissoes: [] }), /rejeitar-sugestao/);
 });
+
+test("fase somente leitura (recursos.escritas=false): sem 'Não é este', sem desfazer e sem confirmações de transferência", () => {
+  const sug = { id: "t1", tipo: "OBRIGACAO", principal: true, candidato: { contraparteNome: "Forn", saldoCentavos: 100, data: "2026-11-01" }, favoraveis: [], contrarias: [], diferencaCentavos: 0, diferencaDias: 0 };
+  const linha = { propostaId: "11111111-1111-4111-8111-111111111111", situacao: "PENDENTE_VINCULO", sentido: "SAIDA", data: "2026-11-01", valorCentavos: 100, historico: "x" };
+  const rej = { id: "r1", candidato: { contraparte: "Outro", valorCentavos: 100 }, em: "2026-12-02T10:00:00Z" };
+  const mov = { sequencia: [{ papel: "SAÍDA", data: "2026-11-01", valorCentavos: 100, historico: "x" }], finalidades: [], evidencias: [], aviso: "a" };
+  const d = (escritas) => ({ conta: { nome: "Conta" }, recursos: { inteligente: true, escritas }, linha, inteligencia: { titulos: { nivel: "PROVAVEL", rotulo: "P", motivo: "m", aviso: "a", sugestoes: [sug] }, rejeicoes: { ativas: [rej], historico: [] }, movimentoEntreEmpresas: mov, finalidadesConfirmaveis: ["REEMBOLSO"] } });
+  const ctx = { permissoes: ["financeiro_v2.conciliar"] };
+  const off = detalheDaLinha(d(false), ctx), on = detalheDaLinha(d(true), ctx);
+  for (const r of ["rejeitar-sugestao", "desfazer-rejeicao", "confirmar-transferencia"]) { assert.doesNotMatch(off, new RegExp(r)); assert.match(on, new RegExp(r)); }
+});

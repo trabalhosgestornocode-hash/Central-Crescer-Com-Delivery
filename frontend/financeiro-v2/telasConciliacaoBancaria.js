@@ -290,7 +290,7 @@ function rejeitadas(d, ctx) {
   if (!r || (!r.ativas.length && !r.historico.length)) return "";
   const l = d.linha;
   const item = (x, ativa) => `<li><span><strong>${esc(x.candidato?.contraparte ?? x.candidato?.descricao ?? "Candidato")}</strong> · ${esc(moeda(x.candidato?.saldoCentavos ?? x.candidato?.valorCentavos ?? 0))}<br><span class="nota">${ativa ? "Rejeitada" : x.desfeita ? "Rejeição desfeita" : "Substituída por rejeição mais recente"} em ${esc(dataBR(String(x.desfeita?.em ?? x.em).slice(0, 10)))}${x.motivo ? ` · motivo: ${esc(x.motivo)}` : ""}${x.desfeita?.justificativa ? ` · ${esc(x.desfeita.justificativa)}` : ""}</span></span>
-${ativa && pode(ctx, "conciliar") ? acao({ url: "/api/fv2/acoes/conciliacao-bancaria/desfazer-rejeicao", rotulo: "Desfazer rejeição", classe: "cb-acao--secundaria", recarregar: `cb-linha:${l.propostaId}`, aviso: "Confirmo: desfazer esta rejeição (o histórico é mantido).", campos: `${oculto("proposta", l.propostaId)}${oculto("rejeicao", x.id)}` }) : ""}</li>`;
+${ativa && pode(ctx, "conciliar") && d.recursos?.escritas !== false ? acao({ url: "/api/fv2/acoes/conciliacao-bancaria/desfazer-rejeicao", rotulo: "Desfazer rejeição", classe: "cb-acao--secundaria", recarregar: `cb-linha:${l.propostaId}`, aviso: "Confirmo: desfazer esta rejeição (o histórico é mantido).", campos: `${oculto("proposta", l.propostaId)}${oculto("rejeicao", x.id)}` }) : ""}</li>`;
   return `<section class="cb-inteligencia" aria-label="Sugestões rejeitadas"><h3>Sugestões rejeitadas nesta linha</h3>
 ${r.ativas.length ? `<ul class="lista-simples">${r.ativas.map((x) => item(x, true)).join("")}</ul>` : '<p class="nota">Nenhuma rejeição ativa.</p>'}
 ${r.historico.length ? `<details><summary>Histórico (${esc(String(r.historico.length))})</summary><ul class="lista-simples">${r.historico.map((x) => item(x, false)).join("")}</ul></details>` : ""}
@@ -303,7 +303,7 @@ function confirmacoesDaTransferencia(d, ctx, me) {
   const t = d.inteligencia?.transferenciaConfirmada ?? {};
   const l = d.linha;
   const quando = (r) => dataBR(String(r.em).slice(0, 10));
-  const pode_ = pode(ctx, "conciliar");
+  const pode_ = pode(ctx, "conciliar") && d.recursos?.escritas !== false; // fase somente leitura: sem botões (o servidor também recusa)
   const sugerida = me.finalidades?.[0]?.codigo;
   return `<div class="cb-confirmacoes"><h4>Confirmações (separadas)</h4>
 <p><strong>1. Movimentação bancária:</strong> ${t.bancaria ? `confirmada em ${esc(quando(t.bancaria))}` : "não confirmada"}</p>
@@ -318,7 +318,7 @@ function inteligencia(d, ctx) {
   const ia = d.inteligencia;
   if (!ia) return "";
   const l = d.linha;
-  const podeRejeitar = pode(ctx, "conciliar") && ["PENDENTE_VINCULO", "PENDENTE_REGISTRO", "REGISTRADA"].includes(l.situacao);
+  const podeRejeitar = pode(ctx, "conciliar") && d.recursos?.escritas !== false && ["PENDENTE_VINCULO", "PENDENTE_REGISTRO", "REGISTRADA"].includes(l.situacao);
   const rej = podeRejeitar ? { propostaId: l.propostaId } : null;
   const baixa = l.situacao === "REGISTRADA" && l.sentido === "SAIDA" && l.movimentacao && pode(ctx, "vincular_pagamento");
   const EFEITO = { VINCULAR_PAGAMENTO_EXISTENTE: "Vincular ao pagamento já registrado", BAIXAR_CONTA_ABERTA: "Baixar conta em aberto", BAIXAR_AGRUPADO: "Baixa agrupada", REGISTRAR_LINHA: "Registrar a linha", PREPARAR_CONTA: "Preparar conta a pagar", CONFERIR_RECEBIVEL: "Conferir o recebível", CONFERIR_FINALIDADE_TRANSFERENCIA: "Conferir a finalidade da transferência", CONFERIR_REEMBOLSO_ENTRE_EMPRESAS: "Conferir em Contas entre Empresas", DESFAZER: "Desfazer vínculo" };

@@ -16,6 +16,7 @@ Este documento não contém dados financeiros reais.
 |---|---|
 | `FV2_CONCILIACAO_INTELIGENTE=1` | Liga o recurso (sugestões explicadas, créditos por situação, rejeição, confirmação de transferência). |
 | `FV2_CONCILIACAO_INTELIGENTE_USUARIOS=<id1,id2>` | Lista de usuários com acesso. **Obrigatória**: ligada sem lista = ninguém. `*` libera todos os usuários (só após a homologação em produção). |
+| `FV2_CONCILIACAO_ESCRITAS=1` | Libera as 3 escritas novas (rejeitar sugestão, desfazer rejeição, confirmar transferência) para os usuários da lista. Desligada = Central SOMENTE LEITURA, bloqueada no servidor (rota direta também é recusada). |
 | `FV2_CONCILIACAO_EXPERIMENTAL=1` | Composição aritmética de despesa dividida (hipótese matemática). Só vale com o recurso ligado. Mantida DESLIGADA no lançamento. |
 
 Com o recurso desligado para a pessoa: as 3 escritas novas e a consulta de rejeições recusam com `RECURSO_DESLIGADO`; a lista deixa de trazer `creditos` e o detalhe da linha deixa de trazer `inteligencia` (a tela some com esses blocos). A "Próxima pendência" e a correção de candidatos obsoletos continuam (não gravam nada).

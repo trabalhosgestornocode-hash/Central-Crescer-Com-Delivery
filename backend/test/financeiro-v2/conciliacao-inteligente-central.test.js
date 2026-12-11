@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { CONSULTAS } from "../../src/modules/fv2-integracao/consultas.js";
 import { ORG_A, ORG_B, UNI_A, UNI_B, ctx, montar, montarComCadastros, obrigacao, saida } from "./helpers/cenario.js";
-process.env.FV2_CONCILIACAO_INTELIGENTE = "1"; process.env.FV2_CONCILIACAO_INTELIGENTE_USUARIOS = "*"; // recurso ligado só neste teste (padrão: desligado)
+process.env.FV2_CONCILIACAO_INTELIGENTE = "1"; process.env.FV2_CONCILIACAO_INTELIGENTE_USUARIOS = "*"; process.env.FV2_CONCILIACAO_ESCRITAS = "1"; // recurso ligado só neste teste (padrão: desligado)
 import { PERIODO_SETEMBRO, unicredExtrato } from "./helpers/arquivos.js";
 
 const ACEITE = { aceitarPendencias: true, justificativa: "Pendências sintéticas aceitas no teste." };
