@@ -1923,3 +1923,10 @@ html[data-rota="conciliacao-bancaria"] .principal { padding-inline: clamp(12px, 
 .cb-somente-leitura form.cb-acao, .cb-somente-leitura form.acao { display: none !important; }
 
 .cb-somente-leitura details.cancelar-conta { display: none !important; }
+
+/* notebooks e telas baixas: o cabeçalho da Central ocupa menos para a fila e a lista terem mais linhas à vista */
+@media (min-width: 1100px) and (max-height: 820px) {
+  html[data-rota="conciliacao-bancaria"] .cc-tile__nota { display: none; }
+  html[data-rota="conciliacao-bancaria"] .cc-tile { padding: 4px 12px; }
+  html[data-rota="conciliacao-bancaria"] .cc { gap: 6px; }
+}

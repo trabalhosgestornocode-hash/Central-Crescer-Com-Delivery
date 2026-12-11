@@ -153,7 +153,7 @@ test("prévia: devolve as contas para pagar (banco e caixa) e se a pessoa pode r
 test("rota /obrigacoes/pagar-agrupado: converte o corpo da tela (ids separados por vírgula, conta, data) e grava a saída única", async () => {
   const { ESCRITAS } = await import("../../src/modules/fv2-integracao/escritas.js");
   const rota = ESCRITAS["/obrigacoes/pagar-agrupado"];
-  assert.deepEqual(rota.campos, ["obrigacoes", "conta", "dataEfetiva"]);
+  assert.deepEqual(rota.campos, ["obrigacoes", "conta", "dataEfetiva", "origem"]);
   const s = await cenario();
   const r = await rota.fazer(s.n, s.c, { obrigacoes: s.ids.join(","), conta: s.banco.id, dataEfetiva: "2026-10-06" });
   assert.equal(r.movimentacao.valorCentavos, 103500);
