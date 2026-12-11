@@ -225,6 +225,39 @@ export function exigirEscopoDoPiloto(configuracao, unidadeId) {
  * Agente 2 — OPERACAO: só unidades da lista fechada; todo grupo por LISTA (validarConfiguracao já exige); nenhuma conversa
  * privada que não seja derivada da lista. Qualquer desvio ⇒ recusa a montagem (nada sobe pela metade).
  */
+/**
+ * 11/12 (incidente) — ISOLAMENTO POR UNIDADE (fail-closed só para a inconsistente). Uma unidade ATIVA SEM GRUPO fora da lista fechada
+ * (MOVA_OPERACAO_UNIDADES) não derruba mais o MOVA inteiro: ela é BLOQUEADA (nenhuma conversa, consulta ou gravação) e as demais seguem.
+ * Unidade de GRUPO fora da lista continua recusando a montagem inteira (o grupo é compartilhado: não há como isolar com segurança).
+ * Nunca autoriza unidade ausente da lista. Retorna a configuração sem as bloqueadas e a relação delas (só id + motivo).
+ */
+export function separarUnidadesForaDoEscopo(bruta, unidades) {
+  const lista = new Set(unidades);
+  const doGrupo = new Set((bruta.gruposAutorizados ?? []).flatMap((g) => g.unidades ?? []));
+  const bloqueadas = [];
+  const mantidas = [];
+  for (const u of bruta.unidades) {
+    if (lista.has(u.unidadeId) || doGrupo.has(u.unidadeId) || !u.semGrupo) mantidas.push(u);
+    else bloqueadas.push({ unidadeId: u.unidadeId, motivo: "UNIDADE_ATIVA_FORA_DA_LISTA" });
+  }
+  if (!bloqueadas.length) return { configuracao: bruta, bloqueadas };
+  const ids = new Set(mantidas.map((u) => u.unidadeId));
+  return { bloqueadas, configuracao: { ...bruta, unidades: mantidas, entregadores: (bruta.entregadores ?? []).filter((e) => ids.has(e.unidadeId)) } };
+}
+/**
+ * Diagnóstico PRÉVIO (antes de ativar uma unidade ou publicar a configuração): compara as unidades ativas no banco com a lista fechada.
+ * Pura e sem efeito. `ok=false` ⇒ não ativar/publicar até alinhar a lista (nunca é alinhada automaticamente).
+ */
+export function diagnosticarEscopoDaOperacao({ ativasNoBanco, listaAutorizada, unidadesComPolitica = null }) {
+  const lista = new Set(listaAutorizada);
+  const problemas = [];
+  for (const id of ativasNoBanco) if (!lista.has(id)) problemas.push({ unidadeId: id, problema: "ATIVA_FORA_DA_LISTA" });
+  const ativas = new Set(ativasNoBanco);
+  for (const id of lista) if (!ativas.has(id)) problemas.push({ unidadeId: id, problema: "NA_LISTA_SEM_CADASTRO_ATIVO" });
+  if (unidadesComPolitica) for (const id of ativasNoBanco) if (!unidadesComPolitica.includes(id)) problemas.push({ unidadeId: id, problema: "SEM_POLITICA_DE_AUTONOMIA" });
+  return { ok: problemas.length === 0, problemas };
+}
+let unidadesBloqueadasAtual = [];
 export function exigirEscopoDaOperacao(configuracao, unidades) {
   const motivos = [];
   if (configuracao.unidades.some((u) => !unidades.includes(u.unidadeId))) motivos.push("OPERACAO_UNIDADE_FORA_DA_LISTA");
@@ -318,7 +351,12 @@ export async function montarMova({ cfg: cfgRecebida, pool, repositorio, verifica
   // nome específico identifica a loja). Atualizado periodicamente, nunca por mensagem.
   const cadastro = unidadesDaPlataforma ? criarCadastroDeLojas({ ler: unidadesDaPlataforma, relogio: () => relogio().getTime(), registrar }) : null;
   const lerConfiguracao = async () => {
-    const bruta = await carregarConfiguracao(pool, { identidadeServico: { usuarioId: cfg.servicoUsuarioId }, modo: cfg.modo ?? "SIMULACAO" });
+    let bruta = await carregarConfiguracao(pool, { identidadeServico: { usuarioId: cfg.servicoUsuarioId }, modo: cfg.modo ?? "SIMULACAO" });
+    if (cfg.modo === "OPERACAO") {
+      const r = separarUnidadesForaDoEscopo(bruta, cfg.operacaoUnidades ?? []);
+      bruta = r.configuracao; unidadesBloqueadasAtual = r.bloqueadas;
+      if (r.bloqueadas.length) registrar({ tipo: "MOVA_UNIDADE_BLOQUEADA_FORA_DO_ESCOPO", unidades: r.bloqueadas.length });
+    }
     if (cadastro && !cadastro.lidoAlgumaVez()) await cadastro.atualizar([...new Set(bruta.unidades.map((u) => u.organizacaoId))]);
     return validarConfiguracao({ ...bruta, ...(cadastro ? cadastro.estado() : {}) });
   };
@@ -606,9 +644,13 @@ let emAndamento = null;
 let instanciaAtiva = null;
 let geracao = 0; // muda a cada desligamento: tentativa de uma geração antiga não liga nada
 const marcar = (estado, extra = {}) => Object.assign(disponibilidade, { estado, desde: new Date().toISOString() }, extra);
+const INICIO_DO_PROCESSO = new Date().toISOString();
+/** Detalhe (com ids) das unidades bloqueadas — SÓ para rotas autenticadas. */
+export const unidadesBloqueadasDetalhe = () => unidadesBloqueadasAtual.map((u) => ({ ...u }));
 /** Disponibilidade do MOVA neste processo (para /health/mova). */
 export function estadoMova() {
-  return { ...disponibilidade, worker: Boolean(instanciaAtiva?.worker), rele: Boolean(consumidorRele), envio: Boolean(laco) };
+  // Só contagens (endpoint público): nenhum identificador de unidade. Detalhe por unidade: `unidadesBloqueadasDetalhe()` (autenticado).
+  return { ...disponibilidade, worker: Boolean(instanciaAtiva?.worker), rele: Boolean(consumidorRele), envio: Boolean(laco), iniciadoEm: INICIO_DO_PROCESSO, unidadesBloqueadas: unidadesBloqueadasAtual.length, degradado: disponibilidade.estado === "ATIVO" && unidadesBloqueadasAtual.length > 0 };
 }
 
 /** Worker + enviador em laço (server.js, depois do listen). Desligado por padrão; nunca derruba o backend. */
