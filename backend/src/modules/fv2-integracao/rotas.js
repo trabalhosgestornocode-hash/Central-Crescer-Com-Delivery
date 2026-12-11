@@ -11,7 +11,7 @@
 //                                     segundo fator recente comprovado; homologar exige ainda a matriz aprovada
 // Desligado (padrão): nada responde além de /status ("não liberado"); a plataforma segue com o financeiro atual.
 import { Router, json } from "express";
-import { ACAO, CODIGO, FINALIDADE_DO_GATEWAY, PERFIS_DE_ACESSO, alterarLiberacaoPostgres, criarAutoridadeDaPlataforma, criarNucleoFinanceiro, identificarSessao, tempo } from "../financeiro-v2/index.js";
+import { ACAO, CODIGO, FINALIDADE_DO_GATEWAY, PERFIS_DE_ACESSO, estadoDoAcesso, alterarLiberacaoPostgres, criarAutoridadeDaPlataforma, criarNucleoFinanceiro, identificarSessao, tempo } from "../financeiro-v2/index.js";
 import { comIdentidadeDaRequisicao, identidadeDaRequisicao, resumoDaSessao } from "./clienteGateway.js";
 import { CONSULTAS, pessoasDaUnidade } from "./consultas.js";
 import { ESCRITAS } from "./escritas.js";
@@ -449,9 +449,9 @@ export function criarRotasFinanceiroV2({ habilitado, escritaHabilitada = false, 
         for (const p of await administracao.pessoasDaUnidade({ unidadeId })) {
           const a = acessos.get(p.perfilId);
           const nivel = !a?.ativa ? "NENHUM" : (Object.entries(NIVEIS).filter(([, acoes]) => acoes.length && acoes.every((x) => a.acoes.includes(x))).sort((x, y) => y[1].length - x[1].length)[0]?.[0] ?? "PERSONALIZADO");
-          pessoas.push({ perfilId: p.perfilId, nome: p.nome ?? "Pessoa sem nome", contaPessoal: (await vinculos.perfisAtivosDaConta({ contaId: p.contaId })) === 1, nivel, euMesmo: p.perfilId === s.perfilId });
+          pessoas.push({ perfilId: p.perfilId, nome: p.nome ?? "Pessoa sem nome", acoes: [...(a?.acoes ?? [])].sort(), estado: estadoDoAcesso(a?.acoes ?? [], a?.ativa === true), contaPessoal: (await vinculos.perfisAtivosDaConta({ contaId: p.contaId })) === 1, nivel, euMesmo: p.perfilId === s.perfilId });
         }
-        return { unidadeId, pessoas };
+        return { unidadeId, pessoas, niveis: NIVEIS };
       });
       res.set("cache-control", "no-store");
       return res.json(corpo);
@@ -481,9 +481,10 @@ export function criarRotasFinanceiroV2({ habilitado, escritaHabilitada = false, 
   r.post("/corporativo/acessos", json({ limit: "8kb", strict: true }), async (req, res) => {
     try {
       const b = req.body ?? {};
-      semCamposAlemDe(b, ["unidade", "perfil", "nivel", "justificativa"]);
+      semCamposAlemDe(b, ["unidade", "perfil", "nivel", "justificativa", "estadoEsperado"]);
       const unidadeId = idMin(b.unidade); const perfilId = idMin(b.perfil);
       if (!unidadeId || !perfilId || !Object.hasOwn(NIVEIS, b.nivel)) throw recusa(400, "ENTRADA_INVALIDA", "Informe unidade, pessoa e nível.");
+      const estadoEsperado = String(b.estadoEsperado ?? "");
       const justificativa = justificativaDe(b);
       const corpo = await comIdentidade(req, async (sessao) => {
         const s = await exigirCorporativo(sessao);
@@ -493,9 +494,9 @@ export function criarRotasFinanceiroV2({ habilitado, escritaHabilitada = false, 
         const pessoa = (await administracao.pessoasDaUnidade({ unidadeId })).find((p) => p.perfilId === perfilId);
         if (!pessoa) throw recusa(403, "PESSOA_SEM_VINCULO", "A pessoa não tem vínculo ativo com a unidade.");
         if (b.nivel !== "NENHUM" && (await vinculos.perfisAtivosDaConta({ contaId: pessoa.contaId })) !== 1) throw recusa(409, "CONTA_COMPARTILHADA", "Conta compartilhada não opera o financeiro: use uma conta pessoal.");
-        const r1 = await corporativo.conceder({ organizacaoId: s.organizacaoId, unidadeId, perfilId, acoes: NIVEIS[b.nivel], atorContaId: s.contaId, atorPerfilId: s.perfilId, justificativa });
+        const r1 = await corporativo.concederVerificado({ organizacaoId: s.organizacaoId, unidadeId, perfilId, modo: "SUBSTITUIR", acoes: NIVEIS[b.nivel], estadoEsperado, atorContaId: s.contaId, atorPerfilId: s.perfilId, justificativa });
         registrar({ tipo: "ACESSO_FINANCEIRO_ALTERADO", unidadeId, pessoa: perfilId, nivel: b.nivel, ator: s.contaId });
-        return { ok: true, ...r1 };
+        return { ok: true, beneficiario: { perfilId, nome: pessoa.nome ?? null }, ...r1 };
       }, FINALIDADE_DO_GATEWAY.LIBERACAO);
       return res.json(corpo);
     } catch (e) { return responderErro(res, e, registrar); }
@@ -510,7 +511,7 @@ export function criarRotasFinanceiroV2({ habilitado, escritaHabilitada = false, 
   r.post("/corporativo/acessos-adicionais", json({ limit: "8kb", strict: true }), async (req, res) => {
     try {
       const b = req.body ?? {};
-      semCamposAlemDe(b, ["unidade", "perfil", "acoes", "justificativa"]);
+      semCamposAlemDe(b, ["unidade", "perfil", "acoes", "justificativa", "estadoEsperado"]);
       const unidadeId = idMin(b.unidade); const perfilId = idMin(b.perfil);
       if (!unidadeId || !perfilId) throw recusa(400, "ENTRADA_INVALIDA", "Informe unidade e pessoa.");
       if (!Array.isArray(b.acoes) || b.acoes.length < 1 || b.acoes.length > ACOES_ADITIVAS.length || b.acoes.some((a) => !ACOES_ADITIVAS.includes(a))) {
@@ -526,14 +527,10 @@ export function criarRotasFinanceiroV2({ habilitado, escritaHabilitada = false, 
         const pessoa = (await administracao.pessoasDaUnidade({ unidadeId })).find((p) => p.perfilId === perfilId);
         if (!pessoa) throw recusa(403, "PESSOA_SEM_VINCULO", "A pessoa não tem vínculo ativo com a unidade.");
         if ((await vinculos.perfisAtivosDaConta({ contaId: pessoa.contaId })) !== 1) throw recusa(409, "CONTA_COMPARTILHADA", "Conta compartilhada não opera o financeiro: use uma conta pessoal.");
-        const atual = (await corporativo.acessosDaUnidade({ organizacaoId: s.organizacaoId, unidadeId, atorContaId: s.contaId })).find((a) => a.perfilId === perfilId);
-        if (!atual?.ativa) throw recusa(409, "SEM_ACESSO_ATIVO", "A pessoa não tem acesso ativo nesta unidade: conceda um nível antes.");
-        const antes = [...atual.acoes].sort();
-        const depois = [...new Set([...antes, ...acoesNovas])].sort();
-        if (depois.length === antes.length) return { ok: true, semMudanca: true, antes, depois };
-        const r1 = await corporativo.conceder({ organizacaoId: s.organizacaoId, unidadeId, perfilId, acoes: depois, atorContaId: s.contaId, atorPerfilId: s.perfilId, justificativa });
-        registrar({ tipo: "ACESSO_FINANCEIRO_ADITIVO", unidadeId, pessoa: perfilId, acoes: acoesNovas, ator: s.contaId });
-        return { ok: true, semMudanca: false, antes, depois, adicionadas: depois.filter((a) => !antes.includes(a)), ...r1 };
+        // Leitura + conferência + gravação numa só transação com trava por (unidade, pessoa): sem a janela entre ler e gravar.
+        const r1 = await corporativo.concederVerificado({ organizacaoId: s.organizacaoId, unidadeId, perfilId, modo: "SOMAR", acoes: acoesNovas, estadoEsperado: String(b.estadoEsperado ?? ""), atorContaId: s.contaId, atorPerfilId: s.perfilId, justificativa }).catch((e) => { if (e?.detalhes?.motivo === "SEM_ACESSO_ATIVO") throw recusa(409, "SEM_ACESSO_ATIVO", "A pessoa não tem acesso ativo nesta unidade: conceda um nível antes."); throw e; });
+        if (!r1.semMudanca) registrar({ tipo: "ACESSO_FINANCEIRO_ADITIVO", unidadeId, pessoa: perfilId, acoes: acoesNovas, ator: s.contaId });
+        return { ok: true, beneficiario: { perfilId, nome: pessoa.nome ?? null }, ...r1 };
       }, FINALIDADE_DO_GATEWAY.LIBERACAO);
       return res.json(corpo);
     } catch (e) { return responderErro(res, e, registrar); }
