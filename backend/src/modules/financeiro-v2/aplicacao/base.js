@@ -32,7 +32,7 @@ export function baseNaTransacao(b, tx, escopoDaTransacao) {
   };
 }
 
-export function criarBase({ repositorio, politica, relogio, gerarId, fuso, exigirConcessaoPersistida = false, despesasCompartilhadas = false }) {
+export function criarBase({ repositorio, politica, relogio, gerarId, fuso, exigirConcessaoPersistida = false, despesasCompartilhadas = false, conciliacaoExperimental = false }) {
   const agora = () => relogio().toISOString();
   const hoje = () => hojeEm(relogio(), fuso);
   /** Competências em fechamento com pendências já marcadas nesta transação (uma marca por transação). */
@@ -327,6 +327,7 @@ export function criarBase({ repositorio, politica, relogio, gerarId, fuso, exigi
   }
 
   return {
+    conciliacaoExperimental: conciliacaoExperimental === true, // composição aritmética da Central: DESLIGADA por padrão
     despesasCompartilhadas: despesasCompartilhadas === true, // 0039: leitura das tabelas novas fora das telas próprias
     gerarId, agora, hoje, executar, executarEmLote, executarEntreEscopos, consultar, provisionar, autorizarContexto, exigirConcessaoVigente, historico, criar, criarVarios, alterar, obterOuFalhar, competenciaAtual, exigirCompetenciaEditavel, exigirCompetenciasDoVinculo,
     chaveDe, jaRegistrado, exigirNaoFutura, categoriaPorCodigo, categoriaLancavel, categoriaDoSistema, lancar, cancelarLancamento, exigirDocumentos,
