@@ -138,6 +138,13 @@ export async function catalogo({ organizacaoId }) {
   const base = montarCatalogo(c);
   const maoDeObra = await carregarMaoDeObra(organizacaoId).catch(() => new Map());
   const itens = complementar(base.itens, { grafo: c.grafo, maoDeObra, origens: c.origens });
+  // categoria escolhida pela empresa (quando houver); sem ela a tela mostra a sugerida
+  const cats = await Promise.resolve(supabase.from("categorias").select("id, nome").eq("organizacao_id", organizacaoId).eq("tipo", "produto")).catch(() => null);
+  if (cats?.data?.length) {
+    const nome = new Map(cats.data.map((x) => [x.id, x.nome]));
+    const doProduto = new Map(c.grafo.produtos.map((p) => [p.id, nome.get(p.categoria_id) ?? null]));
+    for (const i of itens) i.categoria_cadastrada = doProduto.get(i.id) ?? null;
+  }
   return { ...base, itens: aplicarFotos(itens, organizacaoId, await assinarFotos(itens, organizacaoId)) };
 }
 
