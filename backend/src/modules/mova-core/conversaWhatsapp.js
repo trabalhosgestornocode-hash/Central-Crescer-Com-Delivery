@@ -15,7 +15,8 @@
 //   * Unidade citada que não é desta conversa: o núcleo NÃO escolhe outra em silêncio — devolve ao motor atual (que responde
 //     "mensagem no grupo errado" como já fazia).
 import { CAPACIDADES, perfilNa } from "../mova-financeiro/dominio/participantes.js";
-import { RESULTADO_UNIDADE, resolverUnidade } from "../mova-financeiro/dominio/unidade.js";
+import { RESULTADO_UNIDADE, citacoesDoTexto, resolverUnidade } from "../mova-financeiro/dominio/unidade.js";
+import { normalizar } from "../mova-financeiro/dominio/configuracao.js";
 
 export const MODO_CONVERSA = Object.freeze({ DESLIGADO: "DESLIGADO", SOMBRA: "SOMBRA", RESPOSTA: "RESPOSTA" });
 /** Operações pela conversa: DESLIGADO (só consulta), PROPOR (prepara; nada executa), EXECUTAR (executa pela porta operacional). */
@@ -24,6 +25,9 @@ const GRUPO_JID = /^[0-9]{6,40}(-[0-9]{6,20})?@g\.us$/;
 /** Desfechos do núcleo que NÃO viram resposta: o motor atual trata (ele responde 'IA pausada' etc. pelo próprio caminho). */
 const SEM_RESPOSTA = new Set(["IA_INDISPONIVEL", "ORCAMENTO_INDISPONIVEL", "ORCAMENTO_MENSAL_ESGOTADO", "ORCAMENTO_DIARIO_ESGOTADO", "ORCAMENTO_REQUISICAO_ESGOTADO", "ORCAMENTO_CHAMADAS_ESGOTADAS", "IA_RECUSOU"]);
 const ehPrivada = (grupo, grupoId) => Boolean(grupo?.privada || grupo?.derivada) || /@s\.whatsapp\.net$/.test(String(grupoId ?? ""));
+/** 11/12 — pedido de VÁRIAS unidades/empresas de uma vez ("as três unidades", "todas", "consolidado", "cada loja"). */
+const PEDE_TODAS = /\b(todas|todos|tres|ambas|ambos|consolid\w*|cada (unidade|loja|empresa)|as (duas|tres) (unidades|lojas|empresas))\b/;
+const MAX_EMPRESAS_POR_PERGUNTA = 3;
 const hojeEm = (agora, fuso) => new Intl.DateTimeFormat("en-CA", { timeZone: fuso, year: "numeric", month: "2-digit", day: "2-digit" }).format(agora);
 
 /** Lê o modo e as unidades do piloto do ambiente (sempre por parâmetro). Inválido = DESLIGADO (falha segura). */
@@ -86,6 +90,75 @@ export function criarConversaWhatsapp({ core, cfg, modo, unidadesDoPiloto, ident
     return permitidas[0].u;
   }
 
+  /** Monta a entrada do núcleo para UMA unidade e as da MESMA empresa e mesma capacidade que ela (nunca soma poder entre empresas). */
+  async function entradaDa({ evento, grupo, privada, unidadeId, doGrupo, restritoA = null, sufixo = "", prefixoDoTexto = "", semEscrita = false }) {
+    const daUnidade = cfg.unidades.find((u) => u.unidadeId === unidadeId);
+    const perfil = doGrupo.find((x) => x.u === unidadeId).perfil;
+    const consultas = CAPACIDADES[perfil].consultas;
+    let mesmas = doGrupo.filter((x) => cfg.unidades.find((u) => u.unidadeId === x.u)?.organizacaoId === daUnidade.organizacaoId && CAPACIDADES[x.perfil].consultas === consultas);
+    if (restritoA) mesmas = mesmas.filter((x) => restritoA.has(x.u)); // menor privilégio: só as unidades pedidas
+    return {
+      organizacaoId: daUnidade.organizacaoId, conversaId: evento.grupoId, participanteId: evento.participanteId, usuarioId: identidadeServico,
+      unidadeId, unidadesPermitidas: mesmas.map((x) => ({ id: x.u, nome: cfg.unidades.find((u) => u.unidadeId === x.u).nome })),
+      perfil: { nome: perfil, consultas }, podeValores: consultas === "TODAS" && (privada || await valoresNoGrupo(grupo)), texto: (prefixoDoTexto + String(evento.texto)).slice(0, 2000),
+      // FINANCEIRO na unidade (consulta tudo e envia documentos) é o perfil que lança; o núcleo ainda confere política e concessão
+      autorizacaoDeEscrita: semEscrita ? { pode: false, motivo: "CONSULTA_MULTIEMPRESA" } : escrita ? (perfil === "FINANCEIRO" ? { pode: true } : { pode: false, motivo: "PERFIL_SEM_ESCRITA" }) : { pode: false, motivo: "ESCRITA_DESLIGADA" },
+      hoje: hojeEm(relogio(), fuso), requisicaoId: `mova-core-${evento.eventoId}${sufixo}`, temAnexo: false, pendenciaAberta: false,
+    };
+  }
+
+  /**
+   * 11/12 — quais EMPRESAS esta pergunta alcança. Só há consulta multiempresa quando a pessoa pediu unidades de 2+ empresas (citadas pelo nome)
+   * ou "todas/as três/consolidado". Devolve uma lista de { organizacaoId, unidades:[{u,perfil}], citadas:Set } ou null (fluxo de uma unidade).
+   * Só considera o que a pessoa JÁ alcança (lista ∩ piloto ∩ plataforma); nunca amplia.
+   */
+  function alvosMultiempresa(evento, alcancadas) {
+    if (alcancadas.length < 2) return null;
+    const habilitadas = alcancadas.map((x) => cfg.unidades.find((u) => u.unidadeId === x.u)).filter(Boolean);
+    const citadas = new Set([...citacoesDoTexto(evento.texto, habilitadas).fortes.keys()].filter((id) => alcancadas.some((x) => x.u === id)));
+    const alvo = citadas.size ? alcancadas.filter((x) => citadas.has(x.u)) : (PEDE_TODAS.test(normalizar(evento.texto)) ? alcancadas : []);
+    const buckets = new Map();
+    for (const x of alvo) {
+      const org = cfg.unidades.find((u) => u.unidadeId === x.u)?.organizacaoId;
+      const k = `${org}|${CAPACIDADES[x.perfil].consultas}`;
+      if (!buckets.has(k)) buckets.set(k, { organizacaoId: org, unidades: [], citadas: new Set() });
+      buckets.get(k).unidades.push(x);
+    }
+    if (buckets.size < 2) return null;
+    return [...buckets.values()].slice(0, MAX_EMPRESAS_POR_PERGUNTA);
+  }
+
+  /**
+   * Uma consulta do núcleo POR EMPRESA, cada uma só com as unidades pedidas daquela empresa e SEM escrita; os resultados são juntados
+   * por unidade. Falha de uma empresa nunca é preenchida com palpite: a resposta diz quais unidades foram e quais não foram consultadas.
+   */
+  async function atenderVariasEmpresas({ evento, grupo, privada, buckets, chave }) {
+    const partes = []; const blocos = []; const escopos = []; const falhas = []; const resumos = [];
+    for (const [i, b] of buckets.entries()) {
+      const ids = new Set(b.unidades.map((x) => x.u));
+      const nomes = b.unidades.map((x) => cfg.unidades.find((u) => u.unidadeId === x.u).nome);
+      const primeira = b.unidades[0].u;
+      let r = null;
+      try {
+        const entrada = await entradaDa({ evento, grupo, privada, unidadeId: primeira, doGrupo: b.unidades, restritoA: ids, sufixo: `-e${i + 1}`, semEscrita: true,
+          prefixoDoTexto: `[Escopo desta consulta: ${nomes.join(", ")}. Outras unidades são consultadas em separado; responda SOMENTE sobre estas e não diga que as demais não estão liberadas.]\n` });
+        r = await core.responder(entrada);
+      } catch (e) { registrar({ tipo: "MOVA_CORE_CONVERSA_FALHOU", erro: String(e?.message ?? e).slice(0, 200), empresa: i + 1 }); }
+      if (!r?.texto || SEM_RESPOSTA.has(r.motivo)) { falhas.push({ nomes, motivo: r?.motivo ?? "FALHA_NA_CONSULTA" }); registrar({ tipo: "MOVA_CORE_CONVERSA_DEVOLVIDA", empresa: i + 1, motivo: r?.motivo ?? "FALHA_NA_CONSULTA" }); continue; }
+      partes.push(r.texto); blocos.push(...(r.blocos ?? [])); escopos.push({ organizacaoId: b.organizacaoId, unidadeId: primeira, unidades: [...ids] });
+      resumos.push({ requisicaoId: r.requisicaoId, motivo: r.motivo, ferramentas: (r.ferramentas ?? []).map((f) => f.nome), custoMicrousd: r.uso?.custoMicrousd ?? 0, latenciaMs: r.latenciaMs ?? 0 });
+    }
+    registrar({ tipo: "MOVA_CORE_CONSULTA_MULTIEMPRESA", empresas: buckets.length, consultadas: escopos.length, falhas: falhas.length });
+    if (modo === MODO_CONVERSA.SOMBRA) return null;
+    // Nada consultado: NÃO devolve ao motor atual (ele também interpreta pedidos de registro). Pergunta de leitura multiempresa só termina em leitura.
+    if (!partes.length) return { texto: `Não consegui consultar agora: ${falhas.map((x) => x.nomes.join(", ")).join("; ")}. Nada foi estimado nem registrado. Tente de novo em alguns minutos.`, blocos: [], unidadeId: buckets[0].unidades[0].u, organizacaoId: buckets[0].organizacaoId, escopos: [], requisicaoId: `mova-core-${evento.eventoId}`, motivo: "CONSULTA_MULTIEMPRESA_FALHOU", ferramentas: [], custoMicrousd: 0, latenciaMs: 0 };
+    if (falhas.length) partes.push(`Não consegui consultar agora: ${falhas.map((x) => x.nomes.join(", ")).join("; ")}. Nada foi estimado para elas.`);
+    ultimaUnidade.set(chave, escopos[0].unidadeId);
+    return { texto: partes.join("\n\n"), blocos: blocos.slice(0, MAX_MENSAGENS_EXTRAS), unidadeId: escopos[0].unidadeId, organizacaoId: escopos[0].organizacaoId, escopos,
+      requisicaoId: resumos[0].requisicaoId, motivo: falhas.length ? "CONSULTA_MULTIEMPRESA_PARCIAL" : "CONSULTA_MULTIEMPRESA", ferramentas: resumos.flatMap((x) => x.ferramentas),
+      custoMicrousd: resumos.reduce((n, x) => n + x.custoMicrousd, 0), latenciaMs: resumos.reduce((n, x) => n + x.latenciaMs, 0) };
+  }
+
   /**
    * @returns {Promise<null | {texto:string, motivo:string, requisicaoId:string, ferramentas:string[], custoMicrousd:number, latenciaMs:number}>}
    *   null = o motor atual trata (fora do escopo do núcleo, modo SOMBRA, ou falha).
@@ -98,21 +171,13 @@ export function criarConversaWhatsapp({ core, cfg, modo, unidadesDoPiloto, ident
     const a = await alcance(evento, grupo, participante);
     if (!a.unidades.length) { registrar({ tipo: "MOVA_CORE_CONVERSA_FORA", motivo: a.motivo ?? "SEM_UNIDADE_DO_PILOTO" }); return null; }
     const chave = `${evento.grupoId}|${evento.participanteId}`;
+    // 11/12 — pergunta sobre unidades de EMPRESAS DIFERENTES (ou "as três unidades"): uma consulta por empresa, cada uma no próprio escopo.
+    const multi = alvosMultiempresa(evento, a.unidades);
+    if (multi) return atenderVariasEmpresas({ evento, grupo, privada, buckets: multi, chave });
     const unidadeId = escolherUnidade(evento, a.unidades, chave);
     if (!unidadeId) { registrar({ tipo: "MOVA_CORE_CONVERSA_FORA", motivo: "UNIDADE_DE_OUTRA_CONVERSA" }); return null; }
     const daUnidade = cfg.unidades.find((u) => u.unidadeId === unidadeId);
-    const perfil = a.unidades.find((x) => x.u === unidadeId).perfil;
-    const consultas = CAPACIDADES[perfil].consultas;
-    // nunca soma poder: só entram as unidades da MESMA empresa e com a MESMA capacidade de consulta que a da conversa
-    const mesmas = a.unidades.filter((x) => cfg.unidades.find((u) => u.unidadeId === x.u)?.organizacaoId === daUnidade.organizacaoId && CAPACIDADES[x.perfil].consultas === consultas);
-    const entrada = {
-      organizacaoId: daUnidade.organizacaoId, conversaId: evento.grupoId, participanteId: evento.participanteId, usuarioId: identidadeServico,
-      unidadeId, unidadesPermitidas: mesmas.map((x) => ({ id: x.u, nome: cfg.unidades.find((u) => u.unidadeId === x.u).nome })),
-      perfil: { nome: perfil, consultas }, podeValores: consultas === "TODAS" && (privada || await valoresNoGrupo(grupo)), texto: String(evento.texto).slice(0, 2000),
-      // FINANCEIRO na unidade (consulta tudo e envia documentos) é o perfil que lança; o núcleo ainda confere política e concessão
-      autorizacaoDeEscrita: escrita ? (perfil === "FINANCEIRO" ? { pode: true } : { pode: false, motivo: "PERFIL_SEM_ESCRITA" }) : { pode: false, motivo: "ESCRITA_DESLIGADA" },
-      hoje: hojeEm(relogio(), fuso), requisicaoId: `mova-core-${evento.eventoId}`, temAnexo: false, pendenciaAberta: false,
-    };
+    const entrada = await entradaDa({ evento, grupo, privada, unidadeId, doGrupo: a.unidades });
     let r;
     try { r = await core.responder(entrada); }
     catch (e) { registrar({ tipo: "MOVA_CORE_CONVERSA_FALHOU", erro: String(e?.message ?? e).slice(0, 200) }); return null; }
