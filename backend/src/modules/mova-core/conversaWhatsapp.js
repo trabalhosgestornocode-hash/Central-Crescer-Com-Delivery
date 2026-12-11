@@ -149,8 +149,9 @@ export function criarConversaWhatsapp({ core, cfg, modo, unidadesDoPiloto, ident
       resumos.push({ requisicaoId: r.requisicaoId, motivo: r.motivo, ferramentas: (r.ferramentas ?? []).map((f) => f.nome), custoMicrousd: r.uso?.custoMicrousd ?? 0, latenciaMs: r.latenciaMs ?? 0 });
     }
     registrar({ tipo: "MOVA_CORE_CONSULTA_MULTIEMPRESA", empresas: buckets.length, consultadas: escopos.length, falhas: falhas.length });
-    if (!partes.length) return null; // nada consultado: o motor atual trata (sem inventar)
     if (modo === MODO_CONVERSA.SOMBRA) return null;
+    // Nada consultado: NÃO devolve ao motor atual (ele também interpreta pedidos de registro). Pergunta de leitura multiempresa só termina em leitura.
+    if (!partes.length) return { texto: `Não consegui consultar agora: ${falhas.map((x) => x.nomes.join(", ")).join("; ")}. Nada foi estimado nem registrado. Tente de novo em alguns minutos.`, blocos: [], unidadeId: buckets[0].unidades[0].u, organizacaoId: buckets[0].organizacaoId, escopos: [], requisicaoId: `mova-core-${evento.eventoId}`, motivo: "CONSULTA_MULTIEMPRESA_FALHOU", ferramentas: [], custoMicrousd: 0, latenciaMs: 0 };
     if (falhas.length) partes.push(`Não consegui consultar agora: ${falhas.map((x) => x.nomes.join(", ")).join("; ")}. Nada foi estimado para elas.`);
     ultimaUnidade.set(chave, escopos[0].unidadeId);
     return { texto: partes.join("\n\n"), blocos: blocos.slice(0, MAX_MENSAGENS_EXTRAS), unidadeId: escopos[0].unidadeId, organizacaoId: escopos[0].organizacaoId, escopos,

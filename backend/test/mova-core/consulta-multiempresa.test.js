@@ -94,12 +94,12 @@ test("CM-10 falha parcial: a empresa que falhou é NOMEADA e nada é inventado p
   assert.match(r.texto, /Não consegui consultar agora: Açaí no Grau Saci/); assert.match(r.texto, /Nada foi estimado/);
   assert.doesNotMatch(r.texto, /Resumo de Açaí/);
 });
-test("CM-11 todas as empresas falharam: devolve ao motor atual (null), sem resposta inventada", async () => {
-  const s = montar({ falhaEm: ORG_A }); // só ORG_A falha; ORG_B responde → parcial
-  const r1 = await s.pergunta("mova, subway saci e açaí no grau saci"); assert.ok(r1.texto);
+test("CM-11 todas as empresas falharam: resposta de falha em TEXTO, nunca devolvida ao motor atual (que também interpreta registros), nada inventado", async () => {
   const core = { responder: async () => ({ texto: null, motivo: "IA_INDISPONIVEL" }) };
   const c = criarConversaWhatsapp({ core, cfg: CFG, modo: MODO_CONVERSA.RESPOSTA, unidadesDoPiloto: [LOJA_1, LOJA_3], identidadeServico: "svc", grupos: [GRUPO], valoresNoGrupo: async () => true });
-  assert.equal(await c.atender({ evento: { tipo: "TEXTO", texto: "mova, subway saci e açaí no grau saci", grupoId: GRUPO, participanteId: "p", eventoId: "e9" }, grupo: GRUPO_CFG, participante: GESTOR }), null);
+  const r = await c.atender({ evento: { tipo: "TEXTO", texto: "mova, subway saci e açaí no grau saci", grupoId: GRUPO, participanteId: "p", eventoId: "e9" }, grupo: GRUPO_CFG, participante: GESTOR });
+  assert.equal(r.motivo, "CONSULTA_MULTIEMPRESA_FALHOU"); assert.match(r.texto, /Não consegui consultar agora/); assert.match(r.texto, /Nada foi estimado nem registrado/);
+  assert.deepEqual(r.escopos, []);
 });
 test("CM-12 troca de contexto: depois de falar do Açaí, 'a North' vai para a empresa da North; e 'as três' alcança as duas", async () => {
   const s = montar();
@@ -121,4 +121,25 @@ test("CM-14 modo SOMBRA não responde (e não vaza): null", async () => {
   const core = { responder: async (e) => ({ texto: "x", motivo: "RESPONDIDO", requisicaoId: e.requisicaoId }) };
   const c = criarConversaWhatsapp({ core, cfg: CFG, modo: MODO_CONVERSA.SOMBRA, unidadesDoPiloto: [LOJA_1, LOJA_3], identidadeServico: "svc", grupos: [GRUPO], valoresNoGrupo: async () => true });
   assert.equal(await c.atender({ evento: { tipo: "TEXTO", texto: "mova, subway saci e açaí no grau saci", grupoId: GRUPO, participanteId: "p", eventoId: "e1" }, grupo: GRUPO_CFG, participante: GESTOR }), null);
+});
+
+// Os três gestores (dados sintéticos): cada um com o próprio alcance; ninguém soma poder.
+const JOAO = { ids: ["j"], perfil: "FINANCEIRO", unidades: [LOJA_1, LOJA_2, LOJA_3] };
+const JAILTON = { ids: ["k"], perfil: "FINANCEIRO", unidades: [LOJA_1, LOJA_2, LOJA_3] };
+const VANESSA = { ids: ["v"], perfil: "FINANCEIRO", unidades: [LOJA_1, LOJA_2, LOJA_3] };
+for (const [nome, p] of [["João Pedro", JOAO], ["Jailton", JAILTON], ["Vanessa", VANESSA]]) {
+  test(`CM-15 ${nome}: consulta as três unidades em uma conversa, por empresa, sem escrita`, async () => {
+    const s = montar(); const r = await s.pergunta("MOVA, apresente o consolidado financeiro das três unidades", p);
+    assert.equal(s.entradas.length, 2); assert.equal(r.escopos.length, 2);
+    assert.ok(s.entradas.every((e) => e.autorizacaoDeEscrita.pode === false));
+    assert.deepEqual(new Set(s.entradas.flatMap((e) => e.unidadesPermitidas.map((u) => u.id))), new Set([LOJA_1, LOJA_2, LOJA_3]));
+  });
+}
+test("CM-16 gestor com alcance parcial (Saci e Açaí) pedindo as três: a North NUNCA entra", async () => {
+  const s = montar(); await s.pergunta("MOVA, as três unidades: subway saci, subway north shopping e açaí no grau saci", { ids: ["q"], perfil: "FINANCEIRO", unidades: [LOJA_1, LOJA_3] });
+  assert.ok(!s.entradas.flatMap((e) => e.unidadesPermitidas.map((u) => u.id)).includes(LOJA_2));
+});
+test("CM-17 pedido de REGISTRO no fluxo multiempresa continua sem escrita (a autorização é negada à entrada do núcleo)", async () => {
+  const s = montar({ escrita: true }); await s.pergunta("MOVA, lance uma despesa de 100 reais na subway saci e no açaí no grau saci");
+  assert.ok(s.entradas.length >= 1 && s.entradas.every((e) => e.autorizacaoDeEscrita.pode === false));
 });
