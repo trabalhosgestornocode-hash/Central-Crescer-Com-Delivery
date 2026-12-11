@@ -34,7 +34,7 @@ const filtrosIniciais = () => ({ busca: "", situacao: "todas", criticidade: "tod
 const telasIniciais = () => ({
   prod: { busca: "", categoria: "todas", modalidade: "todas", situacao: "todas", preco: "todos", meta: "todos" }, ordem: { chave: "nome", dir: 1 },
   fichas: { tipo: "final", busca: "", situacao: "todas" }, ins: { busca: "", situacao: "todas", ordem: "nome" },
-  rent: { visao: "ranking", ordem: "maior_margem", tarifa: 0 }, aberto: null, limite: 50,
+  rent: { visao: null, ordem: "maior_margem", tarifa: 0 }, aberto: null, limite: 50,
 });
 const st = { area: "visao", saude: null, pend: null, cat: null, producao: null, v3: telasIniciais(), insumos: null, comps: new Map(), filtros: filtrosIniciais(), ficha: null, rascunhos: [], limite: 48, canalAnalise: null };
 const PASSO = 48;
@@ -59,6 +59,8 @@ export async function renderProdutosCmv2() {
   </div>`;
   view.querySelector(".c2-nav").addEventListener("click", (ev) => { const b = ev.target.closest("[data-area]"); if (b) irArea(b.dataset.area); });
   view.querySelector("#c2").addEventListener("click", (ev) => aoClicar(ev).catch(falhaAcao)); // #c2 é recriado a cada abertura: sem listeners duplicados
+  // linhas de gráfico são itens de lista com papel de botão: Enter e espaço fazem o mesmo que o clique
+  view.querySelector("#c2").addEventListener("keydown", (ev) => { if ((ev.key === "Enter" || ev.key === " ") && ev.target.matches?.('li[role="button"]')) { ev.preventDefault(); ev.target.click(); } });
   const g = geracaoContexto();
   await carregarBase();
   if (contextoMudou(g)) return; // trocou de unidade durante a carga: a tela nova faz a própria carga
@@ -81,10 +83,12 @@ async function carregarBase(forcar = false) {
       // Modo de preparo por ficha (completude operacional). Falhou: a dimensão fica desconhecida, não zero.
       cmv2ListaProducao().then((x) => (Array.isArray(x?.itens) ? x.itens : null)).catch(() => null),
       // Empresa que vende por quilo: custo/kg por ficha e tarifas, para mostrar a rentabilidade no catálogo.
-      pode("cmv.ver") ? api.cmv2Buffet().catch(() => null) : null]);
+      pode("cmv.ver") ? api.cmv2Buffet().catch(() => null) : null,
+      // Limite de CMV salvo na unidade (mesmo das Configurações). Sem permissão ou falha: fica a meta deste navegador.
+      pode("cmv.ver") && pode("configuracoes.ver") ? api.obterMetasCmvUnidade().then((x) => x?.data ?? null).catch(() => null) : null]);
     if (contextoMudou(g)) return; // resposta da unidade anterior: descartada
     [st.saude, st.pend, st.rascunhos, st.cat, st.producao] = r;
-    st.insumos = null; st.comps = new Map();
+    st.insumos = null; st.comps = new Map(); st.metaUnidade = r[6];
     const bf = r[5];
     if (bf?.faixas?.length && Array.isArray(st.cat?.itens)) {
       const porId = new Map(bf.itens.map((x) => [x.id, x.custo_kg]));
@@ -124,9 +128,11 @@ function pintar() {
 const itensCatalogo = () => st.cat?.todos ?? st.cat?.itens ?? null;
 // Meta de CMV: mesma preferência de antes (neste navegador, por empresa), para não perder o que já foi digitado.
 const chaveMeta = () => `c2.catalogo.meta:${state.sessao?.empresa?.id ?? "-"}`;
-const metaCmv = () => Number(guardado(chaveMeta(), "")) || null;
+// A meta compartilhada é o "CMV saudável" salvo nas Configurações da unidade; sem ele, vale a deste navegador.
+const metaDaUnidade = () => (st.metaUnidade?.persistido && st.metaUnidade.cmvSaudavel > 0 ? Number(st.metaUnidade.cmvSaudavel) : null);
+const metaCmv = () => metaDaUnidade() ?? (Number(guardado(chaveMeta(), "")) || null);
 const vistaProdutos = () => (guardado("c2.catalogo.visao", "tabela") === "cards" ? "vitrine" : "tabela");
-const opcoesMeta = () => ({ meta: metaCmv(), editarMeta: podeEditar() });
+const opcoesMeta = () => ({ meta: metaCmv(), editarMeta: podeEditar(), metaDaUnidade: metaDaUnidade() != null });
 /** Quem não vê custos (ex.: Cozinha) não recebe o catálogo com valores: usa a situação das fichas, sem nenhum número. */
 function itensParaTela() {
   const c = itensCatalogo();
@@ -670,6 +676,14 @@ const ctxComercial = {
   },
 };
 
+/** Atalho de um indicador: abre a lista correspondente já filtrada. */
+function irPara(destino) {
+  const [tipo, ...resto] = destino.split(":"); const valor = resto.join(":");
+  if (tipo === "fichas") { st.v3.fichas = { ...telasIniciais().fichas }; st.v3.limite = 50; irArea("fichas"); return; }
+  st.v3.prod = { ...telasIniciais().prod, ...(tipo === "revisao" ? { situacao: "revisao" } : tipo === "preco" ? { preco: valor } : tipo === "categoria" ? { categoria: valor } : {}) };
+  st.v3.limite = 50; irArea("produtos");
+}
+
 function aoClicarV3(ev) {
   const t = ev.target;
   const ord = t.closest("[data-c3-ordem]");
@@ -682,6 +696,8 @@ function aoClicarV3(ev) {
   if (tar) { st.v3.rent.tarifa = Number(tar.dataset.c3Tarifa); pintar(); el(`[data-c3-tarifa="${st.v3.rent.tarifa}"]`)?.focus(); return true; }
   const modo = t.closest("[data-c3-modo-lista]");
   if (modo) { guardar("c2.catalogo.visao", modo.dataset.c3ModoLista === "vitrine" ? "cards" : "lista"); st.v3.aberto = null; pintar(); el(`[data-c3-modo-lista="${modo.dataset.c3ModoLista}"]`)?.focus(); return true; }
+  const ir = t.closest("[data-c3-ir]");
+  if (ir) { irPara(ir.dataset.c3Ir); return true; }
   const b = t.closest("[data-c3]");
   if (!b) return false;
   const a = b.dataset.c3;

@@ -1,10 +1,14 @@
 /* Produtos e CMV — sobre os tokens da Central (claro e escuro), no padrão do Dashboard Operacional.
    Uma navegação horizontal, tabelas densas e um único painel por assunto. Vermelho só para ação principal e prejuízo. */
-.c2.c3 { display: block; max-width: 1320px; margin: 0 auto; color: var(--texto); font: 14px/1.45 Inter, system-ui, sans-serif;
+/* a página usa a largura da janela; o teto só evita linhas longas demais em monitores muito largos */
+.content:has(> .c2.c3), .content:has(.c2.c3) { max-width: 2200px; }
+.c2.c3 { display: block; max-width: none; color: var(--texto); font: 14px/1.45 Inter, system-ui, sans-serif;
   --c2-tinta: var(--texto); --c2-sec: var(--cinza); --c2-linha: var(--linha); --c2-papel: var(--card); --c2-fundo: var(--superficie-2);
   --c3-s1: #2a78d6; --c3-s2: #eb6834; --c3-neutro: #a3a8b1; }
 :root[data-theme="dark"] .c2.c3 { --c3-s1: #3987e5; --c3-s2: #d95926; --c3-neutro: #5f6670; }
 .c3 *:focus-visible { outline: 2px solid var(--verde); outline-offset: 2px; border-radius: 6px; }
+/* a área recebe foco por código ao trocar de aba (leitor de tela); não é um controle, então não leva contorno */
+.c3 .c2-conteudo:focus, .c3 .c2-conteudo:focus-visible { outline: none; }
 
 .c3 .c3-cab { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 4px 24px; border-bottom: 1px solid var(--linha); margin-bottom: 18px; }
 .c3-cab h1 { margin: 0 0 10px; font-size: 24px; font-weight: 800; letter-spacing: -.02em; }
@@ -23,15 +27,29 @@
 .c3-nd { color: var(--cinza-claro); }
 .c3-link { all: unset; cursor: pointer; color: var(--info); font-weight: 600; text-decoration: underline; text-underline-offset: 2px; }
 
-/* indicadores: uma faixa só, dividida; sem seis cartões soltos */
-.c3-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); margin: 0 0 16px; background: var(--card); border: 1px solid var(--linha); border-radius: var(--raio); box-shadow: var(--sombra); overflow: hidden; }
-.c3-kpi { padding: 14px 16px; border-left: 1px solid var(--linha); margin-left: -1px; display: grid; gap: 3px; align-content: start; }
-.c3-kpi dt { font-size: 12.5px; font-weight: 700; color: var(--cinza); }
-.c3-kpi dd { margin: 0; font-size: 28px; font-weight: 800; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
-.c3-kpi dd em { font-style: normal; font-size: 14px; font-weight: 700; color: var(--cinza); }
-.c3-kpi small { font-size: 12.5px; color: var(--cinza); }
+/* indicadores: cartões clicáveis, valor em destaque e contexto abaixo */
+.c3-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; list-style: none; margin: 0 0 22px; padding: 0; }
+.c3-kpi { display: flex; background: var(--card); border: 1px solid var(--linha); border-radius: var(--raio); box-shadow: var(--sombra); min-width: 0; }
+.c3-kpi > button, .c3-kpi > div { all: unset; box-sizing: border-box; display: grid; gap: 4px; align-content: start; width: 100%; padding: 16px 18px; border-radius: var(--raio); }
+.c3-kpi > button { cursor: pointer; }
+.c3-kpi > button:hover { background: var(--superficie-2); }
+.c3 .c3-kpi > button:focus-visible { outline: 2px solid var(--verde); outline-offset: 2px; }
+.c3-kpi-r { font-size: 12.5px; font-weight: 700; color: var(--cinza); }
+.c3-kpi-v { font-size: 32px; line-height: 1.1; font-weight: 800; letter-spacing: -.025em; font-variant-numeric: tabular-nums; }
+.c3-kpi-v em { font-style: normal; font-size: 15px; font-weight: 700; color: var(--cinza); letter-spacing: 0; }
+.c3-kpi-s { font-size: 12.5px; color: var(--cinza); }
+.c3-kpi-atencao .c3-kpi-v { color: var(--warn); }
+.c3-secao { margin: 0 0 10px; font-size: 15px; font-weight: 800; }
+.c3-bases { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 14px; margin-bottom: 14px; }
+.c3-base header { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 10px; }
+.c3-base h3 { margin: 0; font-size: 15px; } .c3-base header span { font-size: 12.5px; color: var(--cinza); }
+.c3-base-n { all: unset; cursor: pointer; display: grid; justify-items: end; font-size: 24px; font-weight: 800; line-height: 1; font-variant-numeric: tabular-nums; }
+.c3-base-n small { font-size: 11.5px; font-weight: 700; color: var(--info); text-decoration: underline; }
+.c3-base .c3-barras li { grid-template-columns: 112px 1fr 36px; }
+.c3-base-referencia { border-style: dashed; }
+.c3-base .c3-nota { margin: 8px 0 0; }
 
-.c3-grade { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.c3-grade { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 14px; align-items: start; }
 .c3-graf { margin: 0; padding: 14px 16px; background: var(--card); border: 1px solid var(--linha); border-radius: var(--raio); box-shadow: var(--sombra); min-width: 0; }
 .c3-graf figcaption { display: grid; gap: 1px; margin-bottom: 10px; }
 .c3-graf figcaption b { font-size: 15px; }
@@ -40,6 +58,7 @@
 .c3-barras li { display: grid; grid-template-columns: minmax(90px, 38%) 1fr auto; gap: 10px; align-items: center; border-radius: 6px; padding: 2px 4px; }
 .c3-barras li[role="button"] { cursor: pointer; }
 .c3-barras li:hover { background: var(--superficie-2); }
+.c3-graf-cat .c3-barras li { grid-template-columns: minmax(150px, 45%) 1fr auto; }
 .c3-barra-rot { font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .c3-barra-trilho { display: flex; gap: 2px; height: 10px; }
 .c3-barra { display: block; width: var(--w); height: 100%; background: var(--c3-s1); border-radius: 0 4px 4px 0; }
@@ -160,10 +179,10 @@ th[aria-sort="ascending"] .c3-ord::after { content: " ↑"; } th[aria-sort="desc
 .c3-card { position: relative; display: flex; flex-direction: column; background: var(--card); border: 1px solid var(--linha); border-radius: var(--raio); box-shadow: var(--sombra); overflow: hidden; min-width: 0; }
 .c3-foto { aspect-ratio: 4 / 3; background: var(--superficie-2); display: grid; place-items: center; align-content: center; gap: 4px; }
 .c3-foto img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.c3-sem-foto { color: var(--cinza-claro); }
-.c3-sem-foto svg { width: 52px; height: 52px; }
+.c3-sem-foto { color: var(--cinza-claro); aspect-ratio: auto; height: 62px; grid-auto-flow: column; gap: 8px; }
+.c3-sem-foto svg { width: 30px; height: 30px; }
 .c3-sem-foto small { font-size: 11.5px; }
-.c3-card-ctl { position: absolute; top: 8px; right: 8px; }
+.c3-card-ctl { position: absolute; top: 8px; right: 8px; z-index: 1; }
 .c3-card-ctl .c2-disp-selo-ativo .c2-disp-ponto { box-shadow: 0 0 0 2px var(--card); }
 .c3-card-corpo { padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 6px; flex: 1; align-items: flex-start; }
 .c3-card-cat { display: flex; justify-content: space-between; gap: 8px; width: 100%; margin: 0; font-size: 12px; color: var(--cinza); }
@@ -175,6 +194,11 @@ th[aria-sort="ascending"] .c3-ord::after { content: " ↑"; } th[aria-sort="desc
 .c3-card dd small { font-weight: 500; color: var(--cinza); }
 .c3-card dd .c3-meta-acima { color: var(--bad); font-weight: 700; }
 
+.c3-tabela small.c3-sub { display: block; }
+.c3-sem-cmv { font-size: 12px; font-weight: 600; color: var(--warn); text-decoration: underline dotted; text-underline-offset: 2px; cursor: help; }
+.c3-dep h4 { margin: 4px 0 6px; font-size: 12.5px; } .c3-dep h4 span { color: var(--cinza); font-weight: 600; }
+/* telas largas: mais respiro nas colunas de nome e um pouco mais de corpo */
+@media (min-width: 1700px) { .c3-tabela { font-size: 14px; } .c3-tabela th, .c3-tabela td { padding: 10px 14px; } .c3-vitrine { grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); } }
 @media (max-width: 1100px) { .c3-grade { grid-template-columns: 1fr; } }
 @media (max-width: 760px) {
   .c3-cab h1 { font-size: 20px; margin-bottom: 4px; }

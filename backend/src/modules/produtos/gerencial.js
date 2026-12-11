@@ -5,6 +5,20 @@ import { custoTotalProduto, custoDesconhecido, maoDeObraDoProduto } from "./cust
 const PESO = new Set(["g", "kg", "ml", "l"]);
 const CUSTO_REFERENCIA = "referencia_autorizada"; // insumos.origem
 const ativa = (f) => f.ativo !== false;
+const TOLERANCIA_MARGEM = 0.15; // distância aceita entre a margem do preço digitado e a margem que a própria ficha pretende
+
+/**
+ * O preço escrito na ficha é da mesma unidade do custo? Devolve null quando sim, ou o motivo de não confiar.
+ * Item custeado por peso: a ficha não diz se o preço é do quilo ou da porção. Unidade: o preço precisa ser coerente
+ * com a margem pretendida na própria ficha.
+ */
+export function motivoReferencia({ preco, custo, unidade, margemDesejada }) {
+  if (PESO.has(unidade)) return "unidade_do_preco";
+  if (custo == null || !(custo > 0)) return "sem_custo";
+  const alvo = Number(margemDesejada);
+  if (!(alvo > 0 && alvo < 1)) return "ficha_sem_margem";
+  return Math.abs(1 - custo / preco - alvo) <= TOLERANCIA_MARGEM ? null : "preco_nao_confere";
+}
 const linhas = (id, grafo) => (grafo.fichaByProd.get(id) ?? []).filter(ativa);
 export const ehEmbalagem = (ins) => ins?.tipo === "embalagem";
 
@@ -31,12 +45,16 @@ export function complementar(itens, { grafo, maoDeObra, origens }) {
     const naFicha = Number(o?.referencia?.preco_venda_planilha);
     // preço escrito na ficha: só é referência quando não há preço comercial, e nunca para preparação
     const preco_referencia = !oficial && i.vendavel && i.tipo !== "submontagem" && naFicha > 0 ? naFicha : null;
+    const motivo = preco_referencia ? motivoReferencia({ preco: preco_referencia, custo: i.custo, unidade: i.unidade_rendimento, margemDesejada: o?.referencia?.margem_desejada_planilha }) : null;
+    const conferida = !!preco_referencia && !motivo && i.custo != null;
     const mod = i.custo == null ? null : maoDeObraDoProduto(i.id, grafo, maoDeObra).custo_unitario;
     return {
       ...i,
       preco_referencia,
-      cmv_referencia_pct: preco_referencia && i.custo != null ? (i.custo / preco_referencia) * 100 : null,
-      margem_referencia: preco_referencia && i.custo != null ? preco_referencia - i.custo : null,
+      referencia_motivo: motivo,
+      categoria_ficha: o?.referencia?.fontes?.[0]?.categoria ?? null,
+      cmv_referencia_pct: conferida ? (i.custo / preco_referencia) * 100 : null,
+      margem_referencia: conferida ? preco_referencia - i.custo : null,
       mao_de_obra: mod > 0 ? mod : null,
       sem_composicao: !i.revenda && linhas(i.id, grafo).length === 0,
       peso_origem: origemDoPeso(i.nome, i.unidade_rendimento, o?.pendencias ?? []),
