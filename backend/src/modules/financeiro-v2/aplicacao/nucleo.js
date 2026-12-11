@@ -82,11 +82,11 @@ export function criarNucleoFinanceiro({
   repositorio, escoposAutorizados, relogio = () => new Date(), gerarId = randomUUID, fuso = "America/Sao_Paulo",
   cofre = null, fontes = criarRegistroDeFontes(), estabelecimentosDaUnidade = null, acessosNegados = criarRegistroDeAcessosNegadosMemoria(),
   exigirConcessaoPersistida = false, autoridadeDeProvisionamento = null, cargaCompletaDeReferencia = false, conferirCargaDirigida = false,
-  entregadores = null, despesasCompartilhadas = false, cifraDeDadosPessoais = null,
+  entregadores = null, despesasCompartilhadas = false, conciliacaoExperimental = false, cifraDeDadosPessoais = null,
 }) {
   exigirRepositorio(repositorio);
   const politica = criarPoliticaDeEscopo(escoposAutorizados);
-  const base = criarBase({ repositorio, politica, relogio, gerarId, fuso, exigirConcessaoPersistida, despesasCompartilhadas });
+  const base = criarBase({ repositorio, politica, relogio, gerarId, fuso, exigirConcessaoPersistida, despesasCompartilhadas, conciliacaoExperimental });
   const operacoes = {
     ...operacoesDePlano(base),
     ...operacoesEconomicas(base),

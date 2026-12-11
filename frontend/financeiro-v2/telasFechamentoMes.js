@@ -19,7 +19,7 @@ function cartao(a, competencia) {
   return `<li class="fm-area fm-area--${esc(TOM[a.estado] ?? "neutro")}">
   <div class="fm-area__topo"><h3 class="fm-area__titulo">${esc(a.titulo)}</h3><span class="selo selo--${esc(TOM[a.estado] ?? "neutro")}">${esc(a.rotuloEstado ?? ROTULO[a.estado] ?? a.estado)}</span></div>
   <p class="fm-area__resumo">${esc(datasBR(a.resumo))}</p>
-  ${itens.length ? `<details class="fm-area__itens"><summary>Ver ${esc(String(itens.length))} item(ns)</summary><ul class="lista-simples">${itens.map((i) => `<li><span>${i.detalhe ? `<button type="button" class="link-botao" data-detalhe="${esc(i.detalhe)}">${esc(datasBR(i.descricao))}</button>` : esc(datasBR(i.descricao))}</span>${i.valorCentavos !== undefined && i.valorCentavos !== null ? `<span class="valor">${esc(moeda(i.valorCentavos))}</span>` : ""}</li>`).join("")}</ul></details>` : ""}
+  ${itens.length ? `<details class="fm-area__itens"><summary>Ver ${esc(String(itens.length))} item(ns)</summary><ul class="lista-simples">${itens.map((i) => `<li><span>${i.rota ? `<a class="link-botao" href="${esc(destino(i.rota, competencia))}">${esc(datasBR(i.descricao))}</a>` : i.detalhe ? `<button type="button" class="link-botao" data-detalhe="${esc(i.detalhe)}">${esc(datasBR(i.descricao))}</button>` : esc(datasBR(i.descricao))}</span>${i.valorCentavos !== undefined && i.valorCentavos !== null ? `<span class="valor">${esc(moeda(i.valorCentavos))}</span>` : ""}</li>`).join("")}</ul></details>` : ""}
   ${href ? `<a class="fm-area__ir" href="${esc(href)}">Abrir os registros</a>` : ""}
 </li>`;
 }

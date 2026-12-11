@@ -29,6 +29,8 @@ import { operacoesEconomicas } from "./economico.js";
 import { validarPreviaDeVinculo, validarVinculoDeExtrato } from "../contratos/comandos.js";
 import { exigirSemComprovantePendente } from "./baixaPorComprovante.js";
 import { exigirReservaDaCobranca } from "./despesasCompartilhadas.js";
+import { alvoDoTitulo, avaliarCandidato, documentosFiscaisDoTexto } from "../dominio/correspondenciaInteligente.js";
+import { partesDoHistorico } from "../dominio/extratoXPagamentos.js";
 
 /** Por que uma saída não pode receber baixa de conta (null = pode). */
 export function motivoDeSaidaInelegivel(m) {
@@ -91,10 +93,18 @@ export function operacoesDeBaixaPorExtrato(b) {
           if (!comps.has(comp)) { const x = await b.competenciaAtual(tx, cx, comp); comps.set(comp, !x || aceitaEscrita(x.estado)); }
           return comps.get(comp);
         };
+        // 06/12: a MESMA avaliação da Central de Conciliação (evidências e pontuação). Só ordena e explica: nada é pré-selecionado.
+        const cpDaConta = o.contraparteId ? await tx.obter(cx, TIPO.CONTRAPARTE, o.contraparteId) : null;
+        const alvoDaConta = alvoDoTitulo({ id: o.id, tipo: "OBRIGACAO", sentido: "SAIDA", valorCentavos: o.valorBaseCentavos, saldoCentavos: o.saldoCentavos, vencimento: o.vencimento, competencia: o.competencia, descricao: o.descricao, contraparteId: o.contraparteId, contraparteNome: cpDaConta?.nome ?? null, identificador: o.identificador ?? null });
+        const avaliacaoDe = (m, disponivel) => {
+          const fav = partesDoHistorico(m.descricao ?? "").favorecido ?? null;
+          const r = avaliarCandidato(alvoDaConta, { id: m.id, tipo: "LINHA_EXTRATO", sentido: "SAIDA", valorCentavos: disponivel, data: m.dataEfetiva, descricao: m.descricao ?? "", favorecido: fav, nomes: [fav].filter(Boolean), documentos: [m.fonte?.idExterno].filter(Boolean), documentosFiscais: documentosFiscaisDoTexto(m.descricao ?? "") }, { alvoEhTitulo: true });
+          return { pontuacao: r.pontuacao, identidade: r.identidade, favoraveis: r.favoraveis.map((e) => e.texto), contrarias: r.contrarias.map((e) => e.texto), restricoes: r.restricoes.map((e) => e.texto) };
+        };
         const elegiveis = [];
         for (const m of saidas.sort((a, z) => z.dataEfetiva.localeCompare(a.dataEfetiva) || z.valorCentavos - a.valorCentavos)) {
           const aberta = await editavel(competenciaDe(m.dataEfetiva));
-          elegiveis.push({ id: m.id, versao: m.versao, data: m.dataEfetiva, conta: contas.get(m.contaId) ?? "Conta", descricao: m.descricao ?? m.fonte?.idExterno ?? null, valorCentavos: m.valorCentavos, alocadoCentavos: m.alocadoCentavos, disponivelCentavos: subtrair(m.valorCentavos, m.alocadoCentavos), competenciaAceitaBaixa: aberta });
+          elegiveis.push({ id: m.id, versao: m.versao, data: m.dataEfetiva, conta: contas.get(m.contaId) ?? "Conta", descricao: m.descricao ?? m.fonte?.idExterno ?? null, valorCentavos: m.valorCentavos, alocadoCentavos: m.alocadoCentavos, disponivelCentavos: subtrair(m.valorCentavos, m.alocadoCentavos), competenciaAceitaBaixa: aberta, avaliacao: avaliacaoDe(m, subtrair(m.valorCentavos, m.alocadoCentavos ?? 0)) });
         }
         const pagos = (await tx.listar(cx, TIPO.LIQUIDACAO, { onde: { alvoId: o.id } })).filter((l) => l.situacao !== SITUACAO_LIQUIDACAO.ESTORNADA);
         const obrigacao = {

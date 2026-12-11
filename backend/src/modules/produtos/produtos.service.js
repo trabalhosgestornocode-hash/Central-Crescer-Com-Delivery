@@ -515,7 +515,7 @@ export async function listarPendenciasCatalogo({ organizacaoId }) {
 }
 
 // Grava as mudanças na tabela de auditoria. Falhas são apenas logadas (best-effort).
-async function registrarHistorico({ organizacaoId, produtoId, usuario, mudancas }) {
+export async function registrarHistorico({ organizacaoId, produtoId, usuario, mudancas }) {
   if (!mudancas?.length) return;
   const alteracaoId = randomUUID();
   const linhas = mudancas.map((mc) => ({

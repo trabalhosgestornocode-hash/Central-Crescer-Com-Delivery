@@ -19,6 +19,7 @@ import { naturezaCusto } from "../insumos/insumos.calc.js";
 import { pendenciasCargaAbertas, CODIGOS_CARGA_BLOQUEANTES } from "./pendenciasCarga.js";
 import { homologadasComInconsistencia } from "./integridade.js";
 import { montarCatalogo } from "./catalogoIndicadores.js";
+import { complementar, arvoreDaFicha, insumosComDependentes, caminhoDaFoto, aplicarFotos } from "./gerencial.js";
 import { planejarHomologacao } from "./homologacao.js";
 import { montarRetrato, compararRetratos, variacaoFinanceira, temPreparo } from "./versoes.js";
 import { disponibilidadeDe } from "./disponibilidade.js";
@@ -56,6 +57,7 @@ async function contexto(organizacaoId, { incluirInativos = false } = {}) {
     lerTudo((de, ate) => supabase.from("catalogo_origem").select("entidade_id, referencia, pendencias").eq("organizacao_id", organizacaoId).eq("entidade", "produto").order("id").range(de, ate)),
   ]);
   const categorias = new Map((cargas.data ?? []).map((o) => [o.entidade_id, o.referencia?.fontes?.[0]?.categoria ?? null]));
+  const origens = new Map((cargas.data ?? []).map((o) => [o.entidade_id, o]));
   const cargaPorProduto = new Map();
   for (const o of cargas.data ?? []) cargaPorProduto.set(o.entidade_id, [...(cargaPorProduto.get(o.entidade_id) ?? []), ...(o.pendencias ?? [])]);
   const precoVigente = new Map([...precos].map(([id, ls]) => [id, Math.max(0, ...ls.map((l) => Number(l.preco) || 0)) || null]));
@@ -65,7 +67,7 @@ async function contexto(organizacaoId, { incluirInativos = false } = {}) {
     precoVendaPorProduto: precoVigente.size ? precoVigente : new Map([["__sem_tabela__", null]]),
     pendenciasCarga: (pid) => pendenciasCargaAbertas(cargaPorProduto.get(pid) ?? []).filter((x) => CODIGOS_CARGA_BLOQUEANTES.has(x.codigo)),
   });
-  return { grafo, precos, precoVigente, condicoes, diag, categorias };
+  return { grafo, precos, precoVigente, condicoes, diag, categorias, origens };
 }
 
 /** Modelo de operação inferido dos DADOS (nunca do nome/ID): orienta quais etapas e textos o front mostra. */
@@ -132,7 +134,42 @@ export async function pendencias({ organizacaoId }) {
 
 /** Catálogo visual (cards/lista) com custo, preço oficial, CMV e margens por produto. Somente leitura. */
 export async function catalogo({ organizacaoId }) {
-  return montarCatalogo(await contexto(organizacaoId, { incluirInativos: true }));
+  const c = await contexto(organizacaoId, { incluirInativos: true });
+  const base = montarCatalogo(c);
+  const maoDeObra = await carregarMaoDeObra(organizacaoId).catch(() => new Map());
+  const itens = complementar(base.itens, { grafo: c.grafo, maoDeObra, origens: c.origens });
+  // categoria escolhida pela empresa (quando houver); sem ela a tela mostra a sugerida
+  const cats = await Promise.resolve(supabase.from("categorias").select("id, nome").eq("organizacao_id", organizacaoId).eq("tipo", "produto")).catch(() => null);
+  if (cats?.data?.length) {
+    const nome = new Map(cats.data.map((x) => [x.id, x.nome]));
+    const doProduto = new Map(c.grafo.produtos.map((p) => [p.id, nome.get(p.categoria_id) ?? null]));
+    for (const i of itens) i.categoria_cadastrada = doProduto.get(i.id) ?? null;
+  }
+  return { ...base, itens: aplicarFotos(itens, organizacaoId, await assinarFotos(itens, organizacaoId)) };
+}
+
+/** URLs temporárias das fotos já cadastradas (bucket privado). Falha no armazenamento só deixa o card sem foto. */
+async function assinarFotos(itens, organizacaoId) {
+  const caminhos = [...new Set(itens.map((i) => caminhoDaFoto(i.imagem_url, organizacaoId)).filter(Boolean))];
+  if (!caminhos.length) return new Map();
+  try {
+    const { data } = await supabase.storage.from("fichas-fotos").createSignedUrls(caminhos, 3600);
+    return new Map((data ?? []).filter((x) => x.signedUrl).map((x) => [x.path, x.signedUrl]));
+  } catch { return new Map(); }
+}
+
+/** Composição aberta de uma ficha (preparações expandidas, embalagens, mão de obra). */
+export async function composicao({ organizacaoId, produtoId }) {
+  const id = v.uuid(produtoId, "Produto");
+  const grafo = await carregarGrafo(organizacaoId);
+  if (!grafo.produtos.some((p) => p.id === id)) throw ApiError.notFound("Produto não encontrado nesta unidade.");
+  const maoDeObra = await carregarMaoDeObra(organizacaoId).catch(() => new Map());
+  return arvoreDaFicha(id, grafo, maoDeObra);
+}
+
+/** Insumos e embalagens com as fichas que dependem de cada um. */
+export async function insumosGerencial({ organizacaoId }) {
+  return { itens: insumosComDependentes(await carregarGrafo(organizacaoId)) };
 }
 
 // ------------------------------------------------------------------ D1: custo zero declarado

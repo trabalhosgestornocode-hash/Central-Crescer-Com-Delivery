@@ -9,6 +9,7 @@
 import { ESCRITAS_DESPESAS_COMPARTILHADAS } from "./despesasCompartilhadasHttp.js";
 import { ESCRITAS_INTEREMPRESAS } from "./interempresasHttp.js";
 import { ESCRITAS_COLABORADORES } from "./colaboradoresHttp.js";
+import { exigirEscritaDaCentral, exigirCentralEmModoEscrita, ORIGEM_CENTRAL } from "./recursosConciliacao.js";
 import { arquivoDoBase64 } from "./arquivoBase64.js";
 import { ACAO, CODIGO, ErroFinanceiro, tempo } from "../financeiro-v2/index.js";
 import { taxasDoTexto } from "../financeiro-v2/dominio/taxasContratadas.js";
@@ -239,7 +240,15 @@ function corpoDoFechamento(b) {
 }
 
 /** caminho → { campos, sensivel?(corpo) → ACAO|null, fazer(núcleo, contexto, corpo) } */
-export const ESCRITAS = Object.freeze({
+// Rotas usadas SÓ pela Central de Conciliação (mapeado: nenhum outro módulo as chama) e baixas compartilhadas (só quando marcadas com a origem da Central).
+const ROTAS_SO_DA_CENTRAL = ["/conciliacao-bancaria/vincular-comprovadas", "/conciliacao-bancaria/desfazer", "/conciliacao-bancaria/classificar", "/conciliacao-bancaria/divergencia", "/conciliacao-bancaria/comprovante", "/conciliacao-bancaria/registrar-linha", "/propostas/vincular-pagamento", "/propostas/marcar-nova"];
+const ROTAS_COMPARTILHADAS = ["/obrigacoes/vincular-extrato", "/obrigacoes/vincular-extrato-agrupado", "/obrigacoes/pagar", "/obrigacoes/pagar-agrupado", "/obrigacoes/reverter-baixa-agrupada", "/obrigacoes/estornar-baixa"];
+function aplicarBloqueioDaCentral(m) {
+  for (const r of ROTAS_SO_DA_CENTRAL) { const e = m[r]; const f = e.fazer; m[r] = { ...e, fazer: (n, c, b, x) => (exigirCentralEmModoEscrita(c), f(n, c, b, x)) }; }
+  for (const r of ROTAS_COMPARTILHADAS) { const e = m[r]; const f = e.fazer; m[r] = { ...e, campos: [...e.campos, "origem"], fazer: (n, c, b, x) => { if (b.origem === ORIGEM_CENTRAL) exigirCentralEmModoEscrita(c); return f(n, c, b, x); } }; }
+  return m;
+}
+export const ESCRITAS = Object.freeze(aplicarBloqueioDaCentral({
   // doc 37: importação SEM GUARDA do arquivo (o cofre documental segue desligado): o arquivo é lido, conferido e descartado;
   // ficam a impressão digital (SHA-256) e as linhas extraídas. A fonte vem do tipo de relatório (lista fechada).
   "/importacao/receber": { campos: ["tipoRelatorio", "periodoInicio", "periodoFim", "arquivoBase64", "nomeArquivo", "tipoMime", "descricao", "substitui", "lojaIfood"], fazer: async (n, c, b) => {
@@ -317,6 +326,9 @@ export const ESCRITAS = Object.freeze({
   "/conciliacao-bancaria/vincular-comprovadas": { campos: ["conta", "inicio", "fim", "propostas"], fazer: (n, c, b) => n.vincularComprovadasEmLote(c, { contaId: id(b.conta), inicio: b.inicio, fim: b.fim, propostaIds: String(b.propostas ?? "").split(",").filter(Boolean).slice(0, 200).map(id) }) },
   "/conciliacao-bancaria/desfazer": { campos: ["proposta", "justificativa"], fazer: (n, c, b) => n.desfazerVinculoDaLinha(c, { propostaId: id(b.proposta), justificativa: b.justificativa }) },
   "/conciliacao-bancaria/classificar": { campos: ["proposta", "classificacao", "observacao"], fazer: (n, c, b) => n.classificarLinhaDoExtrato(c, { propostaId: id(b.proposta), classificacao: b.classificacao, ...(b.observacao ? { observacao: b.observacao } : {}) }) },
+  "/conciliacao-bancaria/rejeitar-sugestao": { campos: ["proposta", "candidato", "candidatoTipo", "motivo"], fazer: (n, c, b) => (exigirEscritaDaCentral(c), n.rejeitarSugestaoDaLinha(c, { propostaId: id(b.proposta), candidatoId: id(b.candidato), candidatoTipo: b.candidatoTipo, ...(b.motivo ? { motivo: b.motivo } : {}) })) },
+  "/conciliacao-bancaria/desfazer-rejeicao": { campos: ["proposta", "rejeicao", "justificativa"], fazer: (n, c, b) => (exigirEscritaDaCentral(c), n.desfazerRejeicaoDeSugestao(c, { propostaId: id(b.proposta), rejeicaoId: id(b.rejeicao), ...(b.justificativa ? { justificativa: b.justificativa } : {}) })) },
+  "/conciliacao-bancaria/confirmar-transferencia": { campos: ["proposta", "etapa", "finalidade", "observacao"], fazer: (n, c, b) => (exigirEscritaDaCentral(c), n.confirmarTransferenciaDaLinha(c, { propostaId: id(b.proposta), etapa: b.etapa, ...(b.finalidade ? { finalidade: b.finalidade } : {}), ...(b.observacao ? { observacao: b.observacao } : {}) })) },
   "/conciliacao-bancaria/divergencia": { campos: ["proposta", "motivo", "documentoFaltante"], fazer: (n, c, b) => n.registrarDivergenciaDaLinha(c, { propostaId: id(b.proposta), motivo: b.motivo, ...(b.documentoFaltante ? { documentoFaltante: b.documentoFaltante } : {}) }) },
   "/conciliacao-bancaria/comprovante": { campos: ["proposta", "documento"], fazer: (n, c, b) => n.associarComprovanteDaLinha(c, { propostaId: id(b.proposta), documentoId: id(b.documento) }) },
   "/conciliacao-bancaria/registrar-linha": { campos: ["proposta", "justificativa"], fazer: (n, c, b) => n.registrarLinhaDoExtrato(c, { propostaId: id(b.proposta), justificativa: b.justificativa }) },
@@ -551,4 +563,4 @@ export const ESCRITAS = Object.freeze({
   ...ESCRITAS_DESPESAS_COMPARTILHADAS,
   ...ESCRITAS_INTEREMPRESAS,
   ...ESCRITAS_COLABORADORES, // 07/12 (0040): Colaboradores — só com FV2_COLABORADORES=1
-});
+}));

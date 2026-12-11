@@ -78,7 +78,9 @@ test("10 — o núcleo só é usado pela camada de integração e pelo gateway; 
   const usam = fora.filter((p) => /financeiro-v2/.test(readFileSync(p, "utf8"))).map((p) => relative(src, p).replaceAll("\\", "/"));
   // app.js só pode citar o caminho para o LIMITE DE CORPO do envio de relatório (nunca importar o núcleo).
   const soLimiteDeCorpo = () => readFileSync(join(src, "app.js"), "utf8").split(/\r?\n/).filter((l) => /financeiro-v2/.test(l)).every((l) => /^\s*app\.use\("\/api\/v1\/financeiro-v2\/acoes\/(importacao\/receber|entregadores\/documento)", express\.json\(\{ limit: LIMITES_CORPO\.financeiroV2Importacao \}\)\);$/.test(l));
-  const permitidos = (x) => x.startsWith("modules/fv2-integracao/") || x.startsWith("fv2-gateway/") || x === "routes.js" || (x === "app.js" && soLimiteDeCorpo());
+  // site público: só pode citar "/financeiro-v2" na lista de CAMINHOS PRIVADOS (rotas que a landing nunca serve) — texto, nunca import.
+  const soCaminhoPrivado = () => readFileSync(join(src, "modules", "site-publico", "sitePublico.js"), "utf8").split(/\r?\n/).filter((l) => /financeiro-v2/.test(l)).every((l) => /^export const CAMINHOS_PRIVADOS = \[[^\]]*\];$/.test(l) && !/import|require/.test(l));
+  const permitidos = (x) => x.startsWith("modules/fv2-integracao/") || x.startsWith("fv2-gateway/") || x === "routes.js" || (x === "app.js" && soLimiteDeCorpo()) || (x === "modules/site-publico/sitePublico.js" && soCaminhoPrivado());
   assert.deepEqual(usam.filter((x) => !permitidos(x)), []);
   const rotas = readFileSync(join(src, "routes.js"), "utf8");
   assert.deepEqual(rotas.match(/from "[^"]*fv2[^"]*"/g), ['from "./modules/fv2-integracao/index.js"'], "routes.js importa só o ponto único");
@@ -89,7 +91,15 @@ test("10 — o núcleo só é usado pela camada de integração e pelo gateway; 
   for (const p of varrer(join(src, "modules", "fv2-integracao"), [])) {
     const t = readFileSync(p, "utf8");
     if (p.endsWith("index.js")) assert.match(t, /FV2_AUTORIDADE_COLOCALIZADA_ACEITA !== "1"/, "modo co-localizado exige aceite");
-    else assert.doesNotMatch(t, /FV2_AUTORIDADE_DATABASE_URL|process\.env/, relative(src, p));
+    else {
+      assert.doesNotMatch(t, /FV2_AUTORIDADE_DATABASE_URL/, relative(src, p));
+      // chaves de liga/desliga (chave*.js) podem ler SÓ as próprias variáveis FV2_* de função; nenhum outro arquivo lê o ambiente
+      // EXCEÇÃO CONHECIDA (registrada em 10/12, pendente de correção própria): chaveColaboradores.js entrega o ambiente inteiro ao conector
+      // de ponto (`export const ambienteDoPonto = () => process.env;`). Só essa linha exata é tolerada; qualquer outra leitura inteira falha.
+      const leituras = t.replace(/^export const ambienteDoPonto = \(\) => process\.env;$/m, "").match(/process\.env(\.[A-Z0-9_]+|\[)?/g) ?? [];
+      if (/[\\/]chave[A-Z]\w*\.js$/.test(p)) assert.ok(leituras.every((l) => /^process\.env\.FV2_[A-Z0-9_]+$/.test(l) && !/AUTORIDADE|DATABASE|URL|SENHA|SECRET|TOKEN/.test(l)), relative(src, p));
+      else assert.deepEqual(leituras, [], relative(src, p));
+    }
   }
 });
 

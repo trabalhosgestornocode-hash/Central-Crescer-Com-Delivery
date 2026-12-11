@@ -9,7 +9,7 @@ import * as ded from "./telasDeducoes.js";
 import * as fdia from "./telasFaturamentoDiario.js";
 import * as tes from "./telasTesouraria.js";
 import * as fm from "./telasFechamentoMes.js";
-import * as cb from "./telasConciliacaoBancaria.js";
+import * as cb from "./telasConciliacaoBancaria.js"; import * as cc from "./telasCentralConciliacao.js"; import { guardarPreferencia, lerPreferencia } from "./preferenciasCentral.js";
 import * as dc from "./telasDespesasCompartilhadas.js";
 import * as ie from "./telasInterempresas.js";
 import * as colab from "./telasColaboradores.js";
@@ -425,7 +425,7 @@ function desenhar(dados) {
     case "dre": return telas.dre(dados, { unidadeNome: nomeUnidade(), aba: estado.filtros.dre?.aba });
     case "tesouraria": return tes.tesouraria(dados, { unidadeNome: nomeUnidade() });
     case "fechamento-do-mes": return fm.fechamentoDoMes(dados, { unidadeNome: nomeUnidade() });
-    case "conciliacao-bancaria": return cb.conciliacaoBancaria(dados, { permissoes: permissoesDaUnidade() });
+    case "conciliacao-bancaria": estado.cbDados = dados; return cc.desenharPagina(dados, f, appCentral);
     case "entregadores-proprios": return ent.entregadoresProprios(dados, f, { permissoes: permissoesDaUnidade(), unidadeNome: nomeUnidade(), cadastro: estado.cadEnt });
     case "saipos": estado.dadosDaFonte = dados; return can.saipos(dados, estado.filtros.saipos ?? {}, { competencia: estado.competencia, movimentos: estado.filtros.saipos?.aba === "sangrias" ? dados : null, permissoes: permissoesDaUnidade(), ...contextoDoCalendario(), ...contextoDasImportacoes(), abrirProvisorio: estado.filtros.saipos?.foco === "provisorio" });
     case "operadoras-taxas": return can.operadorasTaxas(dados, { permissoes: permissoesDaUnidade(), filtro: estado.filtros["operadoras-taxas"] ?? {} });
@@ -805,14 +805,14 @@ async function abrirNoPainel(url, desenhar, origem) {
   painel.querySelector("[data-fechar-painel]")?.focus();
 }
 const abrirPainel = (codigo, origem) => abrirNoPainel(`/api/fv2/composicao?${qs({ codigo })}`, (d) => telas.composicao(d, { unidadeNome: nomeUnidade() }), origem);
-const ctxPainel = () => ({ permissoes: permissoesDaUnidade(), competencia: estado.competencia });
+const ctxPainel = () => ({ permissoes: permissoesDaUnidade(), competencia: estado.competencia }); const appCentral = { estado, contexto: () => ({ permissoes: permissoesDaUnidade(), unidadeNome: nomeUnidade() }), rerender: () => { const c = $("#conteudo"); if (c && estado.cbDados && estado.rota === "conciliacao-bancaria") c.innerHTML = cc.desenharPagina(estado.cbDados, estado.filtros["conciliacao-bancaria"] ?? {}, appCentral); }, recarregar: () => { invalidarCache(); carregar(); }, guardar: guardarPreferencia, preferencia: lerPreferencia };
 const DETALHES = {
   pagar: ["conta-a-pagar", (d) => tes.detalheAPagar(d, ctxPainel())], receber: ["conta-a-receber", (d) => tes.detalheAReceber(d)],
   venda: ["venda", (d) => ven.detalheDaVenda(d)], recebimento: ["recebimento", (d) => ven.detalheDoRecebimento(d)],
   "documento-cofre": ["documento", (d) => adm.detalheDocumentoCofre(d)],
   documento: ["conferencias/documento", (d) => conf.detalheDocumento(d, ctxPainel())], proposta: ["conferencias/proposta", (d) => conf.detalheProposta(d, ctxPainel())],
   correspondencia: ["conferencias/correspondencia", (d) => conf.detalheCorrespondencia(d, ctxPainel())],
-  "cb-linha": ["conciliacao-bancaria/linha", (d) => cb.detalheDaLinha(d, ctxPainel())],
+  "cb-linha": ["conciliacao-bancaria/linha", (d) => `<div class="${d.recursos?.inteligente && d.recursos?.escritas === false ? "cb-somente-leitura" : "cb-escrita"}">${cb.detalheDaLinha(d, { ...ctxPainel(), assistente: cc.assistenteDaLinha, cabecaAssistente: cc.cabecaDoAssistente, rodape: cc.rodapeDoAssistente, contaNome: estado.cbDados?.conta?.nome, posicao: cb.posicaoNaFila(estado.cbDados, estado.filtros[estado.rota]?.ordem, d.linha?.propostaId) })}</div>`],
 };
 /** 08C — reclassificação: "reclassificacao:<lançamento>[|<categoria da prévia>]" e "reclassificacao-mov:<movimentação>". */
 const DETALHE_RECLASSIFICACAO = (d) => conf.detalheReclassificacao(d);
@@ -828,9 +828,9 @@ function detalheDe(chave) {
   // Baixa agrupada: "agrupada:<conta,conta,...>[|<saída>]" (prévia; só a ação confirma) e "pagamento:<saída>" (composição e reversão).
   if (tipo === "agrupada") { const [obrigacoes, movimentacao] = id.split("|"); return [`/api/fv2/baixa-agrupada?${qs({ competencia: undefined, obrigacoes, movimentacao })}`, (d) => tes.detalheBaixaAgrupada(d, ctxPainel())]; }
   // 04/12: lote de comprovadas da Central de Conciliação — "cb-lote:<conta>|<início>|<fim>" (prévia revalidada; só a ação grava).
-  if (tipo === "cb-lote") { const [conta, inicio, fim] = id.split("|"); return [`/api/fv2/conciliacao-bancaria/previa-comprovadas?${qs({ competencia: undefined, conta, inicio, fim })}`, (d) => cb.loteDeComprovadas(d, ctxPainel())]; }
-  if (tipo === "pagamento") return [`/api/fv2/pagamento-agrupado?${qs({ competencia: undefined, movimentacao: id })}`, (d) => tes.detalhePagamentoAgrupado(d, ctxPainel())];
-  if (tipo === "vinculo") { const [obrigacao, movimentacao] = id.split("|"); return [`/api/fv2/vinculo-extrato?${qs({ competencia: undefined, obrigacao, movimentacao })}`, (d) => tes.detalheVinculoExtrato(d, ctxPainel())]; }
+  if (tipo === "cb-lote") { const [conta, inicio, fim] = id.split("|"); return [`/api/fv2/conciliacao-bancaria/previa-comprovadas?${qs({ competencia: undefined, conta, inicio, fim })}`, (d) => cb.loteDeComprovadas(d, { ...ctxPainel(), escritas: estado.cbDados?.recursos?.escritas })]; }
+  if (tipo === "pagamento") return [`/api/fv2/pagamento-agrupado?${qs({ competencia: undefined, movimentacao: id })}`, (d) => { const h = tes.detalhePagamentoAgrupado(d, ctxPainel()); return estado.rota === "conciliacao-bancaria" && estado.cbDados?.recursos?.inteligente && estado.cbDados?.recursos?.escritas === false ? `<div class="cb-somente-leitura">${h}</div>` : h; }];
+  if (tipo === "vinculo") { const [obrigacao, movimentacao] = id.split("|"); return [`/api/fv2/vinculo-extrato?${qs({ competencia: undefined, obrigacao, movimentacao })}`, (d) => `<div class="${estado.rota === "conciliacao-bancaria" && estado.cbDados?.recursos?.inteligente && estado.cbDados?.recursos?.escritas === false ? "cb-somente-leitura" : "cb-escrita"}">${tes.detalheVinculoExtrato(d, ctxPainel())}</div>`]; }
   // Fase 05: lançamentos que compõem um card — "card:<canal>|<modalidade>|<bandeira/operadora>|<início>|<fim>".
   if (tipo === "card") { const [canal, modalidade, chave, periodoInicio, periodoFim] = id.split("|"); return [`/api/fv2/vendas/liquido-esperado?${qs({ competencia: undefined, canal, modalidade, chave, periodoInicio, periodoFim })}`, (d) => can.detalheDoCard(d)]; }
   // Fase 11: prévia do demonstrativo oficial do iFood — "demonstrativo:<valores digitados, em query string>" (nada é gravado).
@@ -844,6 +844,11 @@ function detalheDe(chave) {
   return [`/api/fv2/${rota}?${qs({ competencia: undefined, id })}`, desenho];
 }
 async function abrirDetalhe(chave, origem) {
+  // Linha aberta na Central: lembrada com a chave do conjunto (conta + período) e a posição, para a "Próxima pendência".
+  if (chave.startsWith("cb-linha:") && estado.cbDados) {
+    const id = chave.slice("cb-linha:".length);
+    estado.cbAtual = { id, chave: cb.chaveDoConjunto(estado.cbDados), indice: cb.indiceNaLista(estado.cbDados, estado.filtros[estado.rota]?.ordem, id) };
+  }
   // Pendência: a lista de pessoas com acesso (para escolher responsável) vem do servidor, uma vez por unidade.
   if (chave.startsWith("pendencia:") && estado.pessoas === null) {
     const r = await consultorPainel.consultar(`/api/fv2/pessoas?${qs({ competencia: undefined })}`, cabecalhos());
@@ -1025,6 +1030,7 @@ async function executarAcao(form) {
     Object.assign(corpo, { arquivoBase64: await arquivoEmBase64(arquivo), nomeArquivo: arquivo.name, tipoMime: arquivo.type });
   }
   if ("aceitarPendencias" in dados) corpo.aceitarPendencias = true;
+  if (estado.rota === "conciliacao-bancaria" && /\/acoes\/obrigacoes\/(vincular-extrato(-agrupado)?|pagar(-agrupado)?|reverter-baixa-agrupada|estornar-baixa)$/.test(form.dataset.acao)) corpo.origem = "central-conciliacao"; // baixa feita de dentro da Central: o servidor aplica o modo somente leitura
   botao.disabled = true;
   saida.dataset.estado = "enviando";
   saida.textContent = "Enviando…";
@@ -1176,6 +1182,15 @@ function aplicarFiltrosDaUrl({ comRevisao = false } = {}) {
     const p = new URLSearchParams(consulta);
     const col = p.get("colaborador");
     estado.filtros.colaboradores = { secao: colab.normalizarSecao(p.get("secao") ?? ""), ...(/^[\w-]{1,64}$/.test(col ?? "") ? { colaborador: col } : {}), ...(/^[\w-]{1,64}$/.test(col ?? "") && /^[0-9a-f-]{36}$/i.test(p.get("origem") ?? "") ? { origem: p.get("origem") } : {}), ...(p.get("lotacao") === "todas" ? { lotacao: "todas" } : {}), ...(/^[0-9a-f-]{36}$/i.test(p.get("escala") ?? "") ? { escala: p.get("escala") } : {}) };
+  }
+  // 06/12: ligação do painel de fechamento (ou de outra tela) para uma lista da Central de Conciliação: só filtros conhecidos.
+  if (estado.rota === "conciliacao-bancaria" && consulta) {
+    const p = new URLSearchParams(consulta);
+    const ok = (k, re) => (re.test(p.get(k) ?? "") ? [[k, p.get(k)]] : []);
+    estado.filtros[estado.rota] = Object.fromEntries([
+      ...ok("conta", /^[0-9a-f-]{36}$/i), ...ok("inicio", /^\d{4}-\d{2}-\d{2}$/), ...ok("fim", /^\d{4}-\d{2}-\d{2}$/),
+      ...ok("situacao", /^[A-Z_]{3,30}$/), ...ok("classe", /^[A-Z_]{3,30}$/), ...ok("sentido", /^(ENTRADA|SAIDA)$/), ...ok("aba", /^[a-z-]{3,20}$/),
+    ]);
   }
   if (estado.rota === "conferencias" && consulta) {
     const p = new URLSearchParams(consulta);
@@ -1479,6 +1494,40 @@ document.addEventListener("click", (e) => {
     const atual = estado.filtros["conciliacao-bancaria"] ?? {};
     estado.filtros["conciliacao-bancaria"] = { conta: atual.conta, inicio: atual.inicio, fim: atual.fim, ...Object.fromEntries(new URLSearchParams(atalho.dataset.cbFiltrar)) };
     carregar();
+    return;
+  }
+  // 06/12: abas internas da Central (os painéis já vieram; troca no navegador e a escolha fica para a próxima visita).
+  const abaCb = e.target.closest?.("button[data-cb-aba]");
+  if (abaCb) {
+    const k = abaCb.dataset.cbAba;
+    estado.filtros["conciliacao-bancaria"] = { ...(estado.filtros["conciliacao-bancaria"] ?? {}), aba: k };
+    for (const b of document.querySelectorAll("[data-cb-aba]")) { const sel = b.dataset.cbAba === k; b.setAttribute("aria-selected", String(sel)); if (sel) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current"); }
+    for (const p of document.querySelectorAll("[data-cb-painel]")) p.hidden = p.dataset.cbPainel !== k;
+    return;
+  }
+  // Próxima pendência: a seguinte à linha aberta, no conjunto que a tela mostra (filtros, ordenação, empresa e competência).
+  const prox = e.target.closest?.("[data-cb-proxima]");
+  if (prox && estado.cbDados) {
+    const ordem = estado.filtros[estado.rota]?.ordem;
+    const r = cb.proximaPendencia(estado.cbDados, ordem, estado.cbAtual);
+    const msg = document.querySelector("#painel:not([hidden]) [data-cb-proxima-msg]") ?? document.querySelector("[data-cb-proxima-msg]");
+    if (r.linha) { if (msg) msg.textContent = `${r.restantes} pendência(s) neste conjunto.`; abrirDetalhe(`cb-linha:${r.linha.propostaId}`, prox); }
+    else if (msg) { msg.textContent = r.mensagem; }
+    return;
+  }
+  // Pendência anterior (só navegação; abre o painel da linha anterior do conjunto).
+  const ant = e.target.closest?.("[data-cb-anterior]");
+  if (ant && estado.cbDados) {
+    const r = cb.pendenciaAnterior(estado.cbDados, estado.filtros[estado.rota]?.ordem, estado.cbAtual);
+    const msg = document.querySelector("#painel:not([hidden]) [data-cb-proxima-msg]") ?? document.querySelector("[data-cb-proxima-msg]");
+    if (r.linha) { if (msg) msg.textContent = ""; abrirDetalhe(`cb-linha:${r.linha.propostaId}`, ant); } else if (msg) msg.textContent = r.mensagem;
+    return;
+  }
+  // Exportar as linhas que estão na tela (com os filtros aplicados) em CSV, gerado no navegador.
+  if (e.target.closest?.("[data-cb-exportar]") && estado.cbDados) {
+    const url = URL.createObjectURL(new Blob(["\ufeff", cb.csvDasLinhas(estado.cbDados)], { type: "text/csv;charset=utf-8" }));
+    const a = Object.assign(document.createElement("a"), { href: url, download: `conciliacao-${estado.cbDados.periodo?.inicio ?? ""}-${estado.cbDados.periodo?.fim ?? ""}.csv` });
+    document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000);
     return;
   }
   const agrupada = e.target.closest?.("[data-cb-previa-agrupada]");

@@ -683,6 +683,8 @@ export const cmv2PreviaQuantidades = (itens) => dd(postJson(`${PC}/quantidades/p
 export const cmv2CorrigirQuantidades = (itens, justificativa) => dd(postJson(`${PC}/quantidades/corrigir`, { itens, justificativa }));
 export const cmv2DesfazerQuantidades = (lote) => dd(postJson(`${PC}/quantidades/lotes/${encodeURIComponent(lote)}/desfazer`, {}));
 export const cmv2DecidirQuantidade = (linha, decisao, justificativa) => dd(postJson(`${PC}/quantidades/${encodeURIComponent(linha)}/decisao`, { decisao, justificativa }));
+export const cmv2Composicao = (id) => dd(getJson(`${PC}/fichas/${encodeURIComponent(id)}/composicao`));
+export const cmv2Insumos = () => dd(getJson(`${PC}/insumos`));
 export const cmv2Buffet = () => dd(getJson(`${PC}/buffet`));
 export const cmv2Revisao = () => dd(getJson(`${PC}/revisao-comercial`));
 export const cmv2ValidarCardapio = () => dd(postJson(`${PC}/revisao-comercial/validar`, {}));
@@ -703,6 +705,15 @@ export const cmv2CompararVersoes = (id, de, para) => dd(getJson(`${PC}/fichas/${
 export const cmv2RestaurarVersao = (id, numero) => dd(postJson(`${PC}/fichas/${encodeURIComponent(id)}/versoes/${encodeURIComponent(numero)}/restaurar`, {}));
 export const cmv2CriarFicha = (corpo) => dd(postJson(`${PC}/fichas`, corpo));
 export const cmv2Recuperacao = (id) => dd(getJson(`${PC}/fichas/${encodeURIComponent(id)}/recuperacao`));
+// Edição interativa: leitura do editor, prévias (não gravam) e salvamento da composição num único comando.
+export const cmv2Editor = (id) => dd(getJson(`${PC}/fichas/${encodeURIComponent(id)}/editor`));
+export const cmv2Previa = (id, corpo) => dd(postJson(`${PC}/fichas/${encodeURIComponent(id)}/previa`, corpo));
+export const cmv2PreviaInsumo = (id, corpo) => dd(postJson(`${PC}/insumos/${encodeURIComponent(id)}/previa`, corpo));
+export const cmv2SalvarComposicao = (id, corpo) => dd(putJson(`${PC}/fichas/${encodeURIComponent(id)}/composicao`, corpo));
+export const cmv2SalvarRendimento = (id, corpo) => dd(putJson(`${PC}/fichas/${encodeURIComponent(id)}/rendimento`, corpo));
+export const cmv2SalvarMaoDeObra = (id, corpo) => dd(putJson(`${PC}/fichas/${encodeURIComponent(id)}/mao-de-obra`, corpo));
+export const cmv2Categorias = () => dd(getJson(`${PC}/categorias`));
+export const cmv2SalvarCategoria = (id, nome) => dd(putJson(`${PC}/fichas/${encodeURIComponent(id)}/categoria`, { nome }));
 export const cmv2Simular = (id, corpo) => dd(postJson(`${PC}/fichas/${encodeURIComponent(id)}/simular`, corpo));
 export const cmv2DefinirPreco = (id, corpo) => dd(putJson(`${PC}/fichas/${encodeURIComponent(id)}/preco`, corpo));
 // Ficha operacional (2.1)

@@ -24,8 +24,13 @@ test("CC-1 duas empresas enviando lotes ao mesmo tempo: uma operação pesada po
       }) };
     } catch (e) { if (e.codigo === "SERVIDOR_OCUPADO") { recusas += 1; return { ok: false, erro: "SERVIDOR_OCUPADO" }; } throw e; }
   };
-  // Cliente como a tela: tenta de novo enquanto o servidor estiver ocupado.
-  const post = async (c, acao, corpo) => { for (let t = 1; ; t += 1) { const r = await rota(c, acao, corpo); if (r.ok || t >= 50) return r; await new Promise((ok) => setTimeout(ok, 2 * t)); } };
+  // Cliente como a tela: tenta de novo enquanto o servidor estiver ocupado. A tela espera até ~2 min e meio (centroUnificado.js);
+  // aqui o limite é por TEMPO (60 s), não por número de tentativas: no banco real cada importação leva mais que na memória,
+  // e um teto de ~2,5 s fazia a empresa que chegou na hora errada desistir antes da vez dela (falha só no modo postgres).
+  const post = async (c, acao, corpo) => {
+    const ate = Date.now() + 60_000;
+    for (let t = 1; ; t += 1) { const r = await rota(c, acao, corpo); if (r.ok || Date.now() >= ate) return r; await new Promise((ok) => setTimeout(ok, Math.min(2 * t, 50))); }
+  };
   const operador = async (c, sufixo) => {
     const ids = [];
     for (let dia = 1; dia <= 9; dia += 2) {
