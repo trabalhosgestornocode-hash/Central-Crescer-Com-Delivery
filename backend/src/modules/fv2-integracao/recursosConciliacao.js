@@ -21,6 +21,17 @@ export function exigirEscritaDaCentral(c) {
   exigirCentralInteligente(c);
   if (!recursosDaCentral(c?.usuarioId).escritas) throw new ErroFinanceiro(CODIGO.OPERACAO_INVALIDA, "As novas operações de escrita da Central estão desligadas (fase somente leitura).", { motivo: "ESCRITA_DESLIGADA" });
 }
+/**
+ * Modo somente leitura da Central Inteligente: para quem está no recurso (FV2_CONCILIACAO_INTELIGENTE), qualquer escrita FEITA PELA CENTRAL
+ * exige FV2_CONCILIACAO_ESCRITAS=1. Quem não está no recurso não é afetado (continua como antes). Bloqueio no servidor, não só na tela.
+ */
+export function exigirCentralEmModoEscrita(c) {
+  const r = recursosDaCentral(c?.usuarioId);
+  if (r.inteligente && !r.escritas) throw new ErroFinanceiro(CODIGO.OPERACAO_INVALIDA, "A Central de Conciliação está em modo somente leitura: as escritas estão desligadas.", { motivo: "ESCRITA_DESLIGADA" });
+}
+/** Marca enviada pelas telas da Central nas baixas que outros módulos também usam (contas a pagar); sem a marca, o fluxo do outro módulo não muda. */
+export const ORIGEM_CENTRAL = "central-conciliacao";
+
 /** Aplica a chave ao que a consulta devolve: desligado = sem o conteúdo novo (a tela some com ele). */
 export function comRecursos(c, resposta, campos) {
   const r = recursosDaCentral(c?.usuarioId);

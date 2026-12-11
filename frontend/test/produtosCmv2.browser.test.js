@@ -687,7 +687,7 @@ describe("Produtos / CMV — gestão comercial (navegador real)", { skip: PULAR,
       assert.deepEqual(await nomes(pagina), ["TORTA ANTIGA"]);
       await filtro("todas");
       await pagina.click('.c2-menu-btn[data-id="bolo"]');
-      assert.deepEqual(await pagina.$$eval(".c2-menu [role=menuitem]", (e) => e.map((x) => x.textContent.replace("✓", "").trim())), ["Ativo", "Pausado", "Inativo", "Editar ficha técnica", "Editar preço de balcão", "Homologar ficha", "Consultar histórico", "Imprimir ficha"]);
+      assert.deepEqual(await pagina.$$eval(".c2-menu [role=menuitem]", (e) => e.map((x) => x.textContent.replace("✓", "").trim())), ["Ativo", "Pausado", "Inativo", "Editar composição", "Corrigir rendimento", "Alterar preço", "Atualizar custo de insumo", "Editar mão de obra", "Alterar categoria", "Foto e modo de preparo", "Visualizar ficha", "Homologar ficha", "Consultar histórico", "Imprimir ficha"]);
       assert.equal(await pagina.$(".c2-ficha-status"), null, "o menu não abre a ficha");
       await foto(pagina, "comercial-menu", false);
       await pagina.click('.c2-menu [data-status="pausado"]');
@@ -747,7 +747,7 @@ describe("Produtos / CMV — gestão comercial (navegador real)", { skip: PULAR,
       api.papel = "consulta"; await pagina.reload();
       await pagina.waitForFunction(() => document.querySelector("#menu li[data-rota]"));
       await abrirProdutosQualquer(pagina); await pagina.click('.c2-nav-item[data-area="produtos"]'); await pagina.waitForSelector(".c2-menu-btn");
-      assert.deepEqual(await acoes("bolo"), ["Ver ficha técnica", "Consultar histórico", "Imprimir ficha"]);
+      assert.deepEqual(await acoes("bolo"), ["Visualizar ficha", "Consultar histórico", "Imprimir ficha"]);
       assert.equal(await pagina.$('[data-acao="homologacao"]'), null);
       assert.deepEqual(erros, []);
     } finally { api.papel = "admin"; await contexto.close(); }

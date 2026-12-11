@@ -110,7 +110,7 @@ test("regras de entrada, permissão e escopo", async () => {
 test("rota /obrigacoes/estornar-baixa: converte o corpo da tela (caixas marcadas) e grava", async () => {
   const s = await cenario();
   const rota = ESCRITAS["/obrigacoes/estornar-baixa"];
-  assert.deepEqual([...rota.campos].sort(), ["anularSaida", "cancelarConta", "justificativa", "liquidacao"]);
+  assert.deepEqual([...rota.campos].sort(), ["anularSaida", "cancelarConta", "justificativa", "liquidacao", "origem"]);
   const r = await rota.fazer(s.n, s.c, { liquidacao: s.pag.liquidacaoId, anularSaida: "on", cancelarConta: "on", justificativa: MOTIVO });
   assert.deepEqual([r.saidaAnulada, r.contaCancelada], [true, true]);
 });

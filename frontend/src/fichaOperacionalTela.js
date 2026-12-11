@@ -31,6 +31,9 @@ export async function carregarOperacional(produtoId) {
   return d;
 }
 
+/** Descarta o rascunho aberto (o painel do produto usa o mesmo editor). */
+export function descartar() { F = null; }
+
 /** Faixa de completudes (financeira x operacional), sempre separadas. */
 /** Dados da parte operacional já carregados (completudes e foto oficial) para o cabeçalho da ficha. */
 export const dadosOperacionais = () => F?.d ?? null;

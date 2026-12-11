@@ -39,6 +39,16 @@ produtosRouter.get("/cmv/mentoria", cmv.mentoria);
 produtosRouter.get("/cmv/catalogo", requirePermissao(PERMISSOES.CMV_VER), cmv.catalogo);
 produtosRouter.get("/cmv/insumos", requirePermissao(PERMISSOES.CMV_VER), cmv.insumosGerencial);
 produtosRouter.get("/cmv/fichas/:id/composicao", requirePermissao(PERMISSOES.CMV_VER), cmv.composicao);
+// Editor: custos E edição de produtos; o impacto de insumo exige custos E edição de insumos.
+const verCmv = requirePermissao(PERMISSOES.CMV_VER);
+produtosRouter.get("/cmv/fichas/:id/editor", verCmv, editarProdutos, cmv.editor);
+produtosRouter.post("/cmv/fichas/:id/previa", verCmv, editarProdutos, cmv.previaEdicao);
+produtosRouter.put("/cmv/fichas/:id/composicao", verCmv, editarProdutos, cmv.salvarComposicao);
+produtosRouter.post("/cmv/insumos/:insumoId/previa", verCmv, requirePermissao(PERMISSOES.INSUMOS_EDITAR), cmv.previaInsumo);
+produtosRouter.put("/cmv/fichas/:id/rendimento", verCmv, editarProdutos, cmv.salvarRendimento);
+produtosRouter.put("/cmv/fichas/:id/mao-de-obra", verCmv, editarProdutos, cmv.salvarMaoDeObra);
+produtosRouter.get("/cmv/categorias", cmv.categorias);
+produtosRouter.put("/cmv/fichas/:id/categoria", editarProdutos, cmv.salvarCategoria);
 produtosRouter.post("/cmv/rendimentos/previa", cmv.previaRendimentos);
 produtosRouter.post("/cmv/rendimentos/aplicar", homologarFicha, cmv.aplicarRendimentos);
 produtosRouter.get("/cmv/custo-zero/:insumoId/previa", cmv.previaCustoZero);

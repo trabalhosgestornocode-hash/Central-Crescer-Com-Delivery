@@ -27,7 +27,7 @@ test("árvore: insumo sem preço deixa o custo desconhecido, nunca zero", () => 
   assert.deepEqual([a.itens[0].custo, a.custo_lote, a.custo_unitario], [null, null, null]);
 });
 test("catálogo: preço da ficha só é referência quando não há preço comercial", () => {
-  const origens = new Map([["doce", { referencia: { preco_venda_planilha: 10 }, pendencias: [] }]]);
+  const origens = new Map([["doce", { referencia: { preco_venda_planilha: 10, margem_desejada_planilha: 0.75 }, pendencias: [] }]]);
   const base = { id: "doce", nome: "DOCE", vendavel: true, tipo: "sobremesa", custo: 2.25, canais: [], unidade_rendimento: null };
   const [semOficial] = complementar([base], { grafo: grafo(), maoDeObra: mod, origens });
   assert.deepEqual([semOficial.preco_referencia, semOficial.margem_referencia, semOficial.custo_referencia], [10, 7.75, true]);
@@ -53,4 +53,17 @@ test("fotos: só assina o que é da própria empresa; sem foto fica sem foto", a
   const r = aplicarFotos([{ imagem_url: "storage:fichas-fotos/org1/p/a.jpg" }, { imagem_url: "storage:fichas-fotos/org2/p/a.jpg" }, { imagem_url: "https://exemplo.test/a.png" }, { imagem_url: "javascript:alert(1)" }, {}],
     "org1", new Map([["org1/p/a.jpg", "https://assinada.test/a"], ["org2/p/a.jpg", "https://nao.test"]]));
   assert.deepEqual(r.map((i) => i.imagem_url), ["https://assinada.test/a", null, "https://exemplo.test/a.png", null, null]);
+});
+
+test("preço da ficha sem correspondência com o custo não vira CMV", () => {
+  const origens = new Map([["doce", { referencia: { preco_venda_planilha: 124.99, margem_desejada_planilha: 0.6 }, pendencias: [] }]]);
+  const base = { id: "doce", nome: "DOCE", vendavel: true, tipo: "outro", custo: 6.15, canais: [], unidade_rendimento: null };
+  const um = (item, o = origens) => complementar([item], { grafo: grafo(), maoDeObra: mod, origens: o })[0];
+  const caro = um(base);
+  assert.deepEqual([caro.preco_referencia, caro.referencia_motivo, caro.cmv_referencia_pct, caro.margem_referencia], [124.99, "preco_nao_confere", null, null]);
+  assert.equal(um({ ...base, unidade_rendimento: "kg" }).referencia_motivo, "unidade_do_preco");
+  assert.equal(um(base, new Map([["doce", { referencia: { preco_venda_planilha: 15 }, pendencias: [] }]])).referencia_motivo, "ficha_sem_margem");
+  const certo = um(base, new Map([["doce", { referencia: { preco_venda_planilha: 15.37, margem_desejada_planilha: 0.6 }, pendencias: [] }]]));
+  assert.equal(certo.referencia_motivo, null);
+  assert.ok(Math.abs(certo.cmv_referencia_pct - 40) < 0.1);
 });
