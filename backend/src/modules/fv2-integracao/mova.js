@@ -35,6 +35,7 @@
 //   MOVA_OPERACAO_DOCUMENTOS_SEM_IA=1: PDF/foto de quem envia documentos é conferido, guardado e fica "aguardando conferência" na
 //     Central (sem IA, sem proposta, sem escrita no Financeiro). Independe da IA e do orçamento.
 // Além das variáveis, a tabela mova.controle desliga cada etapa NA HORA (sem reiniciar nada) — reversão funcional.
+import { criarAvaliadorDeAlertas, estadoGeral } from "./movaSaude.js";
 import { Router } from "express";
 import express from "express";
 import pg from "pg";
@@ -226,23 +227,40 @@ export function exigirEscopoDoPiloto(configuracao, unidadeId) {
  * privada que não seja derivada da lista. Qualquer desvio ⇒ recusa a montagem (nada sobe pela metade).
  */
 /**
- * 11/12 (incidente) — ISOLAMENTO POR UNIDADE (fail-closed só para a inconsistente). Uma unidade ATIVA SEM GRUPO fora da lista fechada
- * (MOVA_OPERACAO_UNIDADES) não derruba mais o MOVA inteiro: ela é BLOQUEADA (nenhuma conversa, consulta ou gravação) e as demais seguem.
- * Unidade de GRUPO fora da lista continua recusando a montagem inteira (o grupo é compartilhado: não há como isolar com segurança).
- * Nunca autoriza unidade ausente da lista. Retorna a configuração sem as bloqueadas e a relação delas (só id + motivo).
+ * 11/12 (incidente) — ISOLAMENTO POR UNIDADE, inclusive em GRUPO COMPARTILHADO (fail-closed só para a inconsistente).
+ * Unidade ativa fora da lista fechada (MOVA_OPERACAO_UNIDADES) é BLOQUEADA: sai de `unidades`, dos grupos e das listas de participantes e
+ * passa a constar como "loja NÃO HABILITADA" (o mesmo mecanismo das lojas da empresa que não estão no MOVA): uma mensagem que a cite é
+ * reconhecida e BLOQUEADA ("não habilitada"), nunca consultada nem registrada; mensagem sem citação inequívoca segue as regras
+ * normais (pergunta/ambígua). As demais unidades seguem com a autorização individual de sempre.
+ * Salvaguardas: participante restrito cuja lista ficaria VAZIA é removido (lista vazia = todas as unidades: ampliaria o acesso);
+ * grupo sem unidade restante é descartado; sem nenhuma unidade restante a montagem continua recusada (bloqueio geral).
+ * Nunca autoriza unidade ausente da lista. Retorna a configuração, a relação das bloqueadas (id + motivo) e o que reconhecer como não habilitada.
  */
 export function separarUnidadesForaDoEscopo(bruta, unidades) {
   const lista = new Set(unidades);
-  const doGrupo = new Set((bruta.gruposAutorizados ?? []).flatMap((g) => g.unidades ?? []));
-  const bloqueadas = [];
-  const mantidas = [];
-  for (const u of bruta.unidades) {
-    if (lista.has(u.unidadeId) || doGrupo.has(u.unidadeId) || !u.semGrupo) mantidas.push(u);
-    else bloqueadas.push({ unidadeId: u.unidadeId, motivo: "UNIDADE_ATIVA_FORA_DA_LISTA" });
-  }
-  if (!bloqueadas.length) return { configuracao: bruta, bloqueadas };
+  const bloqueadasU = bruta.unidades.filter((u) => !lista.has(u.unidadeId));
+  if (!bloqueadasU.length) return { configuracao: bruta, bloqueadas: [], naoHabilitadas: [] };
+  const fora = new Set(bloqueadasU.map((u) => u.unidadeId));
+  const mantidas = bruta.unidades.filter((u) => !fora.has(u.unidadeId));
+  const filtrarPart = (parts) => (parts ?? []).flatMap((p) => {
+    if (!Array.isArray(p.unidades) || !p.unidades.length) return [p];
+    const resto = p.unidades.filter((x) => !fora.has(x));
+    return resto.length ? [{ ...p, unidades: resto }] : [];
+  });
+  const grupos = (bruta.gruposAutorizados ?? []).flatMap((g) => {
+    const resto = (g.unidades ?? []).filter((x) => !fora.has(x));
+    if (!resto.length) return [];
+    return [{ ...g, unidades: resto, ...(g.participantes ? { participantes: filtrarPart(g.participantes) } : {}) }];
+  });
   const ids = new Set(mantidas.map((u) => u.unidadeId));
-  return { bloqueadas, configuracao: { ...bruta, unidades: mantidas, entregadores: (bruta.entregadores ?? []).filter((e) => ids.has(e.unidadeId)) } };
+  return {
+    bloqueadas: bloqueadasU.map((u) => ({ unidadeId: u.unidadeId, motivo: "UNIDADE_ATIVA_FORA_DA_LISTA" })),
+    naoHabilitadas: bloqueadasU.map((u) => ({ unidadeId: u.unidadeId, organizacaoId: u.organizacaoId, nome: u.nome })),
+    configuracao: {
+      ...bruta, unidades: mantidas.map((u) => (u.participantes ? { ...u, participantes: filtrarPart(u.participantes) } : u)),
+      gruposAutorizados: grupos, entregadores: (bruta.entregadores ?? []).filter((e) => ids.has(e.unidadeId)),
+    },
+  };
 }
 /**
  * Diagnóstico PRÉVIO (antes de ativar uma unidade ou publicar a configuração): compara as unidades ativas no banco com a lista fechada.
@@ -258,6 +276,8 @@ export function diagnosticarEscopoDaOperacao({ ativasNoBanco, listaAutorizada, u
   return { ok: problemas.length === 0, problemas };
 }
 let unidadesBloqueadasAtual = [];
+let naoHabilitadasDoEscopo = [];
+let diagnosticoAtual = null;
 export function exigirEscopoDaOperacao(configuracao, unidades) {
   const motivos = [];
   if (configuracao.unidades.some((u) => !unidades.includes(u.unidadeId))) motivos.push("OPERACAO_UNIDADE_FORA_DA_LISTA");
@@ -353,16 +373,21 @@ export async function montarMova({ cfg: cfgRecebida, pool, repositorio, verifica
   const lerConfiguracao = async () => {
     let bruta = await carregarConfiguracao(pool, { identidadeServico: { usuarioId: cfg.servicoUsuarioId }, modo: cfg.modo ?? "SIMULACAO" });
     if (cfg.modo === "OPERACAO") {
+      const diag = diagnosticarEscopoDaOperacao({ ativasNoBanco: bruta.unidades.map((u) => u.unidadeId), listaAutorizada: cfg.operacaoUnidades ?? [] });
+      diagnosticoAtual = { ...diag, verificadoEm: new Date().toISOString() };
+      registrar({ tipo: "MOVA_DIAGNOSTICO_ESCOPO", ok: diag.ok, problemas: diag.problemas.length });
       const r = separarUnidadesForaDoEscopo(bruta, cfg.operacaoUnidades ?? []);
-      bruta = r.configuracao; unidadesBloqueadasAtual = r.bloqueadas;
+      bruta = r.configuracao; unidadesBloqueadasAtual = r.bloqueadas; naoHabilitadasDoEscopo = r.naoHabilitadas;
       if (r.bloqueadas.length) registrar({ tipo: "MOVA_UNIDADE_BLOQUEADA_FORA_DO_ESCOPO", unidades: r.bloqueadas.length });
     }
     if (cadastro && !cadastro.lidoAlgumaVez()) await cadastro.atualizar([...new Set(bruta.unidades.map((u) => u.organizacaoId))]);
-    return validarConfiguracao({ ...bruta, ...(cadastro ? cadastro.estado() : {}) });
+    const est = cadastro ? cadastro.estado() : {};
+    const extras = naoHabilitadasDoEscopo.filter((x) => !(est.unidadesNaoHabilitadas ?? []).some((y) => y.unidadeId === x.unidadeId));
+    return validarConfiguracao({ ...bruta, ...est, ...(extras.length ? { unidadesNaoHabilitadas: [...(est.unidadesNaoHabilitadas ?? []), ...extras] } : {}) });
   };
   // 23/11: só a lista de entregadores é recarregada em funcionamento (a cada envio/rotina, no máximo 1×/min, ou na hora pelo cadastro).
   const configuracao = configuracaoViva(await lerConfiguracao(), { recarregar: lerConfiguracao, relogio: () => relogio().getTime() });
-  if (cadastro) cadastro.manterAtualizado([...new Set(configuracao.unidades.map((u) => u.organizacaoId))], (e) => configuracao.trocarCadastro(e));
+  if (cadastro) cadastro.manterAtualizado([...new Set(configuracao.unidades.map((u) => u.organizacaoId))], (e) => configuracao.trocarCadastro({ ...e, lista: [...(e.lista ?? []), ...naoHabilitadasDoEscopo.filter((x) => !(e.lista ?? []).some((y) => y.unidadeId === x.unidadeId))] }));
   if (cfg.modo === "PILOTO") exigirEscopoDoPiloto(configuracao, cfg.pilotoUnidadeId);
   if (cfg.modo === "OPERACAO") exigirEscopoDaOperacao(configuracao, cfg.operacaoUnidades);
   const escopos = configuracao.unidades.map((u) => ({ organizacaoId: u.organizacaoId, unidadeId: u.unidadeId }));
@@ -446,7 +471,19 @@ export async function montarMova({ cfg: cfgRecebida, pool, repositorio, verifica
   // 27/11: notificação de pagamento ao entregador — passo a cada 60 s (idempotente; sem a automação ENTREGADORES_PAGAMENTO ligada na
   // unidade não cria nem envia nada). Lê só as baixas já gravadas no Financeiro; a mensagem sai pelo mesmo enviador de sempre.
   const rotinaPagamentos = cfg.rotinaEntregadores && mova.pagamentos ? criarRotinaPeriodica(async () => { await recarregar(); return mova.pagamentos.passada(); }, { registrar, intervaloMs: 60_000 }) : null;
-  return { mova, worker, enviador, configuracao, controle, orcamento, rotina, rotinaAvisos, rotinaPagamentos };
+  const saude = async () => {
+    const q = (t) => pool.query(t);
+    const [ev, pend, fila, ok] = await Promise.all([
+      q("select max(recebido_em) as v from mova.evento"), q("select count(*)::int as n from mova.mensagem_pendente where resolvida_em is null"),
+      q("select count(*)::int as n from mova.resposta where enviada_em is null and estado <> 'ENVIADA'"), q("select max(enviada_em) as v from mova.resposta")]);
+    const iso = (x) => (x ? new Date(x).toISOString() : null);
+    return {
+      ultimoEventoEm: iso(ev.rows[0].v), ultimoProcessamentoOkEm: iso(ok.rows[0].v), filaPendente: fila.rows[0].n, mensagensPendentes: pend.rows[0].n,
+      unidadesConfiguradas: configuracao.unidades.length + unidadesBloqueadasAtual.length, unidadesOperacionais: configuracao.unidades.length,
+      unidades: [...configuracao.unidades.map((u) => ({ unidadeId: u.unidadeId, nome: u.nome, estado: "OPERACIONAL" })), ...unidadesBloqueadasAtual.map((u) => ({ unidadeId: u.unidadeId, nome: null, estado: "BLOQUEADA", motivo: u.motivo }))],
+    };
+  };
+  return { mova, worker, enviador, configuracao, controle, orcamento, rotina, rotinaAvisos, rotinaPagamentos, saude };
 }
 
 /** Cliente de envio pelo canal isolado do Gateway (rota /internal/mova/messages, segredo MOVA). */
@@ -643,18 +680,47 @@ let novaTentativa = null;
 let emAndamento = null;
 let instanciaAtiva = null;
 let geracao = 0; // muda a cada desligamento: tentativa de uma geração antiga não liga nada
-const marcar = (estado, extra = {}) => Object.assign(disponibilidade, { estado, desde: new Date().toISOString() }, extra);
+const historicoDeIncidentes = []; // transições de estado DESTE processo (máx. 50). O histórico persistente exigiria tabela própria (não incluída).
+const marcar = (estado, extra = {}) => {
+  const de = disponibilidade.estado;
+  Object.assign(disponibilidade, { estado, desde: new Date().toISOString() }, extra);
+  if (de !== estado) { historicoDeIncidentes.push({ em: disponibilidade.desde, de, para: estado, codigo: disponibilidade.ultimaFalha ?? null }); if (historicoDeIncidentes.length > 50) historicoDeIncidentes.shift(); }
+};
 const INICIO_DO_PROCESSO = new Date().toISOString();
+/**
+ * FOTOGRAFIA COMPLETA da saúde (SÓ para rotas autenticadas): estado geral, por unidade, último evento/processamento, fila, diagnóstico e
+ * histórico de incidentes do processo. O estado do gateway não é verificável por este processo (ele vive em outro serviço): "DESCONHECIDO".
+ */
+export async function saudeDaMova(agora = () => new Date()) {
+  const e = estadoMova();
+  const base = { ...e, verificadoEm: agora().toISOString(), gateway: "DESCONHECIDO", historico: historicoDeIncidentes.map((x) => ({ ...x })),
+    unidadesBloqueadasDetalhe: unidadesBloqueadasDetalhe(), diagnosticoDetalhe: diagnosticoAtual, filaPendente: null, ultimoEventoEm: null, ultimoProcessamentoOkEm: null, unidades: [] };
+  if (instanciaAtiva?.saude) {
+    try { Object.assign(base, await instanciaAtiva.saude()); } catch (x) { base.erroDeLeitura = String(x?.code ?? x?.codigo ?? "ERRO").slice(0, 40); }
+  }
+  return { ...base, estadoGeral: estadoGeral({ ...base, diagnostico: base.diagnostico }) };
+}
+let avaliadorDeAlertas = null;
+/** Avaliação periódica (1/min) SÓ EM LOG INTERNO: nenhum disparo externo é feito sem autorização. */
+function iniciarAvaliacaoDeAlertas(log) {
+  if (avaliadorDeAlertas) return;
+  avaliadorDeAlertas = criarAvaliadorDeAlertas();
+  const t = setInterval(async () => {
+    try { const s = await saudeDaMova(); for (const a of avaliadorDeAlertas.avaliar(s)) log("warn", "mova.evento", { tipo: "MOVA_ALERTA", alerta: a.tipo, detalhe: a.detalhe, externo: false }); avaliadorDeAlertas.resolvidos(s); } catch { /* nunca derruba */ }
+  }, 60_000);
+  t.unref?.();
+}
 /** Detalhe (com ids) das unidades bloqueadas — SÓ para rotas autenticadas. */
 export const unidadesBloqueadasDetalhe = () => unidadesBloqueadasAtual.map((u) => ({ ...u }));
 /** Disponibilidade do MOVA neste processo (para /health/mova). */
 export function estadoMova() {
   // Só contagens (endpoint público): nenhum identificador de unidade. Detalhe por unidade: `unidadesBloqueadasDetalhe()` (autenticado).
-  return { ...disponibilidade, worker: Boolean(instanciaAtiva?.worker), rele: Boolean(consumidorRele), envio: Boolean(laco), iniciadoEm: INICIO_DO_PROCESSO, unidadesBloqueadas: unidadesBloqueadasAtual.length, degradado: disponibilidade.estado === "ATIVO" && unidadesBloqueadasAtual.length > 0 };
+  return { ...disponibilidade, worker: Boolean(instanciaAtiva?.worker), rele: Boolean(consumidorRele), envio: Boolean(laco), iniciadoEm: INICIO_DO_PROCESSO, unidadesBloqueadas: unidadesBloqueadasAtual.length, degradado: disponibilidade.estado === "ATIVO" && (unidadesBloqueadasAtual.length > 0 || diagnosticoAtual?.ok === false), diagnostico: diagnosticoAtual ? { ok: diagnosticoAtual.ok, problemas: diagnosticoAtual.problemas.length } : null };
 }
 
 /** Worker + enviador em laço (server.js, depois do listen). Desligado por padrão; nunca derruba o backend. */
 export async function iniciarMovaEmbutido(opcoes) {
+  iniciarAvaliacaoDeAlertas(opcoes.log ?? (() => {}));
   if (emAndamento) return emAndamento; // uma montagem por vez
   emAndamento = tentarMontar(opcoes).finally(() => { emAndamento = null; });
   return emAndamento;

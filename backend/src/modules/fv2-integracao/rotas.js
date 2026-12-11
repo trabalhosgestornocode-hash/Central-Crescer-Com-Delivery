@@ -20,6 +20,7 @@ import { criarCofreDeImportacoes } from "./cofreImportacoes.js";
 import { ACOES_PESADAS, CONSULTAS_PESADAS, criarLimiteDePesados } from "./limiteDePesados.js";
 import { lerPayloadSemConfiar } from "./mfaPeloProvedor.js";
 import { ACOES_MOVA, CONSULTAS_MOVA, executarAcaoMova } from "./movaRotas.js";
+import { saudeDaMova } from "./mova.js";
 import { despesasCompartilhadasLigadas } from "./chaveDespesasCompartilhadas.js";
 import { cifraDoAmbiente } from "./chaveColaboradores.js";
 
@@ -453,6 +454,16 @@ export function criarRotasFinanceiroV2({ habilitado, escritaHabilitada = false, 
         }
         return { unidadeId, pessoas };
       });
+      res.set("cache-control", "no-store");
+      return res.json(corpo);
+    } catch (e) { return responderErro(res, e, registrar); }
+  });
+
+  // 11/12 — SAÚDE DO MOVA (administrador financeiro corporativo; só leitura): estado geral, por unidade, último evento/processamento, fila,
+  // diagnóstico banco×configuração e histórico de incidentes do processo. Fora do /health público: traz identificadores.
+  r.get("/corporativo/mova/saude", async (req, res) => {
+    try {
+      const corpo = await comIdentidade(req, async (sessao) => { await exigirCorporativo(sessao); return saudeDaMova(); });
       res.set("cache-control", "no-store");
       return res.json(corpo);
     } catch (e) { return responderErro(res, e, registrar); }
