@@ -17,6 +17,7 @@ import { reversaoDa0043 } from "../../scripts/fv2/reversao0043.mjs";
 import { reversaoDa0044 } from "../../scripts/fv2/reversao0044.mjs";
 import { reversaoDa0045 } from "../../scripts/fv2/reversao0045.mjs";
 import { reversaoDa0046 } from "../../scripts/fv2/reversao0046.mjs";
+import { reversaoDa0047 } from "../../scripts/fv2/reversao0047.mjs";
 import { motivoParaPular, repositorioPostgresDeTeste } from "./helpers/postgres.js";
 import { ESCOPOS_PADRAO } from "./helpers/cenario.js";
 import { ACAO_0036, atualizarAte0036, gerarKit, hashDa0036, PRODUCAO } from "../../scripts/fv2/kitCorrecao0036.mjs";
@@ -65,6 +66,7 @@ test("KIT-0036 ensaio completo: backup, reversão exata para a 0035, ida e volta
 
     // 0038 (caixa físico) por cima: revertida primeiro, pela reversão gerada dela
     await comoMigrador(`begin;
+${reversaoDa0047()}
 ${reversaoDa0046()}
 ${reversaoDa0045()}
 ${reversaoDa0044()}
@@ -135,5 +137,5 @@ commit;`); // 0039 (despesas compartilhadas) por cima: revertida primeiro
     await comoMigrador(atualizarAte0036());
     assert.deepEqual(await retrato(), comA0036);
     await comoMigrador(atualizar("0036")); // devolve a 0037 até a 0040
-    assert.equal((await retrato()).n, 46); // até a 0046
+    assert.equal((await retrato()).n, 47); // até a 0047
   });

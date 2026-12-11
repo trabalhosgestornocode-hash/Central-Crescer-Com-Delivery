@@ -488,7 +488,8 @@ function contaNoPeriodo(p, conta, inicio, fim, hoje) {
   });
   // Movimentos com data ANTERIOR à primeira referência já estão dentro do saldo informado: nunca são somados a ele.
   const anterioresAReferencia = ancoras.length ? quantos(movimentosDa(p, conta.id).filter((m) => m.dataEfetiva < ancoras[0].inicioEfetivo)) : 0;
-  const semVinculo = movs.filter((m) => !m.transferenciaId && !m.pagamentoId && !(p.liquidacoesPorMov.get(m.id) ?? []).length);
+  // 10/12: movimento integralmente consumido por registro próprio (ex.: operação entre empresas, que não gera liquidação) já está explicado.
+  const semVinculo = movs.filter((m) => !m.transferenciaId && !m.pagamentoId && !(p.liquidacoesPorMov.get(m.id) ?? []).length && !((m.alocadoCentavos ?? 0) >= m.valorCentavos && m.valorCentavos > 0));
   const conc = (sit) => movs.filter((m) => conciliacaoEfetiva(m) === sit).length;
   const ultima = ancoras.filter((a) => a.inicioEfetivo <= somarDias(fim, 1)).pop() ?? null;
   return {

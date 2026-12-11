@@ -17,6 +17,7 @@ import { reversaoDa0043 } from "../../scripts/fv2/reversao0043.mjs";
 import { reversaoDa0044 } from "../../scripts/fv2/reversao0044.mjs";
 import { reversaoDa0045 } from "../../scripts/fv2/reversao0045.mjs";
 import { reversaoDa0046 } from "../../scripts/fv2/reversao0046.mjs";
+import { reversaoDa0047 } from "../../scripts/fv2/reversao0047.mjs";
 import { motivoParaPular, repositorioPostgresDeTeste } from "./helpers/postgres.js";
 import { ESCOPOS_PADRAO } from "./helpers/cenario.js";
 import { ACOES_0037, gerarKit, hashDa0037, PRODUCAO } from "../../scripts/fv2/kitOperacoes0037.mjs";
@@ -63,6 +64,7 @@ test("KIT-0037 ensaio completo: backup, reversão exata para a 0036, ida e volta
 
     // 0038 (caixa físico) por cima: revertida primeiro, pela reversão gerada dela
     await comoMigrador(`begin;
+${reversaoDa0047()}
 ${reversaoDa0046()}
 ${reversaoDa0045()}
 ${reversaoDa0044()}

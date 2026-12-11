@@ -145,3 +145,67 @@ export function classificarItem(doc, { existentes = [], unidadeConfirmada, pagad
   if (!doc.categoria) return { classificacao: CLASSIFICACAO.CLASSIFICACAO_PENDENTE, motivo: "CATEGORIA_A_DEFINIR" };
   return { classificacao: CLASSIFICACAO.NOVA_COMPROVADA, motivo: "CONTA_A_PAGAR_DOCUMENTADA", paga: false };
 }
+
+// ------------------------------------------------------------------------------------------------------------------------------
+// 10/12 (Etapa 3) — ASSOCIAÇÃO COMPLEMENTAR POR EVIDÊNCIA, para o que o hash não casou (mídia bloqueada, reenviada, recomprimida
+// pelo WhatsApp ou de antes da MOVA). Nunca prova identidade: o resultado é sempre uma PROPOSTA para revisão humana, com as evidências
+// que a sustentam. Só o SHA-256 (casarAnexos) produz correspondência comprovada; nada aqui vira "casado".
+
+export const FORCA = Object.freeze({ PROVAVEL: "PROVAVEL", FRACA: "FRACA", AMBIGUA: "AMBIGUA", SEM_CANDIDATO: "SEM_CANDIDATO" });
+const normal = (t) => String(t ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/\s+/g, " ").trim();
+const EXT_DO_MIME = { "application/pdf": ["pdf"], "image/jpeg": ["jpg", "jpeg"], "image/png": ["png"], "image/webp": ["webp"], "audio/ogg": ["opus", "ogg"], "video/mp4": ["mp4"] };
+
+/** "AAAA-MM-DD HH:MM" do export (hora LOCAL do aparelho) → minutos UTC desde a época, com o fuso informado (Brasil: −180). */
+const minutosDoExport = (em, fusoMinutos) => {
+  const m = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})$/.exec(em ?? "");
+  return m ? Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]) / 60000 - fusoMinutos : null;
+};
+const minutosIso = (iso) => { const t = Date.parse(iso ?? ""); return Number.isFinite(t) ? Math.floor(t / 60000) : null; };
+/** Carimbo de data/hora que o WhatsApp põe no nome do arquivo exportado ("…-2026-11-25-10-15-33.jpg", "IMG-20261125-WA0003.jpg"). */
+const carimboDoNome = (nome) => {
+  const a = /(\d{4})-(\d{2})-(\d{2})-(\d{2})-(\d{2})/.exec(nome ?? "");
+  if (a) return { dia: `${a[1]}-${a[2]}-${a[3]}`, hora: `${a[4]}:${a[5]}` };
+  const b = /(?:IMG|DOC|PTT|AUD|VID)-(\d{4})(\d{2})(\d{2})-WA/i.exec(nome ?? "");
+  return b ? { dia: `${b[1]}-${b[2]}-${b[3]}`, hora: null } : null;
+};
+
+/** Mensagens e itens do manifesto dentro do período (datas AAAA-MM-DD, inclusive). Sem limite fixo: serve para antes de 22/11. */
+export function filtrarPeriodo(lista, { inicio = null, fim = null } = {}, campo = "em") {
+  return lista.filter((x) => { const d = String(x[campo] ?? "").slice(0, 10); return (!inicio || d >= inicio) && (!fim || d <= fim); });
+}
+
+/**
+ * Para cada item do manifesto que o hash NÃO casou, procura na exportação os anexos ainda não casados e pontua evidências
+ * independentes: DATA_HORA (até `toleranciaMin`), REMETENTE (nome exibido), LEGENDA (texto igual ou contido), NOME_ARQUIVO (nome
+ * igual, ou carimbo de data/hora do nome compatível) e TIPO (extensão compatível com o tipo de mídia). Sem DATA_HORA nem LEGENDA não há
+ * candidato. 3+ evidências com candidato único ⇒ PROVAVEL; 2 ⇒ FRACA; empate no topo ⇒ AMBIGUA. SEMPRE `comprovada: false`.
+ * @param {{ mensagens: object[], faltantes: object[], anexosLivres: string[], fusoMinutos?: number, toleranciaMin?: number }} p
+ */
+export function casarPorEvidencia({ mensagens, faltantes, anexosLivres, fusoMinutos = -180, toleranciaMin = 3 }) {
+  const livres = new Set(anexosLivres);
+  const candidatas = mensagens.filter((m) => m.anexo && livres.has(m.anexo));
+  return faltantes.map((item) => {
+    const tItem = minutosIso(item.em);
+    const pontuadas = candidatas.map((m) => {
+      const ev = [];
+      const tMsg = minutosDoExport(m.em, fusoMinutos);
+      if (tItem !== null && tMsg !== null && Math.abs(tItem - tMsg) <= toleranciaMin) ev.push("DATA_HORA");
+      if (item.remetente && normal(item.remetente) === normal(m.remetente)) ev.push("REMETENTE");
+      const leg = normal(item.legenda); const txt = normal(m.texto);
+      if (leg && txt && (leg === txt || (leg.length >= 8 && txt.includes(leg)) || (txt.length >= 8 && leg.includes(txt)))) ev.push("LEGENDA");
+      const carimbo = carimboDoNome(m.anexo);
+      const local = tItem !== null ? new Date((tItem + fusoMinutos) * 60000).toISOString() : null;
+      if ((item.nomeArquivo && normal(item.nomeArquivo) === normal(m.anexo)) || (carimbo && local && carimbo.dia === local.slice(0, 10) && (!carimbo.hora || carimbo.hora === local.slice(11, 16)))) ev.push("NOME_ARQUIVO");
+      const ext = String(m.anexo).split(".").pop().toLowerCase();
+      if (item.mime && (EXT_DO_MIME[item.mime] ?? []).includes(ext)) ev.push("TIPO");
+      return { m, ev };
+    }).filter((x) => x.ev.includes("DATA_HORA") || x.ev.includes("LEGENDA"));
+    pontuadas.sort((a, b) => b.ev.length - a.ev.length);
+    const base = { id: item.id, em: item.em, comprovada: false, situacao: "PROPOSTA_REVISAO_HUMANA" };
+    if (!pontuadas.length) return { ...base, forca: FORCA.SEM_CANDIDATO, candidatos: [] };
+    const topo = pontuadas.filter((x) => x.ev.length === pontuadas[0].ev.length);
+    const resumo = (x) => ({ anexo: x.m.anexo, em: x.m.em, remetente: x.m.remetente, linha: x.m.linha, evidencias: x.ev });
+    const forca = topo.length > 1 ? FORCA.AMBIGUA : pontuadas[0].ev.length >= 3 ? FORCA.PROVAVEL : FORCA.FRACA;
+    return { ...base, forca, candidatos: pontuadas.slice(0, 5).map(resumo) };
+  });
+}

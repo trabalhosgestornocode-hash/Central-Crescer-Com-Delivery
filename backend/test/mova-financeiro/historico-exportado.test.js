@@ -81,3 +81,62 @@ test("HX-6 script: lê a pasta local, mede a cobertura e RECUSA gravar a prévia
   assert.equal(dentroDoRepositorio(join(process.cwd(), "previa.json")), true);
   assert.equal(dentroDoRepositorio(join(pasta, "previa.json")), false);
 });
+
+// ---------------------------------------------------------------------------------------------- Etapa 3: associação por evidência
+import { FORCA, casarPorEvidencia, filtrarPeriodo } from "../../src/modules/mova-financeiro/auditoria/historicoExportado.js";
+
+const conversaEv = [
+  "25/11/2026 10:15 - Pessoa Sintética A: ‎<anexado: 00000012-PHOTO-2026-11-25-10-15-33.jpg>",
+  "boleto sintético da loja norte",
+  "25/11/2026 10:16 - Pessoa Sintética B: ‎<anexado: 00000013-PHOTO-2026-11-25-10-16-02.jpg>",
+  "outra coisa",
+  "26/11/2026 09:00 - Pessoa Sintética A: ‎<anexado: DOC-20261126-WA0001.pdf>",
+  "26/11/2026 09:00 - Pessoa Sintética A: ‎<anexado: DOC-20261126-WA0002.pdf>",
+  "10/11/2026 08:00 - Pessoa Sintética C: ‎<anexado: 00000001-PHOTO-2026-11-10-08-00-00.jpg>",
+].join("\n");
+
+test("HE-EV-1 sem hash: data/hora + remetente + legenda + nome + tipo ⇒ PROVAVEL, mas só PROPOSTA (nunca comprovada)", () => {
+  const mensagens = lerConversaExportada(conversaEv);
+  const [r] = casarPorEvidencia({ mensagens, anexosLivres: mensagens.filter((m) => m.anexo).map((m) => m.anexo),
+    faltantes: [{ id: "evt-9", em: "2026-11-25T13:15:40.000Z", remetente: "Pessoa Sintética A", legenda: "Boleto sintético da loja Norte", mime: "image/jpeg" }] });
+  assert.equal(r.forca, FORCA.PROVAVEL);
+  assert.equal(r.comprovada, false);
+  assert.equal(r.situacao, "PROPOSTA_REVISAO_HUMANA");
+  assert.equal(r.candidatos[0].anexo, "00000012-PHOTO-2026-11-25-10-15-33.jpg");
+  assert.deepEqual(r.candidatos[0].evidencias.sort(), ["DATA_HORA", "LEGENDA", "NOME_ARQUIVO", "REMETENTE", "TIPO"]);
+});
+
+test("HE-EV-2 dois anexos iguais no mesmo minuto ⇒ AMBIGUA; só data ⇒ FRACA; nada perto ⇒ SEM_CANDIDATO", () => {
+  const mensagens = lerConversaExportada(conversaEv);
+  const livres = mensagens.filter((m) => m.anexo).map((m) => m.anexo);
+  const [amb, fraca, nada] = casarPorEvidencia({ mensagens, anexosLivres: livres, faltantes: [
+    { id: "a", em: "2026-11-26T12:00:10.000Z", remetente: "Pessoa Sintética A", mime: "application/pdf" },
+    { id: "b", em: "2026-11-25T13:16:30.000Z" },
+    { id: "c", em: "2026-12-01T12:00:00.000Z", remetente: "Pessoa Sintética A" },
+  ] });
+  assert.equal(amb.forca, FORCA.AMBIGUA); assert.equal(amb.candidatos.length, 2);
+  assert.equal(fraca.forca, FORCA.FRACA);
+  assert.equal(nada.forca, FORCA.SEM_CANDIDATO);
+  assert.ok([amb, fraca, nada].every((x) => x.comprovada === false));
+});
+
+test("HE-EV-3 anexo já casado pelo hash não é candidato; período livre inclui datas anteriores a 22/11", () => {
+  const mensagens = lerConversaExportada(conversaEv);
+  const [r] = casarPorEvidencia({ mensagens, anexosLivres: [], faltantes: [{ id: "x", em: "2026-11-25T13:15:40.000Z", remetente: "Pessoa Sintética A" }] });
+  assert.equal(r.forca, FORCA.SEM_CANDIDATO);
+  const antes = filtrarPeriodo(mensagens, { inicio: "2026-11-01", fim: "2026-11-21" });
+  assert.deepEqual(antes.map((m) => m.anexo), ["00000001-PHOTO-2026-11-10-08-00-00.jpg"]);
+  assert.equal(filtrarPeriodo(mensagens, {}).length, mensagens.length);
+});
+
+test("HE-EV-4 pasta: período anterior à MOVA vira só anexo para classificar; a prévia traz porEvidencia sem casar nada sem hash", () => {
+  const pasta = mkdtempSync(join(tmpdir(), "mova-export-ev-"));
+  writeFileSync(join(pasta, "Conversa sintética.txt"), conversaEv);
+  for (const nome of ["00000012-PHOTO-2026-11-25-10-15-33.jpg", "00000001-PHOTO-2026-11-10-08-00-00.jpg"]) writeFileSync(join(pasta, nome), `bytes ${nome}`);
+  const r = auditarPasta(pasta, [{ id: "evt-9", sha256: sha("recomprimido"), em: "2026-11-25T13:15:40.000Z", remetente: "Pessoa Sintética A", legenda: "boleto sintético da loja norte", mime: "image/jpeg" }], { inicio: "2026-11-01" });
+  assert.equal(r.casados.length, 0, "sem hash igual, nada é casado");
+  assert.equal(r.porEvidencia[0].forca, FORCA.PROVAVEL);
+  assert.equal(r.porEvidencia[0].comprovada, false);
+  assert.ok(r.semRegistroNaMova.some((a) => a.nome.startsWith("00000001")), "anexo de antes da MOVA aparece para classificação");
+  assert.deepEqual(r.periodo, { inicio: "2026-11-01", fim: null });
+});

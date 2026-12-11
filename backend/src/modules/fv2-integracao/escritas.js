@@ -7,6 +7,7 @@
 //   - homologar: além do segundo fator, exige FV2_HOMOLOGACAO_HABILITADA=1 (matriz 24a ainda não aprovada).
 // Conceder, revogar, homologar e reabrir exigem prova de segundo fator RECENTE (adaptador + verificador do provedor).
 import { ESCRITAS_DESPESAS_COMPARTILHADAS } from "./despesasCompartilhadasHttp.js";
+import { ESCRITAS_INTEREMPRESAS } from "./interempresasHttp.js";
 import { ESCRITAS_COLABORADORES } from "./colaboradoresHttp.js";
 import { exigirEscritaDaCentral, exigirCentralEmModoEscrita, ORIGEM_CENTRAL } from "./recursosConciliacao.js";
 import { arquivoDoBase64 } from "./arquivoBase64.js";
@@ -560,5 +561,6 @@ export const ESCRITAS = Object.freeze(aplicarBloqueioDaCentral({
   ...escritasDaAbertura(),
   // 06/12 (0039): despesas compartilhadas — configurar/registrar nas duas empresas (autorização vinculada); conciliar na da sessão.
   ...ESCRITAS_DESPESAS_COMPARTILHADAS,
+  ...ESCRITAS_INTEREMPRESAS,
   ...ESCRITAS_COLABORADORES, // 07/12 (0040): Colaboradores — só com FV2_COLABORADORES=1
 }));

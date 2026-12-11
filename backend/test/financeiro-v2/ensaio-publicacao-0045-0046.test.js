@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { criarCifraDeDadosPessoais } from "../../src/modules/financeiro-v2/index.js";
 import { reversaoDa0046 } from "../../scripts/fv2/reversao0046.mjs";
+import { reversaoDa0047 } from "../../scripts/fv2/reversao0047.mjs";
 import { reversaoDa0045 } from "../../scripts/fv2/reversao0045.mjs";
 import { atualizar } from "../../scripts/fv2/pacoteProducao.mjs";
 import { EM_POSTGRES, motivoParaPular, comoAplicacao } from "./helpers/postgres.js";
@@ -29,10 +30,10 @@ test("ENSAIO 0045+0046 sobre a base 0044: dados preservados, isolamento, sem exc
       (select md5(string_agg(t::text, '|' order by id)) from financeiro_v2.fv2_colaborador t) colab,
       (select md5(string_agg(t::text, '|' order by id)) from financeiro_v2.fv2_contrato_colaborador t) contratos,
       (select md5(string_agg(t::text, '|' order by id)) from financeiro_v2.fv2_lotacao_colaborador t) lotacoes`)).rows[0];
-  const completo = await foto(); assert.equal(completo.n, 46);
-  await comoMigrador(`begin;\n${reversaoDa0046()}\n${reversaoDa0045()}\ncommit;`);
+  const completo = await foto(); assert.equal(completo.n, 47);
+  await comoMigrador(`begin;\n${reversaoDa0047()}\n${reversaoDa0046()}\n${reversaoDa0045()}\ncommit;`);
   const em44 = await foto(); assert.equal(em44.n, 44);
-  assert.deepEqual({ ...em44, n: 46 }, completo, "voltar à 0044 não altera os dados existentes");
+  assert.deepEqual({ ...em44, n: 47 }, completo, "voltar à 0044 não altera os dados existentes");
   const sql = atualizar("0044");
   assert.match(sql, /esperado 44/); assert.ok(!/values \('004[0-4]_/.test(sql), "o kit não reaplica nada até a 0044");
   await comoMigrador(sql);
@@ -58,5 +59,5 @@ test("ENSAIO 0045+0046 sobre a base 0044: dados preservados, isolamento, sem exc
   // ativar não gera nada sozinho: sem ação expressa não existe obrigação, pagamento nem baixa
   assert.equal(await contar(A, "obrigacao"), 0);
   await assert.rejects(comoMigrador(`begin;\n${sql}\ncommit;`), /esperado 44.*nada foi feito/s); // reaplicar o kit é recusado, sem efeito
-  assert.equal((await foto()).n, 46);
+  assert.equal((await foto()).n, 47);
 });

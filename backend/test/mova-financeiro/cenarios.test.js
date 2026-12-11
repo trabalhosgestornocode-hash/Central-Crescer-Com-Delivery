@@ -350,6 +350,28 @@ t("16 participante comum tentando aprovar: bloqueado no grupo; sem permissões n
   assert.deepEqual(ESCRITAS(s.espiao.chamadas), []);
 });
 
+// ======================================================================================== 17b. unidade SEM conta bancária (10/12)
+t("17b unidade sem conta bancária (cadastro incompleto, como a North): as propostas nascem e a conta a pagar aplica; só a baixa bancária exige a conta", async () => {
+  const boleto = bytes("beta-sem-banco-boleto"); const comp = bytes("beta-sem-banco-comprovante");
+  const s = await cenario({ roteiro: {
+    [ref(boleto)]: leitura({ tipoDocumento: "BOLETO", intencao: "REGISTRAR_CONTA", dataPagamento: null, dataEmissao: "2026-10-01", vencimento: "2026-10-30", valorCentavos: 30000, favorecido: "Fornecedor Sintético Beta" }),
+    [ref(comp)]: leitura(),
+  } });
+  const contas = await s.m.nucleo.consultarRegistros(s.c(BETA), { tipo: "CONTA" });
+  assert.equal(contas.filter((c) => c.tipo === "BANCARIA").length, 0, "a unidade não tem conta bancária");
+  await s.obrigacao(BETA);
+  await s.enviar(gw({ doc: boleto, texto: "beta" }));
+  await s.enviar(gw({ doc: comp, texto: "beta" }));
+  const props = await s.propostas(BETA);
+  assert.equal(props.length, 2, "as propostas nascem sem depender de conta bancária");
+  const [pNova, pBaixa] = props;
+  const adm = s.c(BETA, NIVEL2);
+  const r1 = await s.mova.aprovador.aplicar(adm, { propostaId: pNova.id, categoria: "INSUMOS" });
+  assert.equal(r1.estado, "APLICADA", "registrar a conta a pagar não depende de conta bancária");
+  await assert.rejects(s.mova.aprovador.aplicar(adm, { propostaId: pBaixa.id }), { codigo: "CONTA_OBRIGATORIA" }, "só a baixa bancária exige a conta");
+  assert.equal((await s.propostas(BETA)).find((p) => p.id === pBaixa.id).estado, "AGUARDANDO_REVISAO", "a baixa fica aguardando, sem efeito");
+});
+
 // ======================================================================================== 17. aprovação administrativa autorizada
 t("17 aprovação administrativa: aplica pelos serviços reais, reflete em contas a pagar e caixa, e nunca aplica duas vezes", async () => {
   const boleto = bytes("aprovar-boleto"); const comp = bytes("aprovar-comprovante");
