@@ -10,6 +10,7 @@ import { registrarResetDeContexto, geracaoContexto, contextoMudou, doContexto, e
 import * as op from "./fichaOperacionalTela.js";
 import * as com from "./produtosCmv2Comercial.js";
 import * as v3 from "./produtosCmv3.js";
+import * as painel from "./produtosCmv3Painel.js";
 import * as qtd from "./produtosCmv2Quantidades.js";
 import * as api from "./api.js";
 import { CANAL, categoriaDe, htmlAnalise, variacaoDe, ilustracao, htmlTarifasBuffet } from "./produtosCmv2Catalogo.js";
@@ -41,6 +42,7 @@ const PASSO = 48;
 // Trocar de unidade não recarrega a página: sem isto, a Visão geral, o catálogo e a Central de pendências seguiam
 // mostrando as fichas da EMPRESA ANTERIOR (o cache só recarregava com "forcar"). Ver contextoEscopo.js.
 registrarResetDeContexto(() => {
+  painel.fecharSemPerguntar();
   Object.assign(st, { area: "visao", saude: null, pend: null, cat: null, producao: null, v3: telasIniciais(), insumos: null, comps: new Map(), rascunhos: [], ficha: null, assist: null, erro: null, filtros: filtrosIniciais(), limite: PASSO, canalAnalise: null });
 });
 const podeEditar = () => pode("produtos.editar");
@@ -708,7 +710,22 @@ function aoClicarV3(ev) {
   return false;
 }
 
+// O painel do produto abre sobre a tela atual: filtros, ordenação e rolagem ficam como estavam.
+const contextoPainel = () => ({
+  raiz: el("#c2"), meta: metaCmv(),
+  item: (id) => (st.cat?.todos ?? st.cat?.itens ?? []).find((i) => i.id === id),
+  abrirFicha: (id) => abrirFicha(id),
+  async aoSalvar() {
+    const y = window.scrollY;
+    await carregarBase(true);
+    await pintar();
+    window.scrollTo(0, y);
+  },
+});
+
 async function aoClicar(ev) {
+  const insumo = ev.target.closest("[data-c3-insumo]");
+  if (insumo) { painel.abrirPainelInsumo(contextoPainel(), insumo.dataset.c3Insumo, insumo); return; }
   if (await qtd.aoClicarQuantidades(ev, ctxComercial)) return;
   if (await com.aoClicarComercial(ev, ctxComercial)) return;
   if (aoClicarV3(ev)) return;
@@ -737,7 +754,12 @@ async function aoClicar(ev) {
   switch (b.dataset.acao) {
     case "recarregar": await carregarBase(true); pintar(); break;
     case "mostrar-mais": { const y = window.scrollY; st.limite += PASSO; pintar(); window.scrollTo(0, y); break; }
-    case "abrir-ficha": if (id) abrirFicha(id); break;
+    case "abrir-ficha":
+      // nome do produto, linha de gráfico ou célula abrem o painel; botões "Abrir ficha" levam à ficha completa
+      if (id && st.cat && st.area !== "fichas" && b.matches(".c3-nome, .c3-link, .c3-cel, .c3-barras li")) painel.abrirPainel(contextoPainel(), id, { origem: b });
+      else if (id) abrirFicha(id);
+      break;
+    case "editar-produto": if (id) painel.abrirPainel(contextoPainel(), id, { aba: b.dataset.aba, origem: b }); break;
     case "rendimentos": abrirRevisaoRendimentos(); break;
     case "rend-recalcular": { const s = {}; for (const x of lerFormRendimentos()) if (x.novo > 0) s[x.id] = x.novo; abrirRevisaoRendimentos(s); break; }
     case "custo-zero": abrirCustoZero(id); break;

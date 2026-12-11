@@ -13,5 +13,5 @@ test("categoria comercial: regra pelo nome, sem inventar quando não há evidên
   for (const [nome, esperada] of Object.entries(casos)) assert.equal(cat({ nome, tipo: "outro" }), esperada, nome);
   assert.equal(cat({ nome: "ÁGUA CRYSTAL COM GÁS 500ML", tipo: "outro", revenda: true }), "Sucos, shakes e geladas");
   assert.equal(cat({ nome: "ITEM MISTERIOSO", tipo: "outro" }), "Outros");
-  assert.equal(cat({ nome: "PISTACHE SUPREME", tipo: "outro", categoria_ficha: "GELATO", unidade_rendimento: "kg" }), "Sabores de gelato");
+  assert.equal(cat({ nome: "SABOR EXEMPLO", tipo: "outro", categoria_ficha: "GELATO", unidade_rendimento: "kg" }), "Sabores de gelato");
 });

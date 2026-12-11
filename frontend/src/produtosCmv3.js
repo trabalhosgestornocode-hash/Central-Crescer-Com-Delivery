@@ -278,7 +278,7 @@ function detalhe({ i, c }, verCustos) {
     ${par("Rendimento", `<span title="Gravado: ${numero(i.rendimento, 3)} ${E(i.unidade_rendimento ?? "un")}">${E(rendimentoTxt(i.rendimento, i.unidade_rendimento))}</span>`)}
   </dl>
   ${verCustos ? `<div class="c3-det-comp" data-c3-comp="${E(i.id)}">${i.sem_composicao || i.revenda ? "" : '<p class="c3-nd">Carregando composição…</p>'}</div>` : ""}
-  <div class="c3-acoes"><button class="c2-btn" data-acao="abrir-ficha" data-id="${E(i.id)}">Abrir ficha</button></div>`;
+  <div class="c3-acoes"><button class="c2-btn" data-acao="editar-produto" data-aba="${verCustos ? "composicao" : "resumo"}" data-id="${E(i.id)}">Editar</button><button class="c2-btn c2-btn-sec" data-acao="abrir-ficha" data-id="${E(i.id)}">Abrir ficha</button></div>`;
 }
 
 // ================================================================== composição aberta (preparações expansíveis)
@@ -369,7 +369,7 @@ export function telaInsumos({ insumos, filtros: f, aberto, limite, podeEditar })
       <td data-rotulo="Atualizado" class="c3-num">${i.atualizado_em ? E(new Date(i.atualizado_em).toLocaleDateString("pt-BR")) : "—"}</td>
       <td data-rotulo="Fichas" class="c3-num">${i.fichas.length}</td></tr>
     ${ab ? `<tr class="c3-detalhe"><td colspan="8"><div class="c3-det">${i.referencia && i.observacao ? `<p class="c3-nota">${E(i.observacao)}</p>` : ""}
-      ${i.fichas.length ? `${dependentes(i.fichas)}` : '<p class="c3-nd">Nenhuma ficha usa este insumo.</p>'}
+      ${i.fichas.length ? `<div class="c3-acoes"><button class="c2-btn c2-btn-sec" data-c3-insumo="${E(i.id)}">Atualizar preço de compra</button></div>${dependentes(i.fichas)}` : '<p class="c3-nd">Nenhuma ficha usa este insumo.</p>'}
       ${i.custo_unitario == null || i.custo_zero ? `<div class="c3-acoes"><button class="c2-btn c2-btn-sec" data-acao="custo-zero" data-id="${E(i.id)}">${i.custo_zero ? "Revisar custo zero" : "Declarar custo zero"}</button></div>` : ""}</div></td></tr>` : ""}`; }).join("")}</tbody></table></div>`}
   ${l.length > vis.length ? `<div class="c3-mais"><button class="c2-btn c2-btn-sec" data-c3="mais">Mostrar mais ${Math.min(50, l.length - vis.length)}</button></div>` : ""}`;
 }
