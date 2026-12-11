@@ -9,7 +9,7 @@ import * as ded from "./telasDeducoes.js";
 import * as fdia from "./telasFaturamentoDiario.js";
 import * as tes from "./telasTesouraria.js";
 import * as fm from "./telasFechamentoMes.js";
-import * as cb from "./telasConciliacaoBancaria.js";
+import * as cb from "./telasConciliacaoBancaria.js"; import * as cc from "./telasCentralConciliacao.js";
 import * as dc from "./telasDespesasCompartilhadas.js";
 import * as colab from "./telasColaboradores.js";
 import { ligarEscalas } from "./telasEscalas.js";
@@ -424,7 +424,7 @@ function desenhar(dados) {
     case "dre": return telas.dre(dados, { unidadeNome: nomeUnidade(), aba: estado.filtros.dre?.aba });
     case "tesouraria": return tes.tesouraria(dados, { unidadeNome: nomeUnidade() });
     case "fechamento-do-mes": return fm.fechamentoDoMes(dados, { unidadeNome: nomeUnidade() });
-    case "conciliacao-bancaria": estado.cbDados = dados; return cb.conciliacaoBancaria(dados, { permissoes: permissoesDaUnidade(), unidadeNome: nomeUnidade(), aba: f.aba, ordem: f.ordem });
+    case "conciliacao-bancaria": estado.cbDados = dados; return cc.desenharPagina(dados, f, appCentral);
     case "entregadores-proprios": return ent.entregadoresProprios(dados, f, { permissoes: permissoesDaUnidade(), unidadeNome: nomeUnidade(), cadastro: estado.cadEnt });
     case "saipos": estado.dadosDaFonte = dados; return can.saipos(dados, estado.filtros.saipos ?? {}, { competencia: estado.competencia, movimentos: estado.filtros.saipos?.aba === "sangrias" ? dados : null, permissoes: permissoesDaUnidade(), ...contextoDoCalendario(), ...contextoDasImportacoes(), abrirProvisorio: estado.filtros.saipos?.foco === "provisorio" });
     case "operadoras-taxas": return can.operadorasTaxas(dados, { permissoes: permissoesDaUnidade(), filtro: estado.filtros["operadoras-taxas"] ?? {} });
@@ -804,14 +804,14 @@ async function abrirNoPainel(url, desenhar, origem) {
   painel.querySelector("[data-fechar-painel]")?.focus();
 }
 const abrirPainel = (codigo, origem) => abrirNoPainel(`/api/fv2/composicao?${qs({ codigo })}`, (d) => telas.composicao(d, { unidadeNome: nomeUnidade() }), origem);
-const ctxPainel = () => ({ permissoes: permissoesDaUnidade(), competencia: estado.competencia });
+const ctxPainel = () => ({ permissoes: permissoesDaUnidade(), competencia: estado.competencia }); const appCentral = { estado, contexto: () => ({ permissoes: permissoesDaUnidade(), unidadeNome: nomeUnidade() }), rerender: () => { const c = $("#conteudo"); if (c && estado.cbDados && estado.rota === "conciliacao-bancaria") c.innerHTML = cc.desenharPagina(estado.cbDados, estado.filtros["conciliacao-bancaria"] ?? {}, appCentral); }, recarregar: () => { invalidarCache(); carregar(); }, guardar: (k, v) => { try { window.localStorage.setItem(`fv2.cb.${k}`, v); } catch { /* sem armazenamento: a preferência vale só nesta aba */ } }, preferencia: (k) => { try { return window.localStorage.getItem(`fv2.cb.${k}`); } catch { return null; } } };
 const DETALHES = {
   pagar: ["conta-a-pagar", (d) => tes.detalheAPagar(d, ctxPainel())], receber: ["conta-a-receber", (d) => tes.detalheAReceber(d)],
   venda: ["venda", (d) => ven.detalheDaVenda(d)], recebimento: ["recebimento", (d) => ven.detalheDoRecebimento(d)],
   "documento-cofre": ["documento", (d) => adm.detalheDocumentoCofre(d)],
   documento: ["conferencias/documento", (d) => conf.detalheDocumento(d, ctxPainel())], proposta: ["conferencias/proposta", (d) => conf.detalheProposta(d, ctxPainel())],
   correspondencia: ["conferencias/correspondencia", (d) => conf.detalheCorrespondencia(d, ctxPainel())],
-  "cb-linha": ["conciliacao-bancaria/linha", (d) => cb.detalheDaLinha(d, ctxPainel())],
+  "cb-linha": ["conciliacao-bancaria/linha", (d) => cb.detalheDaLinha(d, { ...ctxPainel(), assistente: cc.assistenteDaLinha })],
 };
 /** 08C — reclassificação: "reclassificacao:<lançamento>[|<categoria da prévia>]" e "reclassificacao-mov:<movimentação>". */
 const DETALHE_RECLASSIFICACAO = (d) => conf.detalheReclassificacao(d);

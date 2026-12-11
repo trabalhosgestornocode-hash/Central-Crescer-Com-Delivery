@@ -51,7 +51,7 @@ export function proximaPendencia(d, ordem = "data", atual = null) {
 }
 /** Posição de uma linha na lista ordenada (para lembrar a linha atual). */
 export const indiceNaLista = (d, ordem, propostaId) => ordenarLinhas(d?.linhas ?? [], ordem).findIndex((l) => l.propostaId === propostaId);
-const PENDENTE = (l) => ["PENDENTE_VINCULO", "PENDENTE_REGISTRO", "REGISTRADA"].includes(l.situacao) && !l.parDeEstorno;
+export const PENDENTE = (l) => ["PENDENTE_VINCULO", "PENDENTE_REGISTRO", "REGISTRADA"].includes(l.situacao) && !l.parDeEstorno;
 
 function filtros(d, ctxOrdem = "data", ctxAba = "") {
   const f = d.filtros ?? {};
@@ -398,7 +398,7 @@ ${(d.documentos ?? []).length ? acao({ url: "/api/fv2/acoes/conciliacao-bancaria
 <p class="cb-situacao"><span class="selo selo--${TOM_SITUACAO[l.situacao] ?? "neutro"}">${esc(l.rotuloSituacao)}</span>${l.rotuloClasse ? ` <span class="selo selo--${TOM_CLASSE[l.classe] ?? "neutro"}">${esc(l.rotuloClasse)}</span>` : ""}${l.evidencias?.length ? ` <span class="nota">Evidências: ${esc(l.evidencias.join(", ").toLowerCase().replaceAll("_", " "))}</span>` : ""}</p>
 ${l.parDeEstorno ? '<p class="aviso">Esta linha tem um par de pagamento e estorno no mesmo dia: o efeito líquido é zero e nada deve ser reconhecido como despesa.</p>' : ""}
 ${l.divergenciaRegistrada ? `<p class="aviso aviso--alerta">Divergência registrada: ${esc(l.divergenciaRegistrada.motivo)}${l.divergenciaRegistrada.documentoFaltante ? ` · falta ${esc(l.divergenciaRegistrada.documentoFaltante)}` : ""}</p>` : ""}
-<div class="cb-lado-a-lado" role="group" aria-label="Extrato e pagamentos lado a lado">${lado}<span class="par-vinculo__liga" aria-hidden="true">⇄</span><div class="cb-candidatos"><span class="par-vinculo__rotulo">${esc(vinculados)}</span>${candidatos.length ? candidatos.map(cand).join("") : l.movimentacao ? cand(l.movimentacao) : '<p class="nota">Nenhum pagamento registrado corresponde a esta linha.</p>'}</div></div>
+${ctx.assistente ? ctx.assistente(d, ctx) : ""}<div class="cb-lado-a-lado${ctx.assistente ? " cb-lado-a-lado--recolhido" : ""}" role="group" aria-label="Extrato e pagamentos lado a lado">${lado}<span class="par-vinculo__liga" aria-hidden="true">⇄</span><div class="cb-candidatos"><span class="par-vinculo__rotulo">${esc(vinculados)}</span>${candidatos.length ? candidatos.map(cand).join("") : l.movimentacao ? cand(l.movimentacao) : '<p class="nota">Nenhum pagamento registrado corresponde a esta linha.</p>'}</div></div>
 ${l.acaoSugerida ? `<p class="cb-sugerida"><strong>Ação sugerida:</strong> ${esc(l.acaoSugerida)}</p>` : ""}
 ${blocoNaLinha(d.despesaCompartilhada, l, ctx)}
 ${inteligencia(d, ctx)}

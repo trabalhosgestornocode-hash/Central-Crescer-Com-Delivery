@@ -132,6 +132,14 @@ export function resumirCreditos(linhas) {
     aviso: "Categorias organizam o trabalho a partir do texto do extrato e dos recebíveis cadastrados; não comprovam a origem nem criam recebível ou faturamento. Falta o relatório oficial da adquirente/plataforma para comprovar.",
   };
 }
+/** 11/12: a diferença decomposta SÓ com o que já existe (nada é ajustado): a registrar, pagamentos manuais sem linha no extrato, registros em dobro. */
+export function composicaoDaDiferenca(s, semLinha = [], duplicados = []) {
+  if (!s) return s;
+  const semLinhaCentavos = semLinha.reduce((t, c) => t + (c.sentido === "ENTRADA" ? 1 : -1) * c.valorCentavos, 0);
+  // Em cada grupo, o que excede as linhas do extrato é o possível excesso (um dos registros pode ser legítimo: conferir o comprovante).
+  const duplicidadesCentavos = duplicados.reduce((t, g) => t + (g.sentido === "ENTRADA" ? 1 : -1) * g.valorCentavos * Math.max(0, g.registros.length - g.linhasNoExtrato), 0);
+  return { ...s, explicacao: { ...s.explicacao, semLinhaCentavos, duplicidadesCentavos, quantidadeSemLinha: semLinha.length, quantidadeDuplicidades: duplicados.length } };
+}
 export const rejeicoesAtivasDe = (p) => (p?.sugestoesRejeitadas ?? []).filter((r) => !r.desfeita && !r.substituidaPor);
 /**
  * Sugestões respeitando as rejeições ativas da linha: o candidato rejeitado nas MESMAS condições sai (e o nível é recalculado sem ele);
@@ -199,7 +207,7 @@ export function operacoesDaConciliacaoBancaria(b, formacao) {
 
   function candidato(m, linha, pagamentosDe) {
     return {
-      id: m.id, versao: m.versao, data: m.dataEfetiva, valorCentavos: m.valorCentavos, descricao: m.descricao ?? "", fonte: m.fonte?.sistema ?? "MANUAL",
+      id: m.id, versao: m.versao, data: m.dataEfetiva, valorCentavos: m.valorCentavos, sentido: m.sentido ?? null, descricao: m.descricao ?? "", fonte: m.fonte?.sistema ?? "MANUAL",
       situacaoConciliacao: m.situacaoConciliacao ?? "NAO_CONCILIADA", pagamentos: pagamentosDe.get(m.id) ?? [],
       diferencaDias: linha ? diasEntre(m.dataEfetiva, linha.data) : null, diferencaCentavos: linha ? linha.valorCentavos - m.valorCentavos : null,
     };
@@ -273,6 +281,13 @@ export function operacoesDaConciliacaoBancaria(b, formacao) {
       const par = linhas.find((x) => x.sentido === "SAIDA" && !usados.has(x.propostaId) && x.data === e.data && x.valorCentavos === e.valorCentavos
         && palavrasDoNome(x.favorecido ?? "").some((w) => palavrasDoNome(e.favorecido ?? "").includes(w)));
       if (par) { usados.add(par.propostaId); e.parDeEstorno = par.propostaId; par.parDeEstorno = e.propostaId; }
+    }
+    // 11/12 (Central 3.0): situação operacional de cada CRÉDITO na própria linha (mesma regra do resumo de créditos; só organiza o trabalho).
+    for (const l of linhas) {
+      if (l.sentido !== "ENTRADA" || l.situacao === "DESCARTADA" || l.parDeEstorno) continue;
+      const cat = categoriaDoCredito(l.historico, { temCandidato: l.candidatos.length > 0, conciliado: ["CONCILIADA", "REGISTRADA_CONCILIADA"].includes(l.situacao) });
+      const o = origemDoCredito(l.historico);
+      l.credito = { categoria: cat, rotulo: CATEGORIA_CREDITO[cat], origem: o.codigo, origemRotulo: o.rotulo, documentoNecessario: o.documentoNecessario ?? null, naoEFaturamento: Boolean(o.naoEFaturamento) };
     }
     return linhas;
   }
@@ -495,7 +510,7 @@ export function operacoesDaConciliacaoBancaria(b, formacao) {
         const { semLinha, duplicados } = pagamentosSemLinha(d, linhas, per);
         return {
           contas, conta: { id: d.conta.id, nome: d.conta.nome }, periodo: { inicio: per.inicio, fim: per.fim }, filtros: f,
-          saldos: saldos(d, linhas, per), resumo: resumir(linhas), indicadores: indicadores(linhas), creditos: resumirCreditos(linhas), linhas: filtrar(linhas, f), totalLinhas: linhas.length,
+          saldos: composicaoDaDiferenca(saldos(d, linhas, per), semLinha, duplicados), resumo: resumir(linhas), indicadores: indicadores(linhas), creditos: resumirCreditos(linhas), linhas: filtrar(linhas, f), totalLinhas: linhas.length,
           transferenciasEEstornos: (() => { const t = paresDeTransferenciaEEstorno(linhas.filter((l) => l.situacao !== "DESCARTADA"));
             return { pares: t.pares.map((x) => ({ ...x, saida: resumoDaLinha(x.saida), entrada: resumoDaLinha(x.entrada) })), transferenciasSemPar: t.transferenciasSemPar.map((x) => ({ ...x, linha: resumoDaLinha(x.linha) })), aviso: t.aviso }; })(),
           atualizadoEm: b.agora?.() ?? null,

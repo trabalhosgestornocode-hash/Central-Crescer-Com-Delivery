@@ -73,7 +73,7 @@ test("lote: prévia revalidada, só comprovadas entram; vincular pela ação; de
 test("ligação: rota, menu da Tesouraria, painéis e estilo próprio", () => {
   const app = arquivo("app.js");
   const index = arquivo("index.html");
-  assert.ok(app.includes('"conciliacao-bancaria"') && app.includes("cb.conciliacaoBancaria(") && app.includes('"cb-linha": ["conciliacao-bancaria/linha"') && app.includes('tipo === "cb-lote"'));
+  assert.ok(app.includes('"conciliacao-bancaria"') && app.includes("cc.desenharPagina(") && app.includes('"cb-linha": ["conciliacao-bancaria/linha"') && app.includes('tipo === "cb-lote"'));
   assert.ok(index.includes('href="#/conciliacao-bancaria"'));
   assert.ok(arquivo("fv2.css").includes(".cb-lado-a-lado"));
 });
