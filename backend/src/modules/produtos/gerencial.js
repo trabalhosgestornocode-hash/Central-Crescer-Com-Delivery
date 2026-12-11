@@ -97,3 +97,19 @@ export function insumosComDependentes(grafo) {
     };
   }).sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR"));
 }
+
+const PREFIXO_FOTO = "storage:fichas-fotos/";
+/** Caminho no bucket de uma foto desta empresa; qualquer outro valor devolve null. */
+export const caminhoDaFoto = (url, organizacaoId) => {
+  if (typeof url !== "string" || !url.startsWith(PREFIXO_FOTO)) return null;
+  const caminho = url.slice(PREFIXO_FOTO.length);
+  return caminho.startsWith(`${organizacaoId}/`) && !caminho.includes("..") ? caminho : null;
+};
+/** Troca a referência interna pela URL assinada. Link https é mantido; o resto vira "sem foto". */
+export function aplicarFotos(itens, organizacaoId, urls) {
+  return itens.map((i) => {
+    const caminho = caminhoDaFoto(i.imagem_url, organizacaoId);
+    const url = caminho ? urls.get(caminho) ?? null : /^https?:\/\//i.test(i.imagem_url ?? "") ? i.imagem_url : null;
+    return { ...i, imagem_url: url };
+  });
+}

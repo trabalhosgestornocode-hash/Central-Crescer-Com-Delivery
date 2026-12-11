@@ -32,7 +32,7 @@ const guardado = (k, d) => { try { return localStorage.getItem(k) ?? d; } catch 
 const guardar = (k, v) => { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch { /* modo privado */ } };
 const filtrosIniciais = () => ({ busca: "", situacao: "todas", criticidade: "todas", codigo: "todos", categoria: "todas", ordem: "categoria" });
 const telasIniciais = () => ({
-  prod: { busca: "", categoria: "todas", modalidade: "todas", situacao: "todas", preco: "todos" }, ordem: { chave: "nome", dir: 1 },
+  prod: { busca: "", categoria: "todas", modalidade: "todas", situacao: "todas", preco: "todos", meta: "todos" }, ordem: { chave: "nome", dir: 1 },
   fichas: { tipo: "final", busca: "", situacao: "todas" }, ins: { busca: "", situacao: "todas", ordem: "nome" },
   rent: { visao: "ranking", ordem: "maior_margem", tarifa: 0 }, aberto: null, limite: 50,
 });
@@ -122,6 +122,11 @@ function pintar() {
 
 // ================================================================== AS CINCO TELAS (apresentação em produtosCmv3.js)
 const itensCatalogo = () => st.cat?.todos ?? st.cat?.itens ?? null;
+// Meta de CMV: mesma preferência de antes (neste navegador, por empresa), para não perder o que já foi digitado.
+const chaveMeta = () => `c2.catalogo.meta:${state.sessao?.empresa?.id ?? "-"}`;
+const metaCmv = () => Number(guardado(chaveMeta(), "")) || null;
+const vistaProdutos = () => (guardado("c2.catalogo.visao", "tabela") === "cards" ? "vitrine" : "tabela");
+const opcoesMeta = () => ({ meta: metaCmv(), editarMeta: podeEditar() });
 /** Quem não vê custos (ex.: Cozinha) não recebe o catálogo com valores: usa a situação das fichas, sem nenhum número. */
 function itensParaTela() {
   const c = itensCatalogo();
@@ -130,11 +135,11 @@ function itensParaTela() {
 }
 const botaoNova = (natureza = "produto_final") => (podeEditar() && st.saude.perfil.recursos.assistente_receitas ? `<button class="c2-btn" data-acao="nova-ficha" data-natureza="${natureza}">${natureza === "preparacao" ? "Nova preparação" : "Nova ficha"}</button>` : "");
 
-function telaVisao() { return v3.telaVisao({ itens: itensParaTela(), saude: st.saude, verCustos: verCustos() }) + rascunhosHtml(false); }
+function telaVisao() { return v3.telaVisao({ itens: itensParaTela(), saude: st.saude, verCustos: verCustos(), ...opcoesMeta() }) + rascunhosHtml(false); }
 
 function telaProdutos() {
   const itens = itensParaTela(); const mapa = new Map(itens.map((i) => [i.id, i]));
-  const html = v3.telaProdutos({ itens, filtros: st.v3.prod, ordem: st.v3.ordem, aberto: st.v3.aberto, limite: st.v3.limite, verCustos: verCustos(), novaFicha: botaoNova(),
+  const html = v3.telaProdutos({ ...opcoesMeta(), visao: vistaProdutos(), itens, filtros: st.v3.prod, ordem: st.v3.ordem, aberto: st.v3.aberto, limite: st.v3.limite, verCustos: verCustos(), novaFicha: botaoNova(),
     podeImportar: podeEditar() && verCustos(), controles: (i) => com.htmlControles({ id: i.id, nome: i.nome }, mapa), lote: (filtrados, vis) => com.htmlLote(filtrados, vis) });
   if (st.v3.aberto) queueMicrotask(() => carregarComposicao(st.v3.aberto, "[data-c3-comp]"));
   return html + (podeEditar() ? `<p class="c3-nota"><button type="button" class="c2-link" data-com="selecionar">Selecionar vários</button> para pausar ou reativar de uma vez.</p>` : "");
@@ -153,7 +158,7 @@ async function telaInsumos() {
 function telaRentabilidade() {
   const itens = itensCatalogo();
   if (!itens) return `<p class="c2-aviso">Os custos e margens não estão disponíveis para este acesso.</p>`;
-  return v3.telaRentabilidade({ itens, estado: st.v3.rent, limite: st.v3.limite });
+  return v3.telaRentabilidade({ itens, estado: st.v3.rent, limite: st.v3.limite, ...opcoesMeta() });
 }
 
 /** Composição aberta de uma ficha, guardada até a próxima recarga. */
@@ -233,7 +238,7 @@ function telaPrecificacao() {
   <form class="c2-sim" id="c2-sim">
     <label class="c2-campo c2-campo-larga"><span>Produto</span><select name="produto" required><option value="">Escolha um produto</option>${vendaveis.map((p) => `<option value="${E(p.id)}">${E(p.nome)}${p.situacao === "inconsistente" ? " (custo não confiável)" : ""}</option>`).join("")}</select></label>
     <label class="c2-campo"><span>Preço a simular (R$)</span><input name="preco" inputmode="decimal" placeholder="usa o preço oficial" /></label>
-    <label class="c2-campo"><span>Meta de CMV (%)</span><input name="meta" inputmode="decimal" placeholder="ex.: 30" /></label>
+    <label class="c2-campo"><span>Meta de CMV (%)</span><input name="meta" inputmode="decimal" placeholder="ex.: 30" value="${metaCmv() != null ? E(String(metaCmv()).replace(".", ",")) : ""}" /></label>
     <label class="c2-campo"><span>Margem de contribuição alvo (%)</span><input name="alvo" inputmode="decimal" placeholder="ex.: 25" /></label>
     <button class="c2-btn" type="submit">Simular</button>
   </form>
@@ -385,7 +390,7 @@ async function abrirFicha(id, aba = "composicao") {
       ${prep ? `<div><dt>Custo do lote</dt><dd>${semCusto ? "Incompleto" : moeda(lote)}</dd><small>${((n) => `${n} componente${n === 1 ? "" : "s"}`)(d.ingredientes.filter((x) => x.ativo !== false).length)}</small></div>`
         : `<div><dt>${nums.origem === "referencia" ? "Preço de referência" : nums.origem === "buffet" ? `Buffet · ${E(nums.faixa)}` : `Preço${principal ? ` · ${E(CANAL[principal.canal] ?? principal.canal)}` : ""}`}</dt><dd>${nums.preco != null ? `${moeda(nums.preco)}${nums.origem === "buffet" ? "<span>/kg</span>" : ""}` : "—"}</dd><small>${nums.origem === "referencia" ? "escrito na ficha, não é o vigente" : nums.origem === "buffet" ? "tarifa por quilo" : principal ? (canais.length > 1 ? `+ ${canais.length - 1} canal${canais.length > 2 ? "is" : ""}` : "preço vigente") : "sem preço cadastrado"}</small></div>`}` : ""}
       ${prep || rendPend || Number(d.porcionamento.rendimento) !== 1 || !verCustos ? `<div class="${rendPend ? "c2-num-pend" : ""}"><dt>Rendimento</dt><dd>${numero(d.porcionamento.rendimento, 3)} <span>${E(prep || porPeso ? unidadeRend(d.porcionamento.unidade_rendimento, d.porcionamento.rendimento) : Number(d.porcionamento.rendimento) === 1 ? "porção" : "porções")}</span></dd><small>${rendPend ? "confira pesando o lote" : "por lote"}</small></div>` : ""}
-      ${verCustos && !prep ? `<div><dt>CMV</dt><dd>${custoConfiavel && nums.cmv != null ? pct(nums.cmv, 1) : "—"}</dd><small>${nums.preco == null ? "sem preço de venda" : !custoConfiavel ? "aguarda custo confiável" : nums.origem === "referencia" ? "sobre o preço de referência" : "custo ÷ preço"}</small></div>
+      ${verCustos && !prep ? `<div><dt>CMV</dt><dd>${custoConfiavel && nums.cmv != null ? pct(nums.cmv, 1) : "—"}</dd><small>${nums.preco == null ? "sem preço de venda" : !custoConfiavel ? "aguarda custo confiável" : metaCmv() != null && nums.cmv != null ? `<b class="${nums.cmv > metaCmv() ? "c3-ruim" : ""}">${v3.textoMeta(nums.cmv - metaCmv())}</b> da meta de ${numero(metaCmv(), 1)}%` : nums.origem === "referencia" ? "sobre o preço de referência" : "custo ÷ preço"}</small></div>
       <div><dt>Margem bruta</dt><dd class="${nums.margem < 0 ? "c2-neg" : ""}">${custoConfiavel && nums.margem != null ? moeda(nums.margem) : "—"}</dd><small>${nums.margem != null && custoConfiavel ? `${pct(nums.margemPct, 1)} do preço, não é lucro` : "precisa de custo e preço"}</small></div>` : ""}
     </dl>
     ${verCustos && custoConfiavel ? htmlTarifasBuffet((st.cat?.todos ?? st.cat?.itens ?? []).find((x) => x.id === id)) : ""}
@@ -675,6 +680,8 @@ function aoClicarV3(ev) {
   if (vis) { st.v3.rent.visao = vis.dataset.c3Visao; st.v3.limite = 50; pintar(); return true; }
   const tar = t.closest("[data-c3-tarifa]");
   if (tar) { st.v3.rent.tarifa = Number(tar.dataset.c3Tarifa); pintar(); el(`[data-c3-tarifa="${st.v3.rent.tarifa}"]`)?.focus(); return true; }
+  const modo = t.closest("[data-c3-modo-lista]");
+  if (modo) { guardar("c2.catalogo.visao", modo.dataset.c3ModoLista === "vitrine" ? "cards" : "lista"); st.v3.aberto = null; pintar(); el(`[data-c3-modo-lista="${modo.dataset.c3ModoLista}"]`)?.focus(); return true; }
   const b = t.closest("[data-c3]");
   if (!b) return false;
   const a = b.dataset.c3;
@@ -746,6 +753,12 @@ document.addEventListener("input", (ev) => {
 document.addEventListener("change", async (ev) => {
   if (!el("#c2")) return;
   try { if (await com.aoMudarComercial(ev, ctxComercial)) return; } catch (e) { falhaAcao(e); return; }
+  if (ev.target.id === "c3-meta") {
+    const txt = ev.target.value.trim(); const n = numBR(txt);
+    if (txt && !(n > 0 && n < 100)) { toast("A meta de CMV é um percentual entre 0 e 100, como 30 ou 32,5."); ev.target.value = metaCmv() == null ? "" : String(metaCmv()).replace(".", ","); return; }
+    guardar(chaveMeta(), txt ? String(n) : null); st.v3.limite = 50; pintar(); el("#c3-meta")?.focus(); return;
+  }
+  if (ev.target.dataset.c3Ordenar != null) { const [chave, dir] = ev.target.value.split(":"); st.v3.ordem = { chave, dir: Number(dir) }; pintar(); el("[data-c3-ordenar]")?.focus(); return; }
   const f3 = ev.target.dataset.c3Filtro;
   if (f3) {
     const alvo = st.area === "fichas" ? st.v3.fichas : st.area === "insumos" ? st.v3.ins : st.area === "rentabilidade" ? st.v3.rent : st.v3.prod;

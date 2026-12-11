@@ -44,3 +44,13 @@ test("insumos: dependentes diretos e por meio de preparações", () => {
   const l = insumosComDependentes(grafo()).find((i) => i.id === "leite");
   assert.deepEqual(l.fichas.map((f) => [f.nome, f.direto]), [["CREME", true], ["DOCE", false]]);
 });
+
+test("fotos: só assina o que é da própria empresa; sem foto fica sem foto", async () => {
+  const { caminhoDaFoto, aplicarFotos } = await import("../src/modules/produtos/gerencial.js");
+  assert.equal(caminhoDaFoto("storage:fichas-fotos/org1/p/a.jpg", "org1"), "org1/p/a.jpg");
+  assert.equal(caminhoDaFoto("storage:fichas-fotos/org2/p/a.jpg", "org1"), null);
+  assert.equal(caminhoDaFoto("storage:fichas-fotos/org1/../org2/a.jpg", "org1"), null);
+  const r = aplicarFotos([{ imagem_url: "storage:fichas-fotos/org1/p/a.jpg" }, { imagem_url: "storage:fichas-fotos/org2/p/a.jpg" }, { imagem_url: "https://exemplo.test/a.png" }, { imagem_url: "javascript:alert(1)" }, {}],
+    "org1", new Map([["org1/p/a.jpg", "https://assinada.test/a"], ["org2/p/a.jpg", "https://nao.test"]]));
+  assert.deepEqual(r.map((i) => i.imagem_url), ["https://assinada.test/a", null, "https://exemplo.test/a.png", null, null]);
+});

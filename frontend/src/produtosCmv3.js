@@ -3,7 +3,7 @@
 // Regras de leitura: desconhecido é "—" (nunca zero); preço de referência e custo de referência sempre marcados.
 import { escapeHtml as E } from "./utils.js";
 import { moeda, numero, pct, unidadeRend } from "./produtosCmv2Modelo.js";
-import { categoriaDe } from "./produtosCmv2Catalogo.js";
+import { categoriaDe, ilustracao } from "./produtosCmv2Catalogo.js";
 
 export const ABAS = [
   { id: "visao", rotulo: "Visão geral" },
@@ -73,6 +73,30 @@ const vazio = (titulo, texto, acao = "") => `<div class="c3-vazio"><strong>${E(t
 const opcoes = (lista, atual) => lista.map(([v, r]) => `<option value="${E(v)}" ${atual === v ? "selected" : ""}>${E(r)}</option>`).join("");
 const campo = (rotulo, html) => `<label class="c3-campo"><span>${E(rotulo)}</span>${html}</label>`;
 
+// ================================================================== meta de CMV (destaque; não bloqueia nada)
+/** Diferença em pontos percentuais; null quando falta a meta ou o CMV. */
+export const difMeta = (cmv, meta) => (meta == null || cmv == null ? null : cmv - meta);
+export const textoMeta = (d) => (d == null ? "" : `${d > 0 ? "+" : d < 0 ? "−" : ""}${numero(Math.abs(d), 1)} p.p.`);
+const marcaMeta = (cmv, meta) => { const d = difMeta(cmv, meta); return d == null ? "" : `<small class="c3-meta ${d > 0 ? "c3-meta-acima" : ""}" title="Diferença para a meta de CMV de ${numero(meta, 1)}%">${textoMeta(d)}</small>`; };
+const campoMeta = (meta, editar) => (editar
+  ? `<label class="c3-campo c3-campo-meta"><span>Meta de CMV (%)</span><input id="c3-meta" inputmode="decimal" autocomplete="off" value="${meta != null ? E(String(meta).replace(".", ",")) : ""}" placeholder="ex.: 30" /></label>`
+  : meta != null ? `<p class="c3-meta-lida">Meta de CMV: <b>${numero(meta, 1)}%</b></p>` : "");
+/** Acima da meta por tipo de preço. As três contas nunca se somam: são bases diferentes. */
+export function resumoMeta(lista, meta) {
+  if (meta == null) return null;
+  const grupo = (origem) => { const l = lista.filter((c) => c.origem === origem && c.cmv != null); return { total: l.length, acima: l.filter((c) => c.cmv > meta).sort((a, b) => b.cmv - a.cmv) }; };
+  return { vigente: grupo("vigente"), referencia: grupo("referencia"), buffet: grupo("buffet") };
+}
+function painelMeta(com, meta, editar) {
+  const r = resumoMeta(com, meta);
+  const parte = (g, rot) => (g.total ? `<div><dt>${rot}</dt><dd class="${g.acima.length ? "c3-ruim" : ""}">${g.acima.length}<em> de ${g.total}</em></dd><small>acima da meta</small></div>` : "");
+  const lista = r ? r.vigente.acima.concat(r.buffet.acima).sort((a, b) => b.cmv - a.cmv).slice(0, 8) : [];
+  return `<section class="c3-graf c3-painel-meta" aria-labelledby="c3-meta-t"><div class="c3-topo"><div><h3 id="c3-meta-t">CMV frente à meta</h3><p>${meta == null ? (editar ? "Informe a meta para destacar quem passa dela. Fica salva neste navegador, para esta empresa." : "Nenhuma meta definida neste navegador.") : "A meta só destaca; não bloqueia homologação nem venda."}</p></div>${campoMeta(meta, editar)}</div>
+    ${r ? `<dl class="c3-meta-grupos">${parte(r.vigente, "Com preço vigente")}${parte(r.buffet, "Buffet, tarifa normal")}${parte(r.referencia, "Com preço de referência")}</dl>
+    ${lista.length ? `<ul class="c3-usos">${lista.map((c) => `<li><button type="button" class="c3-link" data-acao="abrir-ficha" data-id="${E(c.i.id)}">${E(c.i.nome)}</button><small>CMV ${pct(c.cmv, 1)}, ${textoMeta(c.cmv - meta)}${c.origem === "buffet" ? " (buffet)" : ""}</small></li>`).join("")}</ul>` : '<p class="c3-nota">Nenhum produto com preço vigente ou buffet acima da meta.</p>'}` : ""}
+  </section>`;
+}
+
 // ================================================================== gráficos (barras horizontais, uma medida por vez)
 function barras(titulo, sub, linhas, { formato, max = null, vazioTxt = "Sem dados suficientes." }) {
   const topoV = max ?? Math.max(0, ...linhas.map((l) => Math.abs(l.valor)));
@@ -95,7 +119,7 @@ function distribuicaoCmv(lista) {
 }
 
 // ================================================================== VISÃO GERAL
-export function telaVisao({ itens, saude, verCustos }) {
+export function telaVisao({ itens, saude, verCustos, meta = null, editarMeta = false }) {
   const lista = ativos(itens ?? []);
   const fichas = (itens ?? []).filter((i) => !i.revenda && !i.sem_composicao && i.disponibilidade !== "inativo");
   const homologadas = fichas.filter((i) => i.situacao === "homologada" || i.situacao === "padronizada").length;
@@ -124,6 +148,7 @@ export function telaVisao({ itens, saude, verCustos }) {
     { rotulo: "Preço de referência", valor: n((c) => c.origem === "referencia") }, { rotulo: "CMV com preço firme", valor: firmes.length },
   ].map((x) => ({ ...x, nota: `${lista.length ? Math.round((x.valor / lista.length) * 100) : 0}%` }));
   return `${cabecalho}${kpis}
+  ${painelMeta(com, meta, editarMeta)}
   <div class="c3-grade">
     ${distribuicaoCmv(com)}
     ${barras("Margem bruta média por categoria", "Média simples dos produtos com preço vigente ou buffet; não é lucro", porCategoria, { formato: (v) => pct(v, 1), max: 100 })}
@@ -146,19 +171,21 @@ export function ordenarLinhas(linhas, chave, dir = 1) {
     return (typeof x === "string" ? x.localeCompare(y, "pt-BR") : x - y) * dir || a.i.nome.localeCompare(b.i.nome, "pt-BR");
   });
 }
-export function filtrarLinhas(linhas, f) {
+export function filtrarLinhas(linhas, f, meta = null) {
   const q = semAcento(f.busca).trim();
   return linhas.filter((l) => (!q || semAcento(l.i.nome).includes(q))
     && (f.categoria === "todas" || l.i.tipo === f.categoria)
     && (f.modalidade === "todas" || l.mod === f.modalidade)
     && (f.situacao === "todas" ? l.i.disponibilidade !== "inativo" : f.situacao === "revisao" ? ["revisao", "sem_receita", "sem_custo"].includes(l.sit.chave) : l.sit.chave === f.situacao)
-    && (f.preco === "todos" || (f.preco === "sem" ? l.c.origem == null : l.c.origem === f.preco)));
+    && (f.preco === "todos" || (f.preco === "sem" ? l.c.origem == null : l.c.origem === f.preco))
+    && (meta == null || !f.meta || f.meta === "todos" || (l.c.cmv != null && (f.meta === "acima" ? l.c.cmv > meta : l.c.cmv <= meta))));
 }
 const linhasDe = (itens) => finais(itens).map((i) => ({ i, c: comercial(i), mod: modalidade(i), sit: situacaoDe(i) }));
 
-export function telaProdutos({ itens, filtros: f, ordem, aberto, limite, verCustos, controles, lote, novaFicha, podeImportar }) {
+export function telaProdutos({ itens, filtros: f, ordem, aberto, limite, verCustos, controles, lote, novaFicha, podeImportar, visao = "tabela", meta = null, editarMeta = false }) {
   const todas = linhasDe(itens);
-  const linhas = ordenarLinhas(filtrarLinhas(todas, f), ordem.chave, ordem.dir);
+  const m = verCustos ? meta : null;
+  const linhas = ordenarLinhas(filtrarLinhas(todas, f, m), ordem.chave, ordem.dir);
   const vis = linhas.slice(0, limite);
   const cols = COLUNAS.filter(([k]) => verCustos || !COM_VALORES.includes(k));
   const cats = [...new Set(todas.map((l) => l.i.tipo))].map((t) => [t, categoriaDe(t)]).sort((a, b) => a[1].localeCompare(b[1], "pt-BR"));
@@ -170,10 +197,15 @@ export function telaProdutos({ itens, filtros: f, ordem, aberto, limite, verCust
     ${campo("Venda", `<select data-c3-filtro="modalidade"><option value="todas">Todas</option>${opcoes(mods, f.modalidade)}</select>`)}
     ${campo("Situação", `<select data-c3-filtro="situacao">${opcoes([["todas", "Todas"], ["oficial", "Oficiais"], ["revisao", "Em revisão"], ["sem_receita", "Sem receita"], ["pausado", "Pausados"], ["inativo", "Inativos"]], f.situacao)}</select>`)}
     ${verCustos ? campo("Preço", `<select data-c3-filtro="preco">${opcoes([["todos", "Todos"], ["vigente", "Vigente"], ["referencia", "Só referência"], ["buffet", "Buffet"], ["sem", "Sem preço"]], f.preco)}</select>`) : ""}
+    ${m != null ? campo("Meta", `<select data-c3-filtro="meta">${opcoes([["todos", "Todos"], ["acima", "Acima da meta"], ["dentro", "Dentro da meta"]], f.meta ?? "todos")}</select>`) : ""}
+    ${visao === "vitrine" ? campo("Ordenar", `<select data-c3-ordenar>${opcoes(cols.filter(([k]) => k !== "modalidade").flatMap(([k, r]) => (COM_VALORES.includes(k) ? [[`${k}:-1`, `${r}, maior primeiro`], [`${k}:1`, `${r}, menor primeiro`]] : [[`${k}:1`, r]])), `${ordem.chave}:${ordem.dir}`)}</select>`) : ""}
+    ${verCustos ? campoMeta(meta, editarMeta) : ""}
   </div>
   ${lote?.(linhas.map((l) => l.i), vis.map((l) => l.i)) ?? ""}
+  <div class="c3-barra-lista">
   <p class="c3-contagem" aria-live="polite">${linhas.length} produto${linhas.length === 1 ? "" : "s"}${linhas.length !== todas.length ? ` de ${todas.length}` : ""}</p>
-  ${!linhas.length ? vazio("Nenhum produto com esses filtros", "Limpe a busca ou troque os filtros.", `<button class="c2-btn c2-btn-sec" data-c3="limpar">Limpar filtros</button>`) : `
+  <div class="c3-seg" role="group" aria-label="Visualização">${[["tabela", "Tabela"], ["vitrine", "Vitrine"]].map(([k, r]) => `<button type="button" data-c3-modo-lista="${k}" aria-pressed="${visao === k}">${r}</button>`).join("")}</div></div>
+  ${!linhas.length ? vazio("Nenhum produto com esses filtros", "Limpe a busca ou troque os filtros.", `<button class="c2-btn c2-btn-sec" data-c3="limpar">Limpar filtros</button>`) : visao === "vitrine" ? vitrine(vis, { verCustos, controles, meta: m }) : `
   <div class="c3-envolve"><table class="c3-tabela"><thead><tr><th class="c3-col-x"><span class="c2-sr">Detalhes</span></th>
     ${cols.map(([k, r, num]) => `<th scope="col" class="${num ? "c3-num" : ""}" aria-sort="${ordem.chave === k ? (ordem.dir > 0 ? "ascending" : "descending") : "none"}"><button class="c3-ord" data-c3-ordem="${k}">${r}</button></th>`).join("")}
     <th class="c3-col-menu"><span class="c2-sr">Ações</span></th></tr></thead>
@@ -184,13 +216,29 @@ export function telaProdutos({ itens, filtros: f, ordem, aberto, limite, verCust
       <td data-rotulo="Venda">${E(l.mod)}</td>
       ${verCustos ? `<td data-rotulo="Custo" class="c3-num">${custoTxt(c)}${refCusto(i)}</td>
       <td data-rotulo="Preço" class="c3-num ${c.origem === "referencia" ? "c3-ref" : ""}">${dado(c.preco, moeda)}${marca(c.origem)}</td>
-      <td data-rotulo="CMV" class="c3-num ${c.origem === "referencia" ? "c3-ref" : ""} ${c.cmv > 100 ? "c3-ruim" : ""}">${dado(c.cmv, (v) => pct(v, 1))}</td>
+      <td data-rotulo="CMV" class="c3-num ${c.origem === "referencia" ? "c3-ref" : ""} ${c.cmv > 100 ? "c3-ruim" : ""}">${dado(c.cmv, (v) => pct(v, 1))}${marcaMeta(c.cmv, m)}</td>
       <td data-rotulo="Margem R$" class="c3-num ${c.origem === "referencia" ? "c3-ref" : ""} ${c.margem < 0 ? "c3-ruim" : ""}">${dado(c.margem, moeda)}</td>
       <td data-rotulo="Margem %" class="c3-num ${c.origem === "referencia" ? "c3-ref" : ""} ${c.margem < 0 ? "c3-ruim" : ""}">${dado(c.margemPct, (v) => pct(v, 1))}</td>` : ""}
       <td data-rotulo="Situação">${chip(l.sit)}</td>
       <td class="c3-col-menu"><span class="c2-lin-ctl c3-ctl">${controles?.(i) ?? ""}</span></td></tr>
     ${ab ? `<tr class="c3-detalhe"><td colspan="${cols.length + 2}"><div id="c3-det-${E(i.id)}" class="c3-det">${detalhe(l, verCustos)}</div></td></tr>` : ""}`; }).join("")}</tbody></table></div>`}
   ${linhas.length > vis.length ? `<div class="c3-mais"><button class="c2-btn c2-btn-sec" data-c3="mais">Mostrar mais ${Math.min(50, linhas.length - vis.length)}</button></div>` : ""}`;
+}
+
+/** Vitrine: os mesmos itens, filtros e números da tabela, com a foto cadastrada. Sem foto, um desenho da categoria. */
+function vitrine(linhas, { verCustos, controles, meta }) {
+  const par = (r, v, cls = "") => `<div><dt>${r}</dt><dd class="${cls}">${v}</dd></div>`;
+  return `<ul class="c3-vitrine">${linhas.map(({ i, c, mod, sit }) => { const ref = c.origem === "referencia" ? "c3-ref" : ""; return `<li class="c3-card ${i.disponibilidade && i.disponibilidade !== "ativo" ? "c3-apagada" : ""}">
+    <div class="c3-foto ${i.imagem_url ? "" : "c3-sem-foto"}">${i.imagem_url ? `<img src="${E(i.imagem_url)}" alt="Foto de ${E(i.nome)}" loading="lazy" />` : `${ilustracao(i.tipo)}<small>Sem foto</small>`}</div>
+    <span class="c2-lin-ctl c3-ctl c3-card-ctl">${controles?.(i) ?? ""}</span>
+    <div class="c3-card-corpo">
+      <p class="c3-card-cat">${E(categoriaDe(i.tipo))}<span>${E(mod)}</span></p>
+      <h3><button type="button" class="c3-nome" data-acao="abrir-ficha" data-id="${E(i.id)}">${E(i.nome)}</button></h3>
+      ${chip(sit)}
+      ${verCustos ? `<p class="c3-card-preco ${ref}">${c.preco != null ? `${moeda(c.preco)}${marca(c.origem)}` : '<span class="c3-nd">Sem preço</span>'}</p>
+      <dl>${par("Custo", `${custoTxt(c)}${refCusto(i)}`)}${par("CMV", `${dado(c.cmv, (v) => pct(v, 1))}${marcaMeta(c.cmv, meta)}`, `${ref} ${c.cmv > 100 ? "c3-ruim" : ""}`)}
+        ${par("Margem R$", dado(c.margem, moeda), `${ref} ${c.margem < 0 ? "c3-ruim" : ""}`)}${par("Margem %", dado(c.margemPct, (v) => pct(v, 1)), `${ref} ${c.margem < 0 ? "c3-ruim" : ""}`)}</dl>` : ""}
+    </div></li>`; }).join("")}</ul>`;
 }
 
 function detalhe({ i, c }, verCustos) {
@@ -288,7 +336,7 @@ export function telaInsumos({ insumos, filtros: f, aberto, limite, podeEditar })
 }
 
 // ================================================================== CMV E RENTABILIDADE
-export const ORDENS_RENT = [["maior_margem", "Maior margem"], ["menor_margem", "Menor margem"], ["maior_cmv", "Maior CMV"], ["maior_custo", "Maior custo"], ["negativa", "Margem negativa"], ["incompleta", "Informações incompletas"]];
+export const ORDENS_RENT = [["maior_margem", "Maior margem"], ["menor_margem", "Menor margem"], ["maior_cmv", "Maior CMV"], ["maior_custo", "Maior custo"], ["acima_meta", "Acima da meta de CMV"], ["negativa", "Margem negativa"], ["incompleta", "Informações incompletas"]];
 const temSabores = (itens) => finais(itens).some((i) => /\b(160|500) ?ML\b/.test(semAcento(i.nome)) && !i.revenda);
 export function visoesRentabilidade(itens) {
   const l = [["ranking", "Ranking"]];
@@ -297,21 +345,22 @@ export function visoesRentabilidade(itens) {
   return l;
 }
 
-export function telaRentabilidade({ itens, estado: s, limite, simulador }) {
+export function telaRentabilidade({ itens, estado: s, limite, simulador, meta = null, editarMeta = false }) {
   const visoes = visoesRentabilidade(itens);
   const visao = visoes.some(([k]) => k === s.visao) ? s.visao : "ranking";
   const cab = `${topo("CMV e rentabilidade", "Margem bruta é preço menos ingredientes e embalagem. Não é lucro líquido: não desconta aluguel, folha nem impostos.", `<button class="c2-btn c2-btn-sec" data-area-ir="precificacao">Simular preço</button>`)}
     ${visoes.length > 1 ? `<div class="c3-seg" role="group" aria-label="Visão">${visoes.map(([k, r]) => `<button type="button" data-c3-visao="${k}" aria-pressed="${k === visao}">${r}</button>`).join("")}</div>` : ""}`;
-  if (visao === "buffet") return cab + tabelaBuffet(itens, s);
-  if (visao === "sabores") return cab + matrizSabores(itens);
+  const metaHtml = campoMeta(meta, editarMeta);
+  if (visao === "buffet") return `${cab}<div class="c3-filtros">${metaHtml}</div>${tabelaBuffet(itens, s, meta)}`;
+  if (visao === "sabores") return `${cab}<div class="c3-filtros">${metaHtml}</div>${matrizSabores(itens, meta)}`;
   const linhas = linhasDe(itens).filter((l) => l.i.disponibilidade !== "inativo");
-  const o = s.ordem;
-  const usa = o === "incompleta" ? linhas.filter((l) => l.c.cmv == null) : o === "negativa" ? linhas.filter((l) => l.c.margem != null && l.c.margem < 0) : linhas.filter((l) => (o === "maior_custo" ? l.c.custo != null && !l.c.unidadeCusto : l.c.cmv != null));
-  const chave = { maior_margem: ["margemPct", -1], menor_margem: ["margemPct", 1], maior_cmv: ["cmv", -1], maior_custo: ["custo", -1], negativa: ["margem", 1], incompleta: ["nome", 1] }[o];
+  const o = s.ordem === "acima_meta" && meta == null ? "maior_cmv" : s.ordem;
+  const usa = o === "acima_meta" ? linhas.filter((l) => l.c.cmv != null && l.c.cmv > meta) : o === "incompleta" ? linhas.filter((l) => l.c.cmv == null) : o === "negativa" ? linhas.filter((l) => l.c.margem != null && l.c.margem < 0) : linhas.filter((l) => (o === "maior_custo" ? l.c.custo != null && !l.c.unidadeCusto : l.c.cmv != null));
+  const chave = { maior_margem: ["margemPct", -1], menor_margem: ["margemPct", 1], maior_cmv: ["cmv", -1], acima_meta: ["cmv", -1], maior_custo: ["custo", -1], negativa: ["margem", 1], incompleta: ["nome", 1] }[o];
   const l = ordenarLinhas(usa, chave[0], chave[1]);
   const vis = l.slice(0, limite);
   const direto = (x) => (x.c.origem !== "buffet" && x.c.custo != null && x.i.mao_de_obra != null ? x.c.custo + x.i.mao_de_obra : null);
-  return `${cab}<div class="c3-filtros">${campo("Classificar por", `<select data-c3-filtro="ordem">${opcoes(ORDENS_RENT, o)}</select>`)}</div>
+  return `${cab}<div class="c3-filtros">${campo("Classificar por", `<select data-c3-filtro="ordem">${opcoes(ORDENS_RENT.filter(([k]) => k !== "acima_meta" || meta != null), o)}</select>`)}${metaHtml}</div>
   <p class="c3-contagem">${l.length} produto${l.length === 1 ? "" : "s"}</p>
   ${!l.length ? vazio(o === "negativa" ? "Nenhum produto com margem negativa" : "Nada nesta classificação", o === "negativa" ? "Entre os produtos com custo e preço, todos deixam margem." : "Ainda não há dados suficientes.") : `<div class="c3-envolve"><table class="c3-tabela">
     <thead><tr><th scope="col">Produto</th><th scope="col" class="c3-num">Preço</th><th scope="col" class="c3-num">Ingredientes</th><th scope="col" class="c3-num">Embalagem</th><th scope="col" class="c3-num">CMV</th><th scope="col" class="c3-num">Margem bruta</th><th scope="col" class="c3-num">Mão de obra</th><th scope="col" class="c3-num">Custo direto</th><th scope="col" class="c3-num">Saldo após custos diretos</th></tr></thead>
@@ -320,7 +369,7 @@ export function telaRentabilidade({ itens, estado: s, limite, simulador }) {
       <td data-rotulo="Preço" class="c3-num ${r}">${dado(c.preco, moeda)}${marca(c.origem)}</td>
       <td data-rotulo="Ingredientes" class="c3-num">${dado(c.custo == null ? null : c.custo - (emb ?? 0), moeda)}</td>
       <td data-rotulo="Embalagem" class="c3-num">${dado(c.custo == null ? null : emb, moeda)}</td>
-      <td data-rotulo="CMV" class="c3-num ${r}">${dado(c.cmv, (v) => pct(v, 1))}</td>
+      <td data-rotulo="CMV" class="c3-num ${r}">${dado(c.cmv, (v) => pct(v, 1))}${marcaMeta(c.cmv, meta)}</td>
       <td data-rotulo="Margem bruta" class="c3-num ${r} ${c.margem < 0 ? "c3-ruim" : ""}">${dado(c.margem, moeda)}<small>${c.margemPct != null ? ` ${pct(c.margemPct, 0)}` : ""}</small></td>
       <td data-rotulo="Mão de obra" class="c3-num">${dado(c.origem === "buffet" ? null : i.mao_de_obra, moeda)}</td>
       <td data-rotulo="Custo direto" class="c3-num">${dado(d, moeda)}</td>
@@ -330,17 +379,18 @@ export function telaRentabilidade({ itens, estado: s, limite, simulador }) {
 }
 
 const PESO_ORIGEM = { autorizado: "Autorizado", declarado_no_nome: "Declarado no nome", ficha: "Rendimento da ficha" };
-function tabelaBuffet(itens, s) {
+function tabelaBuffet(itens, s, meta) {
   const l = finais(itens).filter((i) => ehBuffet(i) && i.disponibilidade !== "inativo");
   const faixas = l[0]?.buffet.faixas ?? [];
   const t = Math.min(s.tarifa, faixas.length - 1);
   const linhas = l.map((i) => ({ i, c: comercial(i, t) })).sort((a, b) => b.c.cmv - a.c.cmv);
+  const acima = meta == null ? null : linhas.filter((x) => x.c.cmv > meta).length;
   return `<ul class="c3-tarifas" aria-label="Tarifa do buffet">${faixas.map((f, k) => `<li><button type="button" data-c3-tarifa="${k}" aria-pressed="${k === t}"><span>${E(f.rotulo)}</span><strong>${moeda(f.preco_kg)}<small>/kg</small></strong></button></li>`).join("")}</ul>
-  <p class="c3-nota">Cada linha é a rentabilidade daquele item sozinho, se vendido na tarifa escolhida. Não é o resultado do buffet, que depende do que cada cliente serve. Nenhum peso desta lista foi conferido em balança pelo sistema.</p>
+  <p class="c3-nota">Cada linha é a rentabilidade daquele item sozinho, se vendido na tarifa escolhida. Não é o resultado do buffet, que depende do que cada cliente serve. Nenhum peso desta lista foi conferido em balança pelo sistema.${acima == null ? "" : ` <b>${acima} de ${linhas.length} itens acima da meta nesta tarifa.</b>`}</p>
   <div class="c3-envolve"><table class="c3-tabela"><thead><tr><th scope="col">Item</th><th scope="col">Origem do peso</th><th scope="col" class="c3-num">Custo por kg</th><th scope="col" class="c3-num">CMV</th><th scope="col" class="c3-num">Margem por kg</th><th scope="col" class="c3-num">Margem %</th></tr></thead>
   <tbody>${linhas.map(({ i, c }) => `<tr><th scope="row" data-rotulo="Item"><button class="c3-nome" data-acao="abrir-ficha" data-id="${E(i.id)}">${E(i.nome)}</button></th>
     <td data-rotulo="Origem do peso">${E(PESO_ORIGEM[i.peso_origem] ?? "Rendimento da ficha")}</td><td data-rotulo="Custo por kg" class="c3-num">${moeda(c.custo)}${refCusto(i)}</td>
-    <td data-rotulo="CMV" class="c3-num ${c.cmv > 100 ? "c3-ruim" : ""}">${pct(c.cmv, 1)}</td><td data-rotulo="Margem por kg" class="c3-num ${c.margem < 0 ? "c3-ruim" : ""}">${moeda(c.margem)}</td><td data-rotulo="Margem %" class="c3-num ${c.margem < 0 ? "c3-ruim" : ""}">${pct(c.margemPct, 1)}</td></tr>`).join("")}</tbody></table></div>`;
+    <td data-rotulo="CMV" class="c3-num ${c.cmv > 100 ? "c3-ruim" : ""}">${pct(c.cmv, 1)}${marcaMeta(c.cmv, meta)}</td><td data-rotulo="Margem por kg" class="c3-num ${c.margem < 0 ? "c3-ruim" : ""}">${moeda(c.margem)}</td><td data-rotulo="Margem %" class="c3-num ${c.margem < 0 ? "c3-ruim" : ""}">${pct(c.margemPct, 1)}</td></tr>`).join("")}</tbody></table></div>`;
 }
 
 const SINONIMOS = [[/ RECEITA NOVA\b/, ""], [/^CHOCOLATE BELGA ZERO( ADICAO DE ACUCARES)?$/, "BELGA ZERO"], [/^CHEESE ?CAKE FRUTAS VERMELHAS$/, "CHEESE CAKE DE FRUTAS VERMELHAS"], [/^CHEESECAKE ZERO$/, "CHEESE CAKE ZERO"], [/^MARACUJA$/, "MARACUJA"], [/^CARMELO SALGADO$/, "CARAMELO SALGADO"], [/^FLOCOS DE NUTELA$/, "FLOCOS DE NUTELLA"]];
@@ -354,7 +404,7 @@ export function saborDe(nome) {
   return { sabor: n, tamanho, canal };
 }
 const COLS_SABOR = [["balcao", "160", "Balcão 160 ml"], ["balcao", "500", "Balcão 500 ml"], ["delivery", "160", "Delivery 160 ml"], ["delivery", "500", "Delivery 500 ml"]];
-function matrizSabores(itens) {
+function matrizSabores(itens, meta) {
   const g = new Map();
   for (const i of finais(itens).filter((x) => x.disponibilidade !== "inativo" && !x.revenda)) {
     const s = saborDe(i.nome); const x = g.get(s.sabor) ?? { sabor: s.sabor, base: null, cel: {} };
@@ -364,7 +414,7 @@ function matrizSabores(itens) {
   const linhas = [...g.values()].filter((x) => Object.keys(x.cel).length).sort((a, b) => a.sabor.localeCompare(b.sabor, "pt-BR"));
   const cel = (i) => { if (!i) return '<span class="c3-nd">—</span>'; const c = comercial(i);
     if (i.sem_composicao) return `<button class="c3-cel" data-acao="abrir-ficha" data-id="${E(i.id)}"><span class="c3-pend">peso pendente</span><small>${c.preco != null ? moeda(c.preco) : "sem preço"}</small></button>`;
-    return `<button class="c3-cel" data-acao="abrir-ficha" data-id="${E(i.id)}"><span>${custoTxt(c)}${refCusto(i)}</span><small>${c.preco != null ? `${moeda(c.preco)}${c.origem === "referencia" ? " ref." : ""} · CMV ${c.cmv != null ? pct(c.cmv, 0) : "—"}` : "sem preço"}</small></button>`; };
+    return `<button class="c3-cel" data-acao="abrir-ficha" data-id="${E(i.id)}"><span>${custoTxt(c)}${refCusto(i)}</span><small>${c.preco != null ? `${moeda(c.preco)}${c.origem === "referencia" ? " ref." : ""} · CMV ${c.cmv != null ? pct(c.cmv, 0) : "—"}` : "sem preço"}</small>${marcaMeta(c.cmv, meta)}</button>`; };
   return `<p class="c3-nota">Um sabor tem uma receita-base (custo por quilo) e potes por tamanho e canal. Onde falta o peso servido, o custo não é calculado.</p>
   <div class="c3-envolve"><table class="c3-tabela c3-matriz"><thead><tr><th scope="col">Sabor</th><th scope="col" class="c3-num">Receita-base</th>${COLS_SABOR.map(([, , r]) => `<th scope="col" class="c3-num">${r}</th>`).join("")}</tr></thead>
   <tbody>${linhas.map((x) => `<tr><th scope="row" data-rotulo="Sabor">${E(x.sabor)}</th><td data-rotulo="Receita-base" class="c3-num">${x.base ? `<button class="c3-cel" data-acao="abrir-ficha" data-id="${E(x.base.id)}"><span>${custoTxt(comercial(x.base))}</span></button>` : '<span class="c3-nd">—</span>'}</td>

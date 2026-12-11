@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ABAS, modalidade, situacaoDe, comercial, ordenarLinhas, filtrarLinhas, saborDe, visoesRentabilidade, telaVisao, telaProdutos, htmlComposicao } from "../src/produtosCmv3.js";
+import { ABAS, modalidade, situacaoDe, comercial, ordenarLinhas, filtrarLinhas, saborDe, visoesRentabilidade, telaVisao, telaProdutos, htmlComposicao, difMeta, textoMeta, resumoMeta, telaRentabilidade } from "../src/produtosCmv3.js";
 
 const item = (x) => ({ id: "x", nome: "PRODUTO", tipo: "sobremesa", vendavel: true, disponibilidade: "ativo", situacao: "homologada", rendimento: 1, custo: 5, principal: null, ...x });
 const faixas = [{ rotulo: "Normal", preco_kg: 100 }, { rotulo: "Quarta", preco_kg: 50 }];
@@ -68,3 +68,36 @@ test("composição: custo desconhecido aparece como traço e nomes são escapado
   assert.match(html, /c3-nd/);
   assert.doesNotMatch(html, /R\$ 0,00(?!<\/td><td class="c3-num">R\$ 0,00)/);
 });
+
+const FILTROS = { busca: "", categoria: "todas", modalidade: "todas", situacao: "todas", preco: "todos", meta: "todos" };
+const produtos = (extra) => telaProdutos({ filtros: FILTROS, ordem: { chave: "nome", dir: 1 }, aberto: null, limite: 10, verCustos: true, novaFicha: "", ...extra });
+
+test("meta: diferença em pontos percentuais; vigente, referência e buffet nunca se somam", () => {
+  assert.equal(textoMeta(difMeta(33.2, 30)), "+3,2 p.p.");
+  assert.equal(textoMeta(difMeta(29, 30)), "−1 p.p.");
+  assert.equal(difMeta(null, 30), null);
+  const r = resumoMeta([{ origem: "vigente", cmv: 40 }, { origem: "referencia", cmv: 50 }, { origem: "buffet", cmv: 20 }, { origem: "vigente", cmv: null }], 30);
+  assert.deepEqual([r.vigente.total, r.vigente.acima.length, r.referencia.acima.length, r.buffet.acima.length], [1, 1, 1, 0]);
+});
+
+test("meta: filtro acima da meta e campo só editável por quem pode", () => {
+  const itens = [item({ id: "a", nome: "CARO", principal: { preco: 10, cmv_pct: 50, margem_bruta: 5, margem_bruta_pct: 50 } }), item({ id: "b", nome: "BARATO", principal: { preco: 100, cmv_pct: 5, margem_bruta: 95, margem_bruta_pct: 95 } })];
+  const html = produtos({ itens, meta: 30, editarMeta: true, filtros: { ...FILTROS, meta: "acima" } });
+  assert.match(html, /CARO/); assert.doesNotMatch(html, /BARATO/); assert.match(html, /\+20 p\.p\./); assert.match(html, /id="c3-meta"/);
+  assert.doesNotMatch(produtos({ itens, meta: 30, editarMeta: false }), /id="c3-meta"/);
+});
+
+test("meta no buffet: cada tarifa tem a própria comparação", () => {
+  const itens = [item({ unidade_rendimento: "kg", buffet: { custo_kg: 25, faixas } })];
+  const em = (tarifa) => telaRentabilidade({ itens, estado: { visao: "buffet", ordem: "maior_cmv", tarifa }, limite: 10, meta: 30 });
+  assert.match(em(0), /0 de 1 itens acima/);
+  assert.match(em(1), /1 de 1 itens acima/);
+});
+
+test("vitrine: mesma lista da tabela, foto cadastrada ou placeholder, sem valores para quem não vê custo", () => {
+  const itens = [item({ nome: "COM FOTO", imagem_url: "https://exemplo.test/f.jpg", principal: { preco: 9, cmv_pct: 50, margem_bruta: 4, margem_bruta_pct: 44 } }), item({ id: "y", nome: "SEM FOTO", custo: null })];
+  const html = produtos({ itens, visao: "vitrine" });
+  assert.match(html, /<img src="https:\/\/exemplo\.test\/f\.jpg"/); assert.match(html, /c3-sem-foto/); assert.doesNotMatch(html, /c3-tabela/);
+  assert.doesNotMatch(produtos({ itens: [item({ nome: "X", custo: null })], visao: "vitrine", verCustos: false }), /R\$|CMV|Margem/);
+});
+

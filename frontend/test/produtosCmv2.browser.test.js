@@ -675,7 +675,7 @@ describe("Produtos / CMV — gestão comercial (navegador real)", { skip: PULAR,
     await app.pagina.click('.c2-nav-item[data-area="produtos"]'); await app.pagina.waitForSelector(".c3-tabela");
     return app;
   };
-  const nomes = (pagina) => pagina.$$eval(".c3-tabela .c3-nome", (e) => e.map((x) => x.textContent.trim()).sort());
+  const nomes = (pagina) => pagina.$$eval(".c3-tabela .c3-nome, .c3-card .c3-nome", (e) => e.map((x) => x.textContent.trim()).sort());
 
   test("filtros com contagem, menu de três pontos, lote com confirmação e histórico", async () => {
     const { pagina, contexto, erros } = await abrirCatalogo();
@@ -708,6 +708,26 @@ describe("Produtos / CMV — gestão comercial (navegador real)", { skip: PULAR,
       assert.match(await pagina.textContent(".c3-contagem"), /^4 produtos/);
       await pagina.click('.c2-menu-btn[data-id="cook"]'); await pagina.click('.c2-menu [data-com="historico"]');
       await pagina.waitForSelector(".c2-dialogo[open] h2");
+      assert.deepEqual(erros, []);
+    } finally { await contexto.close(); }
+  });
+
+  test("vitrine e meta de CMV: mesmos filtros, preferência por empresa que sobrevive ao recarregar, sem bloquear nada", async () => {
+    const { pagina, contexto, erros } = await abrirCatalogo();
+    try {
+      await pagina.click('[data-c3-modo-lista="vitrine"]'); await pagina.waitForSelector(".c3-card");
+      assert.deepEqual(await nomes(pagina), ["BOLO BASE", "CAPPUCCINO", "COOKIE TRADICIONAL"]);
+      assert.equal(await pagina.$$eval(".c3-card .c3-sem-foto", (l) => l.length), 3);
+      await pagina.fill("#c3-busca", "cappu"); await pagina.click('[data-c3-modo-lista="tabela"]'); assert.deepEqual(await nomes(pagina), ["CAPPUCCINO"]);
+      await pagina.click('[data-c3-modo-lista="vitrine"]'); await pagina.fill("#c3-busca", "");
+      await pagina.fill("#c3-meta", "32,5"); await pagina.press("#c3-meta", "Tab"); await pagina.waitForSelector('[data-c3-filtro="meta"]');
+      await pagina.fill("#c3-meta", "200"); await pagina.press("#c3-meta", "Tab");
+      assert.equal(await pagina.inputValue("#c3-meta"), "32,5", "valor fora de faixa é recusado");
+      await pagina.reload(); await pagina.waitForFunction(() => document.querySelector("#menu li[data-rota]"));
+      await abrirProdutosQualquer(pagina); await pagina.click('.c2-nav-item[data-area="produtos"]'); await pagina.waitForSelector(".c3-card");
+      assert.equal(await pagina.inputValue("#c3-meta"), "32,5");
+      assert.ok(await semRolagemHorizontal(pagina));
+      assert.ok(!api.corpos.some((x) => /homologacao/.test(x.chamada)), "meta não mexe em homologação");
       assert.deepEqual(erros, []);
     } finally { await contexto.close(); }
   });

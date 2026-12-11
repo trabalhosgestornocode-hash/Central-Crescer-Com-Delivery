@@ -19,7 +19,7 @@ import { naturezaCusto } from "../insumos/insumos.calc.js";
 import { pendenciasCargaAbertas, CODIGOS_CARGA_BLOQUEANTES } from "./pendenciasCarga.js";
 import { homologadasComInconsistencia } from "./integridade.js";
 import { montarCatalogo } from "./catalogoIndicadores.js";
-import { complementar, arvoreDaFicha, insumosComDependentes } from "./gerencial.js";
+import { complementar, arvoreDaFicha, insumosComDependentes, caminhoDaFoto, aplicarFotos } from "./gerencial.js";
 import { planejarHomologacao } from "./homologacao.js";
 import { montarRetrato, compararRetratos, variacaoFinanceira, temPreparo } from "./versoes.js";
 import { disponibilidadeDe } from "./disponibilidade.js";
@@ -137,7 +137,18 @@ export async function catalogo({ organizacaoId }) {
   const c = await contexto(organizacaoId, { incluirInativos: true });
   const base = montarCatalogo(c);
   const maoDeObra = await carregarMaoDeObra(organizacaoId).catch(() => new Map());
-  return { ...base, itens: complementar(base.itens, { grafo: c.grafo, maoDeObra, origens: c.origens }) };
+  const itens = complementar(base.itens, { grafo: c.grafo, maoDeObra, origens: c.origens });
+  return { ...base, itens: aplicarFotos(itens, organizacaoId, await assinarFotos(itens, organizacaoId)) };
+}
+
+/** URLs temporárias das fotos já cadastradas (bucket privado). Falha no armazenamento só deixa o card sem foto. */
+async function assinarFotos(itens, organizacaoId) {
+  const caminhos = [...new Set(itens.map((i) => caminhoDaFoto(i.imagem_url, organizacaoId)).filter(Boolean))];
+  if (!caminhos.length) return new Map();
+  try {
+    const { data } = await supabase.storage.from("fichas-fotos").createSignedUrls(caminhos, 3600);
+    return new Map((data ?? []).filter((x) => x.signedUrl).map((x) => [x.path, x.signedUrl]));
+  } catch { return new Map(); }
 }
 
 /** Composição aberta de uma ficha (preparações expandidas, embalagens, mão de obra). */
