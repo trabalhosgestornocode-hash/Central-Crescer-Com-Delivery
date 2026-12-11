@@ -117,3 +117,91 @@ test("divergências da fila seguem o critério da tela anterior (classe DIVERGEN
   const d = dados([linha({ id: "a", classe: "DIVERGENTE" }), linha({ id: "b", situacao: "PENDENTE_REGISTRO", classe: "DIVERGENTE" }), linha({ id: "c", situacao: "CONCILIADA", classe: "DIVERGENTE" })]);
   assert.deepEqual(linhasDaCategoria(d, "divergencias", "data").map((l) => l.propostaId).sort(), ["a", "b"]);
 });
+
+// ───────── refinamento visual premium (apresentação apenas) ─────────
+import { cabecaDoAssistente, assistenteDaLinha, rodapeDoAssistente, listaCentral, evidenciasDados, resumoDaComparacao, teclasDoGuiado } from "../financeiro-v2/telasCentralConciliacao.js";
+import { pendenciaAnterior, posicaoNaFila, chaveDoConjunto } from "../financeiro-v2/telasConciliacaoBancaria.js";
+
+const ctxBase = { permissoes: [], modo: "inteligente", cat: "visao", limite: 150, busca: "", unidadeNome: "Subway Saci — Matriz" };
+test("cabeçalho: título 'Conciliação Inteligente', competência inequívoca e uma única ação de atualizar", () => {
+  const d = dados([linha({ id: "a" })]);
+  const html = centralInteligente(d, ctxBase);
+  assert.match(html, /<h1>Conciliação Inteligente<\/h1>/);
+  assert.match(html, /Competência novembro de 2026/);
+  assert.equal((html.match(/data-cc-recarregar/g) ?? []).length, 1);
+  assert.match(html, /Iniciar conciliação guiada/);
+});
+test("indicadores: saldo bancário, registrado, diferença (clicável) e progresso, sem alterar valores", () => {
+  const d = dados([linha({ id: "a" })], { saldos: { finalOficialCentavos: 686432, finalRegistradoCentavos: 2121691, inicialOficialCentavos: 214414, inicialRegistradoCentavos: 214414, diferencaCentavos: -1435259, dataFinalOficial: "2026-11-30" }, indicadores: { conciliadas: { quantidade: 1, valorCentavos: 1 }, pendentes: { quantidade: 1, valorCentavos: 1 } } });
+  const html = centralInteligente(d, ctxBase);
+  for (const r of ["Saldo bancário", "Saldo registrado", "Diferença a regularizar", "Progresso da conciliação"]) assert.match(html, new RegExp(r));
+  assert.match(html, /data-cc-diff/); assert.match(html, /role="progressbar"/);
+  assert.match(html, /R\$\s?6\.864,32/); assert.match(html, /R\$\s?21\.216,91/);
+});
+test("lista: colunas identificadas, favorecido em destaque, nome completo disponível e sugestão em título + detalhe", () => {
+  const d = dados([linha({ id: "a", classe: "PROVAVEL", favorecido: "FORNECEDOR COM NOME MUITO LONGO LTDA", candidatos: [{ valorCentavos: 10000, data: "2026-11-10", descricao: "x", pagamentos: [{ contraparte: "FORN" }] }] })]);
+  const html = listaCentral(d, { ...ctxBase, densidade: "compacto" });
+  for (const r of ["Data", "Movimentação", "Valor", "Melhor sugestão", "Confiança", "Situação"]) assert.match(html, new RegExp(`<span[^>]*>${r}</span>`));
+  assert.match(html, /title="FORNECEDOR COM NOME MUITO LONGO LTDA/);
+  assert.match(html, /cc-row__sugtit">Conferir o comprovante e vincular</);
+  assert.match(html, /cc-linhas--compacto/);
+  assert.match(listaCentral(d, { ...ctxBase, densidade: "confortavel" }), /cc-linhas--confortavel/);
+});
+test("fila: ocultar categorias vazias é preferência e não esconde o acesso (botão para mostrar, categoria selecionada e pendências preservadas)", () => {
+  const d = dados([linha({ id: "a", classe: "AMBIGUA" })]);
+  const cheia = filaCentral(d, { ...ctxBase, ocultarVazias: false });
+  const enxuta = filaCentral(d, { ...ctxBase, ocultarVazias: true });
+  assert.ok(enxuta.length < cheia.length);
+  assert.match(enxuta, /data-cc-cat="ambiguas"/); assert.doesNotMatch(enxuta, /data-cc-cat="prontas"/);
+  assert.match(enxuta, /Mostrar categorias vazias/); assert.match(cheia, /Ocultar categorias vazias/);
+  assert.match(filaCentral(d, { ...ctxBase, ocultarVazias: true, cat: "prontas" }), /data-cc-cat="prontas"/); // a selecionada nunca some
+});
+test("fila: sem selo de prioridade em cada item (só um ponto discreto nas de prioridade alta com itens)", () => {
+  const d = dados([linha({ id: "a", classe: "PROVAVEL" })]);
+  const html = filaCentral(d, ctxBase);
+  assert.doesNotMatch(html, /cc-cat__prio/); assert.match(html, /cc-cat__dot/);
+});
+const detalhe = (extra = {}) => ({ linha: linha({ id: "a", classe: "AMBIGUA", candidatos: [{ valorCentavos: 10000, data: "2026-11-10", descricao: "x", pagamentos: [{ contraparte: "FORN" }] }, { valorCentavos: 9000, data: "2026-11-09", descricao: "y", pagamentos: [{ contraparte: "OUTRO" }] }] }), conta: { nome: "Unicred" }, recursos: { escritas: false }, ...extra });
+test("assistente: movimentação, melhor sugestão, explicação, comparação recolhida e outras sugestões, sem percentual", () => {
+  const html = assistenteDaLinha(detalhe(), { contaNome: "Unicred" });
+  for (const t of ["Movimentação bancária", "Melhor sugestão", "Por que o sistema sugere isso", "Evidências a favor", "Ainda precisa confirmar", "O que fazer", "Comparação detalhada extrato × sistema", "Outras sugestões"]) assert.match(html, new RegExp(t));
+  assert.match(html, /<details class="cc-det">/); assert.doesNotMatch(html, /<details class="cc-det" open/);
+  assert.doesNotMatch(html, /\d+\s?%/);
+});
+test("assistente: com só valor e data (PROVAVEL) nunca afirma identidade comprovada", () => {
+  const d = detalhe(); d.linha.classe = "PROVAVEL";
+  const html = assistenteDaLinha(d, {});
+  assert.match(html, /identidade do favorecido ainda não foi comprovada/); assert.doesNotMatch(html, /Comprovada/);
+});
+test("cabeçalho e rodapé do assistente: navegação, posição e uma única indicação de somente leitura", () => {
+  const cab = cabecaDoAssistente(detalhe(), { posicao: { n: 3, total: 10 } });
+  assert.match(cab, /Assistente de conciliação/); assert.match(cab, /Pendência 3 de 10/); assert.match(cab, /data-cb-anterior/); assert.match(cab, /data-cb-proxima/);
+  const ro = rodapeDoAssistente(detalhe(), {}); assert.match(ro, /Somente leitura/); assert.equal((ro.match(/Somente leitura/g) ?? []).length, 1); assert.doesNotMatch(ro, /data-cc-ir-acoes/);
+  const rw = rodapeDoAssistente(detalhe({ recursos: { escritas: true } }), {}); assert.match(rw, /data-cc-ir-acoes/); assert.doesNotMatch(rw, /Somente leitura/);
+  assert.doesNotMatch(assistenteDaLinha(detalhe(), {}), /Modo somente leitura/); // o bloqueio não se repete no corpo do painel
+});
+test("evidências estruturadas e resumo da comparação vêm do motor (sem inventar)", () => {
+  assert.deepEqual(evidenciasDados(detalhe()), { favoraveis: [], contrarias: [], detalhado: false });
+  const d = detalhe({ inteligencia: { pagamentos: { sugestoes: [{ nivel: "AMBIGUA", favoraveis: [{ texto: "Mesmo valor" }], contrarias: [{ texto: "Nome não confere" }], candidato: {} }] } } });
+  assert.deepEqual(evidenciasDados(d), { favoraveis: ["Mesmo valor"], contrarias: ["Nome não confere"], detalhado: true });
+  assert.equal(resumoDaComparacao(detalhe()).find(([r]) => r === "Valor")[1], true);
+});
+test("navegação anterior/posição: só leitura de ordem; não há gravação", () => {
+  const d = dados([linha({ id: "a" }), linha({ id: "b", data: "2026-11-11" }), linha({ id: "c", data: "2026-11-12" })]);
+  const atual = { id: "b", chave: chaveDoConjunto(d), indice: 1 };
+  assert.equal(pendenciaAnterior(d, "data", atual).linha.propostaId, "a");
+  assert.equal(pendenciaAnterior(d, "data", { ...atual, id: "a" }).linha, null);
+  assert.deepEqual(posicaoNaFila(d, "data", "c"), { n: 3, total: 3 });
+});
+test("guiado: atalhos só navegam (clicam botões de navegação) e nunca disparam gravação", () => {
+  const cliques = []; const botao = (nome) => ({ disabled: false, click: () => cliques.push(nome) });
+  const mapa = { "[data-cc-guia-proxima]": botao("proxima"), "[data-cc-guia-voltar]": botao("voltar"), "[data-cc-guia-pular]": botao("pular"), "[data-cc-guia-abrir]": botao("abrir") };
+  globalThis.document = { querySelector: (s) => mapa[s] ?? null };
+  const app = { estado: { rota: "conciliacao-bancaria", cbModo: "guiado" } };
+  const tecla = (key, extra = {}) => teclasDoGuiado({ key, target: { closest: () => null }, defaultPrevented: false, preventDefault() {}, ...extra }, app);
+  tecla("ArrowRight"); tecla("ArrowLeft"); tecla("p"); tecla("Enter"); tecla("c"); tecla("v"); tecla("Delete");
+  assert.deepEqual(cliques, ["proxima", "voltar", "pular", "abrir"]);
+  assert.equal(teclasDoGuiado({ key: "ArrowRight", target: { closest: () => ({}) } }, app), false); // dentro de campo de texto: ignora
+  assert.equal(teclasDoGuiado({ key: "ArrowRight", target: { closest: () => null } }, { estado: { rota: "conciliacao-bancaria", cbModo: "inteligente" } }), false);
+  delete globalThis.document;
+});

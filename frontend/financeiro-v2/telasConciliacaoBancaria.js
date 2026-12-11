@@ -49,6 +49,20 @@ export function proximaPendencia(d, ordem = "data", atual = null) {
   const restantes = lista.filter(PENDENTE).length;
   return { linha, indice: linha ? lista.indexOf(linha) : null, fim: !linha, restantes, mensagem: linha ? null : (restantes ? "Esta é a última pendência do conjunto selecionado (não há outras depois dela)." : "Não existem pendências no conjunto selecionado.") };
 }
+/** Pendência ANTERIOR à linha aberta (mesmo conjunto e ordem). Só navegação: nada é gravado. */
+export function pendenciaAnterior(d, ordem = "data", atual = null) {
+  const lista = ordenarLinhas(d?.linhas ?? [], ordem);
+  const valida = atual && atual.chave === chaveDoConjunto(d) ? atual : null;
+  const i = valida ? lista.findIndex((l) => l.propostaId === valida.id) : -1;
+  const linha = [...lista.slice(0, i >= 0 ? i : lista.length)].reverse().find(PENDENTE) ?? null;
+  return { linha, mensagem: linha ? null : "Esta é a primeira pendência do conjunto selecionado." };
+}
+/** "Pendência N de M" da linha aberta entre as pendentes do conjunto (null quando a linha não é pendente). */
+export function posicaoNaFila(d, ordem = "data", propostaId = null) {
+  const pend = ordenarLinhas(d?.linhas ?? [], ordem).filter(PENDENTE);
+  const i = pend.findIndex((l) => l.propostaId === propostaId);
+  return i < 0 ? null : { n: i + 1, total: pend.length };
+}
 /** Posição de uma linha na lista ordenada (para lembrar a linha atual). */
 export const indiceNaLista = (d, ordem, propostaId) => ordenarLinhas(d?.linhas ?? [], ordem).findIndex((l) => l.propostaId === propostaId);
 export const PENDENTE = (l) => ["PENDENTE_VINCULO", "PENDENTE_REGISTRO", "REGISTRADA"].includes(l.situacao) && !l.parDeEstorno;
@@ -394,15 +408,20 @@ ${(d.documentos ?? []).length ? acao({ url: "/api/fv2/acoes/conciliacao-bancaria
 </details>`);
   }
   const vinculados = l.situacao === "CONCILIADA" ? "Pagamento vinculado" : l.situacao === "REGISTRADA" ? "Movimentação registrada a partir desta linha" : "Pagamento(s) possível(is)";
-  return `<div class="painel-cabeca"><h2 id="painel-titulo">Linha do extrato</h2><button type="button" class="botao-fechar" data-fechar-painel aria-label="Fechar detalhe">×</button></div>
-<p class="cb-situacao"><span class="selo selo--${TOM_SITUACAO[l.situacao] ?? "neutro"}">${esc(l.rotuloSituacao)}</span>${l.rotuloClasse ? ` <span class="selo selo--${TOM_CLASSE[l.classe] ?? "neutro"}">${esc(l.rotuloClasse)}</span>` : ""}${l.evidencias?.length ? ` <span class="nota">Evidências: ${esc(l.evidencias.join(", ").toLowerCase().replaceAll("_", " "))}</span>` : ""}</p>
-${l.parDeEstorno ? '<p class="aviso">Esta linha tem um par de pagamento e estorno no mesmo dia: o efeito líquido é zero e nada deve ser reconhecido como despesa.</p>' : ""}
-${l.divergenciaRegistrada ? `<p class="aviso aviso--alerta">Divergência registrada: ${esc(l.divergenciaRegistrada.motivo)}${l.divergenciaRegistrada.documentoFaltante ? ` · falta ${esc(l.divergenciaRegistrada.documentoFaltante)}` : ""}</p>` : ""}
-${ctx.assistente ? ctx.assistente(d, ctx) : ""}<div class="cb-lado-a-lado${ctx.assistente ? " cb-lado-a-lado--recolhido" : ""}" role="group" aria-label="Extrato e pagamentos lado a lado">${lado}<span class="par-vinculo__liga" aria-hidden="true">⇄</span><div class="cb-candidatos"><span class="par-vinculo__rotulo">${esc(vinculados)}</span>${candidatos.length ? candidatos.map(cand).join("") : l.movimentacao ? cand(l.movimentacao) : '<p class="nota">Nenhum pagamento registrado corresponde a esta linha.</p>'}</div></div>
-${l.acaoSugerida ? `<p class="cb-sugerida"><strong>Ação sugerida:</strong> ${esc(l.acaoSugerida)}</p>` : ""}
+  const aa = Boolean(ctx.assistente);
+  const cabeca = aa && ctx.cabecaAssistente ? ctx.cabecaAssistente(d, ctx) : `<div class="painel-cabeca"><h2 id="painel-titulo">Linha do extrato</h2><button type="button" class="botao-fechar" data-fechar-painel aria-label="Fechar detalhe">×</button></div>`;
+  const situacaoLegada = aa ? "" : `<p class="cb-situacao"><span class="selo selo--${TOM_SITUACAO[l.situacao] ?? "neutro"}">${esc(l.rotuloSituacao)}</span>${l.rotuloClasse ? ` <span class="selo selo--${TOM_CLASSE[l.classe] ?? "neutro"}">${esc(l.rotuloClasse)}</span>` : ""}${l.evidencias?.length ? ` <span class="nota">Evidências: ${esc(l.evidencias.join(", ").toLowerCase().replaceAll("_", " "))}</span>` : ""}</p>`;
+  const oficial = `${l.acaoSugerida && !aa ? `<p class="cb-sugerida"><strong>Ação sugerida:</strong> ${esc(l.acaoSugerida)}</p>` : ""}
 ${blocoNaLinha(d.despesaCompartilhada, l, ctx)}
 ${inteligencia(d, ctx)}
 ${blocos.join("\n")}`;
+  return `${cabeca}
+${situacaoLegada}
+${l.parDeEstorno ? '<p class="aviso">Esta linha tem um par de pagamento e estorno no mesmo dia: o efeito líquido é zero e nada deve ser reconhecido como despesa.</p>' : ""}
+${l.divergenciaRegistrada ? `<p class="aviso aviso--alerta">Divergência registrada: ${esc(l.divergenciaRegistrada.motivo)}${l.divergenciaRegistrada.documentoFaltante ? ` · falta ${esc(l.divergenciaRegistrada.documentoFaltante)}` : ""}</p>` : ""}
+${aa ? ctx.assistente(d, ctx) : ""}<div class="cb-lado-a-lado${aa ? " cb-lado-a-lado--recolhido" : ""}" role="group" aria-label="Extrato e pagamentos lado a lado">${lado}<span class="par-vinculo__liga" aria-hidden="true">⇄</span><div class="cb-candidatos"><span class="par-vinculo__rotulo">${esc(vinculados)}</span>${candidatos.length ? candidatos.map(cand).join("") : l.movimentacao ? cand(l.movimentacao) : '<p class="nota">Nenhum pagamento registrado corresponde a esta linha.</p>'}</div></div>
+${aa ? `<details class="cc-oficial"${d.recursos?.escritas === false ? "" : " open"}><summary>Ações oficiais e sugestões completas</summary>${oficial}</details>` : oficial}
+${aa && ctx.rodape ? ctx.rodape(d, ctx) : ""}`;
 }
 
 /** Lote das comprovadas: prévia revalidada (o que entra e o que fica fora, e por quê) e a confirmação. */

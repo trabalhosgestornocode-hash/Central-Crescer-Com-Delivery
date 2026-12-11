@@ -79,7 +79,7 @@ export function sugestaoDaLinha(l) {
     const dif = c.diferencaCentavos ? ` · diferença ${moeda(Math.abs(c.diferencaCentavos))}` : "";
     const mais = l.candidatos.length > 1 ? ` · +${l.candidatos.length - 1} candidato(s)` : "";
     const ROT = { COMPROVADA: "Vincular ao pagamento existente", PROVAVEL: "Conferir o comprovante e vincular", AMBIGUA: "Escolher qual pagamento é este", AGRUPADA: "Conferir a soma e vincular", DIVERGENTE: "Conferir a diferença de valor" };
-    return { texto: `${ROT[l.classe] ?? "Conferir"}: ${quem} · ${moeda(c.valorCentavos)} · ${dataBR(c.data)}${dif}${mais}`, acao: null, nivel, motivo: false };
+    return { texto: `${ROT[l.classe] ?? "Conferir"}: ${quem} · ${moeda(c.valorCentavos)} · ${dataBR(c.data)}${dif}${mais}`, titulo: ROT[l.classe] ?? "Conferir", detalhe: `${quem} · ${moeda(c.valorCentavos)} · ${dataBR(c.data).slice(0, 5)}${dif}${mais}`, acao: null, nivel, motivo: false };
   }
   if (l.divergenciaRegistrada) return { texto: `Divergência registrada: ${l.divergenciaRegistrada.motivo}`, acao: l.divergenciaRegistrada.documentoFaltante ? `Falta ${l.divergenciaRegistrada.documentoFaltante}` : "Aguardando documento.", nivel: ["Divergente", "erro"], motivo: true };
   const cls = l.classificacao?.codigo ?? l.sugestaoClassificacao;
@@ -127,24 +127,34 @@ export function composicaoDaDiferenca(d) {
 
 // ───────────────────────── HTML ─────────────────────────
 const selo = (rotulo, tom) => `<span class="selo selo--${tom}">${esc(rotulo)}</span>`;
+const MESES = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"];
+/** Ícones de traço (24×24, currentColor): conjunto único e discreto; nenhum emoji. */
+const ICONES = {
+  resolver: '<path d="M20 6 9 17l-5-5"/>', investigar: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
+  fluxos: '<path d="M7 7h13m0 0-3-3m3 3-3 3M17 17H4m0 0 3-3m-3 3 3 3"/>', concluidas: '<path d="M4 7h16M6 7v11a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V7M9 11h6M9 4h6"/>',
+  guiada: '<path d="M5 12h14m0 0-5-5m5 5-5 5"/>', mais: '<circle cx="5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/>',
+  esq: '<path d="m15 6-6 6 6 6"/>', dir: '<path d="m9 6 6 6-6 6"/>', cadeado: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
+  chevron: '<path d="m6 9 6 6 6-6"/>', olho: '<path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="2.5"/>',
+};
+const ico = (n) => `<svg class="ico" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${ICONES[n] ?? ""}</svg>`;
+const textoCompetencia = (d) => {
+  const [a, m] = d.periodo.inicio.split("-"); const mesmo = d.periodo.inicio.slice(0, 7) === d.periodo.fim.slice(0, 7);
+  return mesmo ? `${MESES[Number(m) - 1]} de ${a}` : `${dataBR(d.periodo.inicio)} a ${dataBR(d.periodo.fim)}`;
+};
 
 function cabecalho(d, ctx) {
-  const i = d.indicadores; const total = d.totalLinhas ?? (d.linhas ?? []).length;
-  const resolvidas = i ? total - i.pendentes.quantidade : 0;
-  const pct = total ? Math.round((resolvidas / total) * 100) : 0;
-  const mesmo = d.periodo.inicio.slice(0, 7) === d.periodo.fim.slice(0, 7);
-  const meta = [ctx.unidadeNome, d.conta.nome, mesmo ? `competência ${d.periodo.inicio.slice(5, 7)}/${d.periodo.inicio.slice(0, 4)}` : null, `${dataBR(d.periodo.inicio)} a ${dataBR(d.periodo.fim)}`].filter(Boolean);
-  const atualizado = d.atualizadoEm ? `atualizado ${dataBR(String(d.atualizadoEm).slice(0, 10))} ${String(d.atualizadoEm).slice(11, 16)}` : "";
+  const atualizado = d.atualizadoEm ? `Atualizado em ${dataBR(String(d.atualizadoEm).slice(0, 10))} às ${String(d.atualizadoEm).slice(11, 16)}` : "";
   const MODOS = [["inteligente", "Inteligente"], ["guiado", "Guiado"], ["extrato", "Extrato"]];
   const haPend = (d.linhas ?? []).some(PENDENTE);
-  return `<header class="cc-topo"><div class="cc-topo__titulo"><h1>Conciliação bancária</h1><p class="cc-meta">${meta.map(esc).join(" · ")}${atualizado ? ` · <span class="cc-atualizado">${esc(atualizado)}</span>` : ""}</p></div>
+  const somenteLeitura = d.recursos?.escritas === false;
+  const emAndamento = Boolean(ctx.guia && (ctx.guia.vistas.length || ctx.guia.puladas.length));
+  const principal = haPend && ctx.modo !== "guiado" ? `<button type="button" class="botao botao--primario cc-principal" data-cc-guiada>${ico("guiada")}${emAndamento ? "Continuar conciliação guiada" : "Iniciar conciliação guiada"}</button>` : "";
+  return `<header class="cc-cab"><div class="cc-cab__id"><h1>Conciliação Inteligente</h1>
+<ul class="cc-ctx" aria-label="Contexto desta conciliação">${ctx.unidadeNome ? `<li class="cc-ctx__forte">${esc(ctx.unidadeNome)}</li>` : ""}<li>${esc(d.conta.nome)}</li><li class="cc-ctx__comp" title="Período conciliado: ${esc(dataBR(d.periodo.inicio))} a ${esc(dataBR(d.periodo.fim))}">Competência ${esc(textoCompetencia(d))}</li>${atualizado ? `<li class="cc-ctx__att">${esc(atualizado)}</li>` : ""}</ul></div>
 <form class="cc-periodo" data-filtro-local="conciliacao-bancaria" aria-label="Conta e período"><label>Conta <select name="conta">${(d.contas ?? []).map((c) => `<option value="${esc(c.id)}"${c.id === d.conta.id ? " selected" : ""}>${esc(c.nome)}</option>`).join("")}</select></label><label>De <input type="date" name="inicio" value="${esc(d.periodo.inicio)}" required></label><label>Até <input type="date" name="fim" value="${esc(d.periodo.fim)}" required></label><button type="submit" class="botao botao--pequeno">Aplicar</button></form>
-<div class="cc-progresso" role="group" aria-label="Progresso da conciliação"><div class="cc-progresso__barra"><span style="width:${pct}%"></span></div><span class="cc-progresso__txt"><strong>${pct}%</strong> resolvidas · ${esc(String(resolvidas))} de ${esc(String(total))}</span></div>
-<div class="cc-topo__acoes">
-<div class="cc-modos" role="group" aria-label="Modo de visualização">${MODOS.map(([k, r]) => `<button type="button" class="cc-modo" data-cc-modo="${k}" aria-pressed="${ctx.modo === k}">${esc(r)}</button>`).join("")}</div>
-${haPend ? `<button type="button" class="botao botao--primario" data-cc-guiada>Iniciar conciliação guiada</button><button type="button" class="botao" data-cb-proxima>Próxima pendência</button>` : ""}
-<button type="button" class="botao" data-cb-exportar>Exportar</button>
-<button type="button" class="botao" data-cc-recarregar title="Relê esta tela do servidor (descarta os dados guardados por alguns instantes)">Atualizar dados</button>
+<div class="cc-barra"><div class="cc-modos" role="group" aria-label="Modo de visualização">${MODOS.map(([k, r]) => `<button type="button" class="cc-modo" data-cc-modo="${k}" aria-pressed="${ctx.modo === k}">${esc(r)}</button>`).join("")}</div>
+<div class="cc-barra__acoes">${somenteLeitura ? `<span class="cc-ro" title="As escritas estão desligadas no servidor nesta fase: você pode revisar tudo, mas nada é gravado.">${ico("cadeado")}Somente leitura</span>` : ""}${principal}
+<details class="cc-menu"><summary class="botao cc-menu__btn" aria-label="Mais ações" title="Mais ações">${ico("mais")}</summary><div class="cc-menu__lista">${haPend ? '<button type="button" data-cb-proxima>Próxima pendência</button>' : ""}<button type="button" data-cb-exportar>Exportar CSV</button><button type="button" data-cc-recarregar title="Relê esta tela do servidor (descarta os dados guardados por alguns instantes)">Atualizar dados</button></div></details>
 <span class="nota" role="status" aria-live="polite" data-cb-proxima-msg></span></div></header>`;
 }
 
@@ -152,13 +162,14 @@ function faixaResumo(d, ctx) {
   const s = d.saldos; if (!s) return "";
   const i = d.indicadores; const total = d.totalLinhas ?? (d.linhas ?? []).length;
   const dif = s.diferencaCentavos;
-  const t = (rot, conteudo, nota) => `<div class="cc-tile"><span class="cc-tile__rot">${esc(rot)}</span><span class="cc-tile__val">${conteudo}</span>${nota ? `<span class="cc-tile__nota">${esc(nota)}</span>` : ""}</div>`;
+  const resolvidas = i ? total - i.pendentes.quantidade : 0;
+  const pct = total ? Math.round((resolvidas / total) * 100) : 0;
+  const tomDif = dif === 0 ? "ok" : dif === null ? "neutro" : "alerta";
   return `<section class="cc-resumo" aria-label="Resumo financeiro da conta">
-${t("Saldo inicial do extrato", s.inicialOficialCentavos === null ? "—" : valor(s.inicialOficialCentavos), `sistema: ${moeda(s.inicialRegistradoCentavos)}`)}
-${t(`Saldo final do extrato${s.dataFinalOficial ? ` · ${dataBR(s.dataFinalOficial)}` : ""}`, s.finalOficialCentavos === null ? "—" : valor(s.finalOficialCentavos), "o que o banco mostra")}
-${t("Saldo registrado no sistema", valor(s.finalRegistradoCentavos), s.origemDoSaldoRegistrado === "SALDO_INFORMADO_MAIS_MOVIMENTACOES" ? "saldo informado + movimentações" : "só movimentações")}
-<button type="button" class="cc-tile cc-tile--dif cc-tile--${dif === 0 ? "ok" : dif === null ? "neutro" : "alerta"}" data-cc-diff aria-expanded="${ctx.compAberta ? "true" : "false"}"><span class="cc-tile__rot">Diferença a regularizar</span><span class="cc-tile__val">${dif === null ? "—" : valor(dif)}</span><span class="cc-tile__nota">${dif === 0 ? "o sistema reproduz o extrato" : "ver a composição"}</span></button>
-${t("Linhas", `<strong>${esc(String(total))}</strong>`, i ? `${i.conciliadas.quantidade} conciliadas · ${i.pendentes.quantidade} pendentes` : "")}
+<div class="cc-kpi"><span class="cc-kpi__rot">Saldo bancário</span><span class="cc-kpi__val">${s.finalOficialCentavos === null ? "—" : valor(s.finalOficialCentavos)}</span><span class="cc-kpi__sub">no extrato${s.dataFinalOficial ? ` em ${esc(dataBR(s.dataFinalOficial))}` : ""}${s.inicialOficialCentavos === null ? "" : ` · inicial ${esc(moeda(s.inicialOficialCentavos))}`}</span></div>
+<div class="cc-kpi"><span class="cc-kpi__rot">Saldo registrado</span><span class="cc-kpi__val">${valor(s.finalRegistradoCentavos)}</span><span class="cc-kpi__sub">${s.origemDoSaldoRegistrado === "SALDO_INFORMADO_MAIS_MOVIMENTACOES" ? "saldo informado + movimentações" : "só movimentações"} · inicial ${esc(moeda(s.inicialRegistradoCentavos))}</span></div>
+<button type="button" class="cc-kpi cc-kpi--dif cc-kpi--${tomDif}" data-cc-diff aria-expanded="${ctx.compAberta ? "true" : "false"}"><span class="cc-kpi__rot">Diferença a regularizar</span><span class="cc-kpi__val">${dif === null ? "—" : valor(dif)}</span><span class="cc-kpi__sub">${dif === 0 ? "o sistema reproduz o extrato" : "ver a composição"} ${ico("chevron")}</span></button>
+<div class="cc-kpi cc-kpi--prog" role="group" aria-label="Progresso da conciliação"><span class="cc-kpi__rot">Progresso da conciliação</span><span class="cc-kpi__val"><strong>${pct}%</strong><span class="cc-prog" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><span style="width:${pct}%"></span></span></span><span class="cc-kpi__sub">${i ? `${esc(String(i.conciliadas.quantidade))} conciliadas · ${esc(String(i.pendentes.quantidade))} pendentes` : ""} · ${esc(String(total))} movimentações</span></div>
 </section>${ctx.compAberta ? composicao(d) : ""}`;
 }
 
@@ -187,21 +198,28 @@ export function grupoAberto(ctx, g, fila) {
 export function filaCentral(d, ctx) {
   const fila = resumoDaFila(d);
   const algumaSobrepoe = Object.values(fila).some((x) => x.sobrepoe);
+  const ocultar = Boolean(ctx.ocultarVazias);
+  const visivel = (c) => !ocultar || fila[c.id].quantidade > 0 || ctx.cat === c.id;
   const item = (c) => {
     const x = fila[c.id];
     const vazia = !x.quantidade;
-    return `<li><button type="button" class="cc-cat cc-cat--${c.tom}${ctx.cat === c.id ? " cc-cat--ativa" : ""}${vazia ? " cc-cat--vazia" : ""}" data-cc-cat="${c.id}" aria-pressed="${ctx.cat === c.id}" title="${esc(c.ajuda)}">
-<span class="cc-cat__rot">${esc(c.rotulo)}${x.sobrepoe ? ' <span class="cc-cat__sob" title="Algumas linhas também aparecem em outra categoria">∩</span>' : ""}</span>
-<span class="cc-cat__qtd">${esc(String(x.quantidade))}</span><span class="cc-cat__val">${esc(moeda(x.valorCentavos))}</span>${c.prioridade && x.quantidade ? `<span class="cc-cat__prio cc-cat__prio--${c.prioridade.toLowerCase()}">${esc(c.prioridade)}</span>` : ""}</button></li>`;
+    return `<li><button type="button" class="cc-cat${ctx.cat === c.id ? " cc-cat--ativa" : ""}${vazia ? " cc-cat--vazia" : ""}" data-cc-cat="${c.id}" aria-pressed="${ctx.cat === c.id}" title="${esc(c.ajuda)}">
+<span class="cc-cat__rot">${esc(c.rotulo)}${c.prioridade === "Alta" && !vazia ? ` <span class="cc-cat__dot" role="img" aria-label="prioridade alta" title="Prioridade alta"></span>` : ""}${x.sobrepoe ? ' <span class="cc-cat__sob" title="Algumas linhas também aparecem em outra categoria">∩</span>' : ""}</span>
+<span class="cc-cat__qtd">${esc(String(x.quantidade))}</span>${vazia ? "" : `<span class="cc-cat__val">${esc(moeda(x.valorCentavos))}</span>`}</button></li>`;
   };
+  const ocultas = ocultar ? CATEGORIAS.filter((c) => c.id !== "visao" && !visivel(c)).length : 0;
   const grupo = (g) => {
     const aberto = grupoAberto(ctx, g, fila);
     const comItens = g.cats.filter((id) => fila[id]?.quantidade).length;
-    return `<section class="cc-grupo" data-grupo="${g.id}"><button type="button" class="cc-grupo__cab" data-cc-grupo="${g.id}" aria-expanded="${aberto}"><span class="cc-grupo__seta" aria-hidden="true">${aberto ? "▾" : "▸"}</span><span>${esc(g.rotulo)}</span>${comItens ? `<span class="cc-grupo__marca" title="${comItens} categoria(s) com itens">${comItens}</span>` : ""}</button>${aberto ? `<ul>${g.cats.map((id) => item(categoriaPorId(id))).join("")}</ul>` : ""}</section>`;
+    const cats = g.cats.map(categoriaPorId).filter(visivel);
+    if (!cats.length) return "";
+    return `<section class="cc-grupo" data-grupo="${g.id}"><button type="button" class="cc-grupo__cab" data-cc-grupo="${g.id}" aria-expanded="${aberto}">${ico(g.id)}<span class="cc-grupo__rot">${esc(g.rotulo)}</span>${comItens ? `<span class="cc-grupo__marca" title="${comItens} categoria(s) com itens">${comItens}</span>` : ""}<span class="cc-grupo__seta" aria-hidden="true">${ico("chevron")}</span></button>${aberto ? `<ul>${cats.map((c) => item(c)).join("")}</ul>` : ""}</section>`;
   };
-  return `<nav class="cc-fila" aria-label="Fila inteligente"><div class="cc-fila__topo"><h2>Fila inteligente</h2><button type="button" class="cc-fila__fechar" data-cc-fila aria-label="Recolher a fila">‹</button></div>
+  const vazias = CATEGORIAS.filter((c) => c.id !== "visao" && !fila[c.id].quantidade).length;
+  return `<nav class="cc-fila" aria-label="Fila inteligente"><div class="cc-fila__topo"><h2>Fila inteligente</h2><button type="button" class="cc-fila__fechar" data-cc-fila aria-label="Recolher a fila" title="Recolher a fila">${ico("esq")}</button></div>
 <ul class="cc-fila__visao">${item(categoriaPorId("visao"))}</ul>
 ${GRUPOS.map(grupo).join("")}
+<button type="button" class="cc-fila__vazias" data-cc-vazias aria-pressed="${ocultar}" title="Preferência guardada neste navegador. As categorias vazias continuam acessíveis.">${ocultar ? `Mostrar categorias vazias${ocultas ? ` (${ocultas})` : ""}` : `Ocultar categorias vazias${vazias ? ` (${vazias})` : ""}`}</button>
 ${algumaSobrepoe ? '<p class="cc-fila__nota"><span class="cc-cat__sob">∩</span> uma linha pode estar em mais de uma categoria: os totais não se somam.</p>' : ""}</nav>`;
 }
 
@@ -210,20 +228,26 @@ function assistentePriorizacao(d, fila, ctx) {
   if (!o.length) return `<section class="cc-guia cc-guia--vazio"><strong>Nada urgente.</strong> Não há correspondências comprovadas, prováveis, duplicidades ou divergências aguardando.</section>`;
   const [primeiro, ...resto] = o;
   const curto = { prontas: "comprovada(s)", provaveis: "provável(is)", duplicidades: "duplicidade(s)", agrupadas: "agrupada(s)", divergencias: "divergência(s)", recebiveis: "recebível(is) sem cadastro" };
-  const btn = (x) => (x.acao ? `<button type="button" class="botao botao--pequeno botao--primario" data-detalhe="${esc(x.acao.detalhe)}">${esc(x.acao.rotulo)}</button>` : `<button type="button" class="botao botao--pequeno botao--primario" data-cc-cat="${x.cat}">Ver</button>`);
-  return `<section class="cc-guia cc-guia--${primeiro.tom}" aria-label="Próxima ação recomendada"><div class="cc-guia__prox"><span class="cc-guia__rot">Próxima ação recomendada</span><span class="cc-guia__txt">${esc(primeiro.texto)}</span>${btn(primeiro)}</div>
-${resto.length ? `<div class="cc-guia__outras"><span class="nota">Depois:</span>${resto.map((x) => `<button type="button" class="cc-chip cc-chip--${x.tom}" data-cc-cat="${x.cat}" title="${esc(x.texto)}"><strong>${esc(String(fila[x.cat].quantidade))}</strong> ${esc(curto[x.cat] ?? x.cat)}</button>`).join("")}</div>` : ""}</section>`;
+  const btn = (x) => (x.acao ? `<button type="button" class="botao botao--pequeno botao--primario" data-detalhe="${esc(x.acao.detalhe)}">${esc(x.acao.rotulo)}</button>` : `<button type="button" class="botao botao--pequeno" data-cc-cat="${x.cat}">Ver</button>`);
+  return `<section class="cc-guia cc-guia--${primeiro.tom}" aria-label="Próxima ação recomendada"><div class="cc-guia__prox"><span class="cc-guia__rot">Recomendado</span><span class="cc-guia__txt">${esc(primeiro.texto)}</span>${btn(primeiro)}</div>
+${resto.length ? `<div class="cc-guia__outras"><span class="nota">Depois:</span>${resto.map((x) => `<button type="button" class="cc-chip" data-cc-cat="${x.cat}" title="${esc(x.texto)}"><strong>${esc(String(fila[x.cat].quantidade))}</strong> ${esc(curto[x.cat] ?? x.cat)}</button>`).join("")}</div>` : ""}</section>`;
 }
 
+/** Em telas estreitas a lista começa curta (páginas de 40) para a página não virar um rolo de milhares de pixels. */
+const passoDaLista = () => (typeof innerWidth === "number" && innerWidth < 1100 ? 40 : 150);
+const nomeCompleto = (l) => l.favorecido ?? l.historico ?? "";
 function linhaDaLista(l, ctx) {
   const s = sugestaoDaLinha(l);
   const sel = ctx.selecionada === l.propostaId;
-  return `<li><button type="button" class="cc-row cc-row--${esc(l.situacao.toLowerCase())}${sel ? " cc-row--sel" : ""}${l.sentido === "SAIDA" ? " cc-row--saida" : " cc-row--entrada"}" data-detalhe="cb-linha:${esc(l.propostaId)}" data-cc-linha="${esc(l.propostaId)}" aria-label="Abrir ${esc(l.favorecido ?? historicoCurto(l))}, ${esc(dataBR(l.data))}, ${esc(moeda(l.valorCentavos))}">
+  const titulo = s.titulo ?? s.texto; const detalhe = s.detalhe ?? s.acao ?? "";
+  const completo = [nomeCompleto(l), l.historico && l.historico !== nomeCompleto(l) ? l.historico : ""].filter(Boolean).join(" — ");
+  return `<li><button type="button" class="cc-row cc-row--${esc(l.situacao.toLowerCase())}${sel ? " cc-row--sel" : ""}${l.sentido === "SAIDA" ? " cc-row--saida" : " cc-row--entrada"}" data-detalhe="cb-linha:${esc(l.propostaId)}" data-cc-linha="${esc(l.propostaId)}" aria-label="Abrir ${esc(nomeCompleto(l))}, ${esc(dataBR(l.data))}, ${esc(moeda(l.valorCentavos))}">
 <span class="cc-row__data">${esc(dataBR(l.data).slice(0, 5))}</span>
-<span class="cc-row__quem"><strong>${esc(l.favorecido ?? historicoCurto(l))}</strong><span class="cc-row__hist">${esc(historicoCurto(l))}${l.sentido === "SAIDA" ? "" : ""}</span></span>
-<span class="cc-row__valor">${valor(assinado(l))}<span class="cc-row__sent">${l.sentido === "SAIDA" ? "Saída" : "Entrada"}</span></span>
-<span class="cc-row__sug${s.motivo ? " cc-row__sug--motivo" : ""}"><span class="cc-row__sugtxt">${esc(s.texto)}</span>${s.acao ? `<span class="cc-row__acao">${esc(s.acao)}</span>` : ""}</span>
-<span class="cc-row__nivel">${selo(s.nivel[0], s.nivel[1])}<span class="cc-row__sit">${esc(l.rotuloSituacao ?? "")}</span></span></button></li>`;
+<span class="cc-row__quem" title="${esc(completo)}"><strong>${esc(l.favorecido ?? historicoCurto(l))}</strong><span class="cc-row__hist">${esc(historicoCurto(l))}</span></span>
+<span class="cc-row__valor">${valor(assinado(l))}</span>
+<span class="cc-row__sug${s.motivo ? " cc-row__sug--motivo" : ""}" title="${esc([titulo, detalhe].filter(Boolean).join(" — "))}"><span class="cc-row__sugtit">${esc(titulo)}</span>${detalhe ? `<span class="cc-row__sugdet">${esc(detalhe)}</span>` : ""}</span>
+<span class="cc-row__conf">${selo(s.nivel[0], s.nivel[1])}</span>
+<span class="cc-row__sit">${esc(l.rotuloSituacao ?? "")}</span></button></li>`;
 }
 
 function listaDeDuplicidades(d) {
@@ -247,31 +271,49 @@ export function listaCentral(d, ctx) {
   const busca = String(ctx.busca ?? "").trim().toUpperCase();
   let linhas = linhasDaCategoria(d, c.id, ctx.ordem);
   if (busca) linhas = linhas.filter((l) => `${l.favorecido ?? ""} ${l.historico}`.toUpperCase().includes(busca));
-  const limite = ctx.limite ?? 150;
+  const limite = ctx.limite ?? passoDaLista();
+  const dens = ctx.densidade === "compacto" ? "compacto" : "confortavel";
+  const cabCols = '<div class="cc-cols" aria-hidden="true"><span>Data</span><span>Movimentação</span><span class="cc-cols__r">Valor</span><span>Melhor sugestão</span><span>Confiança</span><span>Situação</span></div>';
   const corpo = c.especial === "duplicados" ? listaDeDuplicidades(d)
-    : linhas.length ? `<ul class="cc-linhas" data-cc-lista>${linhas.slice(0, limite).map((l) => linhaDaLista(l, ctx)).join("")}</ul>${linhas.length > limite ? `<div class="cc-mais"><button type="button" class="botao" data-cc-mais>Mostrar mais ${Math.min(150, linhas.length - limite)} (de ${esc(String(linhas.length - limite))} restantes)</button></div>` : ""}`
+    : linhas.length ? `<ul class="cc-linhas cc-linhas--${dens}" data-cc-lista>${linhas.slice(0, limite).map((l) => linhaDaLista(l, ctx)).join("")}</ul>${linhas.length > limite ? `<div class="cc-mais"><button type="button" class="botao" data-cc-mais>Mostrar mais ${Math.min(passoDaLista(), linhas.length - limite)} (${esc(String(linhas.length - limite))} restantes)</button></div>` : ""}`
       : `<p class="cc-vazio">${busca ? "Nenhuma linha com essa busca nesta categoria." : `Nenhuma linha em “${esc(c.rotulo)}”.`}</p>`;
   const n = c.especial ? (d.duplicados ?? []).length : linhas.length;
-  return `<section class="cc-lista" aria-label="${esc(c.rotulo)}"><div class="cc-lista__topo"><div><h2>${esc(c.rotulo)}</h2><p class="nota">${esc(c.ajuda)}</p></div><div class="cc-lista__ferr"><span class="cc-lista__qtd">${esc(String(n))} ${c.especial ? "grupo(s)" : "linha(s)"}</span>
-<label class="cc-busca"><span class="visualmente-oculto">Buscar favorecido ou histórico</span><input type="search" data-cc-busca value="${esc(ctx.busca ?? "")}" placeholder="Buscar favorecido ou histórico" autocomplete="off"></label></div></div>${corpo}</section>`;
+  const densidade = c.especial ? "" : `<div class="cc-dens" role="group" aria-label="Densidade da lista">${[["compacto", "Compacto"], ["confortavel", "Confortável"]].map(([k, r]) => `<button type="button" data-cc-dens="${k}" aria-pressed="${dens === k}">${r}</button>`).join("")}</div>`;
+  return `<section class="cc-lista" aria-label="${esc(c.rotulo)}"><div class="cc-lista__topo"><div class="cc-lista__tit"><h2>${esc(c.rotulo)} <span class="cc-lista__qtd">${esc(String(n))} ${c.especial ? "grupo(s)" : "linha(s)"}</span></h2><p class="nota">${esc(c.ajuda)}</p></div><div class="cc-lista__ferr">${densidade}
+<label class="cc-busca"><span class="visualmente-oculto">Buscar favorecido ou histórico</span><input type="search" data-cc-busca value="${esc(ctx.busca ?? "")}" placeholder="Buscar favorecido ou histórico" autocomplete="off"></label></div>${linhas.length && !c.especial ? cabCols : ""}</div>${corpo}</section>`;
 }
 
 /** MODO GUIADO: uma pendência por vez, com o progresso da sessão. Entrar aqui não executa nada. */
+const listaDeEvidencias = (l) => (Array.isArray(l.evidencias) ? l.evidencias : String(l.evidencias ?? "").split(",")).map((x) => String(x).trim().toLowerCase().replaceAll("_", " ")).filter(Boolean);
+const FRASE_NIVEL = { COMPROVADA: "Favorecido e valor coincidem com um pagamento já registrado.", PROVAVEL: "Valor e data coincidem, mas a identidade do favorecido ainda não foi comprovada.", AMBIGUA: "Mais de um pagamento é compatível: é preciso escolher qual é.", AGRUPADA: "Vários registros somam exatamente o valor do banco.", DIVERGENTE: "O favorecido coincide, mas o valor do banco é diferente do registrado." };
 function painelGuiado(d, ctx) {
   const g = ctx.guia ?? { vistas: [], puladas: [] };
   const pend = ordenarLinhas((d.linhas ?? []).filter(PENDENTE), "situacao");
   const atual = pend.find((l) => l.propostaId === g.atual) ?? pend.find((l) => !g.puladas.includes(l.propostaId) && !g.vistas.includes(l.propostaId)) ?? pend[0] ?? null;
+  if (!atual) return '<section class="cc-guiado"><p class="cc-vazio">Não há pendências neste conjunto. Sessão concluída.</p><p class="cc-vazio"><button type="button" class="botao" data-cc-guia-encerrar>Voltar à visão inteligente</button></p></section>';
   const inicio = g.inicio ?? { conciliadas: 0, valorCentavos: 0 };
   const i = d.indicadores;
-  const conciliadasAgora = (i?.conciliadas.quantidade ?? 0) - inicio.conciliadas;
-  const valorAgora = (i?.conciliadas.valorCentavos ?? 0) - inicio.valorCentavos;
-  const cont = (rot, n) => `<div class="cc-sessao__c"><strong>${esc(String(n))}</strong><span>${esc(rot)}</span></div>`;
+  const conciliadasAgora = Math.max(0, (i?.conciliadas.quantidade ?? 0) - inicio.conciliadas);
   const escritas = d.recursos?.escritas === false;
-  return `<section class="cc-guiado" aria-label="Conciliação guiada"><div class="cc-sessao">${cont("revisadas", g.vistas.length)}${cont("puladas", g.puladas.length)}${cont("restantes", pend.length)}${escritas ? "" : `${cont("conciliadas", Math.max(0, conciliadasAgora))}<div class="cc-sessao__c"><strong>${esc(moeda(Math.max(0, valorAgora)))}</strong><span>valor conciliado</span></div>`}${escritas ? '<span class="selo selo--neutro cc-sessao__ro">Somente leitura</span>' : ""}</div>
-${escritas ? '<p class="cc-aviso"><strong>Modo somente leitura.</strong> Você pode navegar e revisar as sugestões; nenhuma ação financeira é executada por esta sessão.</p>' : ""}
-${atual ? `<div class="cc-foco"><p class="nota">Pendência ${esc(String(pend.indexOf(atual) + 1))} de ${esc(String(pend.length))}</p><ul class="cc-linhas">${linhaDaLista(atual, { ...ctx, selecionada: atual.propostaId })}</ul>
-<div class="cc-foco__acoes"><button type="button" class="botao" data-cc-guia-voltar ${g.pilha?.length ? "" : "disabled"}>‹ Voltar</button><button type="button" class="botao botao--primario" data-cc-guia-abrir="${esc(atual.propostaId)}" data-detalhe="cb-linha:${esc(atual.propostaId)}">Revisar esta pendência</button><button type="button" class="botao" data-cc-guia-proxima="${esc(atual.propostaId)}">Próxima ›</button><button type="button" class="botao" data-cc-guia-pular="${esc(atual.propostaId)}">Pular</button><button type="button" class="botao" data-cc-guia-encerrar>Encerrar sessão</button></div></div>`
-    : '<p class="cc-vazio">Não há pendências neste conjunto. Sessão concluída.</p>'}</section>`;
+  const s = sugestaoDaLinha(atual);
+  const pos = pend.indexOf(atual) + 1;
+  const feitas = g.vistas.length + g.puladas.length; const baseSessao = feitas + pend.length; const pct = baseSessao ? Math.round((feitas / baseSessao) * 100) : 0;
+  const evid = listaDeEvidencias(atual);
+  const docs = [atual.credito?.documentoNecessario, atual.divergenciaRegistrada?.documentoFaltante, atual.semClassificacao && atual.sentido === "SAIDA" ? "classificação gerencial da saída" : null].filter(Boolean);
+  const cont = (rot, n) => `<div class="cc-g-c"><strong>${esc(String(n))}</strong><span>${esc(rot)}</span></div>`;
+  return `<section class="cc-guiado" aria-label="Conciliação guiada">
+<div class="cc-g-topo"><div class="cc-g-pos"><span class="cc-g-rot">Conciliação guiada</span><strong>Pendência ${esc(String(pos))} de ${esc(String(pend.length))}</strong></div>
+<div class="cc-g-prog"><span class="cc-prog" role="progressbar" aria-label="Progresso da sessão" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><span style="width:${pct}%"></span></span><span class="nota">${pct}% da sessão</span></div>
+<div class="cc-g-conts">${cont("revisadas", g.vistas.length)}${cont("puladas", g.puladas.length)}${escritas ? "" : cont("conciliadas", conciliadasAgora)}</div></div>
+<div class="cc-g-grade">
+<article class="cc-g-mov" aria-label="Movimentação analisada"><span class="cc-g-rot">Movimentação analisada</span><span class="cc-g-valor">${valor(assinado(atual))}</span><strong class="cc-g-fav" title="${esc(nomeCompleto(atual))}">${esc(nomeCompleto(atual))}</strong><p class="cc-g-meta">${esc(dataBR(atual.data))} · ${atual.sentido === "SAIDA" ? "Saída" : "Entrada"} · ${esc(d.conta.nome)}</p><p class="cc-g-hist">${esc(historicoCurto(atual))}</p></article>
+<article class="cc-g-sug cc-g-sug--${esc(s.nivel[1])}" aria-label="Melhor sugestão"><div class="cc-g-sug__topo"><span class="cc-g-rot">Melhor sugestão</span>${selo(s.nivel[0], s.nivel[1])}</div><strong class="cc-g-sug__tit">${esc(s.titulo ?? s.texto)}</strong>${s.detalhe || s.acao ? `<p class="cc-g-sug__det">${esc(s.detalhe ?? s.acao)}</p>` : ""}<p class="cc-g-sug__sit">${esc(atual.rotuloSituacao ?? "")}</p>
+${FRASE_NIVEL[atual.classe] && PEND_VINC(atual) ? `<p class="cc-g-sug__por">${esc(FRASE_NIVEL[atual.classe])}</p>` : ""}</article></div>
+<div class="cc-g-listas"><section><h3>Evidências</h3>${evid.length ? `<ul class="cc-g-chips">${evid.map((e) => `<li>${esc(e)}</li>`).join("")}</ul>` : '<p class="nota">Sem evidências detalhadas para esta linha; abra a revisão para ver o comparativo.</p>'}</section>
+<section><h3>Pendências documentais</h3>${docs.length ? `<ul class="cc-g-docs">${docs.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : '<p class="nota">Nenhum documento pendente apontado.</p>'}</section>
+<section><h3>Próxima ação</h3><p>${esc(s.acao ?? s.titulo ?? s.texto)}</p></section></div>
+<div class="cc-g-nav"><button type="button" class="botao" data-cc-guia-voltar ${g.pilha?.length ? "" : "disabled"}>${ico("esq")}Anterior</button><button type="button" class="botao" data-cc-guia-pular="${esc(atual.propostaId)}">Pular</button><button type="button" class="botao" data-cc-guia-proxima="${esc(atual.propostaId)}">Próxima${ico("dir")}</button><span class="cc-g-esp"></span><button type="button" class="botao" data-cc-guia-encerrar>Encerrar sessão</button><button type="button" class="botao botao--primario" data-cc-guia-abrir="${esc(atual.propostaId)}" data-detalhe="cb-linha:${esc(atual.propostaId)}">Revisar esta pendência</button></div>
+<p class="cc-g-teclas nota">Teclado: <kbd>←</kbd> anterior · <kbd>→</kbd> próxima · <kbd>P</kbd> pular · <kbd>Enter</kbd> abrir a revisão. Os atalhos só navegam; nenhuma gravação é feita sem a confirmação oficial.</p></section>`;
 }
 
 function semExtratoHtml(d) {
@@ -372,23 +414,82 @@ export function evidencias(d) {
 <h3>Pontos de atenção</h3>${principal.contrarias.length ? `<ul>${principal.contrarias.map((e) => li(e, "contra")).join("")}</ul>` : '<p class="nota">Nenhum ponto de atenção apontado pelo motor.</p>'}</section>`;
 }
 
-function acoesDisponiveis(d, ctx) {
-  const l = d.linha; const escritasOff = d.recursos?.escritas === false;
-  const itens = [];
-  if (pode(ctx, "conciliar") && l.situacao === "PENDENTE_VINCULO") itens.push("Conciliar com esta sugestão / vincular pagamento existente");
-  if (pode(ctx, "aprovar") && l.situacao === "PENDENTE_REGISTRO") itens.push("Registrar movimentação");
-  if (pode(ctx, "conciliar") && l.situacao !== "DESCARTADA") itens.push("Registrar divergência · classificar · associar comprovante");
-  if (pode(ctx, "conciliar") && !escritasOff && PENDENTE(l)) itens.push("Não é este (rejeitar sugestão)");
-  if (pode(ctx, "vincular_pagamento") && l.situacao === "REGISTRADA") itens.push("Baixar conta em aberto (com prévia)");
-  return `<section class="cc-acoes"><div class="cc-acoes__nav"><button type="button" class="botao botao--primario botao--pequeno" data-cb-proxima>Próxima pendência</button>${l.situacao === "REGISTRADA_CONCILIADA" && l.movimentacao?.id ? `<button type="button" class="botao botao--pequeno" data-detalhe="pagamento:${esc(l.movimentacao.id)}">Ver o pagamento${escritasOff ? "" : " e reverter a baixa"}</button>` : ""}</div>
-${escritasOff ? '<p class="cc-aviso"><strong>Modo somente leitura.</strong> Conciliar, rejeitar, classificar, registrar divergência, baixar e estornar estão desligados no servidor nesta fase; você pode revisar tudo.</p>' : `<details class="cc-acoes__det" open><summary>Ações disponíveis para você nesta linha</summary>${itens.length ? `<ul>${itens.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : '<p class="nota">Sem ações para o seu perfil nesta situação.</p>'}<p class="nota">Os formulários oficiais (com confirmação e validação do servidor) estão logo abaixo.</p></details>`}</section>`;
+/** Resumo (valor, data, favorecido, competência) da melhor correspondência: o que o operador vê ANTES da tabela completa. */
+export function resumoDaComparacao(d) {
+  const l = d.linha; const c = melhorCandidato(d); if (!c) return [];
+  const pa = palavras(l.favorecido ?? l.historico); const pb = palavras(c.favorecido ?? "");
+  const comp = c.competencia ? String(c.competencia).slice(0, 7) : null;
+  const dias = c.data ? Math.round((Date.parse(l.data) - Date.parse(c.data)) / 86400000) : null;
+  return [["Valor", c.valorCentavos === null || c.valorCentavos === undefined ? null : l.valorCentavos === c.valorCentavos],
+    ["Data", dias === null ? null : dias === 0], ["Favorecido", !c.favorecido || !pa.length ? null : pb.some((w) => pa.includes(w))], ["Competência", comp ? comp === l.data.slice(0, 7) : null]];
+}
+/** Evidências estruturadas (para o assistente): a favor, pontos de atenção e se o motor detalhou. */
+export function evidenciasDados(d) {
+  const ia = d.inteligencia;
+  const principal = [ia?.pagamentos, ia?.titulos, ia?.entreEmpresas].filter(Boolean).map((g) => g.sugestoes?.[0]).find(Boolean);
+  if (!principal) return { favoraveis: [], contrarias: [], detalhado: false };
+  return { favoraveis: (principal.favoraveis ?? []).map((e) => e.texto), contrarias: (principal.contrarias ?? []).map((e) => e.texto), detalhado: true };
+}
+const PASSOS = {
+  COMPROVADA: ["Confirme valor e favorecido no comprovante.", "Vincule ao pagamento já registrado."],
+  PROVAVEL: ["Abra o comprovante e confirme o favorecido.", "Se conferir, vincule ao pagamento; se não, escolha outra opção."],
+  AMBIGUA: ["Compare os candidatos de \"Outras sugestões\".", "Escolha o pagamento correto ou marque que não é este."],
+  AGRUPADA: ["Confira se a soma dos registros fecha com o banco.", "Vincule o conjunto pelo fluxo oficial de baixa agrupada."],
+  DIVERGENTE: ["Confira a diferença entre o banco e o registrado.", "Registre o pagamento parcial ou a divergência, com documento."],
+};
+const nomeDoCandidato = (c) => c.contraparteNome ?? c.favorecido ?? c.pagamentos?.[0]?.contraparte ?? c.descricao ?? "registro";
+function outrasSugestoes(d) {
+  const l = d.linha; const ia = d.inteligencia; const itens = [];
+  const grupos = [ia?.pagamentos, ia?.titulos, ia?.entreEmpresas].filter(Boolean);
+  const principal = grupos.map((g) => g.sugestoes?.[0]).find(Boolean);
+  const chave = (x) => `${x.nome}|${x.valor}|${x.data}`;
+  const cand = (c) => ({ nome: nomeDoCandidato(c), valor: c.saldoCentavos ?? c.valorCentavos, data: c.vencimento ?? c.data });
+  const melhor = melhorCandidato(d);
+  const vistos = new Set(melhor ? [chave({ nome: melhor.favorecido ?? melhor.descricao ?? "registro", valor: melhor.valorCentavos, data: melhor.data })] : []);
+  if (principal?.candidato) vistos.add(chave(cand(principal.candidato)));
+  (l.candidatos ?? []).slice(1).forEach((c) => itens.push({ ...cand(c), nivel: null }));
+  for (const g of grupos) for (const sg of g.sugestoes ?? []) { if (sg === principal) continue; itens.push({ ...cand(sg.candidato ?? {}), nivel: sg.nivel && NIVEL[sg.nivel] ? NIVEL[sg.nivel] : null }); }
+  return itens.filter((x) => { const k = chave(x); if (vistos.has(k)) return false; vistos.add(k); return true; }).slice(0, 6);
 }
 
-/** Bloco do assistente colocado no topo do painel acoplado (substitui o lado a lado antigo). */
+/** Cabeçalho do painel: título, identificação da movimentação, posição na fila e navegação anterior/próxima. */
+export function cabecaDoAssistente(d, ctx = {}) {
+  const l = d.linha; const p = ctx.posicao;
+  return `<div class="painel-cabeca cc-ass-cab"><div class="cc-ass-cab__t"><h2 id="painel-titulo">Assistente de conciliação</h2><p class="cc-ass-cab__id">${p ? `<strong>Pendência ${esc(String(p.n))} de ${esc(String(p.total))}</strong> · ` : ""}${esc(dataBR(l.data))} · ${esc(l.favorecido ?? historicoCurto(l))}</p></div>
+<div class="cc-ass-nav"><button type="button" class="botao-icone" data-cb-anterior aria-label="Pendência anterior" title="Pendência anterior">${ico("esq")}</button><button type="button" class="botao-icone" data-cb-proxima aria-label="Próxima pendência" title="Próxima pendência">${ico("dir")}</button><button type="button" class="botao-fechar" data-fechar-painel aria-label="Fechar detalhe">×</button></div></div>`;
+}
+
+/** Corpo do assistente: movimentação → melhor sugestão → explicação → comparação (recolhida) → composição → outras sugestões. */
 export function assistenteDaLinha(d, ctx = {}) {
-  const l = d.linha; const s = sugestaoDaLinha(l);
-  return `<section class="cc-ass"><div class="cc-ass__sug"><span class="cc-ass__rot">Melhor sugestão do sistema</span><p class="cc-ass__txt">${esc(s.texto)}</p><p>${selo(s.nivel[0], s.nivel[1])}${s.acao ? ` <span class="nota">${esc(s.acao)}</span>` : ""}</p></div>
-${comparacao(d)}${composicaoDoPagamento(d)}${evidencias(d)}<details class="cc-hist"><summary>Histórico bancário completo</summary><p>${esc(l.historico ?? "")}</p></details>${acoesDisponiveis(d, ctx)}</section><h3 class="cc-ass__todas">Todas as sugestões e ações oficiais</h3>`;
+  const l = d.linha; const s = sugestaoDaLinha(l); const c = melhorCandidato(d); const ev = evidenciasDados(d);
+  const nivelTxt = s.nivel[0];
+  const dif = c && c.valorCentavos !== null && c.valorCentavos !== undefined ? l.valorCentavos - c.valorCentavos : null;
+  const mov = `<section class="cc-mov" aria-label="Movimentação bancária"><span class="cc-mov__rot">Movimentação bancária</span><span class="cc-mov__valor">${valor(assinado(l))}</span><strong class="cc-mov__fav" title="${esc(l.favorecido ?? l.historico)}">${esc(l.favorecido ?? historicoCurto(l))}</strong>
+<dl class="cc-mov__meta"><div><dt>Data</dt><dd>${esc(dataBR(l.data))}</dd></div><div><dt>Sentido</dt><dd>${l.sentido === "SAIDA" ? "Saída" : "Entrada"}</dd></div><div><dt>Conta</dt><dd>${esc(ctx.contaNome ?? d.conta?.nome ?? "—")}</dd></div></dl></section>`;
+  const melhor = c ? `<section class="cc-best cc-best--${esc(s.nivel[1])}" aria-label="Melhor sugestão"><div class="cc-best__topo"><span class="cc-best__rot">Melhor sugestão</span>${selo(nivelTxt, s.nivel[1])}</div>
+<strong class="cc-best__tit">${esc(c.favorecido ?? c.descricao ?? "Registro do sistema")}</strong><p class="cc-best__sub">${esc(s.titulo ?? s.texto)}</p>
+<dl class="cc-best__fatos"><div><dt>${c.tipo === "OBRIGACAO" ? "Saldo em aberto" : "Valor sugerido"}</dt><dd>${c.valorCentavos === null || c.valorCentavos === undefined ? "—" : valor(l.sentido === "SAIDA" ? -c.valorCentavos : c.valorCentavos)}</dd></div><div><dt>Diferença</dt><dd class="${dif ? "cc-neg" : ""}">${dif === null ? "—" : dif === 0 ? "Sem diferença" : esc(moeda(Math.abs(dif)))}</dd></div><div><dt>Situação</dt><dd>${esc(c.situacao ?? "—")}</dd></div></dl>
+<p class="cc-best__acao"><span>Ação recomendada</span>${esc((PASSOS[l.classe] ?? [])[1] ?? s.acao ?? s.titulo ?? "Revise os dados abaixo.")}</p></section>`
+    : `<section class="cc-best cc-best--neutro" aria-label="Melhor sugestão"><div class="cc-best__topo"><span class="cc-best__rot">Melhor sugestão</span>${selo(nivelTxt, s.nivel[1])}</div><strong class="cc-best__tit">${esc(s.titulo ?? s.texto)}</strong>${s.acao ? `<p class="cc-best__acao"><span>Ação recomendada</span>${esc(s.acao)}</p>` : ""}</section>`;
+  const passos = PASSOS[l.classe] ?? (s.acao ? [s.acao] : []);
+  const frase = PEND_VINC(l) ? (FRASE_NIVEL[l.classe] ?? null) : null;
+  const expl = `<section class="cc-expl" aria-label="Explicação inteligente"><h3>Por que o sistema sugere isso</h3>${frase ? `<p class="cc-expl__frase">${esc(frase)}</p>` : s.motivo ? `<p class="cc-expl__frase">${esc(s.texto)}</p>` : ""}
+<div class="cc-expl__cols"><div><h4>Evidências a favor</h4>${ev.favoraveis.length ? `<ul class="cc-ev-lista">${ev.favoraveis.map((t) => `<li class="cc-ev cc-ev--a-favor"><span aria-hidden="true">✓</span>${esc(t)}</li>`).join("")}</ul>` : `<p class="nota">${ev.detalhado ? "Nenhuma evidência forte." : "O motor não detalhou evidências para esta linha."}</p>`}</div>
+<div><h4>Ainda precisa confirmar</h4>${ev.contrarias.length ? `<ul class="cc-ev-lista">${ev.contrarias.map((t) => `<li class="cc-ev cc-ev--contra"><span aria-hidden="true">!</span>${esc(t)}</li>`).join("")}</ul>` : `<p class="nota">${ev.detalhado ? "Nenhum ponto de atenção apontado." : "—"}</p>`}</div></div>
+${passos.length ? `<div class="cc-expl__fazer"><h4>O que fazer</h4><ol>${passos.map((x) => `<li>${esc(x)}</li>`).join("")}</ol></div>` : ""}</section>`;
+  const resumo = resumoDaComparacao(d);
+  const comp = `<details class="cc-det"><summary><span>Comparação detalhada extrato × sistema</span>${resumo.length ? `<span class="cc-det__chips">${resumo.map(([r, ok]) => `<span class="cc-cmp-chip cc-cmp-chip--${ok === null ? "desconhecido" : ok ? "igual" : "diferente"}" title="${esc(r)}: ${ok === null ? "desconhecido" : ok ? "igual" : "diferente"}">${esc(r)} ${ok === null ? "?" : ok ? "✓" : "≠"}</span>`).join("")}</span>` : ""}</summary>${comparacao(d)}</details>`;
+  const outras = outrasSugestoes(d);
+  const alt = outras.length ? `<section class="cc-outras" aria-label="Outras sugestões"><h3>Outras sugestões <span class="nota">${outras.length}</span></h3><ul>${outras.map((x) => `<li><span class="cc-outras__q"><strong>${esc(x.nome)}</strong><span class="nota">${x.data ? esc(dataBR(x.data)) : ""}</span></span><span class="cc-outras__v">${x.valor === null || x.valor === undefined ? "—" : valor(l.sentido === "SAIDA" ? -x.valor : x.valor)}${x.valor === null || x.valor === undefined ? "" : `<span class="nota">${x.valor === l.valorCentavos ? "mesmo valor" : `dif. ${esc(moeda(Math.abs(l.valorCentavos - x.valor)))}`}</span>`}</span>${x.nivel ? selo(x.nivel[0], x.nivel[1]) : ""}</li>`).join("")}</ul></section>` : "";
+  return `<div class="cc-ass">${mov}${melhor}${expl}${comp}${composicaoDoPagamento(d)}${alt}<details class="cc-hist"><summary>Histórico bancário completo</summary><p>${esc(l.historico ?? "")}</p></details></div>`;
+}
+
+/** Rodapé fixo do painel: próxima ação sempre à vista. Em somente leitura, uma única indicação compacta. */
+export function rodapeDoAssistente(d, ctx = {}) {
+  const l = d.linha; const off = d.recursos?.escritas === false;
+  const pagamento = l.situacao === "REGISTRADA_CONCILIADA" && l.movimentacao?.id ? `<button type="button" class="botao botao--pequeno" data-detalhe="pagamento:${esc(l.movimentacao.id)}">${off ? "Ver o pagamento" : "Ver o pagamento e reverter a baixa"}</button>` : "";
+  return `<footer class="cc-ass-rod" aria-label="Ações do assistente"><div class="cc-ass-rod__esq">${off ? `<span class="cc-ro" title="Conciliar, rejeitar, classificar, registrar divergência, baixar e estornar estão desligados no servidor nesta fase.">${ico("cadeado")}Somente leitura</span>` : '<button type="button" class="botao botao--primario" data-cc-ir-acoes>Ir para as ações</button>'}${pagamento}</div>
+<div class="cc-ass-rod__dir"><span class="nota" role="status" aria-live="polite" data-cb-proxima-msg></span><button type="button" class="botao${off ? " botao--primario" : ""}" data-cb-proxima>Próxima pendência${ico("dir")}</button></div></footer>`;
 }
 
 // ───────────────────── Eventos (delegação) ─────────────────────
@@ -400,15 +501,22 @@ export function tratarClique(e, app) {
   const t = e.target;
   const q = (s) => t.closest?.(s);
   const st = app.estado;
+  const menu = q(".cc-menu__lista button"); if (menu) menu.closest("details").open = false;
+  const vazias = q("[data-cc-vazias]");
+  if (vazias) { st.cbOcultarVazias = !st.cbOcultarVazias; app.guardar("vazias", st.cbOcultarVazias ? "1" : "0"); app.rerender(); return true; }
+  const dens = q("[data-cc-dens]");
+  if (dens) { st.cbDensidade = dens.dataset.ccDens; app.guardar("densidade", st.cbDensidade); app.rerender(); return true; }
+  const ir = q("[data-cc-ir-acoes]");
+  if (ir) { const det = document.querySelector("#painel .cc-oficial"); if (det) { det.open = true; det.scrollIntoView({ behavior: "smooth", block: "start" }); } return true; }
   const linha = q("[data-cc-linha]");
   if (linha) { st.cbSel = linha.dataset.ccLinha; for (const x of document.querySelectorAll(".cc-row--sel")) x.classList.remove("cc-row--sel"); linha.classList.add("cc-row--sel"); const g = st.cbGuia; if (g && !g.vistas.includes(st.cbSel)) g.vistas.push(st.cbSel); return false; }
   const cat = q("[data-cc-cat]");
-  if (cat) { st.cbCat = cat.dataset.ccCat; st.cbLimite = 150; if (st.cbModo === "guiado") st.cbModo = "inteligente"; app.rerender(); return true; }
+  if (cat) { st.cbCat = cat.dataset.ccCat; st.cbLimite = undefined; if (st.cbModo === "guiado") st.cbModo = "inteligente"; app.rerender(); return true; }
   const modo = q("[data-cc-modo]");
   if (modo) { st.cbModo = modo.dataset.ccModo; app.guardar("modo", st.cbModo); if (st.cbModo === "guiado") iniciarGuia(st); app.rerender(); return true; }
   if (q("[data-cc-guiada]")) { st.cbModo = "guiado"; iniciarGuia(st); app.guardar("modo", "guiado"); app.rerender(); return true; }
   if (q("[data-cc-diff]")) { st.cbCompAberta = !st.cbCompAberta; app.rerender(); return true; }
-  if (q("[data-cc-mais]")) { st.cbLimite = (st.cbLimite ?? 150) + 150; app.rerender(); return true; }
+  if (q("[data-cc-mais]")) { st.cbLimite = (st.cbLimite ?? passoDaLista()) + passoDaLista(); app.rerender(); return true; }
   if (q("[data-cc-fila]")) { st.cbFilaRecolhida = !st.cbFilaRecolhida; app.guardar("fila", st.cbFilaRecolhida ? "0" : "1"); app.rerender(); return true; }
   if (q("[data-cc-recarregar]")) { app.recarregar(); return true; }
   const gr = q("[data-cc-grupo]");
@@ -446,12 +554,14 @@ export function contextoDaPagina(app, f = {}) {
   if (st.cbGuia && st.cbGuia.chave !== chave) { st.cbGuia = null; st.cbSel = null; } // a sessão só vale para o mesmo conjunto (conta, período e unidade)
   if (st.cbModo === "guiado" && !st.cbGuia) iniciarGuia(st);
   st.cbFilaRecolhida ??= app.preferencia?.("fila") === "0";
-  return { ...app.contexto(), modo: st.cbModo, cat: st.cbCat ?? "visao", limite: st.cbLimite ?? 150, busca: st.cbBusca ?? "", compAberta: Boolean(st.cbCompAberta), filaRecolhida: st.cbFilaRecolhida, grupos: st.cbGrupos, guia: st.cbGuia, selecionada: st.cbSel, ordem: f.ordem, aba: f.aba };
+  st.cbOcultarVazias ??= app.preferencia?.("vazias") === "1";
+  st.cbDensidade ??= ["compacto", "confortavel"].includes(app.preferencia?.("densidade")) ? app.preferencia("densidade") : (typeof innerHeight === "number" && innerHeight <= 900 ? "compacto" : "confortavel");
+  return { ...app.contexto(), modo: st.cbModo, cat: st.cbCat ?? "visao", limite: st.cbLimite ?? passoDaLista(), busca: st.cbBusca ?? "", compAberta: Boolean(st.cbCompAberta), filaRecolhida: st.cbFilaRecolhida, ocultarVazias: st.cbOcultarVazias, densidade: st.cbDensidade, grupos: st.cbGrupos, guia: st.cbGuia, selecionada: st.cbSel, ordem: f.ordem, aba: f.aba };
 }
 let ligado = false;
 /** Página da Central: no modo extrato, a tela tabular de sempre (com o seletor de modo); nos outros, a estação de trabalho. */
 export function desenharPagina(d, f, app) {
-  if (!ligado && typeof document !== "undefined") { ligado = true; document.addEventListener("click", (e) => { if (app.estado.rota === "conciliacao-bancaria") tratarClique(e, app); }); document.addEventListener("input", (e) => { if (app.estado.rota === "conciliacao-bancaria") tratarBusca(e, app); }); }
+  if (!ligado && typeof document !== "undefined") { ligado = true; document.addEventListener("click", (e) => { if (app.estado.rota === "conciliacao-bancaria") tratarClique(e, app); }); document.addEventListener("input", (e) => { if (app.estado.rota === "conciliacao-bancaria") tratarBusca(e, app); }); document.addEventListener("keydown", (e) => teclasDoGuiado(e, app)); }
   const ctx = contextoDaPagina(app, f);
   if (ctx.modo === "extrato" && d?.conta) {
     const barra = `<div class="cc-barra-extrato"><div class="cc-modos" role="group" aria-label="Modo de visualização">${[["inteligente", "Inteligente"], ["guiado", "Guiado"], ["extrato", "Extrato"]].map(([k, r]) => `<button type="button" class="cc-modo" data-cc-modo="${k}" aria-pressed="${ctx.modo === k}">${r}</button>`).join("")}</div><span class="nota">Modo extrato: a tabela completa para auditoria, com os mesmos dados e filtros.</span></div>`;
@@ -459,10 +569,22 @@ export function desenharPagina(d, f, app) {
   }
   return centralInteligente(d, ctx);
 }
+/** Atalhos do modo guiado: SÓ navegam (anterior, próxima, pular, abrir a revisão). Nenhum atalho grava; a gravação exige o formulário oficial. */
+export function teclasDoGuiado(e, app) {
+  if (app.estado.rota !== "conciliacao-bancaria" || app.estado.cbModo !== "guiado") return false;
+  if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return false;
+  const alvo = e.target; if (alvo?.closest?.("input, textarea, select, [contenteditable], dialog, #painel:not([hidden])")) return false;
+  const clicar = (sel) => { const b = document.querySelector(sel); if (b && !b.disabled) { e.preventDefault(); b.click(); return true; } return false; };
+  if (e.key === "ArrowRight") return clicar("[data-cc-guia-proxima]");
+  if (e.key === "ArrowLeft") return clicar("[data-cc-guia-voltar]");
+  if (e.key === "p" || e.key === "P") return clicar("[data-cc-guia-pular]");
+  if (e.key === "Enter" && !alvo?.closest?.("button, a, summary")) return clicar("[data-cc-guia-abrir]");
+  return false;
+}
 /** A busca é local (sem nova consulta): reescreve só a lista, preservando o foco no campo. */
 export function tratarBusca(e, app) {
   const el = e.target.closest?.("[data-cc-busca]"); if (!el) return false;
-  app.estado.cbBusca = el.value; app.estado.cbLimite = 150;
+  app.estado.cbBusca = el.value; app.estado.cbLimite = undefined;
   const centro = document.querySelector("[data-cc-centro]"); if (!centro) return true;
   const d = app.estado.cbDados; const ctx = contextoDaPagina(app);
   const velha = centro.querySelector(".cc-lista"); if (velha) { const t = document.createElement("div"); t.innerHTML = listaCentral(d, ctx); velha.replaceWith(t.firstElementChild); const novo = centro.querySelector("[data-cc-busca]"); novo?.focus(); novo?.setSelectionRange?.(novo.value.length, novo.value.length); }

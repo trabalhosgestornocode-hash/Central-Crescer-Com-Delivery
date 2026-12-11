@@ -811,7 +811,7 @@ const DETALHES = {
   "documento-cofre": ["documento", (d) => adm.detalheDocumentoCofre(d)],
   documento: ["conferencias/documento", (d) => conf.detalheDocumento(d, ctxPainel())], proposta: ["conferencias/proposta", (d) => conf.detalheProposta(d, ctxPainel())],
   correspondencia: ["conferencias/correspondencia", (d) => conf.detalheCorrespondencia(d, ctxPainel())],
-  "cb-linha": ["conciliacao-bancaria/linha", (d) => `<div class="${d.recursos?.inteligente && d.recursos?.escritas === false ? "cb-somente-leitura" : "cb-escrita"}">${cb.detalheDaLinha(d, { ...ctxPainel(), assistente: cc.assistenteDaLinha })}</div>`],
+  "cb-linha": ["conciliacao-bancaria/linha", (d) => `<div class="${d.recursos?.inteligente && d.recursos?.escritas === false ? "cb-somente-leitura" : "cb-escrita"}">${cb.detalheDaLinha(d, { ...ctxPainel(), assistente: cc.assistenteDaLinha, cabecaAssistente: cc.cabecaDoAssistente, rodape: cc.rodapeDoAssistente, contaNome: estado.cbDados?.conta?.nome, posicao: cb.posicaoNaFila(estado.cbDados, estado.filtros[estado.rota]?.ordem, d.linha?.propostaId) })}</div>`],
 };
 /** 08C — reclassificação: "reclassificacao:<lançamento>[|<categoria da prévia>]" e "reclassificacao-mov:<movimentação>". */
 const DETALHE_RECLASSIFICACAO = (d) => conf.detalheReclassificacao(d);
@@ -1509,9 +1509,17 @@ document.addEventListener("click", (e) => {
   if (prox && estado.cbDados) {
     const ordem = estado.filtros[estado.rota]?.ordem;
     const r = cb.proximaPendencia(estado.cbDados, ordem, estado.cbAtual);
-    const msg = document.querySelector("[data-cb-proxima-msg]");
+    const msg = document.querySelector("#painel:not([hidden]) [data-cb-proxima-msg]") ?? document.querySelector("[data-cb-proxima-msg]");
     if (r.linha) { if (msg) msg.textContent = `${r.restantes} pendência(s) neste conjunto.`; abrirDetalhe(`cb-linha:${r.linha.propostaId}`, prox); }
     else if (msg) { msg.textContent = r.mensagem; }
+    return;
+  }
+  // Pendência anterior (só navegação; abre o painel da linha anterior do conjunto).
+  const ant = e.target.closest?.("[data-cb-anterior]");
+  if (ant && estado.cbDados) {
+    const r = cb.pendenciaAnterior(estado.cbDados, estado.filtros[estado.rota]?.ordem, estado.cbAtual);
+    const msg = document.querySelector("#painel:not([hidden]) [data-cb-proxima-msg]") ?? document.querySelector("[data-cb-proxima-msg]");
+    if (r.linha) { if (msg) msg.textContent = ""; abrirDetalhe(`cb-linha:${r.linha.propostaId}`, ant); } else if (msg) msg.textContent = r.mensagem;
     return;
   }
   // Exportar as linhas que estão na tela (com os filtros aplicados) em CSV, gerado no navegador.
