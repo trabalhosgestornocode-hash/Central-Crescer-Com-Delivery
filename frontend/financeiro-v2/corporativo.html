@@ -48,6 +48,21 @@
         <button type="submit" class="botao botao--primario">Salvar acesso</button>
         <p class="resultado-acao" role="status" aria-live="polite"></p>
       </form>
+      <form id="form-aditivo" hidden>
+        <h3>Somar ações específicas (sem trocar o nível)</h3>
+        <p>Só soma ao que a pessoa já tem. Não cria acesso novo e não dá conceder, revogar, homologar, reabrir nem despesas compartilhadas.</p>
+        <label>Pessoa <select name="perfil" required></select></label>
+        <fieldset><legend>Ações</legend>
+          <label><input type="checkbox" name="acao" value="financeiro_v2.registrar_obrigacao"> Registrar contas a pagar</label>
+          <label><input type="checkbox" name="acao" value="financeiro_v2.baixar_por_comprovante"> Dar baixa por comprovante</label>
+          <label><input type="checkbox" name="acao" value="financeiro_v2.registrar_juros"> Registrar juros</label>
+          <label><input type="checkbox" name="acao" value="financeiro_v2.enviar_documento"> Enviar documentos</label>
+          <label><input type="checkbox" name="acao" value="financeiro_v2.registrar_intercompany"> Registrar operações entre empresas</label>
+        </fieldset>
+        <label>Justificativa <textarea name="justificativa" minlength="20" maxlength="500" required></textarea></label>
+        <button type="submit" class="botao botao--primario">Somar ações</button>
+        <p class="resultado-acao" role="status"></p>
+      </form>
     </section>
     <section class="card" id="sec-adm" aria-labelledby="t-adm" hidden><h2 id="t-adm">3. Administradores financeiros da empresa</h2>
       <ul id="lista-adm" class="mini"></ul>

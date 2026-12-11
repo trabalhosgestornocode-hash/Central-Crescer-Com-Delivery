@@ -56,6 +56,9 @@ async function carregarPessoas() {
   const f = $("#form-acesso");
   f.hidden = !pessoas.length;
   f.querySelector('select[name="perfil"]').innerHTML = pessoas.filter((p) => p.contaPessoal && !p.euMesmo).map((p) => `<option value="${esc(p.perfilId)}">${esc(p.nome)}</option>`).join("");
+  const fa = $("#form-aditivo");
+  fa.hidden = !pessoas.length;
+  fa.querySelector('select[name="perfil"]').innerHTML = pessoas.filter((p) => p.contaPessoal && !p.euMesmo && p.nivel !== "NENHUM").map((p) => `<option value="${esc(p.perfilId)}">${esc(p.nome)}</option>`).join("");
 }
 
 $("#un-acessos").addEventListener("change", carregarPessoas);
@@ -90,6 +93,18 @@ $("#form-acesso").addEventListener("submit", async (e) => {
   saida.textContent = "Enviando…";
   const r = await enviar("/api/fv2/corporativo/acessos", { unidade: $("#un-acessos").value, perfil: d.perfil, nivel: d.nivel, justificativa: d.justificativa });
   saida.textContent = r.ok ? "Acesso salvo. Vale na próxima operação da pessoa." : mensagem(r);
+  if (r.ok) carregarPessoas();
+});
+$("#form-aditivo").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const f = e.currentTarget;
+  const saida = f.querySelector(".resultado-acao");
+  const acoes = [...f.querySelectorAll('input[name="acao"]:checked')].map((x) => x.value);
+  if (!acoes.length) { saida.textContent = "Marque ao menos uma ação."; return; }
+  const d = Object.fromEntries(new FormData(f));
+  saida.textContent = "Enviando…";
+  const r = await enviar("/api/fv2/corporativo/acessos-adicionais", { unidade: $("#un-acessos").value, perfil: d.perfil, acoes, justificativa: d.justificativa });
+  saida.textContent = r.ok ? (r.dados.semMudanca ? "A pessoa já tinha essas ações: nada mudou." : "Ações somadas. Valem na próxima operação da pessoa.") : mensagem(r);
   if (r.ok) carregarPessoas();
 });
 $("#form-adm").addEventListener("submit", async (e) => {

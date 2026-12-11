@@ -501,6 +501,44 @@ export function criarRotasFinanceiroV2({ habilitado, escritaHabilitada = false, 
     } catch (e) { return responderErro(res, e, registrar); }
   });
 
+  // Concessão ADITIVA de ações estreitas (menor privilégio). O administrador corporativo AUTENTICADO soma, a uma pessoa que JÁ tem
+  // acesso ativo na unidade, só ações de uma lista fechada (conta a pagar, baixa, juros, documento, interempresas). Nunca
+  // substitui o conjunto, nunca cria acesso novo, nunca concede conceder/revogar/homologar/reabrir/despesas compartilhadas.
+  // Idempotente (já tem tudo => sem mudança, sem nova versão). Usa a MESMA função guardiã do banco (sem autoconcessão, justificativa,
+  // histórico e auditoria ADMINISTRACAO_CORPORATIVA). Fica fora de `NIVEIS`: os níveis prontos continuam como eram.
+  const ACOES_ADITIVAS = Object.freeze([ACAO.REGISTRAR_OBRIGACAO, ACAO.BAIXAR_POR_COMPROVANTE, ACAO.REGISTRAR_JUROS, ACAO.ENVIAR_DOCUMENTO, ACAO.REGISTRAR_INTERCOMPANY]);
+  r.post("/corporativo/acessos-adicionais", json({ limit: "8kb", strict: true }), async (req, res) => {
+    try {
+      const b = req.body ?? {};
+      semCamposAlemDe(b, ["unidade", "perfil", "acoes", "justificativa"]);
+      const unidadeId = idMin(b.unidade); const perfilId = idMin(b.perfil);
+      if (!unidadeId || !perfilId) throw recusa(400, "ENTRADA_INVALIDA", "Informe unidade e pessoa.");
+      if (!Array.isArray(b.acoes) || b.acoes.length < 1 || b.acoes.length > ACOES_ADITIVAS.length || b.acoes.some((a) => !ACOES_ADITIVAS.includes(a))) {
+        throw recusa(400, "ACAO_NAO_PERMITIDA", "Só é possível somar: registrar conta a pagar, baixar por comprovante, registrar juros, enviar documento e operações entre empresas.");
+      }
+      const acoesNovas = [...new Set(b.acoes)];
+      const justificativa = justificativaDe(b);
+      const corpo = await comIdentidade(req, async (sessao) => {
+        const s = await exigirCorporativo(sessao);
+        if (perfilId === s.perfilId) throw recusa(403, "AUTOCONCESSAO", "Ninguém concede a si mesmo.");
+        const { administracao, vinculos, corporativo } = obter();
+        if (!(await administracao.unidadesDaEmpresa({ organizacaoId: s.organizacaoId })).some((u) => u.unidadeId === unidadeId)) throw recusa(403, "UNIDADE_FORA_DA_EMPRESA", "Unidade fora desta empresa.");
+        const pessoa = (await administracao.pessoasDaUnidade({ unidadeId })).find((p) => p.perfilId === perfilId);
+        if (!pessoa) throw recusa(403, "PESSOA_SEM_VINCULO", "A pessoa não tem vínculo ativo com a unidade.");
+        if ((await vinculos.perfisAtivosDaConta({ contaId: pessoa.contaId })) !== 1) throw recusa(409, "CONTA_COMPARTILHADA", "Conta compartilhada não opera o financeiro: use uma conta pessoal.");
+        const atual = (await corporativo.acessosDaUnidade({ organizacaoId: s.organizacaoId, unidadeId, atorContaId: s.contaId })).find((a) => a.perfilId === perfilId);
+        if (!atual?.ativa) throw recusa(409, "SEM_ACESSO_ATIVO", "A pessoa não tem acesso ativo nesta unidade: conceda um nível antes.");
+        const antes = [...atual.acoes].sort();
+        const depois = [...new Set([...antes, ...acoesNovas])].sort();
+        if (depois.length === antes.length) return { ok: true, semMudanca: true, antes, depois };
+        const r1 = await corporativo.conceder({ organizacaoId: s.organizacaoId, unidadeId, perfilId, acoes: depois, atorContaId: s.contaId, atorPerfilId: s.perfilId, justificativa });
+        registrar({ tipo: "ACESSO_FINANCEIRO_ADITIVO", unidadeId, pessoa: perfilId, acoes: acoesNovas, ator: s.contaId });
+        return { ok: true, semMudanca: false, antes, depois, adicionadas: depois.filter((a) => !antes.includes(a)), ...r1 };
+      }, FINALIDADE_DO_GATEWAY.LIBERACAO);
+      return res.json(corpo);
+    } catch (e) { return responderErro(res, e, registrar); }
+  });
+
   // 24/11 — IDENTIDADE OPERACIONAL do MOVA: o administrador financeiro CORPORATIVO, autenticado (mesma sessão e mesma função do
   // banco que concede às pessoas, com auditoria ADMINISTRACAO_CORPORATIVA), concede ou revoga, UMA unidade por vez, só as ações
   // ESTREITAS do MOVA. O beneficiário NÃO vem do formulário: é a identidade configurada no servidor (MOVA_IDENTIDADE_OPERACIONAL),
