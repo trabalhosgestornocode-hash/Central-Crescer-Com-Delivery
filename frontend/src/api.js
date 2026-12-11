@@ -683,6 +683,8 @@ export const cmv2PreviaQuantidades = (itens) => dd(postJson(`${PC}/quantidades/p
 export const cmv2CorrigirQuantidades = (itens, justificativa) => dd(postJson(`${PC}/quantidades/corrigir`, { itens, justificativa }));
 export const cmv2DesfazerQuantidades = (lote) => dd(postJson(`${PC}/quantidades/lotes/${encodeURIComponent(lote)}/desfazer`, {}));
 export const cmv2DecidirQuantidade = (linha, decisao, justificativa) => dd(postJson(`${PC}/quantidades/${encodeURIComponent(linha)}/decisao`, { decisao, justificativa }));
+export const cmv2Composicao = (id) => dd(getJson(`${PC}/fichas/${encodeURIComponent(id)}/composicao`));
+export const cmv2Insumos = () => dd(getJson(`${PC}/insumos`));
 export const cmv2Buffet = () => dd(getJson(`${PC}/buffet`));
 export const cmv2Revisao = () => dd(getJson(`${PC}/revisao-comercial`));
 export const cmv2ValidarCardapio = () => dd(postJson(`${PC}/revisao-comercial/validar`, {}));

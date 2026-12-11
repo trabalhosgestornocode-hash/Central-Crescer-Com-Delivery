@@ -37,6 +37,8 @@ produtosRouter.get("/cmv/pendencias", cmv.pendencias);
 produtosRouter.get("/cmv/mentoria", cmv.mentoria);
 // Catálogo com custos, preços e margens: só quem vê CMV (cozinha e perfis sem cmv.ver não recebem valores).
 produtosRouter.get("/cmv/catalogo", requirePermissao(PERMISSOES.CMV_VER), cmv.catalogo);
+produtosRouter.get("/cmv/insumos", requirePermissao(PERMISSOES.CMV_VER), cmv.insumosGerencial);
+produtosRouter.get("/cmv/fichas/:id/composicao", requirePermissao(PERMISSOES.CMV_VER), cmv.composicao);
 produtosRouter.post("/cmv/rendimentos/previa", cmv.previaRendimentos);
 produtosRouter.post("/cmv/rendimentos/aplicar", homologarFicha, cmv.aplicarRendimentos);
 produtosRouter.get("/cmv/custo-zero/:insumoId/previa", cmv.previaCustoZero);
