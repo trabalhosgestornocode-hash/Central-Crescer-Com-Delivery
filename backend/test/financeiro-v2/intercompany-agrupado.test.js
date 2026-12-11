@@ -10,8 +10,8 @@ import { ORG_A, ORG_B, UNI_A, UNI_B, ctx, montar, obrigacao } from "./helpers/ce
 
 const A = () => ctx(ORG_A, UNI_A);
 const B = () => ctx(ORG_B, UNI_B);
-const VR = 9500;
-const VT = 5400;
+const VR = 4300; // sintético
+const VT = 2700; // sintético
 
 async function cenario() {
   const m = montar();

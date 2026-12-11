@@ -40,7 +40,7 @@ test("HX-2 casamento SÓ pelo SHA-256: casados, faltantes (não estão na export
 });
 
 test("HX-3 duplicidade: transação, linha digitável e hash são prova; favorecido+valor+competência é possível; só valor é fraca", () => {
-  const ex = [{ id: "o1", idTransacao: "E0000000020261208SINTETICO01", valorCentavos: 9500, situacao: "ABERTA" }, { id: "o2", linhaDigitavel: "00190.00009 01234.567891 23456.789012 3 45670000077700", valorCentavos: 77700 },
+  const ex = [{ id: "o1", idTransacao: "E0000000020261208SINTETICO01", valorCentavos: 4300, situacao: "ABERTA" }, { id: "o2", linhaDigitavel: "00190.00009 01234.567891 23456.789012 3 45670000077700", valorCentavos: 77700 },
     { id: "o3", documentoFavorecido: "11.222.333/0001-81", valorCentavos: 41000, competencia: "2026-11" }, { id: "o4", valorCentavos: 11111 }];
   assert.equal(compararComExistentes({ idTransacao: "E0000000020261208 SINTETICO01" }, ex).tipo, "DUPLICADO_CERTO");
   assert.equal(compararComExistentes({ linhaDigitavel: "00190000090123456789123456789012345670000077700" }, ex).com.id, "o2");
@@ -53,8 +53,8 @@ test("HX-3 duplicidade: transação, linha digitável e hash são prova; favorec
 test("HX-4 classificação: sem unidade ⇒ vínculo pendente; sem valor ⇒ insuficiente (nunca R$ 0,00); comprovante da conta aberta ⇒ paga; pago por outra empresa; agendamento não é liquidação; cancelada ⇒ possível duplicidade", () => {
   assert.equal(classificarItem({ valorCentavos: 100 }, { unidadeConfirmada: false }).classificacao, CLASSIFICACAO.VINCULO_PENDENTE);
   assert.equal(classificarItem({ valorCentavos: null }, { unidadeConfirmada: true }).classificacao, CLASSIFICACAO.DOCUMENTO_INSUFICIENTE);
-  const aberta = [{ id: "a1", idTransacao: "E0000000020261208SINTETICO02", situacao: "ABERTA", valorCentavos: 5400 }];
-  assert.deepEqual(classificarItem({ valorCentavos: 5400, tipoDocumento: "COMPROVANTE_PAGAMENTO", idTransacao: "E0000000020261208SINTETICO02" }, { existentes: aberta, unidadeConfirmada: true }), { classificacao: CLASSIFICACAO.PAGA, motivo: "COMPROVANTE_DE_CONTA_EXISTENTE", com: "a1" });
+  const aberta = [{ id: "a1", idTransacao: "E0000000020261208SINTETICO02", situacao: "ABERTA", valorCentavos: 2700 }];
+  assert.deepEqual(classificarItem({ valorCentavos: 2700, tipoDocumento: "COMPROVANTE_PAGAMENTO", idTransacao: "E0000000020261208SINTETICO02" }, { existentes: aberta, unidadeConfirmada: true }), { classificacao: CLASSIFICACAO.PAGA, motivo: "COMPROVANTE_DE_CONTA_EXISTENTE", com: "a1" });
   const pago = { valorCentavos: 66600, tipoDocumento: "COMPROVANTE_PAGAMENTO", situacaoTransacao: "CONCLUIDA", dataPagamento: "2026-12-08" };
   assert.equal(classificarItem(pago, { unidadeConfirmada: true, pagadorDaUnidade: false }).classificacao, CLASSIFICACAO.OUTRA_EMPRESA);
   assert.equal(classificarItem(pago, { unidadeConfirmada: true, pagadorDaUnidade: true }).classificacao, CLASSIFICACAO.NOVA_COMPROVADA);
