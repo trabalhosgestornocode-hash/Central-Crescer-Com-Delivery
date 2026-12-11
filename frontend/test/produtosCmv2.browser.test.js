@@ -133,6 +133,10 @@ const servidorTratador = async (req, res) => {
         if (c === "/api/v1/produtos/cmv/buffet") return json(res, 200, { data: { faixas: [{ codigo: "dias", rotulo: "Dias normais", preco_kg: 100 }], itens: [{ id: "cb", nome: "CREME BASE", custo_kg: 25 }] } });
         if (c === "/api/v1/produtos/cmv/revisao-comercial") return json(res, 200, { data: { contagens: { ativos: 3, pausados: 0, inativos: 0, ativos_com_preco: 0, ativos_sem_preco: 3, homologados: 0, duplicidades: 0 }, ativos_sem_preco: [{ id: "bolo", nome: "BOLO BASE" }], duplicados: [], ultima_validacao: null } });
       }
+      if (c === "/api/v1/produtos/cmv/catalogo") return json(res, 200, { data: { itens: d.pend.produtos.map((p) => ({ id: p.id, nome: p.nome, tipo: p.tipo, vendavel: p.vendavel, situacao: p.situacao, disponibilidade: "ativo", rendimento: p.rendimento, unidade_rendimento: p.unidade_rendimento, custo: null, canais: [], principal: null, pendencias: p.pendencias.length })), indicadores: {} } });
+      if (c === "/api/v1/produtos/cmv/insumos") { const i = (id, nome, unidade, custo, tipo = "outro") => ({ id, nome, tipo, unidade, preco_compra: custo, quantidade_embalagem: 1, custo_unitario: custo, custo_zero: false, referencia: false, atualizado_em: null, fichas: [] });
+        return json(res, 200, { data: { itens: [i("agua", "AGUA", "ml", null), i("lc", "INSUMO A", "g", 0.015), i("cx", "CAIXA KRAFT", "un", 1.2, "embalagem")] } }); }
+      if (/\/composicao$/.test(c)) return json(res, 200, { data: { rendimento: 1, unidade_rendimento: null, custo_lote: null, custo_embalagem_lote: 0, mao_de_obra: null, itens: [] } });
       if (c === "/api/v1/produtos/cmv/pendencias") return json(res, 200, { data: d.pend });
       if (c === "/api/v1/produtos/cmv/rascunhos" && req.method === "GET") return json(res, 200, { data: [] });
       if (c === "/api/v1/produtos/cmv/rascunhos" && req.method === "POST") return json(res, 200, { data: { id: "r1", ...corpo } });
@@ -217,12 +221,16 @@ const SHOTS = process.env.CMV2_SHOTS;
 const foto = async (pagina, nome, inteira = true) => { if (SHOTS) { await pagina.waitForTimeout(400); await pagina.screenshot({ path: resolve(SHOTS, nome + ".png"), fullPage: inteira }); } };
 const abrirProdutos = async (pagina) => {
   await pagina.click('#menu li[data-rota="produtos"]');
-  try { await pagina.waitForSelector(".c2-hero, .c2-vazio", { timeout: 10000 }); }
+  try { await pagina.waitForSelector(".c3-kpis, .c3-vazio", { timeout: 10000 }); }
   catch { throw new Error(`Produtos não abriu: ${await pagina.evaluate(() => document.querySelector("#view")?.innerHTML.slice(0, 500))} | ${(pagina.__erros ?? []).join(" ; ")}`); }
 };
-const abrirProdutosQualquer = async (pagina) => { await pagina.click('#menu li[data-rota="produtos"]'); await pagina.waitForSelector(".c2-modo-btn", { timeout: 10000 }); };
+const abrirProdutosQualquer = async (pagina) => { await pagina.click('#menu li[data-rota="produtos"]'); await pagina.waitForSelector(".c3-h2", { timeout: 10000 }); };
+// telas auxiliares são abertas por um botão dentro da área principal
+const VIA = { pendencias: "fichas", precificacao: "rentabilidade", preparacoes: "fichas" };
 const area = async (pagina, id) => {
-  await pagina.click(`.c2-nav-item[data-area="${id}"]`);
+  await pagina.click(`.c2-nav-item[data-area="${VIA[id] ?? id}"]`);
+  if (id === "preparacoes") await pagina.click('[data-c3-tipo="preparacao"]');
+  else if (VIA[id]) { await pagina.waitForSelector(".c3-h2"); await pagina.click(`[data-area-ir="${id}"]`); }
   await pagina.waitForFunction(() => { const c = document.querySelector("#c2-conteudo"); return c && c.firstElementChild && !c.querySelector(".c2-esqueleto"); });
 };
 const semRolagemHorizontal = (pagina) => pagina.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1);
@@ -259,9 +267,8 @@ describe("Produtos / CMV 2.0 — navegador real", { skip: PULAR, timeout: 600_00
     const { pagina, contexto, erros } = await abrirApp();
     try {
       await abrirProdutos(pagina);
-      assert.match(await pagina.textContent(".c2-hero-titulo"), /1 de 4 fichas com custo confiável/);
-      assert.match(await pagina.textContent(".c2-nota"), /Sem pendências não significa homologada/);
-      assert.match(await pagina.textContent("#c2-conteudo"), /AGUA/);
+      assert.match(await pagina.textContent(".c3-kpis"), /Produtos ativos\s*3/);
+      assert.doesNotMatch(await pagina.textContent("#c2"), /aprendizado|maturidade|Modo Gestão/i);
       // página da ficha: régua com o erro de rendimento destacado
       await area(pagina, "preparacoes"); await pagina.click('[data-acao="abrir-ficha"][data-id="cb"]'); await pagina.waitForSelector(".c2-abas");
       await pagina.click('.c2-aba[data-aba="custos"]'); await pagina.waitForSelector(".c2-regua");
@@ -284,11 +291,12 @@ describe("Produtos / CMV 2.0 — navegador real", { skip: PULAR, timeout: 600_00
       // custo zero: prévia mostra quantas continuariam com pendência; exige motivo
       await area(pagina, "insumos");
       // a lista precisa carregar com o formato real da API (antes ficava no esqueleto para sempre)
-      { const t = await pagina.textContent("#c2-conteudo"); assert.match(t, /Insumos e embalagens/); assert.match(t, /INSUMO A/); assert.match(t, /CAIXA KRAFT/); assert.match(t, /R\$\s?1,20\/un/); assert.match(t, /Desconhecido/); }
+      { const t = await pagina.textContent("#c2-conteudo"); assert.match(t, /Preço de compra/); assert.match(t, /INSUMO A/); assert.match(t, /CAIXA KRAFT/); assert.match(t, /R\$\s?1,20\/un/); assert.match(t, /—/); }
+      await pagina.click('[data-c3="expandir"][data-id="agua"]');
       await pagina.click('[data-acao="custo-zero"][data-id="agua"]'); await pagina.waitForSelector('[data-form="custo-zero"]');
       assert.match(await pagina.textContent("#c2-conteudo"), /70.*ficariam sem pendência.*7.*continuariam/s);
       // homologação: elegíveis × bloqueadas com motivo
-      await area(pagina, "visao"); await pagina.click('[data-acao="homologacao"]'); await pagina.waitForSelector("#c2-hom-form");
+      await area(pagina, "fichas"); await pagina.click('[data-acao="homologacao"]'); await pagina.waitForSelector("#c2-hom-form");
       assert.match(await pagina.textContent("#c2-conteudo"), /Bloqueadas e por quê/);
       // precificação: não grava preço; texto não chama margem de contribuição de lucro
       await area(pagina, "precificacao"); await pagina.selectOption('#c2-sim [name="produto"]', "cook"); await pagina.fill('#c2-sim [name="preco"]', "30"); await pagina.click('#c2-sim button[type="submit"]');
@@ -314,7 +322,7 @@ describe("Produtos / CMV 2.0 — navegador real", { skip: PULAR, timeout: 600_00
       // ficha homologada: selo a partir de situacao (homologacao é a elegibilidade, um objeto)
       const abrir = (id) => pagina.evaluate((i) => { const b = document.createElement("button"); b.dataset.acao = "abrir-ficha"; b.dataset.id = i; b.hidden = true; document.querySelector("#c2").appendChild(b); b.click(); b.remove(); }, id);
       await abrir("cook"); await pagina.waitForSelector(".c2-abas");
-      assert.match(await pagina.textContent("#c2-conteudo"), /homologado/);
+      assert.match(await pagina.textContent("#c2-conteudo"), /ficha oficial|Oficial/);
       // histórico: lê "alteracoes"
       await pagina.click('.c2-aba[data-aba="historico"]');
       await pagina.waitForFunction(() => /Rendimento 2,6 → 2600/.test(document.querySelector("#c2-conteudo")?.textContent ?? ""), null, { timeout: 5000 });
@@ -346,7 +354,7 @@ describe("Produtos / CMV 2.0 — navegador real", { skip: PULAR, timeout: 600_00
       await pagina.click('[data-acao="abrir-ficha"][data-id="cb"]'); await pagina.waitForSelector(".c2-abas");
       // Completudes separadas: custo (números da ficha) × operação (preparo), no cabeçalho.
       assert.match(await pagina.textContent(".c2-numeros"), /Custo por .*Indisponível.*custo com pendência/s, "custo com pendência não vira número");
-      assert.match(await pagina.textContent(".c2-ficha-status"), /preparo 0 de 5/, "completude operacional à parte");
+      assert.doesNotMatch(await pagina.textContent(".c2-ficha-status"), /cadastro|preparo \d/, "sem barras de progresso no cabeçalho");
       await pagina.click('.c2-aba[data-aba="preparo"]'); await pagina.waitForSelector(".c2-adicionar");
       assert.match(await pagina.textContent(".c2-salvar"), /Tudo salvo · versão 0/);
       for (const t of ["Aquecer o leite", "Misturar os demais"]) {
@@ -423,7 +431,7 @@ describe("Produtos / CMV 2.0 — navegador real", { skip: PULAR, timeout: 600_00
     const { pagina, contexto, erros } = await abrirApp();
     try {
       await abrirProdutos(pagina);
-      const antes = await pagina.textContent(".c2-hero-titulo");
+      const antes = await pagina.textContent(".c3-kpis");
       // Outra empresa (vazia) e "Trocar unidade" pelo menu do usuário: a página não recarrega.
       const d = sintetico(); d.saude = { ...d.saude, perfil: { modelo: "sem_catalogo", recursos: { assistente_receitas: true } }, resumo: { ...d.saude.resumo, produtos_finais: 0, preparacoes: 0, por_situacao: {} } };
       d.pend = { ...d.pend, produtos: [], causas_raiz: [] };
@@ -433,7 +441,7 @@ describe("Produtos / CMV 2.0 — navegador real", { skip: PULAR, timeout: 600_00
       const acessar = await pagina.$$("button"); for (const b of acessar) if (/Acessar/.test(await b.textContent()) && await b.isVisible()) { await b.click(); break; }
       await pagina.waitForFunction(() => !document.querySelector("#app")?.hidden && document.querySelector("#menu li[data-rota]"));
       await abrirProdutos(pagina);
-      assert.ok(await pagina.$(".c2-vazio"), `continuou mostrando a empresa anterior: "${antes}" → "${await pagina.evaluate(() => document.querySelector("#c2-conteudo")?.innerText.slice(0, 80))}"`);
+      assert.ok(await pagina.$(".c3-vazio"), `continuou mostrando a empresa anterior: "${antes}" → "${await pagina.evaluate(() => document.querySelector("#c2-conteudo")?.innerText.slice(0, 80))}"`);
       assert.deepEqual(erros, []);
     } finally { await contexto.close(); usar(sintetico(), "Loja Doces"); }
   });
@@ -452,7 +460,7 @@ describe("Produtos / CMV 2.0 — navegador real", { skip: PULAR, timeout: 600_00
       await trocarUnidade(pagina); await abrirProdutos(pagina);
       assert.ok(ficha.pedidos > 0, "a ficha foi pedida antes da troca");
       ficha.soltar(); await pagina.waitForTimeout(700);
-      assert.ok(await pagina.$(".c2-vazio"), "a Loja Nova continua no estado vazio");
+      assert.ok(await pagina.$(".c3-vazio"), "a Loja Nova continua no estado vazio");
       assert.equal(await pagina.$(".c2-assist"), null, "o assistente com a ficha da empresa anterior não foi aberto na empresa nova");
       assert.equal(await pagina.$(".c2-abas"), null, "nenhuma ficha da empresa anterior na tela");
       assert.equal(await pagina.$(".c2-erro"), null, "nenhum erro pintado pela resposta descartada");
@@ -461,50 +469,39 @@ describe("Produtos / CMV 2.0 — navegador real", { skip: PULAR, timeout: 600_00
       // Troca várias vezes seguidas, sem F5: cada entrada mostra a empresa certa.
       for (const [dados, nome, vazio] of [[sintetico(), "Loja Doces", false], [vazioD(), "Loja Nova", true], [sintetico(), "Loja Doces", false]]) {
         usar(dados, nome); await trocarUnidade(pagina); await abrirProdutos(pagina);
-        assert.equal(!!(await pagina.$(".c2-vazio")), vazio, `${nome}: tela da empresa certa`);
+        assert.equal(!!(await pagina.$(".c3-vazio")), vazio, `${nome}: tela da empresa certa`);
       }
       // Insumos em voo na Loja Doces; a resposta chega com a Loja Nova aberta.
-      const ins = await segurar(pagina, "**/api/v1/insumos**");
+      const ins = await segurar(pagina, "**/api/v1/produtos/cmv/insumos");
       await pagina.click('.c2-nav-item[data-area="insumos"]');
       usar(vazioD(), "Loja Nova"); await trocarUnidade(pagina); await abrirProdutos(pagina);
       ins.soltar(); await pagina.waitForTimeout(700);
-      assert.ok(await pagina.$(".c2-vazio"), "Insumos da empresa anterior não substituíram a tela nova");
+      assert.ok(await pagina.$(".c3-vazio"), "Insumos da empresa anterior não substituíram a tela nova");
       assert.deepEqual(erros, []);
     } finally { await contexto.close(); usar(sintetico(), "Loja Doces"); }
   });
 
-  test("modos: empresa em organização abre no Aprendizado; Gestão disponível, abre no Catálogo e a escolha persiste ao recarregar", async () => {
+  test("navegação: cinco áreas, sem modo aprendizado; a mesma tela depois de recarregar", async () => {
     usar(sintetico(), "Loja Doces");
     const { pagina, contexto, erros } = await abrirApp();
     try {
-      await abrirProdutos(pagina);
-      const modo = () => pagina.evaluate(() => document.querySelector('.c2-modo-btn[aria-pressed="true"]')?.dataset.modo);
-      assert.equal(await modo(), "aprendizado");
-      await pagina.click('.c2-modo-btn[data-modo="gestao"]');
-      await pagina.waitForFunction(() => document.querySelector('.c2-nav-item[aria-current="page"]')?.dataset.area === "produtos" && document.querySelector(".c2-mat-compacta"));
-      assert.match(await pagina.textContent("#c2-conteudo h1"), /Catálogo/);
-      // Faixa de maturidade: resumo de uma linha; as cinco dimensões abrem e fecham sem repintar o catálogo.
-      assert.ok(await pagina.$(".c2-faixa .c2-faixa-txt strong"), "resumo da maturidade no catálogo");
-      const tog = '[data-acao="faixa-maturidade"]';
-      const aberta = async () => pagina.evaluate(() => !document.querySelector("#c2-faixa-det").hidden);
-      const antes = await aberta(); await pagina.click(tog);
-      assert.equal(await aberta(), !antes, "a faixa alterna");
-      if (!(await aberta())) await pagina.click(tog);
-      assert.equal(await pagina.$$eval("#c2-faixa-det .c2-mat li", (x) => x.length), 5);
-      assert.ok(await pagina.$(".c2-cards-vitrine .c2-vitrine"), "cards da vitrine no Modo Gestão");
-      await area(pagina, "rentabilidade"); await area(pagina, "aprender");
-      assert.equal(await pagina.$$eval(".c2-mat li", (x) => x.length), 5);
-      await pagina.reload(); await pagina.waitForSelector("#menu li[data-rota]"); await abrirProdutosQualquer(pagina);
-      assert.equal(await modo(), "gestao", "a preferência do gestor sobrevive ao recarregar");
+      const conferir = async () => {
+        await abrirProdutos(pagina);
+        assert.deepEqual(await pagina.$$eval(".c2-nav-item", (l) => l.map((x) => x.textContent.trim())), ["Visão geral", "Produtos", "Fichas técnicas", "Insumos", "CMV e rentabilidade"]);
+        assert.equal(await pagina.$(".c2-modo-btn"), null);
+      };
+      await conferir();
+      for (const a of ["produtos", "fichas", "insumos", "rentabilidade"]) await area(pagina, a);
+      await pagina.reload(); await pagina.waitForSelector("#menu li[data-rota]"); await conferir();
       assert.deepEqual(erros, []);
     } finally { await contexto.close(); }
   });
 
   test("unidade vazia: estado inicial educativo", async () => {
-    const d = sintetico(); d.saude = { ...d.saude, perfil: { modelo: "sem_catalogo", recursos: { assistente_receitas: true } }, resumo: { ...d.saude.resumo, produtos_finais: 0, preparacoes: 0, por_situacao: {} } };
+    const d = vazioD();
     usar(d, "Loja vazia");
     const { pagina, contexto } = await abrirApp();
-    try { await abrirProdutos(pagina); assert.match(await pagina.textContent(".c2-vazio"), /ainda não tem fichas técnicas/); } finally { await contexto.close(); }
+    try { await abrirProdutos(pagina); assert.match(await pagina.textContent(".c3-vazio"), /Ainda não há produtos/); } finally { await contexto.close(); }
   });
 
   test("mobile 390px: navegação em abas e sem rolagem horizontal nas telas principais", async () => {
@@ -672,35 +669,29 @@ const comercialSintetico = () => {
 };
 
 describe("Produtos / CMV — gestão comercial (navegador real)", { skip: PULAR, timeout: 600_000 }, () => {
-  before(async () => {
-    if (PULAR) return;
-    servidor = createServer(servidorTratador); await new Promise((r) => servidor.listen(0, "127.0.0.1", r));
-    base = `http://127.0.0.1:${servidor.address().port}`;
-    browser = await chromium.launch({ headless: true });
-  });
-  after(async () => { await browser?.close(); if (servidor) await new Promise((r) => servidor.close(r)); });
   const abrirCatalogo = async (viewport) => {
     usar({ ...sintetico(), comercial: comercialSintetico() }, "Loja A"); api.papel = "admin";
     const app = await abrirApp(viewport); await abrirProdutosQualquer(app.pagina);
-    await app.pagina.click('.c2-nav-item[data-area="produtos"]'); await app.pagina.waitForSelector(".c2-disp-filtros");
+    await app.pagina.click('.c2-nav-item[data-area="produtos"]'); await app.pagina.waitForSelector(".c3-tabela");
     return app;
   };
-  const nomes = (pagina) => pagina.$$eval(".c2-card-nome", (e) => e.map((x) => x.textContent.trim()).sort());
+  const nomes = (pagina) => pagina.$$eval(".c3-tabela .c3-nome", (e) => e.map((x) => x.textContent.trim()).sort());
 
   test("filtros com contagem, menu de três pontos, lote com confirmação e histórico", async () => {
     const { pagina, contexto, erros } = await abrirCatalogo();
     try {
-      assert.deepEqual(await pagina.$$eval(".c2-disp-f", (e) => e.map((x) => x.textContent.replace(/\s+/g, " ").trim())), ["Todos 4", "Ativos 2", "Pausados 1", "Inativos 1"]);
+      const filtro = (v) => pagina.selectOption('[data-c3-filtro="situacao"]', v);
+      assert.match(await pagina.textContent(".c3-contagem"), /^3 produtos de 4/, "inativos ficam fora da lista padrão");
       await foto(pagina, "comercial-catalogo");
-      await pagina.click('[data-disp-filtro="inativo"]');
+      await filtro("inativo");
       assert.deepEqual(await nomes(pagina), ["TORTA ANTIGA"]);
-      await pagina.click('[data-disp-filtro="todos"]');
+      await filtro("todas");
       await pagina.click('.c2-menu-btn[data-id="bolo"]');
       assert.deepEqual(await pagina.$$eval(".c2-menu [role=menuitem]", (e) => e.map((x) => x.textContent.replace("✓", "").trim())), ["Ativo", "Pausado", "Inativo", "Editar ficha técnica", "Editar preço de balcão", "Homologar ficha", "Consultar histórico", "Imprimir ficha"]);
       assert.equal(await pagina.$(".c2-ficha-status"), null, "o menu não abre a ficha");
       await foto(pagina, "comercial-menu", false);
       await pagina.click('.c2-menu [data-status="pausado"]');
-      await pagina.waitForSelector('.c2-card.c2-est-pausado .c2-menu-btn[data-id="bolo"]');
+      await pagina.waitForSelector('.c3-tabela tr.c3-apagada .c2-menu-btn[data-id="bolo"]');
       assert.deepEqual(api.corpos.at(-1).corpo, { ids: ["bolo"], status: "pausado" });
       await pagina.click('[data-com="selecionar"]');
       await pagina.click('[data-com="todos"]');
@@ -711,8 +702,10 @@ describe("Produtos / CMV — gestão comercial (navegador real)", { skip: PULAR,
       assert.equal(api.corpos.length, antes, "cancelar não grava");
       await pagina.click('[data-com="lote"][data-status="inativo"]');
       await pagina.click('.c2-dialogo button[value="sim"]');
-      await pagina.waitForFunction(() => document.querySelector('[data-disp-filtro="inativo"] small')?.textContent === "4");
-      assert.equal(api.corpos.at(-1).corpo.ids.length, 4);
+      await pagina.waitForSelector(".c3-vazio");
+      assert.equal(api.corpos.at(-1).corpo.ids.length, 3, "o lote alcança só os filtrados");
+      await filtro("inativo");
+      assert.match(await pagina.textContent(".c3-contagem"), /^4 produtos/);
       await pagina.click('.c2-menu-btn[data-id="cook"]'); await pagina.click('.c2-menu [data-com="historico"]');
       await pagina.waitForSelector(".c2-dialogo[open] h2");
       assert.deepEqual(erros, []);
@@ -805,8 +798,6 @@ describe("Produtos / CMV — gestão comercial (navegador real)", { skip: PULAR,
 });
 
 describe("Produtos / CMV — quantidades a conferir (navegador real)", { skip: PULAR, timeout: 600_000 }, () => {
-  before(async () => { if (PULAR) return; servidor = createServer(servidorTratador); await new Promise((r) => servidor.listen(0, "127.0.0.1", r)); base = `http://127.0.0.1:${servidor.address().port}`; browser = await chromium.launch({ headless: true }); });
-  after(async () => { await browser?.close(); if (servidor) await new Promise((r) => servidor.close(r)); });
   const item = (id, ficha, evidencia, sugestao) => ({ linha_id: id, ficha_id: "bolo", preparacao_id: "cb", ficha, preparacao: "CREME BASE", quantidade: 1, unidade: "g", rendimento: 3000, sugestao, evidencia, adiada: false, motivo: "motivo de teste", custo_atual: 1, custo_sugerido: sugestao ? 9 : null, dependentes: [] });
   const abrir = async (viewport) => {
     const comercial = comercialSintetico();
