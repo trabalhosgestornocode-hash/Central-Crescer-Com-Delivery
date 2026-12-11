@@ -19,7 +19,8 @@ const finais = (itens) => itens.filter((i) => i.vendavel && i.tipo !== "submonta
 const ativos = (itens) => finais(itens).filter((i) => (i.disponibilidade ?? "ativo") === "ativo");
 const ehBuffet = (i) => !!i.buffet && !i.principal;
 const GENERICOS = ["outro", "bebida", "sobremesa", undefined, null];
-export const categoriaDoItem = (i) => (i.tipo === "submontagem" ? categoriaDe(i.tipo) : GENERICOS.includes(i.tipo) ? categoriaComercial(i) : categoriaDe(i.tipo));
+/** Fonte única da categoria: a cadastrada pela empresa; sem ela, a sugerida pelo nome. */
+export const categoriaDoItem = (i) => i.categoria_cadastrada || (i.tipo === "submontagem" ? categoriaDe(i.tipo) : GENERICOS.includes(i.tipo) ? categoriaComercial(i) : categoriaDe(i.tipo));
 
 /** Rendimento em unidade fácil de ler (0,115 kg vira 115 g). O valor gravado não muda. */
 export function rendimentoTxt(valor, unidade) {
@@ -32,6 +33,7 @@ const MOTIVO_REF = {
   preco_nao_confere: ["não confere", "O preço escrito na ficha não bate com a margem que a própria ficha pretende para este custo. Sem CMV."],
   ficha_sem_margem: ["sem conferência", "A ficha não informa a margem pretendida, então não há como conferir o preço. Sem CMV."],
 };
+const categoriaHtml = (i) => (i.categoria_cadastrada ? `<small>${E(i.categoria_cadastrada)}</small>` : `<small class="c3-sugerida" title="Categoria sugerida pelo nome; ainda não cadastrada">${E(categoriaDoItem(i))}</small>`);
 const motivoTxt = (c) => { const m = MOTIVO_REF[c.motivo]; return m ? `<abbr class="c3-sem-cmv" title="${E(m[1])}">${m[0]}</abbr>` : '<span class="c3-nd">—</span>'; };
 const cmvTxt = (c) => (c.cmv == null ? motivoTxt(c) : pct(c.cmv, 1));
 /** Preço sempre com a unidade a que se refere. */
@@ -240,7 +242,7 @@ export function telaProdutos({ itens, filtros: f, ordem, aberto, limite, verCust
   <tbody>${vis.map((l) => { const { i, c } = l; const ab = aberto === i.id; return `
     <tr class="${ab ? "c3-aberta" : ""} ${i.disponibilidade && i.disponibilidade !== "ativo" ? "c3-apagada" : ""}">
       <td class="c3-col-x"><button class="c3-exp" data-c3="expandir" data-id="${E(i.id)}" aria-expanded="${ab}" aria-label="Detalhes de ${E(i.nome)}"></button></td>
-      <th scope="row" data-rotulo="Produto"><button class="c3-nome" data-acao="abrir-ficha" data-id="${E(i.id)}">${E(i.nome)}</button><small>${E(categoriaDoItem(i))}</small></th>
+      <th scope="row" data-rotulo="Produto"><button class="c3-nome" data-acao="abrir-ficha" data-id="${E(i.id)}">${E(i.nome)}</button>${categoriaHtml(i)}</th>
       <td data-rotulo="Venda">${E(l.mod)}</td>
       ${verCustos ? `<td data-rotulo="Custo" class="c3-num">${custoTxt(c)}${refCusto(i)}</td>
       <td data-rotulo="Preço" class="c3-num ${c.origem === "referencia" ? "c3-ref" : ""}">${precoTxt(c)}${marca(c.origem)}</td>
@@ -410,7 +412,7 @@ export function telaRentabilidade({ itens, estado: s, limite, simulador, meta = 
   ${!l.length ? vazio(o === "negativa" ? "Nenhum produto com margem negativa" : "Nada nesta classificação", o === "negativa" ? "Entre os produtos com custo e preço, todos deixam margem." : "Ainda não há dados suficientes.") : `<div class="c3-envolve"><table class="c3-tabela">
     <thead><tr><th scope="col">Produto</th><th scope="col" class="c3-num">Preço</th><th scope="col" class="c3-num">Ingredientes</th><th scope="col" class="c3-num">Embalagem</th><th scope="col" class="c3-num">CMV só ingredientes</th><th scope="col" class="c3-num">CMV com embalagem</th><th scope="col" class="c3-num">Margem bruta</th><th scope="col" class="c3-num">Mão de obra</th><th scope="col" class="c3-num">Custo direto</th><th scope="col" class="c3-num">Saldo após custos diretos</th></tr></thead>
     <tbody>${vis.map((x) => { const { i, c } = x; const emb = c.origem === "buffet" ? null : i.custo_embalagem; const d = direto(x); const r = c.origem === "referencia" ? "c3-ref" : "";
-      return `<tr><th scope="row" data-rotulo="Produto"><button class="c3-nome" data-acao="abrir-ficha" data-id="${E(i.id)}">${E(i.nome)}</button><small>${E(o === "incompleta" ? (c.custo == null ? (i.sem_composicao ? "Falta a receita" : "Falta o custo") : "Falta o preço") : x.mod)}</small></th>
+      return `<tr><th scope="row" data-rotulo="Produto"><button class="c3-nome" data-acao="abrir-ficha" data-id="${E(i.id)}">${E(i.nome)}</button><small>${E(categoriaDoItem(i))}, ${E(o === "incompleta" ? (c.custo == null ? (i.sem_composicao ? "Falta a receita" : "Falta o custo") : "Falta o preço") : x.mod)}</small></th>
       <td data-rotulo="Preço" class="c3-num ${r}">${precoTxt(c)}${marca(c.origem)}</td>
       <td data-rotulo="Ingredientes" class="c3-num">${dado(c.custo == null ? null : c.custo - (emb ?? 0), moeda)}</td>
       <td data-rotulo="Embalagem" class="c3-num">${dado(c.custo == null ? null : emb, moeda)}</td>

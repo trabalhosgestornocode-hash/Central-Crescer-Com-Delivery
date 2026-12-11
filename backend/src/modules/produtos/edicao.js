@@ -4,7 +4,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { ApiError } from "../../shared/ApiError.js";
 import * as v from "../../shared/validar.js";
 import { converterQuantidade, validarComponenteFicha, custoUnitario, validarCompraInsumo, cmvPct, margem } from "../insumos/insumos.calc.js";
-import { custoTotalProduto, custoDesconhecido, dependeDe, produtosAfetadosPorProduto, produtosAfetadosPorInsumo } from "./custo.js";
+import { calcularAproveitamento } from "./aproveitamento.js";
+import { custoTotalProduto, custoDesconhecido, custoMaoDeObraUnitario, dependeDe, produtosAfetadosPorProduto, produtosAfetadosPorInsumo } from "./custo.js";
 
 const ativa = (f) => f.ativo !== false;
 const linhasDe = (grafo, id) => grafo.fichaByProd.get(id) ?? [];
@@ -41,6 +42,51 @@ function quantidadeDe(comp, mudanca) {
 }
 
 /**
+ * Peso bruto, líquido e índice de cocção de uma linha, na convenção oficial (aproveitamento.js): a quantidade cobrada
+ * é o peso bruto. Valores vêm na unidade escolhida e são guardados na unidade-base do insumo.
+ */
+function pesosDe(grafo, comp, m) {
+  if (!comp.insumo_id || !["g", "kg", "ml", "l"].includes(comp.unidadeBase)) throw ApiError.badRequest(`${comp.nome}: peso e aproveitamento valem só para insumos medidos por peso ou volume.`);
+  const num = (v, rotulo) => (v == null || v === "" ? null : v);
+  const bruto = num(m.pesos.bruto); const liquido = num(m.pesos.liquido); const coccao = num(m.pesos.coccao);
+  for (const [v2, r] of [[bruto, "Peso bruto"], [liquido, "Peso líquido"], [coccao, "Índice de cocção"]]) if (v2 != null && !(Number(v2) > 0)) throw ApiError.badRequest(`${comp.nome}: ${r} deve ser maior que zero.`);
+  const r = calcularAproveitamento({ pesoBruto: bruto, pesoLiquido: liquido, indiceCoccao: coccao, fatorCorrecaoNoPrecoDoInsumo: grafo.insumoById.get(comp.insumo_id)?.fator_correcao ?? null });
+  if (!r.ok) throw ApiError.badRequest(`${comp.nome}: ${r.erros[0]}`);
+  const base = (x) => (x == null ? null : converterQuantidade(Number(x), m.unidade ?? comp.unidadeBase, comp.unidadeBase));
+  return { bruto: bruto == null ? null : Number(bruto), colunas: { peso_bruto: base(bruto), peso_liquido: base(liquido), indice_coccao: coccao == null ? null : Number(coccao) } };
+}
+
+/** Grafo com outro rendimento para um produto (só para a prévia). */
+export function comRendimento(grafo, produtoId, rendimento, unidade) {
+  return {
+    ...grafo,
+    rendimentoById: new Map(grafo.rendimentoById).set(produtoId, rendimento),
+    unidadeRendimentoById: new Map(grafo.unidadeRendimentoById).set(produtoId, unidade ?? null),
+    produtos: grafo.produtos.map((p) => (p.id === produtoId ? { ...p, rendimento, unidade_rendimento: unidade ?? null } : p)),
+  };
+}
+
+const num2 = (v) => (v == null || v === "" ? null : Number(v));
+export const marcaDaMaoDeObra = (linhas) => createHash("sha1").update(linhas.map((l) => [l.funcao, num2(l.minutos), num2(l.custo_minuto)].join("|")).sort().join(";")).digest("hex");
+
+/** Valida a mão de obra informada. Custo por minuto vazio fica desconhecido (nunca vira zero). */
+export function normalizarMaoDeObra(linhas) {
+  if (!Array.isArray(linhas) || linhas.length > 20) throw ApiError.badRequest("Mão de obra: no máximo 20 funções.");
+  const nomes = new Set();
+  return linhas.map((l, ordem) => {
+    const funcao = String(l?.funcao ?? "").trim().slice(0, 80);
+    if (!funcao) throw ApiError.badRequest("Informe a função de cada linha de mão de obra.");
+    if (nomes.has(funcao.toLowerCase())) throw ApiError.badRequest(`A função "${funcao}" está repetida.`);
+    nomes.add(funcao.toLowerCase());
+    const minutos = v.numero(l.minutos, `Minutos de ${funcao}`, { min: 0 });
+    const custo = l.custo_minuto == null || l.custo_minuto === "" ? null : v.numero(l.custo_minuto, `Custo por minuto de ${funcao}`, { min: 0 });
+    return { funcao, minutos, custo_minuto: custo, ordem };
+  });
+}
+
+export const maoDeObraUnitaria = (linhas, rendimento) => custoMaoDeObraUnitario(linhas, rendimento);
+
+/**
  * Aplica as mudanças sobre uma CÓPIA das linhas da ficha.
  * Remover é marcar a linha como inativa: assim tudo cabe num único comando de gravação (nada fica pela metade).
  * @returns {{linhas: object[], alteradas: object[], historico: object[]}}
@@ -73,8 +119,16 @@ export function aplicarMudancas(grafo, produtoId, mudancas) {
       const comp = componente(grafo, produtoId, f);
       const antes = texto(f);
       const antesQtd = Number(f.quantidade);
-      Object.assign(f, quantidadeDe(comp, m));
+      const antesPesos = [f.peso_bruto, f.peso_liquido, f.indice_coccao].map((x) => (x == null ? null : Number(x)));
+      const pesos = m.pesos ? pesosDe(grafo, comp, m) : null;
+      Object.assign(f, quantidadeDe(comp, pesos?.bruto != null ? { ...m, quantidade: pesos.bruto } : m), pesos?.colunas ?? {});
       if (Number(f.quantidade) !== antesQtd) { alteradas.add(f); historico.push({ campo: "ficha_composicao", rotulo: "Quantidade alterada", valor_anterior: antes, valor_novo: texto(f) }); }
+      const depoisPesos = [f.peso_bruto, f.peso_liquido, f.indice_coccao].map((x) => (x == null ? null : Number(x)));
+      if (pesos && JSON.stringify(antesPesos) !== JSON.stringify(depoisPesos)) {
+        alteradas.add(f);
+        const t = (l) => `${comp.nome} — bruto ${l[0] ?? "—"}, líquido ${l[1] ?? "—"}, cocção ${l[2] ?? "—"}`;
+        historico.push({ campo: "ficha_composicao", rotulo: "Peso e aproveitamento", valor_anterior: t(antesPesos), valor_novo: t(depoisPesos) });
+      }
     } else if (m.acao === "remover") desativar(achar(m.linha));
     else if (m.acao === "adicionar") incluir(m);
     else if (m.acao === "substituir") { desativar(achar(m.linha)); incluir(m); }
@@ -109,9 +163,10 @@ function afetadosOrdenados(ids, antes, depois, precos) {
 }
 
 /** Efeito de uma receita proposta no próprio produto e em quem o usa como preparação. */
-export function impactoDaReceita(grafo, produtoId, mudancas, precos) {
+export function impactoDaReceita(grafo, produtoId, mudancas, precos, rendimento = null) {
   const { linhas } = aplicarMudancas(grafo, produtoId, mudancas);
-  const depois = comReceita(grafo, produtoId, linhas);
+  let depois = comReceita(grafo, produtoId, linhas);
+  if (rendimento) depois = comRendimento(depois, produtoId, rendimento.valor, rendimento.unidade);
   const outros = produtosAfetadosPorProduto(produtoId, grafo).filter((x) => x !== produtoId);
   return { produto: comparar(produtoId, grafo, depois, precos.get(produtoId) ?? null), outros: afetadosOrdenados(outros, grafo, depois, precos), depois };
 }

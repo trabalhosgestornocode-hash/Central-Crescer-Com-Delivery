@@ -386,7 +386,7 @@ async function abrirFicha(id, aba = "composicao") {
     <nav class="c2-migalha"><button class="c2-link" data-area-ir="${prep ? "preparacoes" : "fichas"}">${prep ? "Preparações" : "Fichas técnicas"}</button><span aria-hidden="true">/</span><span>${E(rec.nome)}</span></nav>
     <header class="c2-ficha-cab">
       <div class="c2-ficha-foto ${foto ? "" : "c2-ficha-foto-vazia"}">${foto ? `<img src="${E(foto)}" alt="Foto oficial de ${E(rec.nome)}" />` : `<span aria-hidden="true">${E(String(rec.nome).trim().charAt(0))}</span><button class="c2-link c2-ficha-foto-add" data-aba="apresentacao">Adicionar foto</button>`}</div>
-      <div class="c2-ficha-id"><p class="c2-ficha-nat">${E(NATUREZA[rec.natureza]?.rotulo ?? "")}${ci && !prep ? ` <span>${E(categoriaDe(ci.tipo))}</span>` : ""}${variacao ? ` <span>${E(variacao)}</span>` : ""}</p><h1 class="c2-ficha-nome">${E(rec.nome)}</h1>
+      <div class="c2-ficha-id"><p class="c2-ficha-nat">${E(NATUREZA[rec.natureza]?.rotulo ?? "")}${ci && !prep ? ` <span>${E(v3.categoriaDoItem(ci))}</span>` : ""}${variacao ? ` <span>${E(variacao)}</span>` : ""}</p><h1 class="c2-ficha-nome">${E(rec.nome)}</h1>
         <div class="c2-ficha-status">${ci ? (({ tom, rotulo }) => `<span class="c3-chip c3-chip-${tom}">${E(rotulo)}</span>`)(v3.situacaoDe(ci)) : chip(item?.situacao)}</div></div>
       <div class="c2-ficha-acoes">
         ${podeEditar() && st.saude.perfil.recursos.assistente_receitas && !pendencias.length ? `<button class="c2-btn c2-btn-sec" data-acao="recuperar" data-id="${E(id)}">Editar com o assistente</button>` : ""}
@@ -756,10 +756,14 @@ async function aoClicar(ev) {
     case "mostrar-mais": { const y = window.scrollY; st.limite += PASSO; pintar(); window.scrollTo(0, y); break; }
     case "abrir-ficha":
       // nome do produto, linha de gráfico ou célula abrem o painel; botões "Abrir ficha" levam à ficha completa
-      if (id && st.cat && st.area !== "fichas" && b.matches(".c3-nome, .c3-link, .c3-cel, .c3-barras li")) painel.abrirPainel(contextoPainel(), id, { origem: b });
+      if (id && st.cat && st.area !== "fichas" && !el("#c2-conteudo .c2-abas") && b.matches(".c3-nome, .c3-link, .c3-cel, .c3-barras li")) painel.abrirPainel(contextoPainel(), id, { origem: b });
       else if (id) abrirFicha(id);
       break;
-    case "editar-produto": if (id) painel.abrirPainel(contextoPainel(), id, { aba: b.dataset.aba, origem: b }); break;
+    case "editar-produto": if (id) {
+      const origem = b.closest(".c2-menu") ? document.querySelector(`[data-com="menu"][data-id="${CSS.escape(id)}"]`) : b;
+      document.querySelector(".c2-menu")?.remove();
+      painel.abrirPainel(contextoPainel(), id, { aba: b.dataset.aba, origem });
+    } break;
     case "rendimentos": abrirRevisaoRendimentos(); break;
     case "rend-recalcular": { const s = {}; for (const x of lerFormRendimentos()) if (x.novo > 0) s[x.id] = x.novo; abrirRevisaoRendimentos(s); break; }
     case "custo-zero": abrirCustoZero(id); break;

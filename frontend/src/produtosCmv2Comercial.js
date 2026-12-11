@@ -1,5 +1,6 @@
 // Produtos / CMV — gestão comercial do cardápio: disponibilidade (menu ⋮ e lote), histórico, importação de preços de
 // balcão, buffet por kg e revisão comercial. Só apresentação: regras e gravação ficam no backend.
+import { acoesRapidas } from "./produtosCmv3Painel.js";
 import { el, escapeHtml, toast, fmtDataHora } from "./utils.js";
 import { pode } from "./sessao.js";
 import { registrarResetDeContexto, geracaoContexto, contextoMudou } from "./contextoEscopo.js";
@@ -68,8 +69,10 @@ function abrirMenu(btn) {
   const homologa = pode("configuracoes.gerenciar");
   const h = btn.dataset.homolog;
   const item = (com, rot, extra = "") => `<button type="button" role="menuitem" data-com="${com}" data-id="${E(btn.dataset.id)}" data-nome="${E(btn.dataset.nome)}" ${extra}>${rot}</button>`;
+  const rapidas = acoesRapidas();
   m.innerHTML = `${editar ? Object.entries(DISPONIBILIDADE).map(([k, r]) => item("status", `<span class="c2-disp-ponto c2-disp-${k}"></span>${r}${btn.dataset.status === k ? '<span class="c2-menu-atual" aria-label="situação atual">✓</span>' : ""}`, `data-status="${k}" ${btn.dataset.status === k ? "disabled" : ""}`)).join("") + "<hr />" : ""}
-    ${item("ficha", editar ? "Editar ficha técnica" : "Ver ficha técnica")}${editar ? item("preco", "Editar preço de balcão") : ""}
+    ${rapidas.map(([aba, rot]) => `<button type="button" role="menuitem" data-acao="editar-produto" data-aba="${aba}" data-id="${E(btn.dataset.id)}">${rot}</button>`).join("")}
+    ${item("ficha", "Visualizar ficha")}${editar && !rapidas.some(([a]) => a === "precos") ? item("preco", "Editar preço de balcão") : ""}
     ${homologa && h === "pendente" && btn.dataset.homologavel ? item("homologar", "Homologar ficha") : ""}${homologa && h === "homologada" ? item("reabrir", "Revisar homologação") : ""}
     ${item("historico", "Consultar histórico")}${item("imprimir", "Imprimir ficha")}`;
   (el("#c2") ?? document.body).appendChild(m);

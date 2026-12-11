@@ -36,6 +36,10 @@ export const editor = h((req) => ed.editor({ organizacaoId: org(req), produtoId:
 export const previaEdicao = h((req) => ed.previa({ organizacaoId: org(req), produtoId: req.params.id, body: req.body }));
 export const previaInsumo = h((req) => ed.previaInsumo({ organizacaoId: org(req), insumoId: req.params.insumoId, body: req.body }));
 export const salvarComposicao = h((req) => ed.salvar({ organizacaoId: org(req), produtoId: req.params.id, body: req.body, usuario: identidadeOperacional(req) }));
+export const salvarRendimento = h((req) => ed.salvarRendimento({ organizacaoId: org(req), produtoId: req.params.id, body: req.body, usuario: identidadeOperacional(req) }));
+export const salvarMaoDeObra = h((req) => ed.salvarMaoDeObra({ organizacaoId: org(req), produtoId: req.params.id, body: req.body, usuario: identidadeOperacional(req) }));
+export const categorias = h((req) => ed.categorias({ organizacaoId: org(req) }));
+export const salvarCategoria = h((req) => ed.salvarCategoria({ organizacaoId: org(req), produtoId: req.params.id, body: req.body, usuario: identidadeOperacional(req) }));
 export const simular = h((req) => s.simular({ organizacaoId: org(req), produtoId: req.params.id, canal: req.body?.canal, preco: req.body?.preco, metaCmv: req.body?.meta_cmv, margemContribuicaoAlvo: req.body?.margem_contribuicao_alvo }));
 // Ficha OPERACIONAL (2.1). Custos só para quem tem cmv.ver; a visão de produção nunca tem custo.
 const verCustos = (req) => (req.acesso?.permissoes ?? []).includes(PERMISSOES.CMV_VER);

@@ -19,7 +19,7 @@ const REGRAS = [
   ["Porções", /\bPORCAO\b|^(GUIOZA|ANEIS|BATATA|ROLINHO|ESPETINHO|QUEIJO COALHO|NIKUMAN)\b/],
   ["Pratos quentes", /\b(GRELHAD[OA]|NO BAFO|EMPANAD[OA])\b|^SHIMEJI\b/],
   ["Chás", /^CHA\b|\bCHAI\b/],
-  ["Cafés e bebidas quentes", /\b(CAFE|CAFFE|CAPPUCCIN\w*|ESPRESSO|EXPRESSO|MOCHA|LATTE|MACHIATO|DOPPIO|COFFEE|COADO|FRAPPUCCINO|CHOCOLATE QUENTE)\b(?!.*\b(BROWNIE|BOLO|TORTA|ENTREMET)\b)/],
+  ["Cafés e bebidas quentes", /^(?!.*\bACAI\b).*\b(CAFE|CAFFE|CAPPUCCIN\w*|ESPRESSO|EXPRESSO|MOCHA|LATTE|MACHIATO|DOPPIO|COFFEE|COADO|FRAPPUCCINO|CHOCOLATE QUENTE)\b(?!.*\b(BROWNIE|BOLO|TORTA|ENTREMET)\b)/],
   ["Sucos, shakes e geladas", /^(SUCO|MILK ?SHAKE|SHAKE|SODA|AGUA|COCA|FANTA|H2OH|HEINEKEN|CERVEJA)\b/],
   ["Toasts", /^TOA?S\b|^TOAST\b/],
   ["Tapiocas, crepiocas e cuscuz", /^(TAPIOCA|CREPIOCA|CUSCUZ)\b/],
@@ -30,6 +30,9 @@ const REGRAS = [
 ];
 const DA_FICHA = [[/BEBIDA|CAFE/, "Sucos, shakes e geladas"], [/DOCE/, "Doces e confeitaria"], [/SALGADO|SANDUICHE/, "Salgados"]];
 const PESO = ["g", "kg", "ml", "l"];
+
+/** Todas as categorias que a regra pode sugerir, para a escolha manual. */
+export const SUGESTOES = () => [...new Set([...REGRAS.map(([r]) => r), "Potes 160 ml", "Potes 500 ml", "Sabores de gelato"])].sort((a, b) => a.localeCompare(b, "pt-BR"));
 
 export function categoriaComercial(i) {
   const n = semAcento(i.nome);

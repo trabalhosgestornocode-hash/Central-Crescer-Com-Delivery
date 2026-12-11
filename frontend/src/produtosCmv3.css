@@ -265,3 +265,15 @@ th[aria-sort="ascending"] .c3-ord::after { content: " ↑"; } th[aria-sort="desc
 .c3-historico > li { border-bottom: 1px solid var(--linha); padding-bottom: 8px; } .c3-historico time { margin-left: 8px; color: var(--cinza); font-size: 12px; }
 .c3-historico ul { margin: 4px 0 0; padding-left: 16px; font-size: 13px; }
 @media (max-width: 640px) { .c3-painel { width: 100%; } .c3-ed thead { display: none; } .c3-ed tr { display: grid; grid-template-columns: 1fr auto; } .c3-ed th, .c3-ed td { border-bottom: 0; } .c3-ed tbody tr { border-bottom: 1px solid var(--linha); } .c3-ed td:last-child { grid-column: 1 / -1; } .c3-linha-acoes { justify-content: flex-start; } .c3-ed td.c3-num { text-align: left; } }
+
+.c3-nao-salvo { display: inline-block; width: 7px; height: 7px; margin-left: 5px; border-radius: 50%; background: var(--warn); vertical-align: middle; }
+.c3-sugerida { text-decoration: underline dotted; text-underline-offset: 3px; cursor: help; }
+.c3-comercial { border: 1px solid var(--linha); border-radius: var(--raio); padding: 4px 14px 10px; margin: 0 0 14px; min-width: 0; }
+.c3-comercial legend, .c3-h3 { font-size: 13px; font-weight: 800; } .c3-h3 { margin: 0 0 8px; }
+.c3-largo { flex: 1 1 260px; } .c3-painel-campos label small { font-weight: 500; }
+.c3-atalhos { display: flex; flex-wrap: wrap; gap: 8px; }
+.c3-revisao { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid var(--warn); border-radius: var(--raio); font-weight: 700; }
+.c3-preparo .c2-duas { grid-template-columns: 1fr; }
+.c3-preparo .c2-salvar { position: sticky; bottom: -24px; background: var(--card); padding: 10px 0; border-top: 1px solid var(--linha); }
+.c3-ed td input[type="text"] { width: 100%; box-sizing: border-box; }
+.c3-ed .c3-qtd input[type="text"] { width: 86px; }

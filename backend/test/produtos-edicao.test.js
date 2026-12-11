@@ -75,3 +75,32 @@ test("novo preço de insumo: variação, fichas diretas e indiretas, sem gravar"
   assert.equal(precoParaMeta(3, 30), 10);
   assert.equal(precoParaMeta(null, 30), null);
 });
+
+test("mão de obra: funções únicas, custo vazio continua desconhecido e a marca ignora a ordem", async () => {
+  const { normalizarMaoDeObra, marcaDaMaoDeObra } = await import("../src/modules/produtos/edicao.js");
+  const [a, b] = normalizarMaoDeObra([{ funcao: " Cozinha ", minutos: 5, custo_minuto: "" }, { funcao: "Montagem", minutos: "2", custo_minuto: 0.2 }]);
+  assert.deepEqual([a.funcao, a.minutos, a.custo_minuto, b.minutos, b.custo_minuto], ["Cozinha", 5, null, 2, 0.2]);
+  assert.equal(marcaDaMaoDeObra([a, b]), marcaDaMaoDeObra([b, a]));
+  assert.notEqual(marcaDaMaoDeObra([a]), marcaDaMaoDeObra([{ ...a, minutos: 6 }]));
+  assert.throws(() => normalizarMaoDeObra([{ funcao: "x", minutos: 1 }, { funcao: "X", minutos: 1 }]), /repetida/);
+  assert.throws(() => normalizarMaoDeObra([{ funcao: "x", minutos: -1 }]));
+  assert.throws(() => normalizarMaoDeObra([{ funcao: "", minutos: 1 }]), /função/);
+});
+
+test("peso e aproveitamento: quantidade cobrada é o peso bruto, na unidade-base, sem alterar o grafo", () => {
+  const g = grafo();
+  const { linhas } = aplicarMudancas(g, "bolo", [{ acao: "alterar", linha: "l3", quantidade: 100, unidade: "g", pesos: { bruto: 120, liquido: 100, coccao: null } }]);
+  const l = linhas.find((x) => x.id === "l3");
+  assert.deepEqual([l.quantidade, l.peso_bruto, l.peso_liquido, l.indice_coccao], [120, 120, 100, null]);
+  assert.equal(g.fichaByProd.get("bolo").find((x) => x.id === "l3").quantidade, 100);
+  assert.throws(() => aplicarMudancas(g, "bolo", [{ acao: "alterar", linha: "l3", quantidade: 1, unidade: "g", pesos: { bruto: 10, liquido: 12 } }]));
+  assert.throws(() => aplicarMudancas(g, "bolo", [{ acao: "alterar", linha: "l2", quantidade: 1, unidade: "g", pesos: { bruto: 10 } }]), /insumos/);
+});
+
+test("prévia com outro rendimento recalcula o item e quem o usa, sem tocar no grafo", () => {
+  const g = grafo();
+  const r = impactoDaReceita(g, "base", [], precos, { valor: 500, unidade: "g" });
+  assert.equal(r.produto.depois.custo, r.produto.antes.custo * 2);
+  assert.ok(r.outros.some((o) => o.id === "bolo" && o.depois.custo > o.antes.custo));
+  assert.equal(g.rendimentoById.get("base"), 1000);
+});
