@@ -40,6 +40,9 @@ export const MODULOS = {
   GESTAO_FINANCEIRA: "gestao_financeira",
   // Nova experiência Produtos / CMV (migration 163). Ativação GRADUAL por empresa/unidade; exige também products_cmv.
   PRODUTOS_CMV_2: "products_cmv_v2",
+  // Estoque 2.0 (migrations 167–170). Nasce DESLIGADO para todos; piloto previsto: Caramelle. Independe de `inventory`
+  // (o item "Estoque" antigo, em construção, que pode estar habilitado em várias empresas).
+  INVENTORY_V2: "inventory_v2",
 };
 
 /**
@@ -70,6 +73,7 @@ export const CATALOGO_MODULOS = [
   { id: MODULOS.GESTAO_FINANCEIRA, nome: "Gestão Financeira", categoria: "financeiro", ordem: 17 },
   { id: MODULOS.CHECKLIST_OPERACIONAL, nome: "Checklist Operacional", categoria: "operacao", ordem: 18 },
   { id: MODULOS.PRODUTOS_CMV_2, nome: "Produtos / CMV 2.0 (piloto)", categoria: "operacao", ordem: 19 },
+  { id: MODULOS.INVENTORY_V2, nome: "Estoque 2.0 (piloto)", categoria: "operacao", ordem: 20 },
 ];
 
 const IDS_VALIDOS = new Set(CATALOGO_MODULOS.map((m) => m.id));

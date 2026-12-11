@@ -8,6 +8,7 @@ import { restringirPerfilExibicao } from "./middlewares/perfilExibicao.js";
 import { restringirPerfilCozinha } from "./middlewares/perfilCozinha.js";
 import { MODULOS } from "./shared/modulos.js";
 import { produtosRouter } from "./modules/produtos/produtos.routes.js";
+import { estoqueRouter } from "./modules/estoque/estoque.routes.js";
 import { insumosRouter } from "./modules/insumos/insumos.routes.js";
 import { cmvRouter } from "./modules/cmv/cmv.routes.js";
 import { dashboardRouter } from "./modules/dashboard/dashboard.routes.js";
@@ -86,6 +87,8 @@ tenant.use(restringirPerfilExibicao);
 tenant.use(restringirPerfilCozinha);
 tenant.use("/produtos", requireModulo(MODULOS.PRODUTOS_CMV), produtosRouter);
 tenant.use("/insumos", requireModulo(MODULOS.INGREDIENTS), insumosRouter);
+// Estoque 2.0 (piloto, 167–170): módulo próprio, nasce desligado. O item "Estoque" antigo (inventory) segue em construção.
+tenant.use("/estoque", requireModulo(MODULOS.INVENTORY_V2), estoqueRouter);
 tenant.use("/cmv", requireModulo(MODULOS.PRODUTOS_CMV), cmvRouter);
 tenant.use("/dashboard", requireModulo(MODULOS.DASHBOARD), dashboardRouter);
 tenant.use("/dashboard-executivo", requireModulo(MODULOS.IFOOD_DASHBOARD), dashboardExecutivoRouter);

@@ -831,8 +831,9 @@ body {
 }
 @media (max-width: 620px) {
   .topbar { gap: 8px; padding: 10px 14px; }
-  .global-filtros { order: 3; width: 100%; }
-  .global-filtros select { flex: 1; }
+  .global-filtros { order: 3; width: 100%; min-width: 0; }
+  .topbar-right { min-width: 0; max-width: 100%; }
+  .global-filtros select { flex: 1; min-width: 0; } /* 320 px: o nome longo da tabela não empurra a tela para o lado */
   .user-nome, .chip-unidade { display: none; }
   .card-valor { font-size: 24px; }
   .cards { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }

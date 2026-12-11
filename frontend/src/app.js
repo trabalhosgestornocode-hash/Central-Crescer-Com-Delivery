@@ -132,7 +132,7 @@ function montarMenu() {
       <li data-rota="${m.id}">
         <span class="m-icon">${icone}</span>
         <span class="m-label">${m.label}</span>
-        ${m.tipo === "construcao" ? '<span class="m-tag">em breve</span>' : ""}
+        ${m.tipo === "construcao" && !(m.id === "estoque" && temModulo("inventory_v2")) ? '<span class="m-tag">em breve</span>' : ""}
       </li>`;
     }).join("");
   }).join("");

@@ -55,7 +55,7 @@ export const MENU = [
   // Produção (Produtos / CMV 2.1): fichas de PRODUÇÃO sem custo — cozinha (perfil dedicado) e gestão. Só com o piloto 2.0.
   { id: "producao",      label: "Produção",        icon: "tablet", tipo: "producao",    secao: "OPERAÇÃO", modulo: "products_cmv_v2" },
   { id: "insumos",       label: "Insumos",         icon: "tag", logo: "/assets/menu-insumos.png", tipo: "insumos",     secao: "OPERAÇÃO", modulo: "ingredients" },
-  { id: "estoque",       label: "Estoque",        icon: "package", logo: "/assets/menu-estoque.png", tipo: "construcao",  secao: "OPERAÇÃO", modulo: "inventory" },
+  { id: "estoque",       label: "Estoque",        icon: "package", logo: "/assets/menu-estoque.png", tipo: "construcao",  secao: "OPERAÇÃO", modulo: "inventory", moduloTransicao: "inventory_v2" },
   { id: "vendas",        label: "Vendas",          icon: "receipt", logo: "/assets/menu-vendas.png", tipo: "vendas",      secao: "OPERAÇÃO", modulo: "sales" },
   // Checklist Operacional — módulo PRÓPRIO (`checklist_operacional`, migration 123), independente de ter integração
   // iFood. `moduloTransicao`: o módulo `ifood` segue abrindo o item enquanto houver sessão aberta antes da migration

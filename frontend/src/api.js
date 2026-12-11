@@ -722,5 +722,32 @@ export const cmv2SalvarOperacional = (id, corpo) => dd(putJson(`${PC}/fichas/${e
 export const cmv2EnviarFoto = (id, corpo) => dd(postJson(`${PC}/fichas/${encodeURIComponent(id)}/fotos`, corpo));
 export const cmv2Producao = (id) => dd(getJson(`${PC}/fichas/${encodeURIComponent(id)}/producao`));
 export const cmv2Escalar = (id, alvo) => dd(postJson(`${PC}/fichas/${encodeURIComponent(id)}/escalar`, alvo));
+
+// Estoque 2.0 (piloto, módulo inventory_v2). Empresa/unidade vêm do contexto da sessão no backend.
+const ES = "/api/v1/estoque";
+const estQs = (o) => { const p = new URLSearchParams(); for (const [k, v] of Object.entries(o ?? {})) if (v != null && v !== "") p.set(k, v); const t = p.toString(); return t ? `?${t}` : ""; };
+const eid = (v) => encodeURIComponent(v);
+export const estResumo = () => dd(getJson(`${ES}/resumo`));
+export const estAtivar = (locais) => dd(postJson(`${ES}/ativar`, { locais }));
+export const estCriarLocal = (b) => dd(postJson(`${ES}/locais`, b));
+export const estEditarLocal = (id, b) => dd(patchJson(`${ES}/locais/${eid(id)}`, b));
+export const estSaldos = () => dd(getJson(`${ES}/saldos`));
+export const estMovimentacoes = (f) => dd(getJson(`${ES}/movimentacoes${estQs(f)}`));
+export const estLancar = (b) => dd(postJson(`${ES}/movimentacoes`, b));
+export const estEstornar = (id, b) => dd(postJson(`${ES}/movimentacoes/${eid(id)}/estorno`, b));
+export const estTransferir = (b) => dd(postJson(`${ES}/transferencias`, b));
+export const estFornecedores = () => dd(getJson(`${ES}/fornecedores`));
+export const estInventarios = () => dd(getJson(`${ES}/inventarios`));
+export const estCriarInventario = (b) => dd(postJson(`${ES}/inventarios`, b));
+export const estInventario = (id) => dd(getJson(`${ES}/inventarios/${eid(id)}`));
+export const estContar = (id, item, b) => dd(postJson(`${ES}/inventarios/${eid(id)}/itens/${eid(item)}/contagem`, b));
+export const estEnviarRevisao = (id, versao) => dd(postJson(`${ES}/inventarios/${eid(id)}/revisao`, { versao }));
+export const estRecontagem = (id, itens, motivo) => dd(postJson(`${ES}/inventarios/${eid(id)}/recontagem`, { itens, motivo }));
+export const estAprovar = (id, b) => dd(postJson(`${ES}/inventarios/${eid(id)}/aprovar`, b));
+export const estCancelarInventario = (id, motivo) => dd(postJson(`${ES}/inventarios/${eid(id)}/cancelar`, { motivo }));
+export const estConciliar = () => dd(getJson(`${ES}/conciliacao`));
+export const estCmvReal = (inicio, fim) => dd(getJson(`${ES}/cmv-real${estQs({ inicio, fim })}`));
+export const estFechamentos = () => dd(getJson(`${ES}/fechamentos`));
+export const estFechar = (b) => dd(postJson(`${ES}/fechamentos`, b));
 // Página Produção (2.1): lista de fichas SEM custo (cozinha e gestão)
 export const cmv2ListaProducao = () => dd(getJson(`${PC}/producao`));
