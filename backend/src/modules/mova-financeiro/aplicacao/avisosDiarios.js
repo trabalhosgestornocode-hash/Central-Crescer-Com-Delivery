@@ -16,6 +16,13 @@ const FUSO_MS = -3 * 3600 * 1000; // America/Fortaleza (UTC−3, sem horário de
 export const JANELAS_PADRAO = Object.freeze(["10:00", "15:00"]);
 /** Depois do horário, o aviso ainda sai por este tempo (reinício/deploy no meio); depois disso a janela é dada como perdida. */
 export const TOLERANCIA_MIN = 120;
+/**
+ * 01/12 — o aviso na fila vale só por este tempo: depois (Gateway fora, circuito aberto, fila represada) ele EXPIRA e NUNCA sai com valores
+ * velhos. Aviso que não saiu é REFEITO com consulta NOVA (texto marcado "atualizado às HH:MM"), enquanto a próxima janela ainda não começou
+ * (ou, na última do dia, até REABERTURA_MIN depois do horário). No máximo 3 refações por janela.
+ */
+export const VALIDADE_AVISO_MIN = 45;
+export const REABERTURA_MIN = 360;
 /** Com o Financeiro indisponível, espera este tempo (novas tentativas a cada passo) antes de avisar a indisponibilidade. */
 export const ESPERA_INDISPONIVEL_MIN = 30;
 const MAX_ITENS = 15;
@@ -125,7 +132,11 @@ export function criarAvisosDiarios({ cfg, porta, armazenamento: a, relogio = () 
   }
 
   /** Texto do aviso (determinístico). Devolve null quando não há nada a dizer nesta janela (ex.: 15h sem contas desde as 10h). */
-  function montarTexto({ hoje, janela, primeira, resultados, entre, valores, anterior }) {
+  function montarTexto({ hoje, janela, primeira, resultados, entre, valores, anterior, atualizadoEm = null }) {
+    const texto = montarCorpo({ hoje, janela, primeira, resultados, entre, valores, anterior });
+    return texto !== null && atualizadoEm ? `🔄 Atualizado às ${atualizadoEm} — o aviso anterior não chegou; os números abaixo foram conferidos agora.\n\n${texto}` : texto;
+  }
+  function montarCorpo({ hoje, janela, primeira, resultados, entre, valores, anterior }) {
     const indisponiveis = resultados.filter((r) => !r.disponivel);
     const totalHoje = somar(resultados, (r) => r.hoje.length);
     const totalVencidas = somar(resultados, (r) => r.vencidas.length);
@@ -185,30 +196,46 @@ export function criarAvisosDiarios({ cfg, porta, armazenamento: a, relogio = () 
     const { data: hoje, minutos: agoraMin } = agoraLocal(relogio());
     const feitos = [];
     for (const grupo of grupos()) {
+      // 01/12: aviso cuja mensagem não saiu (expirou/falhou) volta a "falhou" e é refeito abaixo com consulta nova.
+      if (typeof a.avisos.invalidarNaoEntregues === "function") {
+        for (const j of await a.avisos.invalidarNaoEntregues({ grupoId: grupo.grupoId, data: hoje, agora: relogio() })) registrar({ tipo: "MOVA_AVISO_DIARIO_NAO_ENTREGUE", grupo: mascarar(grupo.grupoId), data: hoje, janela: j });
+      }
       for (const [indice, janela] of janelas.entries()) {
         const inicio = minutos(janela);
         if (agoraMin < inicio) continue;
         const chave = { grupoId: grupo.grupoId, data: hoje, janela };
-        if (await a.avisos.obter(chave)) continue; // já avisado (inclusive por outra instância ou antes do reinício)
-        if (agoraMin > inicio + tolerancia) { continue; } // janela perdida: não manda aviso velho fora de hora
+        const existente = await a.avisos.obter(chave);
+        const refazer = existente?.situacao === "FALHOU";
+        if (existente && !refazer) continue; // já avisado (inclusive por outra instância ou antes do reinício)
+        if (refazer) {
+          // a janela seguinte (já iniciada) assume; na última do dia, só até REABERTURA_MIN depois do horário
+          const seguinte = janelas[indice + 1];
+          if (seguinte ? agoraMin >= minutos(seguinte) : agoraMin > inicio + REABERTURA_MIN) continue;
+        } else if (agoraMin > inicio + tolerancia) { continue; } // janela perdida: não manda aviso velho fora de hora
         const resultados = [];
         for (const u of grupo.unidades) if (unidadeDe(u)) resultados.push(await consultarUnidade(u, hoje));
         if (!resultados.length) continue;
         if (resultados.some((r) => !r.disponivel) && agoraMin < inicio + espera) { feitos.push({ ...chave, adiado: "FINANCEIRO_INDISPONIVEL" }); continue; } // tenta de novo no próximo passo
         const detalhe = await nivelDeDetalhe(grupo);
         // janela anterior do MESMO dia (para o "todas pagas" das 15h), só contagens
-        const anterior = indice > 0 ? (await a.avisos.obter({ grupoId: grupo.grupoId, data: hoje, janela: janelas[indice - 1] }))?.resumo ?? null : null;
+        const avisoAnterior = indice > 0 ? await a.avisos.obter({ grupoId: grupo.grupoId, data: hoje, janela: janelas[indice - 1] }) : null;
+        const anterior = avisoAnterior && avisoAnterior.situacao !== "FALHOU" ? avisoAnterior.resumo ?? null : null; // o que não chegou ao grupo não conta como "janela anterior"
         const entre = entreEmpresasDoGrupo(resultados.filter((r) => r.disponivel));
-        const texto = montarTexto({ hoje, janela, primeira: indice === 0 || !anterior, resultados, entre, valores: detalhe.valores, anterior });
+        const agoraDt = relogio();
+        const hhmm = `${String(Math.floor(agoraMin / 60)).padStart(2, "0")}:${String(agoraMin % 60).padStart(2, "0")}`;
+        const texto = montarTexto({ hoje, janela, primeira: indice === 0 || !anterior, resultados, entre, valores: detalhe.valores, anterior, atualizadoEm: refazer ? hhmm : null });
+        const validaAte = new Date(agoraDt.getTime() + VALIDADE_AVISO_MIN * 60_000).toISOString();
         const resumo = {
           porUnidade: Object.fromEntries(resultados.map((r) => [r.unidadeId, { disponivel: r.disponivel, hoje: r.hoje.length, hojeCentavos: somar(r.hoje, (t) => t.saldoCentavos), vencidas: r.vencidas.length, vencidasCentavos: somar(r.vencidas, (t) => t.saldoCentavos) }])),
           entreEmpresas: entre.length, valores: detalhe.valores, motivoDetalhe: detalhe.motivo, enviado: texto !== null,
         };
         // sem nada a dizer (ex.: 15h sem contas o dia todo): registra a janela assim mesmo (sem mensagem), para não reconsultar
-        const r = texto === null
+        let r;
+        if (refazer) r = await a.avisos.refazerEEnfileirar({ ...chave, resumo, texto: texto ?? "🔄 Atualizado: nada em aberto no momento.", validaAte });
+        else r = texto === null
           ? await a.avisos.registrarSemMensagem({ ...chave, resumo })
-          : await a.avisos.registrarEEnfileirar({ ...chave, resumo, texto });
-        if (!r.repetido) registrar({ tipo: texto === null ? "MOVA_AVISO_DIARIO_SEM_MENSAGEM" : "MOVA_AVISO_DIARIO_ENFILEIRADO", grupo: mascarar(grupo.grupoId), data: hoje, janela, valores: detalhe.valores });
+          : await a.avisos.registrarEEnfileirar({ ...chave, resumo, texto, validaAte });
+        if (!r.repetido) registrar({ tipo: refazer ? "MOVA_AVISO_DIARIO_REFEITO" : texto === null ? "MOVA_AVISO_DIARIO_SEM_MENSAGEM" : "MOVA_AVISO_DIARIO_ENFILEIRADO", grupo: mascarar(grupo.grupoId), data: hoje, janela, valores: detalhe.valores });
         feitos.push({ ...chave, repetido: r.repetido, enviado: texto !== null, respostaId: r.respostaId ?? null });
       }
     }
